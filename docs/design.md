@@ -13713,7 +13713,7 @@ rules something out.
     `8e456e75f`, read against the connection's polls and run with the switch forced on after
     the merge: five full library suites with no failures, and 200 runs of the shutdown test
     under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
-    count and the limits of the tagged `post` and `deep` placement rows.
+    count at `06a627979` and the limits of the tagged `post` and `deep` placement rows.
 
 ## Rules
 
