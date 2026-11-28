@@ -39,7 +39,8 @@ async function fake(mode) {
       return result(0, id + " " + labels.get(id));
     }
     if (op === "start") return mode === "failed-start" ? { ...result(1), stderr: "privateCanary: port is already allocated" } : result(0);
-    if (op === "logs") return result(0, "owned app diagnostics");
+    if (op === "logs") return mode === "unready-log-error"
+      ? { ...result(1), stderr: "privateDaemonCanary" } : result(0, "privateAppCanary");
     if (op === "rm" && args.join(" ") === "rm -f -v " + id) return result(mode === "failed-remove" ? 1 : 0);
     throw Error("unexpected Docker operation");
   };
@@ -50,7 +51,7 @@ async function fake(mode) {
     if (path.startsWith("/api/")) return Response.json({});
     return new Response('<a href="/items/item_5">item</a>');
   };
-  process.argv = ["node", "check-app.mjs", "nuxt", "corten", ...(mode === "keep" ? ["keep"] : [])];
+  process.argv = ["node", "check-app.mjs", "nuxt", "corten", ...(mode.endsWith("keep") ? ["keep"] : [])];
   delete process.env.BENCH_APPS;
   delete process.env.BENCH_TIER;
   await import(process.env.CHECK_APP);
@@ -60,6 +61,7 @@ for (const [mode, code, removed] of [
   ["normal", 0, [0, 1]], ["keep", 0, []], ["collision", 1, [0]], ["replacement", 1, [1]],
   ["unacknowledged", 1, []], ["missing-docker", 1, []], ["foreign", 1, []], ["wrong-id", 1, []], ["failed-start", 1, [0]],
   ["failed-remove", 1, [0, 1]], ["bad-parity", 1, [0, 1]], ["unready", 1, [0, 1]], ["unready-foreign", 1, [1]],
+  ["unready-log-error", 1, [0, 1]], ["unready-keep", 1, []],
 ]) {
   test("fullstack app review containers: " + mode, () => {
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", `await (${fake})(${JSON.stringify(mode)})`], {
@@ -77,8 +79,10 @@ for (const [mode, code, removed] of [
     if (mode === "missing-docker") assert.match(r.stderr, /Docker executable not found/);
     if (mode === "failed-start") assert.match(r.stderr, /host port already in use/);
     assert.doesNotMatch(r.stderr, /privateCanary/);
-    assert.deepEqual(calls.filter(([op]) => op === "logs").map(([, id]) => id), mode === "unready" ? [ids[0]] : []);
-    if (mode === "unready") assert.match(r.stderr, /owned app diagnostics/);
+    assert.doesNotMatch(r.stdout + r.stderr, /private(?:App|Daemon)Canary/);
+    assert.ok(!calls.some(([op]) => op === "logs"));
+    if (mode.startsWith("unready")) assert.match(r.stderr, /did not answer in 120 s/);
+    if (mode === "unready-keep") assert.ok(r.stderr.includes("docker logs " + ids[0]));
     if (code === 0) assert.match(r.stdout, /all passed/);
   });
 }

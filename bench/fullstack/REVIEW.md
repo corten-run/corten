@@ -96,7 +96,9 @@ The reference and app need their configured ports and their `fsw-<name>` contain
 free. The checker does not stop an existing container to make room. It removes containers
 it created by full ID after checking their run label. To leave them for inspection, pass
 `<app> corten keep`. If creation or removal cannot be confirmed, use the label printed by
-the checker to inspect that attempt; do not remove another container by name.
+the checker to inspect that attempt; do not remove another container by name. Readiness
+failures do not include container logs. With `keep`, the checker names the verified ID
+whose logs you can inspect privately; do not post those logs as review output.
 
 The next round that includes the app measures it as changed; the numbers from before stay in
 the rounds that measured them, which name the commit they ran.

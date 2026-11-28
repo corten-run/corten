@@ -71,11 +71,8 @@ for (const n of [reference, name]) {
   }
   if (!ready) {
     const id = created.get(n);
-    if (owned(id)) {
-      const logs = docker("logs", "--tail", "40", id);
-      console.error([logs.stdout, logs.stderr].filter(Boolean).join("\n"));
-    }
-    throw new Error(`${n} did not answer in 120 s`);
+    const hint = keep && owned(id) ? `; inspect privately with docker logs ${id}` : "";
+    throw new Error(`${n} did not answer in 120 s${hint}`);
   }
   console.log(`${n} ready after ${Date.now() - started} ms`);
 }
