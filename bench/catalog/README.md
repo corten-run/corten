@@ -711,11 +711,14 @@ still exits one. Missing artifacts, browser assertions, network/harness errors, 
 cleanup or absent source/host proof cannot be promoted through this path. Other failure
 classes remain incomplete until their native observations support equally strict replay.
 
-When a script or stylesheet fails, the browser check reports the JavaScript mode, the
-numbered checker steps at request and failure, and the referrer if it matches a known
-catalog address. A referrer identifies an address, not a particular visit to it; an
-absent or unrecognized referrer is reported as unknown. A failure reported during the
-next navigation still fails the check. Its timing alone does not explain the abort.
+On failure the browser check reports the JavaScript mode and up to 16 Chromium script or
+stylesheet observations already received, even if a style or markup assertion failed first.
+Each identifies the numbered checker steps at request and failure and the main document by
+its network loader (a new document number on reload), or says unknown. An HTTP error and a
+later network failure can describe the same request. A failure reported during the next
+navigation still fails the check. Its timing alone does not explain the abort.
+Chromium may omit a terminal event from the diagnostic session during teardown. In
+that case a pending request is shown as such, not identified as the failed request by URL.
 
 This first suite measures server rendering, JSON, cold start and CPU/memory under load. Its
 browser checks prove parity and functionality, not interactive timing; marketplace build,

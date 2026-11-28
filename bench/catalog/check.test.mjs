@@ -113,17 +113,47 @@ test("a script still loading when the checker navigates retains its earlier requ
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    const steps = assetSteps(page, base);
+    const steps = await assetSteps(await page.context().newCDPSession(page), base);
     steps.begin("visit", "/first");
     await Promise.all([page.waitForRequest(base + "/slow.js", { timeout: 5000 }),
       page.goto(base + "/first", { waitUntil: "domcontentloaded" })]);
     steps.begin("related", "/second");
     const [detail] = await Promise.all([
       page.waitForEvent("requestfailed", { predicate: (r) => r.url() === base + "/slow.js", timeout: 5000 })
-        .then((r) => [r.failure()?.errorText, steps.describe(r)]),
+        .then((r) => [r.failure()?.errorText, steps.current]),
       page.goto(base + "/second"),
     ]);
-    assert.deepEqual(detail, ["net::ERR_ABORTED", "requested during visit 1; reported during related 2; referrer /first"]);
+    assert.deepEqual(detail, ["net::ERR_ABORTED", "related 2"]);
+    assert.ok(steps.evidence().some((line) => [
+      "/slow.js: request failed; document 1 (/first); requested during visit 1; reported during related 2",
+      "/slow.js: no terminal event observed; document 1 (/first); requested during visit 1",
+    ].includes(line)));
+  } finally { await browser.close(); }
+});
+
+test("two failures at the same address and checker step retain distinct Chromium documents", { timeout: 20000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const base = "http://catalog.test";
+    const steps = await assetSteps(await page.context().newCDPSession(page), base);
+    await page.route(base + "/same", (route) => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+    await page.route(base + "/script.js", (route) => route.fulfill({ status: 503, body: "" }));
+    const load = () => page.evaluate(() => new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.onerror = () => resolve(true);
+      script.src = "/script.js";
+      document.body.append(script);
+    }));
+    steps.begin("visit", "/same");
+    await page.goto(base + "/same");
+    steps.begin("visit", "/same");
+    await load(); // The outgoing document still exists during this checker step.
+    await page.goto(base + "/same");
+    await load();
+    const rows = steps.evidence().filter((row) => row.startsWith("/script.js: HTTP 503"));
+    assert.deepEqual(rows, [1, 2].map((n) =>
+      `/script.js: HTTP 503; document ${n} (/same); requested during visit 2; reported during visit 2`));
   } finally { await browser.close(); }
 });
 
@@ -136,10 +166,12 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
   let source = "fixture";
   let broken = false;
   let scriptUnavailable = false;
+  let brokenStyle = false;
   let omitPolicy = false;
   let revalidations = 0;
   const app = createServer(async (req, res) => {
     const url = new URL(req.url, "http://catalog");
+    if (url.pathname === "/required.css") { res.writeHead(503, { "Content-Type": "text/css" }); res.end(); return; }
     if (url.pathname === "/required.js") {
       res.writeHead(scriptUnavailable ? 503 : 200, { "Content-Type": "text/javascript" });
       res.end(scriptUnavailable ? "unavailable" : "globalThis.requiredScript = true;");
@@ -162,9 +194,12 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
       res.writeHead(304, { ...documentHeaders, ETag: tag }); res.end(); return;
     }
     res.writeHead(200, { "Content-Type": json ? "application/json" : "text/html", ...(json ? {} : { ETag: tag }),
-      ...(json ? {} : omitPolicy ? { "Content-Security-Policy-Report-Only": documentHeaders["Content-Security-Policy"] } : documentHeaders) });
+      ...(json ? {} : omitPolicy ? { "Content-Security-Policy-Report-Only": documentHeaders["Content-Security-Policy"] } : documentHeaders),
+      ...(brokenStyle && !json ? { "Content-Security-Policy": documentHeaders["Content-Security-Policy"].replace("style-src ", "style-src 'self' ") } : {}) });
     res.end(json ? JSON.stringify(broken ? { ...record, fields: [] } : record) :
-      referenceHtml(record, url.searchParams.get("field") ?? "").replace("</head>", '<script defer src="/required.js"></script></head>'));
+      referenceHtml(record, url.searchParams.get("field") ?? "")
+        .replace("</head>", (brokenStyle ? '<link rel="stylesheet" href="/required.css"><style>article { opacity: .5 }</style>' : "")
+          + '<script defer src="/required.js"></script></head>'));
   });
   app.listen(0, "127.0.0.1");
   await once(app, "listening");
@@ -192,8 +227,14 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
     scriptUnavailable = true;
     await assert.rejects(checkApp({ base, catalog, source, upstream: upstreamBase, browser }),
       (error) => /desktop-light js=true: browser\/resource errors/.test(error.message)
-        && error.actual?.some((line) => line.startsWith(`${base}/required.js: HTTP 503 (requested during visit 1; reported during visit 1; referrer /catalog/record_1)`)));
+        && error.actual?.includes(`${base}/required.js: HTTP 503`)
+        && error.message.includes("/required.js: HTTP 503; document 1 (/catalog/record_1); requested during visit 1; reported during visit 1"));
     scriptUnavailable = false;
+    brokenStyle = true;
+    await assert.rejects(checkApp({ base, catalog, source, upstream: upstreamBase, browser }),
+      (error) => /Timeout|styles at/.test(error.message)
+        && /desktop-light js=false asset observations:[\s\S]*\/required.css: HTTP 503; document 1/.test(error.message));
+    brokenStyle = false;
     const newContext = browser.newContext.bind(browser);
     browser.newContext = async (options) => {
       const context = await newContext(options);
@@ -202,7 +243,8 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
     };
     await assert.rejects(checkApp({ base, catalog, source, upstream: upstreamBase, browser }),
       (error) => /desktop-light js=true: browser\/resource errors/.test(error.message)
-        && error.actual?.some((line) => line.startsWith(`${base}/required.js: net::ERR_ABORTED (requested during visit 1; reported during visit 1; referrer /catalog/record_1)`)));
+        && error.actual?.includes(`${base}/required.js: net::ERR_ABORTED (reported during visit 1)`)
+        && error.message.includes("/required.js: request failed; document 1 (/catalog/record_1); requested during visit 1; reported during visit 1"));
     broken = true;
     await assert.rejects(checkApp({ base, catalog, source: "fixture", upstream: upstreamBase, browser }), /fixture mismatch/);
   } finally {
