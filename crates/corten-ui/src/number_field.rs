@@ -166,7 +166,15 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     // `step="any"` has no step for a button to add (`stepUp` throws).
     let stepless = f.bounds.is_any_step();
     let at_min = stepless || number.is_some_and(|v| v <= f.bounds.min());
-    let at_max = stepless || number.is_some_and(|v| v >= f.bounds.max());
+    let end = f.bounds.step_end();
+    let at_max = stepless
+        || number.is_some_and(|v| {
+            v >= f.bounds.max()
+                || end.as_deref().is_some_and(|last| match f.value.text() {
+                    Some(typed) => typed == last,
+                    None => T::read(last) == Some(v),
+                })
+        });
     let shown = f.bounds.input_value(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
@@ -190,6 +198,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 name={f.name}
                 value={shown}
                 {..f.bounds}
+                data-step-end={end.as_deref()}
                 required={f.required}
                 disabled={f.disabled}
                 on:keydown={js::key(event, input)}
@@ -216,6 +225,25 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_off_step_draft_between_the_last_step_and_max_can_still_be_edited() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            size: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct SizeId;
+        let draw = |value| {
+            let field =
+                Number { value, ..Number::new(SizeId, Form::FIELDS.size, Bounds::new(0.25, 1.23).step(0.5), "Less", "More") };
+            NumberField { field: &field }.to_html()
+        };
+        assert!(!draw(Entry::typed("1")).contains(" disabled"));
+        assert!(draw(Entry::typed("0.75")).contains(" disabled"));
+        assert!(draw(0.75.into()).contains(" disabled"));
+    }
 
     #[test]
     fn values_keep_the_decimals_of_the_step() {

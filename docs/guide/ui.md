@@ -33,6 +33,11 @@ html! { <div class={Field}><label for={QtyId}>{t.quantity()}</label><NumberField
 
 Steps start at the minimum. For example, a minimum of `0.25` with a step of `0.5`
 gives `0.25`, `0.75`, `1.25` and so on, both in the initial HTML and when stepping.
+With a maximum of `1.23`, End selects `0.75`, not `1.23`. The field keeps the
+authored native maximum. For an unaligned maximum, the server supplies the last
+step when its decimal calculation fits; the browser still checks the result.
+To change the grid, render the field with the new `Bounds` so the End key and
+native hints change together.
 
 `NumberField` is for counts and measures, not money: a number input takes only the browser's
 own decimal syntax (`$1,299.99` and a French `1 299,99` never reach the server), and the

@@ -257,6 +257,12 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
         S::ANY_STEP
     }
 
+    /// For NumberField's End key: a last decimal step different from the native maximum.
+    #[doc(hidden)]
+    pub fn step_end(&self) -> Option<String> {
+        S::step_end(self)
+    }
+
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
     /// stays as typed. A programmatic value is shown with the decimals of the minimum or step,
     /// whichever has more, or with any step,
@@ -313,6 +319,10 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for Bounds<T, S> 
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
 pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
+    fn step_end(_bounds: &Bounds<T, Self>) -> Option<String> {
+        None
+    }
+    #[doc(hidden)]
     const ANY_STEP: bool;
     #[doc(hidden)]
     fn holds(bounds: &Bounds<T, Self>, value: T) -> bool;
@@ -328,6 +338,10 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
 
 impl<T: Numeric> Spacing<T> for T {
     const ANY_STEP: bool = false;
+
+    fn step_end(bounds: &Bounds<T>) -> Option<String> {
+        (bounds.min < bounds.max && bounds.step > T::ZERO).then(|| bounds.max.step_end(bounds.min, bounds.step)).flatten()
+    }
 
     #[inline]
     fn holds(bounds: &Bounds<T>, value: T) -> bool {
@@ -404,6 +418,8 @@ fn number_attr<T: Float>(name: &str, value: T, out: &mut String) {
 #[diagnostic::on_unimplemented(message = "a number field reads an integer or a float, not `{Self}`")]
 pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed + 'static {
     #[doc(hidden)]
+    fn step_end(self, from: Self, step: Self) -> Option<String>;
+    #[doc(hidden)]
     const ZERO: Self;
     #[doc(hidden)]
     const ONE: Self;
@@ -463,6 +479,10 @@ macro_rules! whole {
             fn shown(self, _: Self) -> String {
                 self.to_string()
             }
+            fn step_end(self, from: Self, step: Self) -> Option<String> {
+                let rem = (self as $u).wrapping_sub(from as $u) % (step as $u);
+                (rem != 0).then(|| self.wrapping_sub(rem as Self).to_string())
+            }
         }
     )*};
 }
@@ -517,77 +537,27 @@ macro_rules! float {
                 (!text.starts_with('+') && digit_after).then_some(value)
             }
             fn on_step(self, from: Self, step: Self) -> bool {
-                // The steps nearest the value, each written in decimal as a browser would have
-                // it typed and read back as this type: the value is on a step when one reads as it.
-                let (Some(value), Some(from_at), Some(step_at)) = (Decimal::of(self), Decimal::of(from), Decimal::of(step)) else {
-                    return false;
-                };
-                // The nearest step exactly, in decimal, where the digits line up in an `i128`;
-                // else estimated in f64, whose error grows with the number of steps, so this path
-                // mostly refuses: no step near the estimate reads as the value.
-                let near = match value.steps_from(from_at, step_at, true) {
-                    Some(near) => near,
-                    None => {
-                        let near = ((self as f64 - from as f64) / step as f64).round();
-                        if near.is_nan() || near.abs() >= 1e30 {
-                            return false;
-                        }
-                        near as i128
-                    }
-                };
-                let (from, step) = (from_at, step_at);
-                [near - 1, near, near + 1].into_iter().any(|k| {
-                    let mut text = Buf { bytes: [0; 64], len: 0 };
-                    k >= 0
-                        && from.plus_steps(step, k).is_some_and(|(digits, exponent)| {
-                            use std::fmt::Write;
-                            write!(text, "{digits}e{exponent}").is_ok()
-                                && std::str::from_utf8(&text.bytes[..text.len]).ok().and_then(|t| t.parse::<$t>().ok()) == Some(self)
-                        })
-                })
+                Decimal::stored_step(self, from, step, false).is_some()
             }
             fn shown(self, step: Self) -> String {
                 self.shown_from(0.0, self, step)
             }
             fn shown_from(self, min: Self, max: Self, step: Self) -> String {
-                use std::fmt::Write;
-                let mut text = String::new();
-                let mut places = |n: $t| {
-                    text.clear();
-                    if n.trunc() != n {
-                        write!(text, "{n}").unwrap();
+                if min <= self && self <= max && step > 0.0 && !(step == 1.0 && min.fract() == 0.0) {
+                    if let Some(point) = Decimal::stored_step(self, min, step, self == max) {
+                        return point.fixed();
                     }
-                    text.split_once('.').map_or(0, |(_, s)| s.len())
-                };
-                let step_places = places(step);
-                let decimals = step_places.max(places(min));
-                let start = text.len();
-                write!(text, "{self:.decimals$}").unwrap();
-                // Extra places can expose the binary approximation rather than the step (e.g.
-                // 0.3f32 drawn to twelve places). Only consult the decimal grid when the added
-                // places reach beyond the type's reliable digits. For the same sign, every
-                // step retains the minimum's digits to the right of the step's last place.
-                // Never replace a value by a different float or a point past the decimal max.
-                let extra = decimals - step_places;
-                if extra != 0 && text.len() - start > <$t>::DIGITS as usize + 1 + usize::from(self.is_sign_negative())
-                    && (self.is_sign_negative() != min.is_sign_negative() || !text.ends_with(&text[start - extra..start]))
-                    && min <= self && self <= max && step > 0.0 {
-                    if let Some(point) = Decimal::grid_text(self, min, step, self == max) {
-                        if point.parse::<$t>().ok() == Some(self) {
-                            return point;
-                        }
-                    }
-                    // No in-range step spelling found. Prefer the authored magnitude, not
-                    // additional binary digits which can even run past the max attribute.
-                    return self.to_string();
                 }
-                text.drain(..start);
-                // Precision is for display, not permission to change an off-step prefill.
-                if self.fract() != 0.0 && text.parse::<$t>().ok() != Some(self) {
-                    text.clear();
-                    self.write_value(&mut text);
+                // No matching in-range decimal step: do not round an off-grid draft into a different value.
+                self.to_string()
+            }
+            fn step_end(self, from: Self, step: Self) -> Option<String> {
+                if step == 1.0 && from.fract() == 0.0 && self.fract() == 0.0 {
+                    return None;
                 }
-                text
+                let (max, min, step) = (Decimal::of(self)?, Decimal::of(from)?, Decimal::of(step)?);
+                let (k, aligned) = max.steps_from(min, step, false)?;
+                if aligned { None } else { Some(min.plus_steps(step, k)?.fixed()) }
             }
         }
     )*};
@@ -603,23 +573,49 @@ struct Decimal {
 }
 
 impl Decimal {
-    /// The nearest exact step in the drawn minimum's finer decimal places, when it fits.
-    fn grid_text<T: std::fmt::LowerExp>(value: T, min: T, step: T, at_max: bool) -> Option<String> {
-        let (value, min, step) = (Self::of(value)?, Self::of(min)?, Self::of(step)?);
-        // At max only the step at or below the decimal limit can be drawn. Its
-        // spelling still has to read back as the stored float.
-        let k = value.steps_from(min, step, !at_max)?;
-        let (digits, exp) = min.plus_steps(step, k)?;
-        if k < 0 {
-            return None;
+    /// Find a decimal step that reads as the stored float, the same witness used by the handler
+    /// and the renderer. At the maximum only consider points at or below its decimal hint.
+    fn stored_step<T>(value: T, min: T, step: T, at_max: bool) -> Option<Self>
+    where
+        T: Copy + std::fmt::LowerExp + Into<f64> + std::str::FromStr + PartialEq,
+    {
+        use std::fmt::Write;
+        let (v, from, spacing) = (Self::of(value)?, Self::of(min)?, Self::of(step)?);
+        let (near, aligned) = v.steps_from(from, spacing, !at_max).or_else(|| {
+            // Preserve the handler's bounded estimate when the aligned digits exceed i128.
+            let estimate = ((value.into() - min.into()) / step.into()).round();
+            (!at_max && estimate.abs() < 1e30).then_some((estimate as i128, false))
+        })?;
+        [Some(near), near.checked_sub(1), near.checked_add(1)]
+            .into_iter()
+            .flatten()
+            .filter(|&k| k >= 0 && (!at_max || k <= near))
+            .find_map(|k| {
+                let point = from.plus_steps(spacing, k)?;
+                if aligned && k == near {
+                    return Some(point); // the shortest decimal for this float is itself on the grid
+                }
+                let mut text = Buf { bytes: [0; 64], len: 0 };
+                write!(text, "{}e{}", point.digits, point.exponent).ok()?;
+                (std::str::from_utf8(&text.bytes[..text.len]).ok()?.parse().ok() == Some(value)).then_some(point)
+            })
+    }
+
+    fn fixed(self) -> String {
+        if self.exponent >= 0 {
+            let mut text = self.digits.to_string();
+            if self.digits != 0 {
+                text.extend(std::iter::repeat_n('0', self.exponent as usize));
+            }
+            return text;
         }
-        let places = usize::try_from(-exp).ok()?;
-        let mut text = format!("{:0width$}", digits.unsigned_abs(), width = places + 1);
+        let places = self.exponent.unsigned_abs() as usize;
+        let mut text = format!("{:0width$}", self.digits.unsigned_abs(), width = places + 1);
         text.insert(text.len() - places, '.');
-        if digits < 0 {
+        if self.digits < 0 {
             text.insert(0, '-');
         }
-        Some(text)
+        text
     }
 
     fn of(value: impl std::fmt::LowerExp) -> Option<Self> {
@@ -643,18 +639,18 @@ impl Decimal {
         Some(Decimal { digits: if negative { -digits } else { digits }, exponent })
     }
 
-    /// Index of the nearest step, or the one at or below `self`. None if the aligned digits do not fit.
-    fn steps_from(self, from: Decimal, step: Decimal, nearest: bool) -> Option<i128> {
+    /// Index of the nearest step (or floor), and whether `self` lies exactly there.
+    fn steps_from(self, from: Decimal, step: Decimal, nearest: bool) -> Option<(i128, bool)> {
         let exponent = self.exponent.min(from.exponent).min(step.exponent);
         let (apart, step) = (self.at(exponent)?.checked_sub(from.at(exponent)?)?, step.at(exponent)?);
         let (whole, left) = (apart.div_euclid(step), apart.rem_euclid(step));
-        Some(if nearest && left >= step - left { whole + 1 } else { whole })
+        Some((if nearest && left >= step - left { whole.checked_add(1)? } else { whole }, left == 0))
     }
 
     /// `self` plus `k` times `step`, exactly: digits and an exponent, `None` past an `i128`.
-    fn plus_steps(self, step: Decimal, k: i128) -> Option<(i128, i32)> {
+    fn plus_steps(self, step: Decimal, k: i128) -> Option<Self> {
         let exponent = self.exponent.min(step.exponent);
-        Some((self.at(exponent)?.checked_add(step.at(exponent)?.checked_mul(k)?)?, exponent))
+        Some(Self { digits: self.at(exponent)?.checked_add(step.at(exponent)?.checked_mul(k)?)?, exponent })
     }
 
     /// The digits at a smaller `exponent`: `None` past an `i128`.
@@ -975,6 +971,30 @@ mod tests {
         for text in ["-0.5", "0.75", "9999999", "10000001.5"] {
             assert_eq!(bounds.read(&Entry::typed(text)), None);
         }
+    }
+
+    #[test]
+    fn end_is_the_last_decimal_step_not_the_nominal_limit() {
+        let fine = Bounds::new(1e-12_f64, 0.300000000002).step(0.01);
+        assert_eq!(fine.step_end().as_deref(), Some("0.300000000001"));
+        assert_eq!(fine.read(&Entry::typed("0.300000000001")), Some(0.300000000001));
+        assert_eq!(fine.read(&Entry::typed("0.300000000002")), None);
+        assert_eq!(Bounds::new(0.25_f64, 1.23).step(0.5).step_end().as_deref(), Some("0.75"));
+        assert_eq!(Bounds::new(-100_i8, 127).step(50).step_end().as_deref(), Some("100"));
+        assert_eq!(Bounds::new(-100_f32, 25.0).step(100.0).step_end().as_deref(), Some("0"));
+        assert_eq!(Bounds::new(0.25_f64, 1.25).step(0.5).step_end(), None);
+        assert_eq!(Bounds::<f64>::any_step(0.25, 1.23).exclusive_max().step_end(), None);
+    }
+
+    #[test]
+    fn a_grid_point_may_have_the_stored_floats_suffix_without_being_its_fixed_spelling() {
+        let gauge = Bounds::new(0.025_f32, 2_000_000.0).step(0.12);
+        let stored = 1_000_000.0 + 0.125;
+        let mut attr = String::new();
+        gauge.input_value(&Entry::from(stored)).write_attr(" value", &mut attr);
+        assert_eq!(attr, r#" value="1000000.105""#);
+        assert_eq!(gauge.read(&Entry::typed("1000000.105")), Some(stored));
+        assert_eq!(gauge.read(&Entry::typed("1000000.18")), None);
     }
 
     #[test]

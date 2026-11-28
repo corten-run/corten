@@ -516,6 +516,12 @@ Those extra places can matter even when the stored float cannot distinguish them
 `0.000000000001` and step `0.01`, the grid point `0.300000000001` reads back as `0.3_f32`.
 At a maximum of `10000000_f32`, a field starting at `0.5` with step `1` can show `9999999.5`:
 that step is within the limit and reads back as the stored maximum.
+The prefill uses the decimal step that reads back as the stored float, not the float
+rounded to that many places. For example, with minimum `0.025` and step `0.12`,
+`1000000.105` reads as `1000000.125_f32`; writing the latter spelling would put the
+input off its native step. If no in-range step spelling can be established, the
+prefill keeps its magnitude; it does not substitute a different value to make
+native validation pass. A submitted `Entry` still keeps its text on redisplay.
 Integers cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the

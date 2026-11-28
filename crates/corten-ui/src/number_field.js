@@ -81,7 +81,7 @@ export function key(event, input) {
   if (input.step === "any") return;
   if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10);
   else if (event.key === "Home" && input.min !== "") step(input, input.min);
-  else if (event.key === "End" && input.max !== "") step(input, input.max);
+  else if (event.key === "End" && input.max !== "") step(input, input.dataset.stepEnd ?? input.max);
   else return;
   event.preventDefault();
 }
@@ -95,7 +95,7 @@ export function sync(decrease, input, increase) {
   const known = !Number.isNaN(value);
   const off = input.disabled || input.step === "any";
   decrease.disabled = off || (known && input.min !== "" && value <= Number(input.min));
-  increase.disabled = off || (known && input.max !== "" && value >= Number(input.max));
+  increase.disabled = off || (known && input.max !== "" && (value >= Number(input.max) || input.value === input.dataset.stepEnd));
 }
 
 /**
@@ -114,8 +114,9 @@ function step(field, by) {
     return false; // step="any" has no step
   }
   const unchanged = input.value === before;
-  if (unchanged && by === input.min) return false;
-  if (!format(input, unchanged, by === input.max)) {
+  const exactEnd = typeof by === "string" && by === input.dataset.stepEnd;
+  if (unchanged && (by === input.min || exactEnd)) return false;
+  if (!(exactEnd ? fits(input) : format(input, unchanged, by === input.max))) {
     if (input === field && input.value !== before) field.value = before;
     return false;
   }
@@ -135,6 +136,13 @@ function decimals(bound) {
   return /\.(\d+)$/.exec(bound)?.[1]?.length ?? 0;
 }
 
+/** Intrinsic constraints only; the edit's input event can clear an app error.
+ * @param {HTMLInputElement} input */
+function fits(input) {
+  const v = input.validity;
+  return input.value !== "" && !v.stepMismatch && !v.rangeOverflow && !v.rangeUnderflow && !v.badInput;
+}
+
 /**
  * Pads to the minimum and step's scale without rounding away any of the native value.
  * @param {HTMLInputElement} input @param {boolean} unchanged @param {boolean} end
@@ -142,7 +150,6 @@ function decimals(bound) {
 function format(input, unchanged, end) {
   const value = input.value;
   const v = input.validity;
-  const fits = () => input.value !== "" && !v.stepMismatch && !v.rangeOverflow && !v.rangeUnderflow && !v.badInput;
   if (!value || v.badInput || v.rangeOverflow || v.rangeUnderflow) return false;
   const base = input.min || input.defaultValue, stepPlaces = decimals(input.step), gridPlaces = Math.max(decimals(base), stepPlaces);
   const places = input.min ? gridPlaces : stepPlaces;
@@ -156,17 +163,17 @@ function format(input, unchanged, end) {
     const rounded = number.toFixed(repairPlaces);
     if (v.stepMismatch || Number(rounded) !== number) {
       input.value = rounded;
-      if (fits()) return true;
+      if (fits(input)) return true;
       input.value = value;
     }
   }
   if (unchanged) return false;
-  const valid = fits();
+  const valid = fits(input);
   if (places > 100 || (valid && (written >= places || /e/i.test(value)))) return valid;
   // Some engines admit the same native number only with a fixed spelling.
   const number = input.valueAsNumber;
   input.value = valid ? value + (written ? "" : ".") + "0".repeat(places - written) : number.toFixed(places);
-  if (input.valueAsNumber === number && fits()) return true;
+  if (input.valueAsNumber === number && fits(input)) return true;
   if (valid) input.value = value;
   return valid;
 }

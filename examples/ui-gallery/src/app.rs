@@ -443,6 +443,12 @@ struct ExampleBounds {
     capacity: Entry<f32>,
     #[serde(default)]
     distance: Entry<f64>,
+    #[serde(default)]
+    quarter: Entry<f64>,
+    #[serde(default)]
+    offset: Entry<f64>,
+    #[serde(default)]
+    gauge: Entry<f32>,
 }
 
 const SIZE: Bounds<f64> = Bounds::new(0.5, 10.0).step(1.0);
@@ -450,6 +456,9 @@ const PORTION: Bounds<f32> = Bounds::new(1e-12, 20.0).step(0.01);
 const LIMIT: Bounds<f64> = Bounds::new(1e-12, 0.300000000001).step(0.01);
 const CAPACITY: Bounds<f32> = Bounds::new(0.5, 10_000_000.0).step(1.0);
 const DISTANCE: Bounds<f64> = Bounds::new(1e12, 1e12 + 0.0094).step(0.001);
+const QUARTER: Bounds<f64> = Bounds::new(0.25, 1.23).step(0.5);
+const OFFSET: Bounds<f64> = Bounds::new(1e-12, 0.300000000002).step(0.01);
+const GAUGE: Bounds<f32> = Bounds::new(0.025, 2_000_000.0).step(0.12);
 const MINIMUM_RATIO: Bounds<f64, AnyStep> = Bounds::<f64>::any_step(0.001, 1.0).exclusive_min();
 const MAXIMUM_RATIO: Bounds<f32, AnyStep> = Bounds::<f32>::any_step(0.0, 1.0).exclusive_max();
 
@@ -470,6 +479,9 @@ async fn help(req: Req) -> HtmlResult {
         limit: LIMIT.min().into(),
         capacity: CAPACITY.max().into(),
         distance: DISTANCE.min().into(),
+        quarter: QUARTER.min().into(),
+        offset: OFFSET.min().into(),
+        gauge: (1_000_000.0 + 0.125).into(),
     };
     help_page(&req, RatioExample { t: req.t(), example: &example, errors: None }, "")
 }
@@ -501,6 +513,15 @@ async fn check_bounds(req: Req, Form(form): Form<ExampleBounds>) -> HtmlResult {
     }
     if !form.distance.is_blank() && DISTANCE.read(&form.distance).is_none() {
         errors.add(f.distance, "Choose a distance on the stated step grid.".to_owned());
+    }
+    if !form.quarter.is_blank() && QUARTER.read(&form.quarter).is_none() {
+        errors.add(f.quarter, "Choose a quarter size on the stated grid.".to_owned());
+    }
+    if !form.offset.is_blank() && OFFSET.read(&form.offset).is_none() {
+        errors.add(f.offset, "Choose an offset on the stated grid.".to_owned());
+    }
+    if !form.gauge.is_blank() && GAUGE.read(&form.gauge).is_none() {
+        errors.add(f.gauge, "Choose a gauge on the stated grid.".to_owned());
     }
     let valid = errors.is_empty();
     let result = if valid { "Both ratios are in range." } else { "" };
@@ -622,6 +643,36 @@ fn RatioExample<'a>(t: Msg, example: &'a ExampleBounds, errors: Option<&'a Error
                 />
             </Stepper>
             {e.message(f.distance)}
+            <label for={e.id(f.quarter)}>"Example quarter size"</label>
+            <Stepper>
+                <NumberField
+                    field={&Number {
+                        value: example.quarter.clone(), attrs: &e.aria(f.quarter),
+                        ..Number::new(e.id(f.quarter), f.quarter, QUARTER, "Smaller quarter", "Larger quarter")
+                    }}
+                />
+            </Stepper>
+            {e.message(f.quarter)}
+            <label for={e.id(f.offset)}>"Example fine offset"</label>
+            <Stepper>
+                <NumberField
+                    field={&Number {
+                        value: example.offset.clone(), attrs: &e.aria(f.offset),
+                        ..Number::new(e.id(f.offset), f.offset, OFFSET, "Lower offset", "Raise offset")
+                    }}
+                />
+            </Stepper>
+            {e.message(f.offset)}
+            <label for={e.id(f.gauge)}>"Example gauge"</label>
+            <Stepper>
+                <NumberField
+                    field={&Number {
+                        value: example.gauge.clone(), attrs: &e.aria(f.gauge),
+                        ..Number::new(e.id(f.gauge), f.gauge, GAUGE, "Lower gauge", "Raise gauge")
+                    }}
+                />
+            </Stepper>
+            {e.message(f.gauge)}
             <button>"Check the example ratios"</button>
         </form>
     }

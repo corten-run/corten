@@ -159,11 +159,33 @@ async function sizeForm(gallery) {
       const limit = page.getByLabel("Example fine limit (optional)");
       const capacity = page.getByLabel("Example half-unit capacity (optional)");
       const distance = page.getByLabel("Example distance (optional)");
+      const gauge = page.getByLabel("Example gauge");
+      check(`${test}: the stored gauge draws a submittable decimal step`,
+        await gauge.inputValue() === "1000000.105" && await gauge.evaluate(i => i.validity.valid), await gauge.inputValue());
       check(`${test}: the drawn portion is on its decimal grid`, await portion.inputValue() === "0.300000000001" &&
         await portion.evaluate(i => i.validity.valid), await portion.inputValue());
       check(`${test}: the fractional-base prefill is valid without editing it`,
         drawn === "1.5" && await size.evaluate(i => i.validity.valid), drawn);
       if (enhanced) {
+        for (const [label, expected] of [["Example fine offset", "0.300000000001"], ["Example quarter size", "0.75"]]) {
+          const input = page.getByLabel(label);
+          if (label === "Example quarter size") {
+            await input.fill("1");
+            check("a draft above the last step but below max does not disable Increase",
+              await input.evaluate(i => i.validity.stepMismatch && !i.nextElementSibling.disabled));
+          }
+          await input.evaluate(i => {
+            i.edits = [];
+            i.oninput = () => i.edits.push("input");
+            i.onchange = () => i.edits.push("change");
+          });
+          await input.press("End");
+          await input.press("End");
+          check(`${label}: End selects the last decimal step once`,
+            await input.evaluate((i, text) => i.value === text && i.validity.valid && i.nextElementSibling.disabled &&
+              i.edits.join(" ") === "input change", expected),
+            await input.inputValue());
+        }
         await distance.evaluate(i => {
           i.edits = [];
           i.oninput = () => i.edits.push("input");
@@ -195,13 +217,16 @@ async function sizeForm(gallery) {
           i.onchange = () => i.edits.push("change");
         });
         for (const expected of ["1.5", "2.5"]) {
-          await page.getByRole("button", { name: "Larger" }).click();
+          await page.getByRole("button", { name: "Larger", exact: true }).click();
           const got = await size.inputValue();
           check(`Increase from a half size gives ${expected}`, got === expected && await size.evaluate(i => i.validity.valid), got);
         }
         check("two accepted steps send one input and one change each",
           await size.evaluate(i => i.edits.join(" ") === "input change input change"));
       } else {
+        check("the unenhanced gauge leaves only the native input visible",
+          await gauge.isVisible() && await gauge.evaluate(i => Array.from(i.parentNode.querySelectorAll("button"),
+            b => getComputedStyle(b).display).join(" ") === "none none"));
         check("a capacity stored at max draws the last in-range half step without JS",
           await capacity.inputValue() === "9999999.5" && await capacity.evaluate(i => i.validity.valid), await capacity.inputValue());
       }
@@ -218,6 +243,8 @@ async function sizeForm(gallery) {
       const response = valid ? await post() : null;
       const submitted = new URLSearchParams(response?.request().postData());
       check(`the gallery handler accepts the ${test} value`, response?.status() === 200 &&
+        submitted.get("gauge") === "1000000.105" &&
+        (!enhanced || submitted.get("quarter") === "0.75" && submitted.get("offset") === "0.300000000001") &&
         (!enhanced || submitted.get("distance") === "1000000000000.009") &&
         submitted.get("size") === expected && submitted.get("portion") === "0.300000000001" &&
         submitted.get("limit") === (enhanced ? "0.300000000001" : "0.000000000001") && submitted.get("capacity") === "9999999.5",
@@ -250,8 +277,13 @@ async function sizeForm(gallery) {
         await size.fill("2");
         await limit.fill("0.30");
         await capacity.fill("9999999");
+        await gauge.fill("1000000.18");
+        await page.getByLabel("Example fine offset").fill("0.300000000002");
         await size.evaluate(i => { i.form.noValidate = true; });
         const refused = await post();
+        check("the handler refuses the unaligned fine maximum and a different off-grid gauge",
+          refused.status() === 422 && await gauge.getAttribute("aria-invalid") === "true" &&
+          await page.getByLabel("Example fine offset").getAttribute("aria-invalid") === "true");
         check("the same gallery bounds reject a whole size and keep its submitted spelling",
           refused.status() === 422 && await size.getAttribute("aria-invalid") === "true" && await size.inputValue() === "2",
           String(refused.status()));
