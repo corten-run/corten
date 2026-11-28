@@ -71,7 +71,8 @@ test("the probe's page markup keeps its source positions, which are in the page'
     const column = line.indexOf("html! {");
     return column < 0 ? [] : [[index + 1, column + 1]];
   });
-  assert.deepEqual(positions, [[63, 5], [77, 14]]);
+  // The allocator observer adds two lines before the markup on both builds.
+  assert.deepEqual(positions, [[65, 5], [79, 14]]);
 });
 
 test("build.sh refuses a directory inside the checkout before it makes or removes anything", { skip }, () => {

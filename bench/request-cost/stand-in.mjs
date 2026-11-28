@@ -31,9 +31,15 @@
 //                                the switch does, and serves nothing
 //   STAND_IN_REFUSES_OFF=1       refuse even if the switch was not asked for
 //   STAND_IN_REFUSAL, STAND_IN_EXIT: replace the refusal line or its status
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+//   STAND_IN_CLOSE_ON_SWEEP=<n>  close one held connection before replying to the nth sweep
+//   STAND_IN_SWEEP_LOG=1         emit ordinary stdout lines before the allocator reply
+//   STAND_IN_BAD_SWEEP=<n>        write an invalid observer frame before the nth valid reply
+//   STAND_IN_SWEEP_FRAME         split, eof, cr, missing, or oversized final observer reply
+import { once } from "node:events";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const state = process.env.STAND_IN;
 if (!state) throw new Error("STAND_IN names no directory");
@@ -60,7 +66,7 @@ function serve() {
   const out = options.find((option) => option.startsWith("--callgrind-out-file="))?.slice("--callgrind-out-file=".length);
   writeFileSync(
     join(/** @type {string} */ (state), "started.json"),
-    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null }),
+    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
   );
   // As the probe built without its own-http1 feature refuses the switch.
   if (process.env.STAND_IN_NO_OWN && (process.env.PROBE_OWN_HTTP1 !== undefined || process.env.STAND_IN_REFUSES_OFF)) {
@@ -118,8 +124,11 @@ function serve() {
   hold(0);
   /** Each connection's request heads, in the order the connections were accepted. @type {string[][]} */
   const connections = [];
+  /** @type {Set<net.Socket>} */
+  const sockets = new Set();
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     part.opened += 1;
+    sockets.add(socket);
     // What this connection holds until it is closed, and the page it leaves behind once it is.
     let held = 2;
     hold(held);
@@ -155,7 +164,10 @@ function serve() {
       release();
       socket.end();
     });
-    socket.on("close", release);
+    socket.on("close", () => {
+      sockets.delete(socket);
+      release();
+    });
     socket.on("error", () => {});
   });
   const control = net.createServer({ allowHalfOpen: true }, (socket) => {
@@ -165,6 +177,56 @@ function serve() {
     });
     socket.on("error", () => {});
   });
+  if (process.env.PROBE_IDLE_MEMORY) {
+    let sweeps = 0;
+    process.on("SIGUSR1", async () => {
+      sweeps += 1;
+      if (String(sweeps) === process.env.STAND_IN_CLOSE_ON_SWEEP) {
+        const [socket] = sockets;
+        if (!socket) throw new Error("no held connection to close during the allocator sweep");
+        const closed = once(socket, "close");
+        socket.destroy();
+        await closed;
+      }
+      if (process.env.STAND_IN_SWEEP_LOG === "1") {
+        process.stdout.write('INFO probe fixture is serving\n{"live":5,"threadNet":0,"active":123,"nanos":0}\n');
+        process.stdout.write(`IDLE_ALLOCATOR_LOG ${"x".repeat(64 * 1024)}\n`);
+      }
+      if (String(sweeps) === process.env.STAND_IN_BAD_SWEEP) {
+        process.stdout.write('IDLE_ALLOCATOR {"live":5,"threadNet":0,"active":"123","nanos":246000}\n');
+      }
+      const open = sockets.size;
+      const sample = { live: 50_000 + 123 * open, threadNet: 60_000 - 3 * open, active: 65_536 + 4096 * open, nanos: 246_000 + sweeps };
+      const frame = `IDLE_ALLOCATOR ${JSON.stringify(sample)}`;
+      switch (sweeps === 3 && process.env.STAND_IN_SWEEP_FRAME) {
+        case "split":
+          process.stdout.write(frame.slice(0, 5));
+          await sleep(25);
+          process.stdout.write(frame.slice(5));
+          await sleep(25);
+          process.stdout.write("\n");
+          break;
+        case "eof":
+          writeSync(1, frame);
+          closeSync(1);
+          // End the pipe without changing the fixture's file count or closing its connections.
+          if (openSync("/dev/null", "w") !== 1) throw new Error("fixture did not replace stdout");
+          break;
+        case "cr":
+          process.stdout.write(`${frame}\r`);
+          // Allow the reader's 5 s deadline to fire but bound this fixture if the reader fails.
+          setTimeout(() => process.exit(1), 9000).unref();
+          break;
+        case "missing":
+          break;
+        case "oversized":
+          process.stdout.write(`${frame}${" ".repeat(2048)}\n`);
+          break;
+        default:
+          process.stdout.write(`${frame}\n`);
+      }
+    });
+  }
   process.on("SIGTERM", () => {
     writeFileSync(join(/** @type {string} */ (state), "connections.json"), JSON.stringify(connections));
     dump(true);
