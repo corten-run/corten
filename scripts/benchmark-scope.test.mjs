@@ -466,7 +466,13 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
 });
 
 function kernelEntries() {
-  const script = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
+  const read = path => readFileSync(new URL(path, root), "utf8");
+  const steps = parse(read(".github/workflows/benchmark-evidence.yml")).jobs.kernel.steps;
+  const commands = steps.map(step => step.run ?? "").join("\n");
+  const shells = [...new Set(Array.from(commands.matchAll(/\b((?:scripts|bench)\/[\w/.-]+\.sh)\b/g), match => match[1]))];
+  assert.ok(shells.length, "no kernel shell entries");
+  const script = [commands, ...shells.map(path =>
+    read(path).replaceAll("$here/", path.slice(0, path.lastIndexOf("/") + 1)))].join("\n");
   // Read Node arguments and inline imports, including the generated unit's test path.
   const paths = [...script.matchAll(/(?:^|[\s"'`])(?:\$checkout\/|\.\/)?([\w/.$\-{}]+\.mjs)(?=[\s"'`]|$)/g)]
     .map(([, path]) => path);
@@ -490,15 +496,12 @@ function kernelEntries() {
       spawned.push(path.startsWith("./") ? new URL(path, new URL(entry, root)).href.slice(root.href.length) : path);
     }
   }
-  return [...new Set([...entries, ...spawned])];
+  return { shells, modules: [...new Set([...entries, ...spawned])] };
 }
 
 test("every local module used by native kernel controls selects the kernel job", async () => {
-  // Alongside the kernel shell's entries and spawned fixtures, the workflow, SSH ingress
-  // shell and registry-mirror shell run these Node modules directly.
-  const inputs = await localImports([...kernelEntries(), "bench/workloads/cloud-bootstrap-execution.test.mjs",
-    "bench/json-api/load-resource-probe.mjs", "bench/workloads/cloud-contract.mjs",
-    "bench/workloads/isolated/control-admission.mjs", "scripts/ci-docker-hub-mirror.mjs"]);
+  const { shells, modules } = kernelEntries();
+  const inputs = [...shells, ...await localImports(modules)];
   assert.deepEqual(inputs.filter(input => !selectKernel([input])).sort(), [], "unselected native kernel inputs");
 });
 
