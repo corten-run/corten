@@ -157,6 +157,30 @@ test("two failures at the same address and checker step retain distinct Chromium
   } finally { await browser.close(); }
 });
 
+test("a redirected document keeps one generation and uses its destination address", async (t) => {
+  const app = createServer((req, res) => {
+    if (req.url === "/old") { res.writeHead(302, { location: "/actual" }); res.end(); return; }
+    if (req.url === "/bad.js") { res.writeHead(503, { "Content-Type": "text/javascript" }); res.end(); return; }
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end('<script src="/bad.js"></script>');
+  });
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
+  t.after(() => { app.close(); app.closeAllConnections(); });
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const steps = await assetSteps(await page.context().newCDPSession(page), base);
+    for (const path of ["/actual", "/old", "/actual"]) {
+      steps.begin("visit", path);
+      await page.goto(base + path);
+    }
+    assert.deepEqual(steps.evidence().filter((line) => line.startsWith("/bad.js: HTTP 503")), [1, 2, 3].map((n) =>
+      `/bad.js: HTTP 503; document ${n} (/actual); requested during visit ${n}; reported during visit ${n}`));
+  } finally { await browser.close(); }
+});
+
 test("complete check exercises both sources, no-JS/JS forms, independent styles, error propagation and single uncached reads", { timeout: 180000 }, async () => {
   const catalog = records();
   const upstream = catalogServer(catalog);
@@ -206,6 +230,19 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
   const base = `http://127.0.0.1:${app.address().port}`;
   const browser = steady(await chromium.launch());
   try {
+    const failingBrowser = { async newContext(options) {
+      const context = await browser.newContext(options);
+      const attach = context.newCDPSession.bind(context);
+      context.newCDPSession = async (page) => {
+        const session = await attach(page);
+        const send = session.send.bind(session);
+        session.send = (method, ...args) => method === "Page.getFrameTree" ? Promise.reject(new Error("fixture CDP setup refused")) : send(method, ...args);
+        return session;
+      };
+      return context;
+    } };
+    await assert.rejects(checkApp({ base, catalog, source, upstream: upstreamBase, browser: failingBrowser }), /fixture CDP setup refused/);
+    assert.equal(browser.contexts().length, 0, "a failed network observer setup must close its context");
     for (source of ["fixture", "api"]) {
       const result = await checkApp({ base, catalog, source, upstream: upstreamBase, browser, app: "express" });
       assert.equal(result.jsonRecords, 500);

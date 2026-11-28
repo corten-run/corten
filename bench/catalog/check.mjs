@@ -35,14 +35,15 @@ export async function assetSteps(session, base) {
   let omitted = 0;
   const { frameTree } = await session.send("Page.getFrameTree");
   session.on("Network.requestWillBeSent", ({ requestId, type, frameId, loaderId, request }) => {
-    if (type === "Document" && frameId === frameTree.frame.id && loaderId && !documents.has(loaderId)) {
-      documents.set(loaderId, `document ${documents.size + 1} (${addresses.get(request.url) ?? "unknown address"})`);
+    if (type === "Document" && frameId === frameTree.frame.id && loaderId) {
+      const number = documents.get(loaderId)?.number ?? documents.size + 1;
+      documents.set(loaderId, { number, label: `document ${number} (${addresses.get(request.url) ?? "unknown address"})` });
     }
     pending.delete(requestId);
     if (type === "Script" || type === "Stylesheet") {
       const url = URL.parse(request.url);
       pending.set(requestId, { asset: url?.origin === origin ? url.pathname.slice(0, 160) : "other origin",
-        document: documents.get(loaderId) ?? "unknown document", step });
+        document: documents.get(loaderId)?.label ?? "unknown document", step });
     }
   });
   const observe = (id, outcome) => {
@@ -214,41 +215,42 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
   for (const javaScriptEnabled of [false, true]) {
     for (const [profile, viewport, colorScheme] of [["desktop-light", { width: 1280, height: 800 }, "light"], ["desktop-dark", { width: 1280, height: 800 }, "dark"], ["phone-light", { width: 390, height: 844 }, "light"], ["phone-dark", { width: 390, height: 844 }, "dark"]]) {
       const context = await browser.newContext({ javaScriptEnabled, viewport, colorScheme, reducedMotion: "reduce", serviceWorkers: "block" });
-      context.setDefaultTimeout(10000);
-      context.setDefaultNavigationTimeout(20000);
-      const page = await context.newPage();
-      const reference = await context.newPage();
-      const failures = [];
-      const failedResources = [];
-      const documentResponses = [];
-      const scriptPreloads = new Set();
-      const network = await context.newCDPSession(page);
-      const steps = await assetSteps(network, base);
-      if (result.documentHeaders) await network.send("Network.setCacheDisabled", { cacheDisabled: true });
-      let metaCsp = false;
-      page.on("pageerror", (error) => failures.push(error.message));
-      page.on("console", (message) => { if (message.type() === "error") failures.push(message.text()); });
-      page.on("requestfailed", (request) => { if (["stylesheet", "script"].includes(request.resourceType())) failedResources.push({ url: request.url(), resourceType: request.resourceType(), errorText: request.failure()?.errorText, step: steps.current }); });
-      page.on("response", (response) => {
-        if (response.request().resourceType() === "document") documentResponses.push(response);
-        if (["stylesheet", "script"].includes(response.request().resourceType()) && response.status() >= 400) failures.push(`${response.url()}: HTTP ${response.status()}`);
-      });
-      const visit = async (r, prefix = "") => {
-        const path = catalogPagePath(r.id, prefix);
-        steps.begin("visit", path);
-        const response = await page.goto(base + path, { waitUntil: "load" });
-        assert.equal(response?.status(), 200, path);
-        await observeDocument(response, path);
-        await page.waitForFunction(() => [...document.querySelectorAll('link[rel="stylesheet"]')].every((l) => l.sheet));
-        await page.evaluate(() => document.fonts.ready);
-        for (const link of await page.locator('link[rel]').evaluateAll((links) => links.map((link) => ({ href: link.href, rel: link.rel, as: link.as })))) {
-          if (isScriptPreload(link)) scriptPreloads.add(link.href);
-        }
-        metaCsp ||= await page.locator('meta[http-equiv="Content-Security-Policy" i]').count() > 0;
-        assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(r, prefix), `${profile} js=${javaScriptEnabled} ${path}`);
-        result.pages++;
-      };
+      let steps;
       try {
+        context.setDefaultTimeout(10000);
+        context.setDefaultNavigationTimeout(20000);
+        const page = await context.newPage();
+        const reference = await context.newPage();
+        const failures = [];
+        const failedResources = [];
+        const documentResponses = [];
+        const scriptPreloads = new Set();
+        const network = await context.newCDPSession(page);
+        steps = await assetSteps(network, base);
+        if (result.documentHeaders) await network.send("Network.setCacheDisabled", { cacheDisabled: true });
+        let metaCsp = false;
+        page.on("pageerror", (error) => failures.push(error.message));
+        page.on("console", (message) => { if (message.type() === "error") failures.push(message.text()); });
+        page.on("requestfailed", (request) => { if (["stylesheet", "script"].includes(request.resourceType())) failedResources.push({ url: request.url(), resourceType: request.resourceType(), errorText: request.failure()?.errorText, step: steps.current }); });
+        page.on("response", (response) => {
+          if (response.request().resourceType() === "document") documentResponses.push(response);
+          if (["stylesheet", "script"].includes(response.request().resourceType()) && response.status() >= 400) failures.push(`${response.url()}: HTTP ${response.status()}`);
+        });
+        const visit = async (r, prefix = "") => {
+          const path = catalogPagePath(r.id, prefix);
+          steps.begin("visit", path);
+          const response = await page.goto(base + path, { waitUntil: "load" });
+          assert.equal(response?.status(), 200, path);
+          await observeDocument(response, path);
+          await page.waitForFunction(() => [...document.querySelectorAll('link[rel="stylesheet"]')].every((l) => l.sheet));
+          await page.evaluate(() => document.fonts.ready);
+          for (const link of await page.locator('link[rel]').evaluateAll((links) => links.map((link) => ({ href: link.href, rel: link.rel, as: link.as })))) {
+            if (isScriptPreload(link)) scriptPreloads.add(link.href);
+          }
+          metaCsp ||= await page.locator('meta[http-equiv="Content-Security-Policy" i]').count() > 0;
+          assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(r, prefix), `${profile} js=${javaScriptEnabled} ${path}`);
+          result.pages++;
+        };
         for (const id of representative) await visit(catalog[id]);
         for (const prefix of filterPrefixes(record)) await visit(record, prefix);
         // Reference is generated from the contract, not from Corten's output. The normal
@@ -282,7 +284,7 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
         assert.deepEqual(failures, [], `${profile} js=${javaScriptEnabled}: browser/resource errors`);
         result.profiles.push({ profile, javaScriptEnabled, forms: true, related: true, styles: true, disabledScriptPreloads: [...new Set(disabledScriptPreloads)] });
       } catch (error) {
-        const observations = steps.evidence();
+        const observations = steps?.evidence() ?? [];
         if (observations.length) {
           const note = `\n${profile} js=${javaScriptEnabled} asset observations:\n${observations.join("\n")}`;
           const stack = error.stack;
