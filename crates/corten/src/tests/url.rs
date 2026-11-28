@@ -1144,17 +1144,22 @@ fn what_a_page_with_a_nav_of_costs() {
     };
     let router = app(routes, None);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let start = std::time::Instant::now();
     runtime.block_on(async {
-        for _ in 0..pages {
-            let (status, _, body) = call_with(router.clone(), "GET", at, None, None).await;
-            assert!(status == StatusCode::OK && body.matches(r#"aria-current="page""#).count() == 1, "{body}");
-            if pages == 1 {
-                println!("NAV_HTML {body}");
-            }
+        let (status, _, sample) = call_with(router.clone(), "GET", at, None, None).await;
+        assert!(status == StatusCode::OK && sample.matches(r#"aria-current="page""#).count() == 1, "{sample}");
+        if pages == 1 {
+            println!("NAV_HTML {sample}");
         }
+        drop(sample);
+        let start = std::time::Instant::now();
+        for _ in 0..pages {
+            let req = Request::get(at).body(Body::empty()).unwrap();
+            let res = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            std::hint::black_box(res.into_body().collect().await.unwrap().to_bytes());
+        }
+        println!("{pages} eight-entry responses in {:?}", start.elapsed());
     });
-    println!("{pages} eight-entry responses in {:?}", start.elapsed());
 }
 
 async fn steps() -> &'static str {
