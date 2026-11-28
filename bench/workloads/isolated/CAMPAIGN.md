@@ -391,14 +391,17 @@ The official Fullstack Browser command has one bounded cleanup checkpoint after 
 journeys, Chromium and owned containers have closed, before removing original built
 images. A fresh ordinary census must show those participants absent and only the command
 leader in its scope. The observer checks original image IDs and run-owner labels against
-Docker. Only references seen exclusively on the process root mount in this run's
-registered create IDs from those exact images can be sealed early. Common-process, borrowed,
-separately mounted, retained, and mixed-origin pins
-keep the final seal. The helper inherits the pinned descriptors, checks the complete
-sampled identity before and after hashing and on return, and runs without holding the
-Docker gate or pausing the ordinary sampler. Recurrence of a retired participant or
-inode refuses proof. Refusal, timeout or lost IPC acknowledgement blocks qualification
-but does not prevent safe owned cleanup.
+Docker. Only references seen exclusively on a verified Docker-managed `overlay2` root
+mount in this run's registered create IDs from those exact images can be sealed early.
+Common-process, borrowed, separately mounted, retained and mixed-origin pins keep the
+strict final seal, as do unverified mounts or other storage drivers. Mount classification
+can add metadata reads to ordinary sampling; the hash helper runs without holding the
+Docker gate or pausing the sampler. It inherits the pinned descriptors and checks the
+complete sampled identity before and after hashing and on return. Recurrence of a
+retired participant or inode refuses proof. A refused checkpoint, or one that times out
+waiting for acknowledgement while still connected, blocks qualification. The runner still
+attempts owned cleanup when it reaches its cleanup path. Disconnect retains the existing
+watchdog and can stop the runner before that path completes.
 
 After the final resource sample, a fixed local Node helper hashes only the inherited
 descriptors. Before/after descriptor identity must equal the original sampled identity,

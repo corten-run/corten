@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, copyFileSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, posix, resolve, sep } from "node:path";
@@ -12,7 +12,7 @@ import { campaignRounds, definition, groupNames, nativeArtifactRoot, runnerFor, 
 import { browserCpus } from "../../fullstack-browser/contract.mjs";
 import { participantSnapshot, replayExecution } from "../../fullstack-browser/native-execution.mjs";
 import { browserExecutableOrigins, composeHostProof, inspectLifetime, processIdentity, processRole, inspectBrowserParticipants, inspectLiveActors, resolveParticipantExecutables } from "./host-lifetime.mjs";
-import { executableIdentity, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
+import { browserOverlay, executableIdentity, executableReference, hashExecutableDescriptor, onBrowserImageMount, participantExecutables } from "./participant-executables.mjs";
 import { jsonPhase, mixedPhase, productionRecipes } from "./campaign-contract.mjs";
 import { clientComparisonRecipe, nativeExecution } from "./contract.mjs";
 import { composePhase } from "./composition.mjs";
@@ -202,28 +202,98 @@ for (const mode of ["before", "on-return", "after", "recurrence", "unchanged-unl
   } finally { pending.close(); rmSync(dir, { recursive: true }); }
 });
 
-test("owned Docker original removal changes a sampled inode after a valid Browser seal", {
+for (const mode of ["image removal", "child chroot", "init chroot"]) test(`Browser Docker executable provenance: ${mode}`, {
   skip: (process.platform !== "linux" || process.env.CORTEN_BROWSER_SEAL_DOCKER_TEST !== "1") && "requires opt-in native Linux Docker with host PID access",
   timeout: 45000,
 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "browser-docker-inode-")), task = `browser-seal-${randomBytes(8).toString("hex")}`;
-  const exec = (file, args, input) => execFileSync(file, args, { input, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" }).trim();
-  const docker = (...args) => exec("docker", args);
+  const exec = (file, args) => execFileSync(file, args, { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL",
+    env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: dir, LANG: "C.UTF-8" } }).trim();
+  const docker = (...args) => exec("docker", ["--host", "unix:///var/run/docker.sock", ...args]);
   const control = participantExecutables(), treatment = participantExecutables();
   let image, id, fd;
   try {
-    const source = join(dir, "probe.c"); writeFileSync(source, "#include <unistd.h>\nint main(void) { return sleep(60); }\n");
+    const source = join(dir, "probe.c"); writeFileSync(source, `
+      #define _GNU_SOURCE
+      #include <fcntl.h>
+      #include <sched.h>
+      #include <string.h>
+      #include <sys/mount.h>
+      #include <unistd.h>
+      int main(int argc, char **argv) {
+        if (argc == 1) return sleep(60);
+        int src = open("/probe", O_RDONLY), dst = open("/borrowed/probe", O_WRONLY|O_CREAT|O_EXCL, 0700);
+        char buf[8192]; ssize_t done;
+        if (src < 0 || dst < 0) return 80;
+        while ((done = read(src, buf, sizeof buf)) > 0) if (write(dst, buf, done) != done) return 81;
+        if (done < 0 || close(src) || close(dst)) return 82;
+        if (!strcmp(argv[1], "child")) {
+          pid_t child = fork();
+          if (child < 0) return 83;
+          if (child > 0) return sleep(60);
+          if (unshare(CLONE_NEWNS) || mount(0, "/", 0, MS_REC|MS_PRIVATE, 0)) return 84;
+        }
+        if (mount("/borrowed", "/alien", 0, MS_BIND, 0) || chroot("/alien") || chdir("/")) return 85;
+        execl("/probe", "probe", (char *)0); return 86;
+      }`);
     exec("cc", ["-static", "-O2", "-o", join(dir, "probe"), source]);
-    const layer = join(dir, "image.tar"); exec("tar", ["-cf", layer, "-C", dir, "probe"]);
+    mkdirSync(join(dir, "borrowed"));
+    mkdirSync(join(dir, "alien"));
+    const layer = join(dir, "image.tar"); exec("tar", ["-cf", layer, "-C", dir, "probe", "borrowed", "alien"]);
+    assert.ok(statSync("/var/run/docker.sock").isSocket(), "requires the fixed local Docker socket");
     image = docker("image", "import", "-c", "LABEL agent.owner=codex", "-c", `LABEL agent.task=${task}`, layer);
     assert.match(image, /^sha256:[a-f0-9]{64}$/);
-    id = docker("create", "--pull=never", "--label", "agent.owner=codex", "--label", `agent.task=${task}`, image, "/probe");
+    const chroot = mode !== "image removal", child = mode === "child chroot";
+    id = docker("create", "--pull=never", "--label", "agent.owner=codex", "--label", `agent.task=${task}`,
+      ...(chroot ? ["--tmpfs", "/borrowed:exec", "--cap-add", "SYS_ADMIN", "--security-opt", "seccomp=unconfined"] : []),
+      image, "/probe", ...(chroot ? [child ? "child" : "init"] : []));
     assert.match(id, /^[a-f0-9]{64}$/);
     docker("start", id);
-    const pid = Number(docker("container", "inspect", "-f", "{{.State.Pid}}", id));
+    const readInit = () => {
+      const [info] = JSON.parse(docker("container", "inspect", id));
+      assert.equal(info.Id, id); assert.equal(info.Image, image);
+      assert.equal(info.Config.Labels["agent.owner"], "codex"); assert.equal(info.Config.Labels["agent.task"], task);
+      assert.equal(info.State.Running, true);
+      const pid = info.State.Pid; assert.ok(Number.isSafeInteger(pid) && pid > 0);
+      const identity = processIdentity(readFileSync(`/proc/${pid}/stat`, "utf8")); assert.equal(identity.pid, pid);
+      const cgroup = readFileSync(`/proc/${pid}/cgroup`, "utf8"), path = /^0::(\/[^\n]+)\n$/.exec(cgroup)?.[1];
+      assert.ok(path && posix.normalize(path) === path && [id, `docker-${id}.scope`].includes(posix.basename(path)), "local PID must belong to the owned container");
+      assert.ok(readFileSync(`/sys/fs/cgroup${path}/cgroup.procs`, "utf8").split("\n").includes(String(pid)));
+      return { info, identity, cgroup, path };
+    };
+    const init = readInit(), initPid = init.identity.pid;
+    let pid = initPid;
+    if (chroot) {
+      const deadline = performance.now() + 5000;
+      for (;;) {
+        if (child) pid = Number(readFileSync(`/proc/${initPid}/task/${initPid}/children`, "utf8").trim());
+        if (pid > 0 && readFileSync(`/proc/${pid}/cgroup`, "utf8") === init.cgroup
+          && readlinkSync(`/proc/${pid}/exe`) === "/alien/probe") break;
+        assert.ok(performance.now() < deadline, "test child never entered the borrowed root");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      if (child) assert.notEqual(readlinkSync(`/proc/${pid}/ns/mnt`), readlinkSync(`/proc/${initPid}/ns/mnt`));
+    }
+    const sampled = processIdentity(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    assert.deepEqual(readInit().identity, init.identity);
+    assert.ok(readFileSync(`/sys/fs/cgroup${init.path}/cgroup.procs`, "utf8").split("\n").includes(String(pid)));
     fd = openSync(`/proc/${pid}/exe`, "r");
-    const observed = control.capture(pid), eligible = treatment.capture(pid, true);
-    assert.deepEqual(eligible, observed); assert.equal(treatment.isRootMounted(eligible), true);
+    const overlay = browserOverlay(init.info.GraphDriver);
+    assert.ok(overlay, "opt-in control requires the native Docker overlay2 driver");
+    const sameInit = () => processIdentity(readFileSync(`/proc/${initPid}/stat`, "utf8")).startTicks === init.identity.startTicks
+      && readFileSync(`/proc/${initPid}/cgroup`, "utf8") === init.cgroup;
+    const observed = control.capture(pid), eligible = treatment.capture(pid,
+      (_ref, mount) => onBrowserImageMount(mount, initPid, overlay, sameInit));
+    assert.deepEqual(eligible, observed);
+    assert.deepEqual(processIdentity(readFileSync(`/proc/${pid}/stat`, "utf8")), sampled);
+    assert.equal(readFileSync(`/proc/${pid}/cgroup`, "utf8"), init.cgroup);
+    assert.equal(treatment.isImageMounted(eligible), !chroot, "a process root can be a borrowed mount, not the Docker image overlay");
+    if (chroot) {
+      unlinkSync(child ? `/proc/${initPid}/root/borrowed/probe` : `/proc/${pid}/root/probe`);
+      assert.equal(fstatSync(fd, { bigint: true }).nlink, 0n);
+      assert.throws(() => treatment.finish(), { operation: "executable-hash-before", code: "identity-ctime", executableRef: observed.executableRef });
+      return;
+    }
     const digest = hashExecutableDescriptor(fd, observed.executableIdentity);
     docker("rm", "-fv", id); id = undefined;
     assert.equal(fstatSync(fd, { bigint: true }).nlink, 1n);
