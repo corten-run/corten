@@ -92,6 +92,12 @@ docker build -t cb-<app> bench/fullstack/apps/<app>
 node bench/fullstack/check-app.mjs <app>
 ```
 
+The reference and app need their configured ports and their `fsw-<name>` container names
+free. The checker does not stop an existing container to make room. It removes containers
+it created by full ID after checking their run label. To leave them for inspection, pass
+`<app> corten keep`. If creation or removal cannot be confirmed, use the label printed by
+the checker to inspect that attempt; do not remove another container by name.
+
 The next round that includes the app measures it as changed; the numbers from before stay in
 the rounds that measured them, which name the commit they ran.
 
