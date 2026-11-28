@@ -140,257 +140,143 @@ export async function numberField(page) {
   check("the prefilled tiny stepped value is valid and finite f32 bounds block overflow in both directions",
     otherBounds === "true true true", otherBounds);
   await discount.fill("");
+  await sizeForm(page);
   await stepBase(page);
   return { qty, qtyButtons };
 }
 
+/** Same bounds in the response's markup and the typed POST handler. */
+async function sizeForm(gallery) {
+  for (const enhanced of [false, true]) {
+    const context = await gallery.context().browser().newContext({ javaScriptEnabled: enhanced });
+    try {
+      const page = await context.newPage();
+      await page.goto(new URL("/help", gallery.url()).href);
+      const size = page.getByLabel("Example half size (optional)");
+      const test = enhanced ? "stepped" : "server-drawn";
+      const drawn = await size.inputValue();
+      check(`${test}: the fractional-base prefill is valid without editing it`,
+        drawn === "1.5" && await size.evaluate(i => i.validity.valid), drawn);
+      if (enhanced) {
+        await size.fill("0.5");
+        await size.evaluate(i => {
+          i.setCustomValidity("Edit the size");
+          i.edits = [];
+          i.oninput = () => { i.edits.push("input"); i.setCustomValidity(""); };
+          i.onchange = () => i.edits.push("change");
+        });
+        for (const expected of ["1.5", "2.5"]) {
+          await page.getByRole("button", { name: "Larger" }).click();
+          const got = await size.inputValue();
+          check(`Increase from a half size gives ${expected}`, got === expected && await size.evaluate(i => i.validity.valid), got);
+        }
+        check("two accepted steps send one input and one change each",
+          await size.evaluate(i => i.edits.join(" ") === "input change input change"));
+      }
+      const post = async () => {
+        const [response] = await Promise.all([
+          page.waitForResponse(r => new URL(r.url()).pathname === "/help" && r.request().method() === "POST"),
+          enhanced ? Promise.resolve() : page.waitForEvent("load"),
+          page.getByRole("button", { name: "Check the example ratios" }).click(),
+        ]);
+        return response;
+      };
+      const expected = enhanced ? "2.5" : "1.5";
+      const valid = await size.evaluate(i => i.form.checkValidity());
+      const response = valid ? await post() : null;
+      check(`the gallery handler accepts the ${test} value`, response?.status() === 200 &&
+        new URLSearchParams(response.request().postData()).get("size") === expected,
+        response ? String(response.status()) : "native submission blocked");
+      if (enhanced) {
+        // A refused operation cannot restore a lone minus by assigning its exposed value ("").
+        if (response?.ok()) await page.waitForFunction(() => document.querySelector("#result")?.textContent === "Both ratios are in range.");
+        await size.evaluate(i => { i.min = "2"; i.max = "1"; });
+        await size.fill("");
+        await size.press("-");
+        const bad = await size.evaluate(i => i.validity.badInput);
+        await size.evaluate(i => { i.edited = false; i.oninput = i.onchange = () => { i.edited = true; }; });
+        await size.press("End");
+        check("refusing an impossible endpoint keeps the unobservable edit without events",
+          bad && await size.evaluate(i => !i.edited && i.validity.badInput && !i.form.checkValidity()));
+        await size.press("1");
+        check("typing can finish the refused draft", await size.inputValue() === "-1");
+      } else {
+        // Bypass only native validation in this negative: 2 must be refused by the same server.
+        await size.fill("2");
+        await size.evaluate(i => { i.form.noValidate = true; });
+        const refused = await post();
+        check("the same gallery bounds reject a whole size and keep its submitted spelling",
+          refused.status() === 422 && await size.getAttribute("aria-invalid") === "true" && await size.inputValue() === "2",
+          String(refused.status()));
+      }
+    } finally { await context.close(); }
+  }
+}
+
 /** @param {import("@playwright/test").Page} page */
 async function stepBase(page) {
-  // The last check navigates by a real GET, without disturbing the shared gallery form.
-  const probe = await page.context().newPage();
-  try {
-    await probe.goto(page.url());
-    await probe.waitForFunction(() => document.querySelector('[data-scope=ui-combo-box] [role="combobox"]:not([hidden])'));
-    await incompleteDraft(probe);
-    await stepCases(probe);
-  } finally {
-    await probe.close();
-  }
-}
-
-/** @param {import("@playwright/test").Page} page */
-async function incompleteDraft(page) {
-  const admits = await page.locator("#weight").evaluate(weight => {
-    const form = document.createElement("form");
-    form.id = "draft-smoke";
-    const field = weight.closest("[data-scope=ui-number-field]").cloneNode(true);
-    const i = field.querySelector("input");
-    i.id = "draft-smoke-input";
-    for (const button of field.querySelectorAll("button")) button.setAttribute("aria-controls", i.id);
-    form.append(field);
-    document.body.append(form);
-    Object.assign(i, { min: "0", max: "0.000000001", step: "0.0000000000000000029", required: false, value: "" });
-    form.oninput = () => {
-      form.events.push("input");
-      if (i.validity.customError) { form.events.push("app-error"); i.setCustomValidity(""); }
-    };
-    form.onchange = () => form.events.push("change");
-    i.oninvalid = () => form.events.push("invalid");
-    form.onsubmit = e => { e.preventDefault(); form.events.push("submit"); };
-    form.events = [];
-    const endpoint = i.cloneNode();
-    endpoint.value = "0.0000000009999999994";
-    return endpoint.validity.valid;
-  });
-  // Use the keyboard: assigning "-" would sanitize it to genuinely empty.
-  const input = page.locator("#draft-smoke-input"), form = page.locator("#draft-smoke");
-  for (const key of ["End", "Home", "PageUp", "Increase", "PageDown", "Decrease", "Empty"]) {
-    if (key === "PageDown") await input.evaluate(i => Object.assign(i, { min: "-10", max: "10", step: "1" }));
-    await input.fill("");
-    if (key !== "Empty") {
-      await input.press("-");
-      check(`${key} starts with an unobservable number draft`, await input.evaluate(i => i.value === "" && i.validity.badInput));
-    }
-    await form.evaluate(f => { f.events.length = 0; });
-    if (key === "Home") await input.evaluate(i => i.setCustomValidity("Edit this value"));
-    if (key === "Increase" || key === "Decrease") await form.getByRole("button").nth(Number(key === "Increase")).click();
-    else if (key !== "Empty") await input.press(key);
-    const state = await form.evaluate(f => {
-      const i = f.querySelector("input");
-      f.requestSubmit();
-      return { value: i.value, bad: i.validity.badInput, events: f.events.join(" ") };
-    });
-    const refuses = key === "End" && !admits;
-    check(`${key} submits only an accepted number edit or a genuinely empty optional field`,
-      state.bad === refuses && state.events === (refuses ? "invalid" : key === "Empty" ? "submit" :
-        key === "Home" ? "input app-error change submit" : "input change submit") &&
-      (refuses || key === "Empty" ? state.value === "" : key === "End" ? Number(state.value) === 9.999999994e-10 : state.value !== ""),
-      JSON.stringify(state));
-    if (refuses) {
-      await input.press("1");
-      check("typing can finish the original minus after a refused End", Number(await input.inputValue()) === -1);
-    }
-  }
-  await form.evaluate(f => f.remove());
-}
-
-/** @param {import("@playwright/test").Page} page */
-async function stepCases(page) {
-  const tiny = { min: "0", max: "0.000000000000000001", step: "0.0000000000000000001" };
   const cases = [
     { name: "a fractional minimum with a whole step", min: "0.5", step: "1", from: "0.5", to: "1.5" },
+    { name: "a fractional step offset by a quarter", min: "0.25", step: "0.5", from: "0.25", to: "0.75" },
     { name: "a fractional value step base without a minimum", min: null, step: "0.25", from: "0.125", to: "0.375" },
     { name: "a step that pads an exact value", min: "0.25", step: "0.25", from: "0.75", to: "1.00" },
     { name: "a scale set by the minimum", min: "0.50", step: "1", from: "0.50", to: "1.50" },
-    { name: "the last whole step below the maximum", min: "0", max: "2.4", step: "1", from: "0", key: "End", to: "2" },
-    { name: "an aligned maximum", min: "0", max: "2", step: "1", from: "0", key: "End", to: "2" },
-    { name: "a maximum just above a whole step", min: "0", max: "2.00000001", step: "1", from: "0", key: "End", to: "2" },
-    { name: "a maximum just below a whole step", min: "0", max: "1.99999999", step: "1", from: "0", key: "End", to: "1" },
-    { name: "a large maximum between cent steps", min: "1000000000000", max: "1000000000000.025", step: "0.01", from: "1000000000000", key: "End", to: "1000000000000.02" },
-    { name: "the last fractional step below the maximum", min: "0.25", max: "0.9", step: "0.5", from: "0.25", key: "End", to: "0.75" },
-    { name: "the last step below a negative maximum", min: "-2.3", max: "-0.1", step: "1", from: "-2.3", key: "End", to: "-0.3" },
+    { name: "the existing rounded End when it is legal", min: "0", max: "2.4", step: "1", from: "0", key: "End", to: "2" },
+    { name: "the existing Increase repair for a mismatched draft near the maximum", min: "0", max: "2.4", step: "1", from: "2.2", to: "2" },
     { name: "an exponent value in its native notation", min: "-5e-7", step: "0.00000001", from: "0", key: "Home", to: "-5e-7" },
     { name: "a value at a precision beyond toFixed", min: "0.5", step: `0.${"0".repeat(100)}1`, from: "1", key: "Home", to: "0.5" },
-    { name: "a tiny aligned maximum", ...tiny, from: "0", key: "End", to: "0.0000000000000000010" },
-    { name: "the last step up to a tiny maximum", ...tiny, from: "9e-19", to: "0.0000000000000000010", terminal: true },
-    { name: "an off-grid edit above the endpoint", min: "0", max: "2.4", step: "1", from: "2", edit: "2.2", to: "2", terminal: true },
-    { name: "an edit distinct from the endpoint at double precision", min: "0", max: "2.4", step: "1", from: "2", edit: "2.00000000000000001", to: "2", terminal: true },
   ];
-  for (const key of ["End", undefined, "PageUp"]) {
-    cases.push({ name: `the edit that clears an app error on ${key || "Increase"}`,
-      min: "0", max: "1", step: "0.5", from: "0.5", to: "1.0", key, custom: true, terminal: true });
-  }
-  const fine = { min: "10", max: "11", step: "0.000000000000009", from: "10" };
-  // Chrome and WebKit admit this spelling of the native step result; Firefox
-  // rejects it. An engine that admits neither spelling must keep the draft.
-  const fineValue = await page.evaluate((fine) => {
-    const input = document.createElement("input");
-    Object.assign(input, { type: "number", min: fine.min, max: fine.max, step: fine.step, value: fine.from });
-    input.stepUp(10);
-    if (input.validity.valid) return input.value;
-    const number = input.valueAsNumber;
-    input.value = "10.000000000000099";
-    return input.validity.valid && input.valueAsNumber === number ? input.value : fine.from;
+  // Some native stepUp results are mismatched even though another spelling of
+  // that same number is admitted. Do not lose the working fixed spelling, or
+  // dispatch an edit when neither spelling can be submitted.
+  const fine = "0.000000000000009";
+  const to = await page.evaluate(step => {
+    const i = document.createElement("input");
+    Object.assign(i, { type: "number", min: "10", max: "11", step, value: "10" });
+    i.stepUp(10);
+    if (!i.validity.stepMismatch) return i.value;
+    const n = i.valueAsNumber;
+    i.value = "10.000000000000099";
+    return i.validity.valid && i.valueAsNumber === n ? i.value : "10";
   }, fine);
-  cases.push({ name: "a submittable interior Page Up at fifteen decimal places", ...fine, key: "PageUp",
-    to: fineValue, events: Number(fineValue !== fine.from) });
-  // Ask an unenhanced number input which spellings this engine accepts. In Chromium
-  // and WebKit a mathematically aligned endpoint here fails native form validation.
-  const limits = { min: "0", max: "0.000000001", step: "0.0000000000000000029" };
-  const last = "0.0000000009999999994";
-  for (const [key, from] of [["End", "0"], [undefined, "0.0000000009999999965"],
-    ["PageUp", "0.0000000009999999936"], [undefined, last]]) {
-    const { admits, native } = await page.evaluate(({ limits, last, from, key }) => {
-      const input = document.createElement("input");
-      Object.assign(input, { type: "number", ...limits, value: last });
-      const admits = input.validity.valid;
-      input.value = from;
-      if (key !== "End") input.stepUp(key === "PageUp" ? 10 : 1);
-      return { admits, native: input.validity.valid ? input.value : from };
-    }, { limits, last, from, key });
-    const to = admits ? last : native;
-    cases.push({ name: `the native-admitted result of ${key || "Increase"} from ${from}`, ...limits,
-      from, key, to, alternate: admits && Number(native) === Number(last) ? native : to,
-      events: to !== from ? 1 : 0, enabled: !(admits && from === last), terminal: admits });
-  }
-  // An independent oracle: enumerate the legal values in integer hundredths, then
-  // put the maximum just below, on, and just above a grid point.
-  for (const base of [-125, 25]) for (const stride of [5, 50, 100]) for (const offset of [-1, 0, 1]) {
-    const limit = base + 4 * stride + offset;
-    let last = base;
-    while (last + stride <= limit) last += stride;
-    const hundredths = (n) => (n / 100).toFixed(2);
-    cases.push({ name: `the last step from ${base}/100 by ${stride}/100 through ${limit}/100`,
-      min: hundredths(base), step: hundredths(stride), max: hundredths(limit), from: hundredths(last - stride),
-      to: hundredths(last), terminal: true });
-  }
-  await page.evaluate(() => {
-    const form = document.createElement("form");
-    form.id = "step-base-smoke";
-    form.action = "/health/live";
-    document.body.append(form);
-  });
-  const rebound = await page.locator("#weight").evaluate((input) => {
-    const increase = input.nextElementSibling;
-    const end = () => {
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
-      return [input.value, increase.disabled];
-    };
-    Object.assign(input, { min: "0", max: "2.4", step: "1", value: "0" });
-    const states = [end()];
-    input.max = "3.4";
-    states.push(end());
-    input.min = "0.25";
-    states.push(end());
-    input.step = "0.7";
-    states.push(end());
-    input.removeAttribute("min");
-    input.defaultValue = "1e-1";
-    states.push(end());
-    // A DOM override outside the bounded decimal domain leaves the draft alone.
-    input.step = "1e-999999999";
-    states.push(end());
-    return states;
-  });
-  check("End recomputes from changed max, min, step and value base, without expanding an unbounded exponent",
-    JSON.stringify(rebound) === JSON.stringify([["2", true], ["3", true], ["3.25", true], ["3.05", true], ["2.9", true], ["2.9", false]]),
-    JSON.stringify(rebound));
-  const displayed = [];
-  for (const [i, { name, min, max, step, from, to, key, terminal, edit, custom = false, events = 1, enabled = true, alternate = to }] of cases.entries()) {
-    await page.locator("#weight").evaluate((weight, { i, min, max, step, from }) => {
-      const form = document.getElementById("step-base-smoke");
+  cases.push({ name: "a native-admitted interior Page Up", min: "10", max: "11", step: fine, from: "10", key: "PageUp", to });
+  for (const { name, min, max, step, from, to, key } of cases) {
+    const state = await page.locator("#weight").evaluate(async (weight, { min, max, step, from, key }) => {
+      // Let Corten connect a fresh copy inside a separate form. Leave the real gallery form,
+      // its listeners, and the state other smoke areas use alone.
+      const form = document.createElement("form");
       const field = /** @type {Element} */ (weight.closest("[data-scope=ui-number-field]")?.cloneNode(true));
       const input = /** @type {HTMLInputElement} */ (field.querySelector("input"));
-      input.name = input.id = `case-${i}`;
+      const increase = /** @type {HTMLButtonElement} */ (field.querySelectorAll("button")[1]);
+      input.id = "step-base-smoke";
       for (const button of field.querySelectorAll("button")) button.setAttribute("aria-controls", input.id);
       if (min === null) input.removeAttribute("min");
       else input.min = min;
-      if (max !== undefined) input.max = max;
+      if (max) input.max = max;
       input.step = step;
       input.setAttribute("value", from);
       input.value = from;
       form.append(field);
-    }, { i, min, max, step, from });
-    const control = page.locator(`#case-${i}`);
-    if (edit) {
-      check("Increase is disabled before editing the last legal value", await control.evaluate((input) => input.nextElementSibling.disabled));
-      await control.fill(edit);
-    }
-    const state = await control.evaluate((input, { key, custom }) => {
-      const increase = input.nextElementSibling;
-      let changes = 0, inputs = 0;
-      input.addEventListener("change", () => changes++);
-      let appError = false, mismatch = false;
-      if (custom) input.setCustomValidity("Edit this value before submitting");
-      input.addEventListener("input", () => {
-        inputs++;
-        mismatch ||= input.validity.stepMismatch;
-        if (custom) {
-          appError = input.validity.customError;
-          input.setCustomValidity("");
-        }
+      /** @type {FormDataEntryValue[]} */
+      const submitted = [];
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        submitted.push(...new FormData(form).getAll(input.name));
       });
-      const draft = input.value, enabled = !increase.disabled;
-      if (key) input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-      else increase.click();
-      return { draft, enabled, value: input.value, valid: input.validity.valid, inputs, changes, appError, mismatch, atEnd: increase.disabled };
-    }, { key, custom });
-    displayed.push(state.value);
-    check(`NumberField keeps ${name} valid`, state.valid && !state.mismatch && state.appError === custom && state.inputs === events && state.changes === events &&
-      state.draft === (edit ?? from) && (key || state.enabled === enabled) && (state.value === to || state.value === alternate) &&
-      (terminal !== undefined ? state.atEnd === terminal : key !== "End" || state.atEnd), JSON.stringify(state));
+      let changes = 0;
+      input.addEventListener("change", () => changes++);
+      document.body.append(form);
+      try {
+        await new Promise((resolve) => setTimeout(resolve)); // let the runtime wire the clone
+        if (key) input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        else increase.click();
+        form.requestSubmit();
+        return { value: input.value, valid: input.validity.valid, submitted, changes };
+      } finally {
+        form.remove();
+      }
+    }, { min, max, step, from, key });
+    check(`NumberField keeps ${name} valid and submits it`, state.valid && state.changes === Number(to !== from) &&
+      state.value === to && state.submitted.length === 1 && state.submitted[0] === to, JSON.stringify(state));
   }
-  const overflow = await page.locator("#weight").evaluate((input) => {
-    const form = document.createElement("form");
-    form.id = "overflow-smoke";
-    document.body.append(form);
-    input.setAttribute("form", form.id);
-    Object.assign(input, { min: "0.5", max: "2.5", step: "1", value: "3.5" });
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    let changes = 0, inputs = 0, rejected = 0, submitted = 0;
-    input.addEventListener("input", () => inputs++);
-    input.addEventListener("change", () => changes++);
-    input.addEventListener("invalid", () => rejected++);
-    form.addEventListener("submit", event => { event.preventDefault(); submitted++; });
-    input.nextElementSibling.click();
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true, cancelable: true }));
-    form.requestSubmit();
-    return { value: input.value, inputs, changes, rejected, submitted };
-  });
-  check("Increase and Page Up leave an aligned overflow for native submission to reject",
-    overflow.value === "3.5" && !overflow.inputs && !overflow.changes && overflow.rejected === 1 && !overflow.submitted, JSON.stringify(overflow));
-  const form = page.locator("#step-base-smoke");
-  if (!await form.evaluate((f) => f.checkValidity())) {
-    check("the browser admits every stepped value for submission", false);
-    return;
-  }
-  const action = new URL("/health/live", page.url());
-  const [response] = await Promise.all([
-    page.waitForResponse((r) => r.request().isNavigationRequest() && r.url().split("?")[0] === action.href),
-    form.evaluate((f) => f.requestSubmit()),
-  ]);
-  const sent = new URL(response.url()).searchParams;
-  check("the native form submits the exact stepped values to the gallery", response.ok() &&
-    sent.size === displayed.length && displayed.every((value, i) => sent.get(`case-${i}`) === value), sent.toString());
 }

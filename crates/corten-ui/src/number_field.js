@@ -10,11 +10,8 @@ import { keep } from "corten";
 const HOLD = 400;
 const REPEAT = 60;
 
-/** Per field: its press and hold, and its step grid while the bounds stay the same. */
-const held = () => keep(() => ({
-  timer: 0, pressed: /** @type {Map<number, HTMLButtonElement>} */ (new Map()),
-  grid: /** @type {{ base: string, max: string, step: string, end: ReturnType<typeof gridEnd> } | undefined} */ (undefined),
-}));
+/** The field's press and hold, and the button each pointer is pressing, by pointer id. */
+const held = () => keep(() => ({ timer: 0, pressed: /** @type {Map<number, HTMLButtonElement>} */ (new Map()) }));
 
 /**
  * When the field joins the page: the buttons match the value, after a form reset too (which
@@ -23,15 +20,14 @@ const held = () => keep(() => ({
  * @param {AbortSignal} signal
  */
 export function connect(decrease, input, increase, signal) {
-  const s = held();
-  const update = () => buttons(decrease, input, increase, s);
-  update();
+  sync(decrease, input, increase);
   // `reset` comes before the form puts its values back.
   const form = input.form;
   if (form) {
     const add = form.addEventListener;
-    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(update), { signal });
+    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(() => sync(decrease, input, increase)), { signal });
   }
+  const s = held();
   /** @param {Event} event */
   const release = (event) => {
     clearTimeout(s.timer);
@@ -59,7 +55,7 @@ export function press(event, button, input, by) {
   s.pressed.set(event.pointerId, button);
   /** @param {number} delay */
   const tick = (delay) => {
-    if (step(input, by, s)) s.timer = setTimeout(() => tick(REPEAT), delay);
+    if (step(input, by)) s.timer = setTimeout(() => tick(REPEAT), delay);
   };
   clearTimeout(s.timer);
   tick(HOLD);
@@ -71,9 +67,9 @@ export function press(event, button, input, by) {
  * @param {MouseEvent} event @param {HTMLButtonElement} button @param {HTMLInputElement} input @param {number} by
  */
 export function click(event, button, input, by) {
-  const s = held(), { pressed } = s;
+  const { pressed } = held();
   const pointer = event.detail > 0 ? [...pressed].find(([, pressing]) => pressing === button)?.[0] : undefined;
-  if (pointer === undefined) step(input, by, s);
+  if (pointer === undefined) step(input, by);
   else pressed.delete(pointer);
 }
 
@@ -83,8 +79,9 @@ export function key(event, input) {
   // as in a text field, rather than go to an endpoint. The arrow keys stay the browser's:
   // they can land on a hinted end, even if the handler refuses it.
   if (input.step === "any") return;
-  if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10, held());
-  else if ((event.key === "Home" && input.min) || (event.key === "End" && input.max)) step(input, event.key, held());
+  if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10);
+  else if (event.key === "Home" && input.min !== "") step(input, input.min);
+  else if (event.key === "End" && input.max !== "") step(input, input.max);
   else return;
   event.preventDefault();
 }
@@ -94,48 +91,39 @@ export function key(event, input) {
  * @param {HTMLButtonElement} decrease @param {HTMLInputElement} input @param {HTMLButtonElement} increase
  */
 export function sync(decrease, input, increase) {
-  buttons(decrease, input, increase, held());
-}
-
-/** @param {HTMLButtonElement} decrease @param {HTMLInputElement} input @param {HTMLButtonElement} increase @param {ReturnType<typeof held>} s */
-function buttons(decrease, input, increase, s) {
   const value = input.valueAsNumber;
   const known = !Number.isNaN(value);
   const off = input.disabled || input.step === "any";
   decrease.disabled = off || (known && input.min !== "" && value <= Number(input.min));
-  const end = !off && known && input.max && maximum(input, s);
-  increase.disabled = off || (!!end && (compare(input.value, input.max) > 0 ||
-    (compare(input.value, end.last) === 0 && fits(input))));
+  increase.disabled = off || (known && input.max !== "" && value >= Number(input.max));
 }
 
 /**
- * Steps or goes to an endpoint; false when the value did not change.
- * @param {HTMLInputElement} field @param {number | "Home" | "End"} by @param {ReturnType<typeof held>} s
+ * Adds native steps or selects an endpoint. An unreadable draft ("-" reads as "") cannot be restored.
+ * @param {HTMLInputElement} field @param {number | string} by
  */
-function step(field, by, s) {
+function step(field, by) {
   if (field.disabled || field.readOnly) return false;
   const before = field.value;
-  // An incomplete edit such as "-" reads as "". No assignment can restore it.
   const input = !before && field.validity.badInput ? /** @type {HTMLInputElement} */ (field.cloneNode()) : field;
-  let target;
   try {
-    if (by === "Home" || by === "End") {
-      target = by === "Home" ? input.min : maximum(input, s)?.last;
-    } else if (by > 0) {
-      if (before && input.max && compare(before, input.max) > 0) return false;
-      input.stepUp(by);
-      const end = input.max && maximum(input, s);
-      if (end && ((before && compare(before, end.previous) >= 0) || compare(input.value, end.last) >= 0)) {
-        target = end.last;
-      }
-    } else input.stepDown(-by);
+    if (typeof by === "string") input.value = by;
+    else if (by > 0) input.stepUp(by);
+    else input.stepDown(-by);
   } catch {
     return false; // step="any" has no step
   }
-  if (!commit(input, before, target)) return false;
+  const unchanged = input.value === before;
+  // Firefox can leave an in-range, mismatched draft unchanged (2.2 with max=2.4,
+  // step=1). Keep the previous admitted repair to 2 without moving an overflow.
+  if (unchanged && (!input.validity.stepMismatch || input.validity.rangeOverflow || input.validity.rangeUnderflow)) return false;
+  if (!format(input, unchanged || (typeof by === "string" && by === input.max))) {
+    if (input === field) field.value = before;
+    return false;
+  }
+  if (input.value === before) return false;
   if (input !== field) {
-    // Clear the unfinished edit only after acceptance: WebKit can otherwise
-    // keep refusing native form submission even with the new valid value.
+    // WebKit needs the unfinished edit cleared before accepting its replacement on submit.
     field.value = "";
     field.value = input.value;
   }
@@ -144,98 +132,33 @@ function step(field, by, s) {
   return true;
 }
 
-/** @param {string} text */
-function decimal(text) {
-  // More than enough for every finite Rust number, including an f64 written out in full.
-  // Bound both the integer conversion and the exponentiation for changed DOM attributes.
-  if (text.length > 350) return;
-  const m = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
-  if (!m || !(m[2] || m[3]) || Math.abs(Number(m[4] || 0)) > 324) return;
-  const fraction = m[3] || "";
-  return { digits: BigInt(m[1] + (m[2] || "") + fraction), scale: fraction.length - Number(m[4] || 0) };
-}
-
-/** @param {NonNullable<ReturnType<typeof decimal>>} n @param {number} scale */
-const units = (n, scale) => n.digits * 10n ** BigInt(scale - n.scale);
-
-/** Compare spellings exactly even when they round to the same double. @param {string} a @param {string} b */
-function compare(a, b) {
-  if (a === b) return 0;
-  const apart = Number(a) - Number(b);
-  if (apart) return apart;
-  const x = decimal(a), y = decimal(b);
-  if (!x || !y) return NaN;
-  const scale = Math.max(x.scale, y.scale);
-  return Number(units(x, scale) - units(y, scale));
-}
-
-/** @param {string} base @param {string} max @param {string} step */
-function gridEnd(base, max, step) {
-  const b = decimal(base), m = decimal(max), s = decimal(step);
-  if (!b || !m || !s || s.digits <= 0n) return;
-  const scale = Math.max(0, b.scale, m.scale, s.scale);
-  const limit = units(m, scale), stride = units(s, scale);
-  const remainder = ((limit - units(b, scale)) % stride + stride) % stride;
-  const last = limit - remainder;
-  /** @param {bigint} n */
-  const fixed = (n) => {
-    if (!scale) return String(n);
-    const digits = String(n < 0n ? -n : n).padStart(scale + 1, "0");
-    const fraction = digits.slice(-scale).replace(/0+$/, "");
-    return (n < 0n ? "-" : "") + digits.slice(0, -scale) + (fraction && "." + fraction);
-  };
-  return { last: remainder ? fixed(last) : max, previous: fixed(last - stride) };
-}
-
-/** @param {HTMLInputElement} input @param {ReturnType<typeof held>} s */
-function maximum(input, s) {
-  const base = input.min || input.defaultValue || "0", max = input.max, step = input.step || "1";
-  if (!s.grid || s.grid.base !== base || s.grid.max !== max || s.grid.step !== step) {
-    s.grid = { base, max, step, end: gridEnd(base, max, step) };
-  }
-  return s.grid.end;
-}
-
 /** @param {string} bound */
 function decimals(bound) {
   return /\.(\d+)$/.exec(bound)?.[1]?.length ?? 0;
 }
 
-/** The number control's own constraints, not a message the app may clear on input. @param {HTMLInputElement} input */
-function fits(input) {
-  const v = input.validity;
-  return input.value !== "" && !v.badInput && !v.rangeUnderflow && !v.rangeOverflow && !v.stepMismatch;
-}
-
 /**
  * Pads to the minimum and step's scale without rounding away any of the native value.
- * @param {HTMLInputElement} input @param {string} before @param {string} [target] decimal endpoint
+ * @param {HTMLInputElement} input @param {boolean} allowRounding
  */
-function commit(input, before, target) {
-  if (target !== undefined) {
-    const native = input.value;
-    input.value = target;
-    if (!fits(input)) input.value = native;
-  }
+function format(input, allowRounding) {
   const value = input.value;
-  if (value === before) return false;
   const places = Math.max(decimals(input.min), decimals(input.step));
+  const missing = places - decimals(value);
+  const v = input.validity;
+  const fits = () => input.value !== "" && !v.stepMismatch && !v.rangeOverflow && !v.rangeUnderflow && !v.badInput;
+  const valid = fits();
+  // End used to select 2 for max=2.4, step=1. Only round a bound or an unchanged
+  // mismatched draft; never round away the value of a successful native step.
+  const roundBound = allowRounding && missing < 0;
+  if (places > 100 || (valid && !roundBound && (missing <= 0 || /e/i.test(value)))) return valid;
   const number = input.valueAsNumber;
-  if (!fits(input)) {
-    // Even stepUp can write a spelling with stepMismatch. Try the same number
-    // at the grid's precision; if the browser still refuses it, keep the draft.
-    if (places <= 100 && Number.isFinite(number)) input.value = number.toFixed(places);
-    if (!Object.is(input.valueAsNumber, number) || !fits(input)) {
-      input.value = before;
-      return false;
-    }
-  } else if (places > 0 && places <= 100 && !/[eE]/.test(value)) {
-    const missing = places - decimals(value);
-    if (missing > 0) {
-      input.value = value + (value.includes(".") ? "" : ".") + "0".repeat(missing);
-      // Keep the native spelling if padding changes how the browser reads it.
-      if (!Object.is(input.valueAsNumber, number) || !fits(input)) input.value = value;
-    }
+  if (Number.isFinite(number)) {
+    // Preserve digits already present. Some engines also produce a mismatched native
+    // step whose equivalent fixed spelling passes the control's own constraints.
+    input.value = valid && !roundBound ? value + (value.includes(".") ? "" : ".") + "0".repeat(missing) : number.toFixed(places);
+    if ((roundBound || Object.is(input.valueAsNumber, number)) && fits()) return true;
+    if (valid) input.value = value;
   }
-  return input.value !== before;
+  return valid;
 }

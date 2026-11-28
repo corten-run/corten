@@ -33,18 +33,6 @@ html! { <div class={Field}><label for={QtyId}>{t.quantity()}</label><NumberField
 
 Steps start at the minimum. For example, a minimum of `0.25` with a step of `0.5`
 gives `0.25`, `0.75`, `1.25` and so on, both in the initial HTML and when stepping.
-End goes to the last decimal step at or below the maximum: with a maximum of `0.9` in that
-example, it goes to `0.75`. Increase is disabled there, but not for an off-step edit such
-as `0.8`: pressing Increase then returns to `0.75`. Increase does not lower an entry above
-the maximum. Typing alone never snaps a draft.
-If the browser rejects the last decimal step, End leaves the entry alone. If a native step
-produces an invalid spelling, the buttons and Page keys try the same number at the grid's
-decimal precision. If neither spelling fits, they leave the entry alone without sending an
-event. That includes an unfinished edit such as a lone minus: a refused step does not turn it
-into an empty optional value. An app's custom validity message does not block an edit: its
-input handler can clear it.
-The buttons keep the browser's spelling rather than pad it if it uses an exponent,
-needs more than 100 decimal places, or padding would change its value or validity.
 
 `NumberField` is for counts and measures, not money: a number input takes only the browser's
 own decimal syntax (`$1,299.99` and a French `1 299,99` never reach the server), and the

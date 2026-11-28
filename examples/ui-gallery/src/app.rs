@@ -15,7 +15,7 @@
 use corten::{Component, Refusal, form::HintId, i18n::Currency, prelude::*, route::FromUrl};
 use std::time::{Duration, SystemTime};
 
-use corten_ui::{Toast, Toaster};
+use corten_ui::{Number, NumberField, Toast, Toaster};
 
 use crate::gallery::{
     CARD, Condition, Gallery, MarketTab, MenuResult, OrderResult, Period, Pricing, Region, RenameDialog, Sale, SalesPage, Times,
@@ -24,6 +24,7 @@ use crate::orders::{Orders, PAGES, PAYOUTS, SettingsForm};
 use crate::ui::{
     button::{Button, ButtonSize, ButtonVariant},
     nav_bar::{NavActions, NavBar, NavBrand, NavSections},
+    stepper::Stepper,
     toasts::Toasts,
 };
 
@@ -432,8 +433,11 @@ struct ExampleBoundsId;
 struct ExampleBounds {
     minimum_ratio: Entry<f64>,
     maximum_ratio: Entry<f32>,
+    #[serde(default)]
+    size: Entry<f64>,
 }
 
+const SIZE: Bounds<f64> = Bounds::new(0.5, 10.0).step(1.0);
 const MINIMUM_RATIO: Bounds<f64, AnyStep> = Bounds::<f64>::any_step(0.001, 1.0).exclusive_min();
 const MAXIMUM_RATIO: Bounds<f32, AnyStep> = Bounds::<f32>::any_step(0.0, 1.0).exclusive_max();
 
@@ -446,7 +450,7 @@ fn maximum_ratio_rule(t: Msg) -> impl Render + std::fmt::Display {
 }
 
 async fn help(req: Req) -> HtmlResult {
-    let example = ExampleBounds { minimum_ratio: 0.002.into(), maximum_ratio: 0.5.into() };
+    let example = ExampleBounds { minimum_ratio: 0.002.into(), maximum_ratio: 0.5.into(), size: 1.5.into() };
     help_page(&req, RatioExample { t: req.t(), example: &example, errors: None }, "")
 }
 
@@ -459,6 +463,9 @@ async fn check_bounds(req: Req, Form(form): Form<ExampleBounds>) -> HtmlResult {
     }
     if MAXIMUM_RATIO.read(&form.maximum_ratio).is_none() {
         errors.add(f.maximum_ratio, maximum_ratio_rule(t).to_string());
+    }
+    if !form.size.is_blank() && SIZE.read(&form.size).is_none() {
+        errors.add(f.size, format!("Choose a size from {} to {} in steps of {}.", SIZE.min(), SIZE.max(), SIZE.step_size()));
     }
     let valid = errors.is_empty();
     let result = if valid { "Both ratios are in range." } else { "" };
@@ -543,6 +550,17 @@ fn RatioExample<'a>(t: Msg, example: &'a ExampleBounds, errors: Option<&'a Error
             >
             <p id={HintId(&e.id(f.maximum_ratio))}>{maximum_ratio_rule(t)}</p>
             {e.message(f.maximum_ratio)}
+            <label for={e.id(f.size)}>"Example half size (optional)"</label>
+            <Stepper>
+                <NumberField
+                    field={&Number {
+                        value: example.size.clone(),
+                        attrs: &e.aria(f.size),
+                        ..Number::new(e.id(f.size), f.size, SIZE, "Smaller", "Larger")
+                    }}
+                />
+            </Stepper>
+            {e.message(f.size)}
             <button>"Check the example ratios"</button>
         </form>
     }
