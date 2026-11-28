@@ -2220,12 +2220,13 @@ function markCurrent(kept = []) {
   /** The comparison key of `here`, made for the first group with other addresses. @type {string | undefined} */
   let page;
   for (const link of Array.from(document.querySelectorAll(NAV))) {
+    // SVG anchors also match NAV, but are not HTML nav entries (and their href is animated).
+    if (link.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
     let depth = -1;
-    // Tested before the URL is parsed, which one that is not a path (`//[`) may fail.
     if (isPath(link)) {
-      const path = new URL(/** @type {HTMLAnchorElement} */ (link).href).pathname;
+      const path = /** @type {HTMLAnchorElement} */ (link).pathname;
       const base = path.replace(/\/+$/, "");
       if (named?.endsWith("+")) depth = alsoDepth(link, path, (page ??= keyOf(here)));
       else if (here === path || (link.getAttribute("data-nav") === "section" && here.startsWith(`${base}/`))) depth = base.length;

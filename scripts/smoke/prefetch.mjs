@@ -599,7 +599,16 @@ export async function navFar(browser, swaps) {
     labels.map((label) => (new RegExp(`<a [^>]*aria-current="page"[^>]*>${label}</a>`).test(html) ? "page" : "-")).join(" ");
   /** @type {string[]} */
   const seen = [];
-  const drawn = await (await page.request.get(`${base}/smoke/far/here`)).text();
+  const here = `${base}/smoke/far/here`;
+  const original = await page.request.get(here);
+  const drawn = await original.text();
+  // On a full load, one hand-written SVG anchor must not stop the runtime ranking HTML links.
+  const mixed = '<nav id="mixed-svg"><svg><a href="/smoke/far/here" data-nav aria-current="location"></a></svg>' +
+    '<a data-nav href="/smoke/far/here">Here</a><a data-nav href="/smoke/far/old" aria-current="page">Old</a></nav>';
+  await page.route(here, route => route.fulfill({ response: original, body: drawn.replace("</main>", mixed + "</main>") }), { times: 1 });
+  await page.goto(here);
+  const mixedMarks = await page.locator("#mixed-svg a").evaluateAll(links => links.map(link => link.getAttribute("aria-current") ?? "-").join(" "));
+  check("an SVG link leaves ordinary HTML navigation working", mixedMarks === "location page -", mixedMarks);
   if (!/<a href="\/\/corten\.invalid\/smoke\/far\/old" data-nav data-nav-group="[0-9a-f]{8}\+">Slashes<\/a>/.test(drawn)) seen.push("server wrote other addresses for the off-site entry, or not its group");
   if (!/<a href="\/smoke\/far\/here" data-nav data-nav-group="[0-9a-f]{8}\+" data-nav-also="\/smoke\/far\/before" aria-current="page">Here<\/a>/.test(drawn)) seen.push("server did not write Here's kept address alone");
   if (!/<a href="\/\/\[" data-nav data-nav-group="[0-9a-f]{8}">Plain malformed<\/a>/.test(drawn)) seen.push("server did not write the malformed link as it is, unmarked");
