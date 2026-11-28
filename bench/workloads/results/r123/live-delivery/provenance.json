@@ -1,0 +1,15 @@
+{
+  "group": "live-delivery",
+  "fleetRound": "r123",
+  "measuredCommit": "424ff420cdfdbbd0dc201f1b1da363a799c0c566",
+  "nativeSchema": "native-live-fanout/v3",
+  "profile": "native-feed",
+  "nativeStartedAt": "2026-11-28T18:33:03.683Z",
+  "nativeFinishedAt": "2026-11-28T18:54:01.141Z",
+  "archiveSha256": "21d9143cb0b88f37578189076333625dcd0eadf72466baec93519cdd28b5ea40",
+  "custodyRef": "cbcustody-b01edd9dceb947d295f4a6b82688dc10",
+  "archiveBytes": 5336494,
+  "publishedReportSha256": "ccc4fd1c31f94191a8f1319cc9b33a9625167e80d6dd8c65cce9443a3e8a14a4",
+  "exportLocator": "https://github.com/corten-run/benchmark-evidence/releases/download/results-r123-live-delivery/r123-report-inputs.json",
+  "exportSha256": "32c5d1b15147211c10716dba1cf5c9de9232311c5ecc1bfce5cba445abbe9c4c"
+}
