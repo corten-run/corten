@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs, { mkdtempSync, rmSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,7 +71,9 @@ test("raw native metadata keeps canonical bytes and refuses excess before storag
 
 function hostile(t, make) {
   const folder = mkdtempSync(join(tmpdir(), "browser-records-hostile-")); t.after(() => rmSync(folder, { recursive: true }));
-  const store = new EvidenceStore(folder), node = (packet) => { const ref = store.blob(encoded(packet)); store.structured.add(ref.sha256); return ref; };
+  const store = new EvidenceStore(folder), node = (packet) => {
+    const ref = store.blob(deflateSync(encoded(packet))); store.structured.add(ref.sha256); store.packed.add(ref.sha256); return ref;
+  };
   const ref = make(node, store); store.records.hostile = ref; store.seal(); return { folder, ref };
 }
 
@@ -80,7 +83,7 @@ test("bounded graph replay rejects aliases, duplicate members, oversized pages a
       const leaf = node(["v", [1, 2, 3]]);
       if (change === "alias") return node(["l", [leaf, { ...leaf, path: "native-evidence/blobs/" + "0".repeat(64) }]]);
       if (change === "duplicate") return node(["o", [["same", leaf], ["same", leaf]]]);
-      if (change === "oversize") return node(["v", "x".repeat(64 * 1024)]);
+      if (change === "oversize") return node(["v", "x".repeat(240 * 1024)]);
       if (change === "expansion") { let root = leaf; for (let i = 0; i < 6; i++) root = node(["a", Array(64).fill(root)]); return root; }
       return leaf;
     });
@@ -89,11 +92,145 @@ test("bounded graph replay rejects aliases, duplicate members, oversized pages a
   });
 });
 
+test("wide compressed pages keep distinct receipts and consume a smaller physical inventory", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "browser-records-wide-")); t.after(() => rmSync(folder, { recursive: true }));
+  const store = new EvidenceStore(folder);
+  const receipts = Array.from({ length: 2400 }, (_, i) => ({
+    request: `request-${i}`, observation: "observation-".repeat(32), sequence: i,
+  }));
+  const ref = store.recordJSON("receipts", { receipts }), manifest = store.seal();
+  assert.ok(manifest.files.length <= 41, `wrote ${manifest.files.length} files`);
+  assert.ok(store.total < 64 * 1024, `wrote ${store.total} bytes`);
+  assert.equal(manifest.schema, "native-browser-evidence/v4");
+  assert.deepEqual(manifest.packed, manifest.structured);
+  const reader = openEvidence(folder);
+  assert.deepEqual(reader.json(ref), { receipts }); reader.finish();
+});
+
+test("wider inlining that duplicates a large shared journal falls back before writing any pages", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "browser-records-shared-")); t.after(() => rmSync(folder, { recursive: true }));
+  const store = new EvidenceStore(folder), journal = { proof: "proof-".repeat(37_000) };
+  const snapshots = Array.from({ length: 155 }, (_, observedAt) => ({ observedAt, journal }));
+  const root = store.recordJSON("shared", snapshots);
+  assert.equal(store.packed.size, 0);
+  assert.ok(store.total < 512 * 1024, `wrote ${store.total} bytes`);
+  store.seal();
+  const reader = openEvidence(folder);
+  assert.equal(jsonSha256(reader.json(root)), jsonSha256(snapshots));
+  reader.finish();
+});
+
+test("timed store JSON keeps the exact raw page while completed records can use packed pages", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "browser-records-mixed-")); t.after(() => rmSync(folder, { recursive: true }));
+  const store = new EvidenceStore(folder), observation = { observer: "timed-dom" };
+  const raw = store.json(observation);
+  assert.equal(raw.sha256, sha256(encoded(["v", observation])));
+  assert.equal(store.packed.size, 0);
+  const packed = store.recordJSON("result", { observation: raw });
+  assert.deepEqual(store.readJSON(raw), observation);
+  assert.deepEqual(store.readJSON(packed), { observation: raw });
+  assert.deepEqual(store.seal().packed, [packed.sha256]);
+  const reader = openEvidence(folder);
+  assert.deepEqual(reader.json(reader.json(packed).observation), observation);
+  reader.finish();
+});
+
+test("packed roots cannot follow raw structured edges", (t) => {
+  const { folder, ref } = hostile(t, (node, store) => node(["l", [store.json(null)]]));
+  assert.throws(() => openEvidence(folder).json(ref), /Mixed codecs/);
+});
+
+test("a full inventory can reuse already stored raw pages without publishing a packed plan", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "browser-records-full-")); t.after(() => rmSync(folder, { recursive: true }));
+  const store = new EvidenceStore(folder), value = { already: "retained as raw pages" };
+  const timed = store.json(value);
+  const realFiles = store.files;
+  const full = new Map(realFiles); Object.defineProperty(full, "size", { value: 50_000 });
+  store.files = full;
+  try { assert.deepEqual(store.recordJSON("result", value), timed); }
+  finally { store.files = realFiles; }
+  assert.equal(store.packed.size, 0);
+  assert.equal(store.seal().files.length, 1);
+  const reader = openEvidence(folder);
+  assert.deepEqual(reader.json(timed), value);
+  reader.finish();
+});
+
+test("a zero-cost raw record leaves the last slot and bytes for later observations", async (t) => {
+  for (const budget of ["file", "bytes"]) await t.test(budget, (t) => {
+    const folder = mkdtempSync(join(tmpdir(), "browser-records-reuse-")); t.after(() => rmSync(folder, { recursive: true }));
+    const store = new EvidenceStore(folder), first = { existing: "short observation" }, second = { new: "another observation" };
+    const already = store.json(first);
+    const packedBytes = deflateSync(encoded(["v", first]), { level: 1 }).length;
+    assert.ok(encoded(["v", second]).length <= packedBytes, "both plans must individually fit");
+    const files = store.files, total = store.total, near = new Map(files);
+    if (budget === "file") {
+      Object.defineProperty(near, "size", { get: () => 49_999 + [...near.keys()].filter((hash) => !files.has(hash)).length });
+      store.files = near;
+    } else store.total = 1024 ** 3 - packedBytes;
+    let next;
+    try {
+      assert.deepEqual(store.recordJSON("first", first), already);
+      next = store.json(second);
+      assert.deepEqual(store.recordJSON("second", second), next);
+    } finally {
+      if (budget === "file") store.files = new Map(store.files);
+      else store.total = total + (next?.bytes ?? 0);
+    }
+    assert.equal(store.packed.size, 0);
+    assert.equal(store.seal().files.length, 2);
+    const reader = openEvidence(folder);
+    assert.deepEqual(reader.json(already), first);
+    assert.deepEqual(reader.json(next), second);
+    reader.finish();
+  });
+});
+
+test("byte consumption cannot stand in for validating a packed declaration", (t) => {
+  const { folder, ref } = hostile(t, (_node, store) => {
+    const ref = store.blob(Buffer.from("body { color: red; }"));
+    store.structured.add(ref.sha256); store.packed.add(ref.sha256);
+    return ref;
+  });
+  const reader = openEvidence(folder);
+  assert.equal(reader.read(ref).toString(), "body { color: red; }");
+  assert.throws(() => reader.json(ref));
+  assert.throws(() => reader.finish(), /packed JSON record not validated/);
+});
+
+test("packed pages reject expansion, trailing bytes and invalid zlib streams", async (t) => {
+  const page = deflateSync(encoded(["v", null]));
+  for (const [name, bytes] of [
+    ["expansion", deflateSync(Buffer.alloc(256 * 1024 + 1))],
+    ["trailing", Buffer.concat([page, Buffer.from([0])])],
+    ["concatenated", Buffer.concat([page, page])],
+    ["invalid checksum", Buffer.concat([page.subarray(0, -1), Buffer.from([page.at(-1) ^ 1])])],
+  ]) await t.test(name, (t) => {
+    const { folder, ref } = hostile(t, (_node, store) => {
+      const ref = store.blob(bytes); store.structured.add(ref.sha256); store.packed.add(ref.sha256); return ref;
+    });
+    assert.throws(() => openEvidence(folder).json(ref));
+  });
+});
+
+test("v3 keeps raw pages and their original bounds", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "browser-records-v3-")); t.after(() => rmSync(folder, { recursive: true }));
+  const store = new EvidenceStore(folder);
+  const a = store.blob(encoded(["v", { value: "old observation" }]));
+  const b = store.blob(encoded(["v", "x".repeat(16 * 1024)]));
+  for (const ref of [a, b]) store.structured.add(ref.sha256);
+  const manifest = store.seal(); delete manifest.packed; manifest.schema = "native-browser-evidence/v3";
+  writeFileSync(join(folder, "native-evidence/manifest.json"), encoded(manifest));
+  const old = openEvidence(folder);
+  assert.deepEqual(old.json(a), { value: "old observation" });
+  assert.throws(() => old.json(b), /Oversized JSON value page/);
+});
+
 test("legacy raw JSON records remain readable without promoting historical evidence", (t) => {
   const folder = mkdtempSync(join(tmpdir(), "browser-records-history-")); t.after(() => rmSync(folder, { recursive: true }));
   const store = new EvidenceStore(folder), original = { schema: "historical-diagnostic/v1", passed: false, observations: [1, 2, 3] };
   const ref = store.blob(encoded(original)); store.records.history = ref; const manifest = store.seal();
-  delete manifest.structured; manifest.schema = "native-browser-evidence/v2";
+  delete manifest.structured; delete manifest.packed; manifest.schema = "native-browser-evidence/v2";
   writeFileSync(join(folder, "native-evidence/manifest.json"), encoded(manifest));
   const before = readFileSync(join(folder, "native-evidence/manifest.json")), reader = openEvidence(folder);
   assert.equal(jsonSha256(reader.json(ref)), jsonSha256(original)); reader.finish();
