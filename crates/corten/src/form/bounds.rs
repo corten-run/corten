@@ -265,7 +265,7 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
     /// out an unset value.
     #[inline]
     pub fn input_value<'a>(&self, entry: &'a super::Entry<T>) -> impl AttrValue + use<'a, T, S> {
-        InputValue { entry, min: self.min, step: self.step }
+        InputValue { entry, bounds: *self }
     }
 
     /// What a typed field reads as when it is a number these bounds hold: `None` when it is blank,
@@ -285,8 +285,7 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
 
 struct InputValue<'a, T, S> {
     entry: &'a super::Entry<T>,
-    min: T,
-    step: S,
+    bounds: Bounds<T, S>,
 }
 
 impl<T: Numeric, S: Spacing<T>> AttrValue for InputValue<'_, T, S> {
@@ -295,7 +294,7 @@ impl<T: Numeric, S: Spacing<T>> AttrValue for InputValue<'_, T, S> {
         if let Some(text) = self.entry.text() {
             text.write_attr(name, out);
         } else if let Some(value) = self.entry.value() {
-            self.step.write_value_attr_from(self.min, name, value, out);
+            self.bounds.step.write_value_attr_from(&self.bounds, name, value, out);
         }
     }
 }
@@ -322,7 +321,7 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
     fn write_value_attr(self, name: &str, value: T, out: &mut String);
     #[doc(hidden)]
-    fn write_value_attr_from(self, _min: T, name: &str, value: T, out: &mut String) {
+    fn write_value_attr_from(self, _bounds: &Bounds<T, Self>, name: &str, value: T, out: &mut String) {
         self.write_value_attr(name, value, out);
     }
 }
@@ -346,8 +345,8 @@ impl<T: Numeric> Spacing<T> for T {
         quoted(name, &value.shown(self), out);
     }
 
-    fn write_value_attr_from(self, min: T, name: &str, value: T, out: &mut String) {
-        quoted(name, &value.shown_from(min, self), out);
+    fn write_value_attr_from(self, bounds: &Bounds<T>, name: &str, value: T, out: &mut String) {
+        quoted(name, &value.shown_from(bounds.min, bounds.max, self), out);
     }
 }
 
@@ -420,7 +419,7 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
     #[doc(hidden)]
     fn shown(self, step: Self) -> String;
     #[doc(hidden)]
-    fn shown_from(self, _min: Self, step: Self) -> String {
+    fn shown_from(self, _min: Self, _max: Self, step: Self) -> String {
         self.shown(step)
     }
 }
@@ -548,23 +547,41 @@ macro_rules! float {
                 })
             }
             fn shown(self, step: Self) -> String {
-                self.shown_from(0.0, step)
+                self.shown_from(0.0, self, step)
             }
-            fn shown_from(self, min: Self, step: Self) -> String {
+            fn shown_from(self, min: Self, max: Self, step: Self) -> String {
                 use std::fmt::Write;
                 let mut text = String::new();
-                let mut decimals = 0;
-                for n in [step, min] {
+                let mut places = |n: $t| {
+                    text.clear();
                     if n.trunc() != n {
-                        text.clear();
                         write!(text, "{n}").unwrap();
-                        if let Some((_, fraction)) = text.split_once('.') {
-                            decimals = decimals.max(fraction.len());
+                    }
+                    text.split_once('.').map_or(0, |(_, s)| s.len())
+                };
+                let step_places = places(step);
+                let decimals = step_places.max(places(min));
+                let start = text.len();
+                write!(text, "{self:.decimals$}").unwrap();
+                // Extra places can expose the binary approximation rather than the step (e.g.
+                // 0.3f32 drawn to twelve places). Only consult the decimal grid when the added
+                // places reach beyond the type's reliable digits. For the same sign, every
+                // step retains the minimum's digits to the right of the step's last place.
+                // Never replace a value by a different float or a point past the decimal max.
+                let extra = decimals - step_places;
+                if extra != 0 && text.len() - start > <$t>::DIGITS as usize + 1 + usize::from(self.is_sign_negative())
+                    && (self.is_sign_negative() != min.is_sign_negative() || !text.ends_with(&text[start - extra..start]))
+                    && min <= self && self <= max && step > 0.0 {
+                    if let Some(point) = Decimal::grid_text(self, min, step, self == max) {
+                        if point.parse::<$t>().ok() == Some(self) {
+                            return point;
                         }
                     }
+                    // No in-range step spelling found. Prefer the authored magnitude, not
+                    // additional binary digits which can even run past the max attribute.
+                    return self.to_string();
                 }
-                text.clear();
-                write!(text, "{self:.decimals$}").unwrap();
+                text.drain(..start);
                 // Precision is for display, not permission to change an off-step prefill.
                 if self.fract() != 0.0 && text.parse::<$t>().ok() != Some(self) {
                     text.clear();
@@ -586,6 +603,23 @@ struct Decimal {
 }
 
 impl Decimal {
+    /// The nearest exact step in the drawn minimum's finer decimal places, when it fits.
+    fn grid_text<T: std::fmt::LowerExp>(value: T, min: T, step: T, at_max: bool) -> Option<String> {
+        let (value, min, step) = (Self::of(value)?, Self::of(min)?, Self::of(step)?);
+        let k = value.steps_from(min, step)?;
+        let (digits, exp) = min.plus_steps(step, k)?;
+        if k < 0 || (at_max && digits > value.at(exp)?) {
+            return None;
+        }
+        let places = usize::try_from(-exp).ok()?;
+        let mut text = format!("{:0width$}", digits.unsigned_abs(), width = places + 1);
+        text.insert(text.len() - places, '.');
+        if digits < 0 {
+            text.insert(0, '-');
+        }
+        Some(text)
+    }
+
     fn of(value: impl std::fmt::LowerExp) -> Option<Self> {
         use std::fmt::Write;
         // `{:e}` is the shortest decimal in one form, `-4.915205e3`, which fits 32 bytes for an f64.
@@ -894,10 +928,48 @@ mod tests {
         }
         // This f32's shortest spelling is 1234567.3, which is off the browser's grid.
         let bounds = Bounds::new(0.25f32, 2e6).step(1.0);
+        let value = 1_234_567_f32 + 0.25;
         let mut attr = String::new();
-        bounds.input_value(&Entry::from(1234567.25)).write_attr(" value", &mut attr);
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut attr);
         assert_eq!(attr, r#" value="1234567.25""#);
-        assert_eq!(bounds.read(&Entry::typed("1234567.25")), Some(1234567.25));
+        assert_eq!(bounds.read(&Entry::typed("1234567.25")), Some(value));
+    }
+
+    #[test]
+    fn a_finer_minimum_does_not_turn_binary_digits_into_form_data() {
+        let bounds = Bounds::new(1e-12f32, 20.0).step(0.01);
+        let mut attr = String::new();
+        bounds.input_value(&Entry::from(0.3)).write_attr(" value", &mut attr);
+        assert_eq!(attr, r#" value="0.300000000001""#);
+        assert_eq!(bounds.read(&Entry::typed("0.300000000001")), Some(0.3));
+        // The same grid point is distinct from 0.3 in f64.
+        let bounds = Bounds::new(1e-12f64, 20.0).step(0.01);
+        attr.clear();
+        bounds.input_value(&Entry::from(0.300000000001)).write_attr(" value", &mut attr);
+        assert_eq!(attr, r#" value="0.300000000001""#);
+        assert_eq!(bounds.read(&Entry::typed("0.300000000001")), Some(0.300000000001));
+        assert_eq!(bounds.read(&Entry::typed("0.30")), None);
+        attr.clear();
+        bounds.input_value(&Entry::from(0.3)).write_attr(" value", &mut attr);
+        let drawn = attr.strip_prefix(" value=\"").unwrap().strip_suffix('"').unwrap();
+        assert_eq!(drawn.parse::<f64>(), Ok(0.3));
+        assert_eq!(bounds.read(&Entry::typed(drawn)), None);
+
+        // A grid point rounding back to max can still exceed the drawn decimal max.
+        let bounds = Bounds::new(1e-12f32, 0.3).step(0.01);
+        attr.clear();
+        bounds.input_value(&Entry::from(0.3)).write_attr(" value", &mut attr);
+        assert_eq!(attr, r#" value="0.3""#);
+    }
+
+    #[test]
+    fn corrected_step_spellings_are_read_by_the_same_bounds() {
+        let bounds = Bounds::new(0.0f64, 1.95).step(0.1);
+        assert_eq!(bounds.read(&Entry::typed("1.9000000000000001")), None);
+        assert_eq!(bounds.read(&Entry::typed("1.9")), Some(1.9));
+        let bounds = Bounds::new(1e-17f64, 2.4).step(1.0);
+        assert_eq!(bounds.read(&Entry::typed("2")), Some(2.0));
+        assert_eq!(bounds.read(&Entry::typed("2.4")), None);
     }
 
     #[test]

@@ -114,11 +114,9 @@ function step(field, by) {
     return false; // step="any" has no step
   }
   const unchanged = input.value === before;
-  // Firefox can leave an in-range, mismatched draft unchanged (2.2 with max=2.4,
-  // step=1). Keep the previous admitted repair to 2 without moving an overflow.
-  if (unchanged && (!input.validity.stepMismatch || input.validity.rangeOverflow || input.validity.rangeUnderflow)) return false;
-  if (!format(input, unchanged || (typeof by === "string" && by === input.max))) {
-    if (input === field) field.value = before;
+  if (unchanged && by === input.min) return false;
+  if (!format(input, unchanged, by === input.max)) {
+    if (input === field && input.value !== before) field.value = before;
     return false;
   }
   if (input.value === before) return false;
@@ -139,26 +137,32 @@ function decimals(bound) {
 
 /**
  * Pads to the minimum and step's scale without rounding away any of the native value.
- * @param {HTMLInputElement} input @param {boolean} allowRounding
+ * @param {HTMLInputElement} input @param {boolean} unchanged @param {boolean} end
  */
-function format(input, allowRounding) {
+function format(input, unchanged, end) {
   const value = input.value;
-  const places = Math.max(decimals(input.min), decimals(input.step));
-  const missing = places - decimals(value);
   const v = input.validity;
   const fits = () => input.value !== "" && !v.stepMismatch && !v.rangeOverflow && !v.rangeUnderflow && !v.badInput;
-  const valid = fits();
-  // End used to select 2 for max=2.4, step=1. Only round a bound or an unchanged
-  // mismatched draft; never round away the value of a successful native step.
-  const roundBound = allowRounding && missing < 0;
-  if (places > 100 || (valid && !roundBound && (missing <= 0 || /e/i.test(value)))) return valid;
+  if (!value || v.badInput || v.rangeOverflow || v.rangeUnderflow) return false;
+  const stepPlaces = decimals(input.step), places = Math.max(decimals(input.min), stepPlaces);
+  const written = decimals(value);
   const number = input.valueAsNumber;
-  if (Number.isFinite(number)) {
-    // Preserve digits already present. Some engines also produce a mismatched native
-    // step whose equivalent fixed spelling passes the control's own constraints.
-    input.value = valid && !roundBound ? value + (value.includes(".") ? "" : ".") + "0".repeat(missing) : number.toFixed(places);
-    if ((roundBound || Object.is(input.valueAsNumber, number)) && fits()) return true;
-    if (valid) input.value = value;
+  // End and a native no-op historically tried the nearest step-sized spelling.
+  // Keep an admitted repair, but never use this to round a successful native step.
+  if ((end || unchanged) && written > stepPlaces && places <= 100) {
+    const rounded = number.toFixed(stepPlaces);
+    if (v.stepMismatch || Number(rounded) !== Number(value)) {
+      input.value = rounded;
+      if (fits()) return true;
+      input.value = value;
+    }
   }
+  if (unchanged) return false;
+  const valid = fits();
+  if (places > 100 || (valid && (written >= places || /e/i.test(value)))) return valid;
+  // Some engines admit the same native number only with a fixed spelling.
+  input.value = valid ? value + (written ? "" : ".") + "0".repeat(places - written) : number.toFixed(places);
+  if (input.valueAsNumber === number && fits()) return true;
+  if (valid) input.value = value;
   return valid;
 }

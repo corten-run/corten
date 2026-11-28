@@ -511,8 +511,10 @@ existing formatting. See [Choice 64](../design.md#choice-exclusive-ends) for whe
 
 Bounds with a step stay off an end by starting a step inside it: above 0 in tenths is
 `Bounds::new(0.1, 16.0).step(0.1)`. A stepped float prefill uses the greater of the
-minimum's and step's decimal places, so a half size stays `1.5` with minimum `0.5` and step `1`. Integers
-cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
+minimum's and step's decimal places, so a half size stays `1.5` with minimum `0.5` and step `1`.
+Those extra places can matter even when the stored float cannot distinguish them: with minimum
+`0.000000000001` and step `0.01`, the grid point `0.300000000001` reads back as `0.3_f32`.
+Integers cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the
 handler runs, and the user loses the form: a blank field, `two`, a count past the type, or

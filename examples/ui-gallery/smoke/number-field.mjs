@@ -155,6 +155,9 @@ async function sizeForm(gallery) {
       const size = page.getByLabel("Example half size (optional)");
       const test = enhanced ? "stepped" : "server-drawn";
       const drawn = await size.inputValue();
+      const portion = page.getByLabel("Example portion (optional)");
+      check(`${test}: the drawn portion is on its decimal grid`, await portion.inputValue() === "0.300000000001" &&
+        await portion.evaluate(i => i.validity.valid), await portion.inputValue());
       check(`${test}: the fractional-base prefill is valid without editing it`,
         drawn === "1.5" && await size.evaluate(i => i.validity.valid), drawn);
       if (enhanced) {
@@ -185,7 +188,8 @@ async function sizeForm(gallery) {
       const valid = await size.evaluate(i => i.form.checkValidity());
       const response = valid ? await post() : null;
       check(`the gallery handler accepts the ${test} value`, response?.status() === 200 &&
-        new URLSearchParams(response.request().postData()).get("size") === expected,
+        new URLSearchParams(response.request().postData()).get("size") === expected &&
+        new URLSearchParams(response.request().postData()).get("portion") === "0.300000000001",
         response ? String(response.status()) : "native submission blocked");
       if (enhanced) {
         // A refused operation cannot restore a lone minus by assigning its exposed value ("").
@@ -223,9 +227,18 @@ async function stepBase(page) {
     { name: "a scale set by the minimum", min: "0.50", step: "1", from: "0.50", to: "1.50" },
     { name: "the existing rounded End when it is legal", min: "0", max: "2.4", step: "1", from: "0", key: "End", to: "2" },
     { name: "the existing Increase repair for a mismatched draft near the maximum", min: "0", max: "2.4", step: "1", from: "2.2", to: "2" },
+    { name: "a near-grid draft left unchanged by native Increase", min: "0", max: "1.95", step: "0.1", from: "1.9000000000000001", to: "1.9" },
     { name: "an exponent value in its native notation", min: "-5e-7", step: "0.00000001", from: "0", key: "Home", to: "-5e-7" },
     { name: "a value at a precision beyond toFixed", min: "0.5", step: `0.${"0".repeat(100)}1`, from: "1", key: "Home", to: "0.5" },
   ];
+  // Firefox rejects even 2 for this offset; never dispatch a value that engine refuses.
+  const tiny = "0.00000000000000001";
+  const admitsTwo = await page.evaluate(min => {
+    const i = document.createElement("input");
+    Object.assign(i, { type: "number", min, max: "2.4", step: "1", value: "2" });
+    return i.validity.valid;
+  }, tiny);
+  cases.push({ name: "the old rounded End with a finer minimum", min: tiny, max: "2.4", step: "1", from: "1", key: "End", to: admitsTwo ? "2" : "1", refused: !admitsTwo });
   // Some native stepUp results are mismatched even though another spelling of
   // that same number is admitted. Do not lose the working fixed spelling, or
   // dispatch an edit when neither spelling can be submitted.
@@ -240,7 +253,7 @@ async function stepBase(page) {
     return i.validity.valid && i.valueAsNumber === n ? i.value : "10";
   }, fine);
   cases.push({ name: "a native-admitted interior Page Up", min: "10", max: "11", step: fine, from: "10", key: "PageUp", to });
-  for (const { name, min, max, step, from, to, key } of cases) {
+  for (const { name, min, max, step, from, to, key, refused } of cases) {
     const state = await page.locator("#weight").evaluate(async (weight, { min, max, step, from, key }) => {
       // Let Corten connect a fresh copy inside a separate form. Leave the real gallery form,
       // its listeners, and the state other smoke areas use alone.
@@ -276,7 +289,8 @@ async function stepBase(page) {
         form.remove();
       }
     }, { min, max, step, from, key });
-    check(`NumberField keeps ${name} valid and submits it`, state.valid && state.changes === Number(to !== from) &&
-      state.value === to && state.submitted.length === 1 && state.submitted[0] === to, JSON.stringify(state));
+    check(`NumberField: ${name}`, state.changes === Number(to !== from) && state.value === to &&
+      (refused ? !state.valid && state.submitted.length === 0 : state.valid && state.submitted.length === 1 && state.submitted[0] === to),
+      JSON.stringify(state));
   }
 }

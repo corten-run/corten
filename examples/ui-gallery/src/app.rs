@@ -435,9 +435,12 @@ struct ExampleBounds {
     maximum_ratio: Entry<f32>,
     #[serde(default)]
     size: Entry<f64>,
+    #[serde(default)]
+    portion: Entry<f32>,
 }
 
 const SIZE: Bounds<f64> = Bounds::new(0.5, 10.0).step(1.0);
+const PORTION: Bounds<f32> = Bounds::new(1e-12, 20.0).step(0.01);
 const MINIMUM_RATIO: Bounds<f64, AnyStep> = Bounds::<f64>::any_step(0.001, 1.0).exclusive_min();
 const MAXIMUM_RATIO: Bounds<f32, AnyStep> = Bounds::<f32>::any_step(0.0, 1.0).exclusive_max();
 
@@ -450,7 +453,7 @@ fn maximum_ratio_rule(t: Msg) -> impl Render + std::fmt::Display {
 }
 
 async fn help(req: Req) -> HtmlResult {
-    let example = ExampleBounds { minimum_ratio: 0.002.into(), maximum_ratio: 0.5.into(), size: 1.5.into() };
+    let example = ExampleBounds { minimum_ratio: 0.002.into(), maximum_ratio: 0.5.into(), size: 1.5.into(), portion: 0.3.into() };
     help_page(&req, RatioExample { t: req.t(), example: &example, errors: None }, "")
 }
 
@@ -466,6 +469,12 @@ async fn check_bounds(req: Req, Form(form): Form<ExampleBounds>) -> HtmlResult {
     }
     if !form.size.is_blank() && SIZE.read(&form.size).is_none() {
         errors.add(f.size, format!("Choose a size from {} to {} in steps of {}.", SIZE.min(), SIZE.max(), SIZE.step_size()));
+    }
+    if !form.portion.is_blank() && PORTION.read(&form.portion).is_none() {
+        errors.add(
+            f.portion,
+            format!("Choose a portion from {} to {} in steps of {}.", PORTION.min(), PORTION.max(), PORTION.step_size()),
+        );
     }
     let valid = errors.is_empty();
     let result = if valid { "Both ratios are in range." } else { "" };
@@ -561,6 +570,9 @@ fn RatioExample<'a>(t: Msg, example: &'a ExampleBounds, errors: Option<&'a Error
                 />
             </Stepper>
             {e.message(f.size)}
+            <label for={e.id(f.portion)}>"Example portion (optional)"</label>
+            <input type="number" {..e.control(f.portion)} value={PORTION.input_value(&example.portion)} {..PORTION}>
+            {e.message(f.portion)}
             <button>"Check the example ratios"</button>
         </form>
     }
