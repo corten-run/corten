@@ -53,8 +53,8 @@ const exact = (value, keys, at) => {
 // below cannot silently survive a change to their actual default/CLI implementation.
 const snapshotPins = freeze({
   ...(!clientParser ? { "bench/client-heavy/run.mjs": "71fc21c81f109b4ae43eb6585c675fe3e9eb49fa526de57ab20e8d4f48edbb8e" } : {}),
-  // Native live CLI/defaults are unchanged by the bound Docker teardown gate.
-  "bench/live/parity.mjs": "f26375c75b652abc6745ef0a213bac6962786a744481e0d4dc926c68944f53d6",
+  // Native live CLI/defaults are unchanged by the bounded Docker build and teardown gates.
+  "bench/live/parity.mjs": "e45b0596a2fe5fe5f44d6e1bdcb19f977e1a56c4536e0364a13beb9bace6282d",
 });
 const clientSourceRoots = Object.freeze([...(clientParser?.sourceRoots ?? [])]);
 export const sourceRoots = Object.freeze([...new Set(["Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", ".dockerignore", ".gitignore",
