@@ -156,11 +156,26 @@ async function sizeForm(gallery) {
       const test = enhanced ? "stepped" : "server-drawn";
       const drawn = await size.inputValue();
       const portion = page.getByLabel("Example portion (optional)");
+      const limit = page.getByLabel("Example fine limit (optional)");
+      const capacity = page.getByLabel("Example half-unit capacity (optional)");
       check(`${test}: the drawn portion is on its decimal grid`, await portion.inputValue() === "0.300000000001" &&
         await portion.evaluate(i => i.validity.valid), await portion.inputValue());
       check(`${test}: the fractional-base prefill is valid without editing it`,
         drawn === "1.5" && await size.evaluate(i => i.validity.valid), drawn);
       if (enhanced) {
+        // Isolate the key action even if the server-rendered capacity regresses.
+        await capacity.fill("9999999.5");
+        await limit.fill("0.290000000001");
+        await limit.evaluate(i => {
+          i.edits = [];
+          i.oninput = () => i.edits.push("input");
+          i.onchange = () => i.edits.push("change");
+        });
+        await limit.press("End");
+        await limit.press("End");
+        check("End selects the exact valid maximum once, not a rounded number the handler rejects",
+          await limit.evaluate(i => i.value === i.max && i.validity.valid && i.edits.join(" ") === "input change"),
+          await limit.inputValue());
         await size.fill("0.5");
         await size.evaluate(i => {
           i.setCustomValidity("Edit the size");
@@ -175,6 +190,9 @@ async function sizeForm(gallery) {
         }
         check("two accepted steps send one input and one change each",
           await size.evaluate(i => i.edits.join(" ") === "input change input change"));
+      } else {
+        check("a capacity stored at max draws the last in-range half step without JS",
+          await capacity.inputValue() === "9999999.5" && await capacity.evaluate(i => i.validity.valid), await capacity.inputValue());
       }
       const post = async () => {
         const [response] = await Promise.all([
@@ -187,9 +205,10 @@ async function sizeForm(gallery) {
       const expected = enhanced ? "2.5" : "1.5";
       const valid = await size.evaluate(i => i.form.checkValidity());
       const response = valid ? await post() : null;
+      const submitted = new URLSearchParams(response?.request().postData());
       check(`the gallery handler accepts the ${test} value`, response?.status() === 200 &&
-        new URLSearchParams(response.request().postData()).get("size") === expected &&
-        new URLSearchParams(response.request().postData()).get("portion") === "0.300000000001",
+        submitted.get("size") === expected && submitted.get("portion") === "0.300000000001" &&
+        submitted.get("limit") === (enhanced ? "0.300000000001" : "0.000000000001") && submitted.get("capacity") === "9999999.5",
         response ? String(response.status()) : "native submission blocked");
       if (enhanced) {
         // A refused operation cannot restore a lone minus by assigning its exposed value ("").
@@ -205,13 +224,28 @@ async function sizeForm(gallery) {
         await size.press("1");
         check("typing can finish the refused draft", await size.inputValue() === "-1");
       } else {
-        // Bypass only native validation in this negative: 2 must be refused by the same server.
+        await capacity.fill("10000000");
+        check("the capacity's decimal maximum is not itself a half step", await capacity.evaluate(i => i.validity.stepMismatch));
+        await capacity.fill("10000000.5");
+        check("the half step above max is not natively submittable", await capacity.evaluate(i => i.validity.rangeOverflow && !i.form.checkValidity()));
+        await capacity.fill("0.5");
+        await limit.fill("0.290000000001");
+        const adjacent = await post();
+        const sent = new URLSearchParams(adjacent.request().postData());
+        check("the handler accepts capacity at min and the step just below the fine limit",
+          adjacent.status() === 200 && sent.get("capacity") === "0.5" && sent.get("limit") === "0.290000000001");
+        // Bypass only native validation: each field must be refused by its own server bounds.
         await size.fill("2");
+        await limit.fill("0.30");
+        await capacity.fill("9999999");
         await size.evaluate(i => { i.form.noValidate = true; });
         const refused = await post();
         check("the same gallery bounds reject a whole size and keep its submitted spelling",
           refused.status() === 422 && await size.getAttribute("aria-invalid") === "true" && await size.inputValue() === "2",
           String(refused.status()));
+        check("the handler refuses the rounded fine limit and the off-grid neighboring capacity",
+          refused.status() === 422 && await limit.getAttribute("aria-invalid") === "true" && await capacity.getAttribute("aria-invalid") === "true" &&
+          await limit.inputValue() === "0.30" && await capacity.inputValue() === "9999999");
       }
     } finally { await context.close(); }
   }
@@ -226,6 +260,8 @@ async function stepBase(page) {
     { name: "a step that pads an exact value", min: "0.25", step: "0.25", from: "0.75", to: "1.00" },
     { name: "a scale set by the minimum", min: "0.50", step: "1", from: "0.50", to: "1.50" },
     { name: "the existing rounded End when it is legal", min: "0", max: "2.4", step: "1", from: "0", key: "End", to: "2" },
+    { name: "a fine endpoint based on the initial value when min is absent", min: null, max: "0.300000000001", step: "0.01", from: "0.000000000001", key: "End", to: "0.300000000001" },
+    { name: "an admitted endpoint with exponent bounds", min: "1e-12", max: "0.300000000001", step: "1e-2", from: "0.290000000001", key: "End", to: "0.300000000001" },
     { name: "the existing Increase repair for a mismatched draft near the maximum", min: "0", max: "2.4", step: "1", from: "2.2", to: "2" },
     { name: "a near-grid draft left unchanged by native Increase", min: "0", max: "1.95", step: "0.1", from: "1.9000000000000001", to: "1.9" },
     { name: "an exponent value in its native notation", min: "-5e-7", step: "0.00000001", from: "0", key: "Home", to: "-5e-7" },

@@ -144,13 +144,15 @@ function format(input, unchanged, end) {
   const v = input.validity;
   const fits = () => input.value !== "" && !v.stepMismatch && !v.rangeOverflow && !v.rangeUnderflow && !v.badInput;
   if (!value || v.badInput || v.rangeOverflow || v.rangeUnderflow) return false;
-  const stepPlaces = decimals(input.step), places = Math.max(decimals(input.min), stepPlaces);
+  const base = input.min || input.defaultValue, stepPlaces = decimals(input.step), gridPlaces = Math.max(decimals(base), stepPlaces);
+  const places = input.min ? gridPlaces : stepPlaces;
   const written = decimals(value);
   const number = input.valueAsNumber;
-  // End and a native no-op historically tried the nearest step-sized spelling.
-  // Keep an admitted repair, but never use this to round a successful native step.
-  if ((end || unchanged) && written > stepPlaces && places <= 100) {
-    const rounded = number.toFixed(stepPlaces);
+  // Repair a mismatched endpoint/no-op at step precision. An admitted number can
+  // carry the base's finer digits; only round excess places of a known fixed grid.
+  const repairPlaces = v.stepMismatch ? stepPlaces : gridPlaces;
+  if ((end || unchanged) && written > repairPlaces && gridPlaces <= 100 && (v.stepMismatch || !/e/i.test(base) && !/e/i.test(input.step))) {
+    const rounded = number.toFixed(repairPlaces);
     if (v.stepMismatch || Number(rounded) !== Number(value)) {
       input.value = rounded;
       if (fits()) return true;

@@ -514,6 +514,8 @@ Bounds with a step stay off an end by starting a step inside it: above 0 in tent
 minimum's and step's decimal places, so a half size stays `1.5` with minimum `0.5` and step `1`.
 Those extra places can matter even when the stored float cannot distinguish them: with minimum
 `0.000000000001` and step `0.01`, the grid point `0.300000000001` reads back as `0.3_f32`.
+At a maximum of `10000000_f32`, a field starting at `0.5` with step `1` can show `9999999.5`:
+that step is within the limit and reads back as the stored maximum.
 Integers cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the

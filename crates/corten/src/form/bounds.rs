@@ -525,7 +525,7 @@ macro_rules! float {
                 // The nearest step exactly, in decimal, where the digits line up in an `i128`;
                 // else estimated in f64, whose error grows with the number of steps, so this path
                 // mostly refuses: no step near the estimate reads as the value.
-                let near = match value.steps_from(from_at, step_at) {
+                let near = match value.steps_from(from_at, step_at, true) {
                     Some(near) => near,
                     None => {
                         let near = ((self as f64 - from as f64) / step as f64).round();
@@ -606,9 +606,11 @@ impl Decimal {
     /// The nearest exact step in the drawn minimum's finer decimal places, when it fits.
     fn grid_text<T: std::fmt::LowerExp>(value: T, min: T, step: T, at_max: bool) -> Option<String> {
         let (value, min, step) = (Self::of(value)?, Self::of(min)?, Self::of(step)?);
-        let k = value.steps_from(min, step)?;
+        // At max only the step at or below the decimal limit can be drawn. Its
+        // spelling still has to read back as the stored float.
+        let k = value.steps_from(min, step, !at_max)?;
         let (digits, exp) = min.plus_steps(step, k)?;
-        if k < 0 || (at_max && digits > value.at(exp)?) {
+        if k < 0 {
             return None;
         }
         let places = usize::try_from(-exp).ok()?;
@@ -641,13 +643,12 @@ impl Decimal {
         Some(Decimal { digits: if negative { -digits } else { digits }, exponent })
     }
 
-    /// The whole number of `step`s nearest `self` from `from`: `None` when their digits do not
-    /// line up in an `i128`.
-    fn steps_from(self, from: Decimal, step: Decimal) -> Option<i128> {
+    /// Index of the nearest step, or the one at or below `self`. None if the aligned digits do not fit.
+    fn steps_from(self, from: Decimal, step: Decimal, nearest: bool) -> Option<i128> {
         let exponent = self.exponent.min(from.exponent).min(step.exponent);
         let (apart, step) = (self.at(exponent)?.checked_sub(from.at(exponent)?)?, step.at(exponent)?);
         let (whole, left) = (apart.div_euclid(step), apart.rem_euclid(step));
-        Some(if left >= step - left { whole + 1 } else { whole })
+        Some(if nearest && left >= step - left { whole + 1 } else { whole })
     }
 
     /// `self` plus `k` times `step`, exactly: digits and an exponent, `None` past an `i128`.
@@ -960,6 +961,20 @@ mod tests {
         attr.clear();
         bounds.input_value(&Entry::from(0.3)).write_attr(" value", &mut attr);
         assert_eq!(attr, r#" value="0.3""#);
+    }
+
+    #[test]
+    fn a_stored_maximum_can_round_back_from_the_lower_step() {
+        let bounds = Bounds::new(0.5f32, 10_000_000.0).step(1.0);
+        for (value, expected) in [(bounds.min(), "0.5"), (bounds.max() - 2.0, "9999998.5"), (bounds.max(), "9999999.5")] {
+            let mut attr = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut attr);
+            assert_eq!(attr, format!(r#" value="{expected}""#));
+            assert_eq!(bounds.read(&Entry::typed(expected)), Some(value));
+        }
+        for text in ["-0.5", "0.75", "9999999", "10000001.5"] {
+            assert_eq!(bounds.read(&Entry::typed(text)), None);
+        }
     }
 
     #[test]
