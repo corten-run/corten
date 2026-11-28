@@ -441,12 +441,15 @@ struct ExampleBounds {
     limit: Entry<f64>,
     #[serde(default)]
     capacity: Entry<f32>,
+    #[serde(default)]
+    distance: Entry<f64>,
 }
 
 const SIZE: Bounds<f64> = Bounds::new(0.5, 10.0).step(1.0);
 const PORTION: Bounds<f32> = Bounds::new(1e-12, 20.0).step(0.01);
 const LIMIT: Bounds<f64> = Bounds::new(1e-12, 0.300000000001).step(0.01);
 const CAPACITY: Bounds<f32> = Bounds::new(0.5, 10_000_000.0).step(1.0);
+const DISTANCE: Bounds<f64> = Bounds::new(1e12, 1e12 + 0.0094).step(0.001);
 const MINIMUM_RATIO: Bounds<f64, AnyStep> = Bounds::<f64>::any_step(0.001, 1.0).exclusive_min();
 const MAXIMUM_RATIO: Bounds<f32, AnyStep> = Bounds::<f32>::any_step(0.0, 1.0).exclusive_max();
 
@@ -466,6 +469,7 @@ async fn help(req: Req) -> HtmlResult {
         portion: 0.3.into(),
         limit: LIMIT.min().into(),
         capacity: CAPACITY.max().into(),
+        distance: DISTANCE.min().into(),
     };
     help_page(&req, RatioExample { t: req.t(), example: &example, errors: None }, "")
 }
@@ -494,6 +498,9 @@ async fn check_bounds(req: Req, Form(form): Form<ExampleBounds>) -> HtmlResult {
     }
     if !form.capacity.is_blank() && CAPACITY.read(&form.capacity).is_none() {
         errors.add(f.capacity, "Choose a half-unit capacity within the stated bounds.".to_owned());
+    }
+    if !form.distance.is_blank() && DISTANCE.read(&form.distance).is_none() {
+        errors.add(f.distance, "Choose a distance on the stated step grid.".to_owned());
     }
     let valid = errors.is_empty();
     let result = if valid { "Both ratios are in range." } else { "" };
@@ -605,6 +612,16 @@ fn RatioExample<'a>(t: Msg, example: &'a ExampleBounds, errors: Option<&'a Error
             <label for={e.id(f.capacity)}>"Example half-unit capacity (optional)"</label>
             <input type="number" {..e.control(f.capacity)} value={CAPACITY.input_value(&example.capacity)} {..CAPACITY}>
             {e.message(f.capacity)}
+            <label for={e.id(f.distance)}>"Example distance (optional)"</label>
+            <Stepper>
+                <NumberField
+                    field={&Number {
+                        value: example.distance.clone(), attrs: &e.aria(f.distance),
+                        ..Number::new(e.id(f.distance), f.distance, DISTANCE, "Shorter", "Longer")
+                    }}
+                />
+            </Stepper>
+            {e.message(f.distance)}
             <button>"Check the example ratios"</button>
         </form>
     }

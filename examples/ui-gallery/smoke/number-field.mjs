@@ -158,11 +158,22 @@ async function sizeForm(gallery) {
       const portion = page.getByLabel("Example portion (optional)");
       const limit = page.getByLabel("Example fine limit (optional)");
       const capacity = page.getByLabel("Example half-unit capacity (optional)");
+      const distance = page.getByLabel("Example distance (optional)");
       check(`${test}: the drawn portion is on its decimal grid`, await portion.inputValue() === "0.300000000001" &&
         await portion.evaluate(i => i.validity.valid), await portion.inputValue());
       check(`${test}: the fractional-base prefill is valid without editing it`,
         drawn === "1.5" && await size.evaluate(i => i.validity.valid), drawn);
       if (enhanced) {
+        await distance.evaluate(i => {
+          i.edits = [];
+          i.oninput = () => i.edits.push("input");
+          i.onchange = () => i.edits.push("change");
+        });
+        await distance.press("End");
+        await distance.press("End");
+        check("End repairs a large maximum from its submitted spelling and emits one edit",
+          await distance.evaluate(i => i.value === "1000000000000.009" && i.validity.valid && i.edits.join(" ") === "input change"),
+          await distance.inputValue());
         // Isolate the key action even if the server-rendered capacity regresses.
         await capacity.fill("9999999.5");
         await limit.fill("0.290000000001");
@@ -207,6 +218,7 @@ async function sizeForm(gallery) {
       const response = valid ? await post() : null;
       const submitted = new URLSearchParams(response?.request().postData());
       check(`the gallery handler accepts the ${test} value`, response?.status() === 200 &&
+        (!enhanced || submitted.get("distance") === "1000000000000.009") &&
         submitted.get("size") === expected && submitted.get("portion") === "0.300000000001" &&
         submitted.get("limit") === (enhanced ? "0.300000000001" : "0.000000000001") && submitted.get("capacity") === "9999999.5",
         response ? String(response.status()) : "native submission blocked");

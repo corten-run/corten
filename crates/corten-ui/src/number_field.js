@@ -147,13 +147,14 @@ function format(input, unchanged, end) {
   const base = input.min || input.defaultValue, stepPlaces = decimals(input.step), gridPlaces = Math.max(decimals(base), stepPlaces);
   const places = input.min ? gridPlaces : stepPlaces;
   const written = decimals(value);
-  const number = input.valueAsNumber;
   // Repair a mismatched endpoint/no-op at step precision. An admitted number can
   // carry the base's finer digits; only round excess places of a known fixed grid.
   const repairPlaces = v.stepMismatch ? stepPlaces : gridPlaces;
   if ((end || unchanged) && written > repairPlaces && gridPlaces <= 100 && (v.stepMismatch || !/e/i.test(base) && !/e/i.test(input.step))) {
+    // Round the text the form sends: valueAsNumber can lose low digits at large magnitudes.
+    const number = Number(value);
     const rounded = number.toFixed(repairPlaces);
-    if (v.stepMismatch || Number(rounded) !== Number(value)) {
+    if (v.stepMismatch || Number(rounded) !== number) {
       input.value = rounded;
       if (fits()) return true;
       input.value = value;
@@ -163,6 +164,7 @@ function format(input, unchanged, end) {
   const valid = fits();
   if (places > 100 || (valid && (written >= places || /e/i.test(value)))) return valid;
   // Some engines admit the same native number only with a fixed spelling.
+  const number = input.valueAsNumber;
   input.value = valid ? value + (written ? "" : ".") + "0".repeat(places - written) : number.toFixed(places);
   if (input.valueAsNumber === number && fits()) return true;
   if (valid) input.value = value;
