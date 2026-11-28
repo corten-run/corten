@@ -560,14 +560,18 @@ the write redirects to, or its own ([design Choice 66](../design.md#choice-write
 
 A nav link is written from one mention of its route, `<a {..req.nav(&url::News)}>"News"</a>`:
 `href`, `data-nav` and `aria-current="page"` when it is the page (`req.nav_section` for a link
-that stays current on the pages under it). The full load renders `aria-current`, and the runtime
-moves it after each client navigation, so the header is right without rendering again. It does
-the same after a patch that puts a nav link on the page, which the server marked against the
-request that made the patch (a form's action), not the page. A link it makes current, or finds
-current when it first sees it (on a full load, or in a row a write's page or a patch draws
-again), is put in the middle of the nearest box around it that overflows sideways and scrolls
-(a nav row wider than the bar), or its start at the box's when it is wider, when it is shown and
-out of that box's view: at once, in the next frame, and never by scrolling the page. A link that
+that stays current on the pages under it). An SVG anchor with these nav attributes is also
+ranked: its `href` must be a path on this site and resolve against its base URL to this origin.
+Ranking does not touch SVG anchors without the nav mark; `xlink:href` alone does not enroll one.
+HTML anchors in SVG `foreignObject` content behave like any other HTML anchor. The full load
+renders `aria-current`, and the runtime moves it after each client navigation, so the header is
+right without rendering again. It does the same after a patch that puts a nav link on the page,
+which the server marked against the request that made the patch (a form's action), not the page.
+A link it makes current, or finds current when it first sees it (on a full load, or in a row a
+write's page or a patch draws again), is put in the middle of the nearest box around it that
+overflows sideways and scrolls (a nav row wider than the bar), or its start at the box's when it
+is wider, when it is shown and out of that box's view: at once, in the next frame, and never by
+scrolling the page. A link that
 stays current is left where the user scrolled it, and so is one in a row in `<main>` the user
 scrolled sideways (back to its start too) when a swap keeps their place (`data-keep-place`, a read
 again). A tag
