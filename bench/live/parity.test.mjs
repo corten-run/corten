@@ -214,15 +214,19 @@ test("Topcoat cold build has its own bounded deadline before any native scenario
   const root = await mkdtemp(join(tmpdir(), "live-topcoat-build-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const group = "recoverable-live", profile = "native-feed";
-  for (const elapsedMs of [360_000, 900_001]) {
-    const out = join(root, String(elapsedMs)), calls = [];
+  for (const { elapsedMs, timeoutStatus, expectTimeout } of [
+    { elapsedMs: 360_000, timeoutStatus: 255, expectTimeout: false },
+    { elapsedMs: 900_001, timeoutStatus: 255, expectTimeout: true },
+    { elapsedMs: 900_001, timeoutStatus: 0, expectTimeout: true },
+  ]) {
+    const out = join(root, `${elapsedMs}-${timeoutStatus}`), calls = [];
     let launched = false;
     const ok = await runLiveAdapters({ group, out, requested: "topcoat", build: true, profile, measure: true }, {
       chromium: { launch() { launched = true; throw new Error("unexpected browser"); } },
       spawn(program, args, { timeout }) {
         calls.push([program, args[0], timeout]);
         if (args[0] === "build" && elapsedMs > timeout) {
-          return { status: 255, signal: null, error: new Error("spawnSync docker ETIMEDOUT"), stdout: "", stderr: "" };
+          return { status: timeoutStatus, signal: null, error: new Error("spawnSync docker ETIMEDOUT"), stdout: "", stderr: "" };
         }
         if (args[0] === "build") return { status: 0, signal: null, stdout: "", stderr: "" };
         // Stop at post-build inspection without launching a container.
@@ -232,8 +236,8 @@ test("Topcoat cold build has its own bounded deadline before any native scenario
     assert.equal(ok, false);
     assert.equal(launched, false);
     assert.deepEqual(calls.map(([program, operation]) => [program, operation]),
-      elapsedMs <= 900000 ? [["docker", "image"], ["docker", "build"], ["docker", "image"]]
-        : [["docker", "image"], ["docker", "build"]]);
+      expectTimeout ? [["docker", "image"], ["docker", "build"]]
+        : [["docker", "image"], ["docker", "build"], ["docker", "image"]]);
     assert.equal(calls[1][2], 900000);
     const ledger = JSON.parse(await readFile(join(out, "coverage.json")));
     const cell = ledger.cells.find(({ app }) => app === "topcoat");
@@ -242,7 +246,8 @@ test("Topcoat cold build has its own bounded deadline before any native scenario
     assert.equal(ledger.readyForLoad, false);
     assert.equal(Object.hasOwn(cell, "artifact"), false);
     const failure = JSON.parse(await readFile(join(out, "topcoat-failure.json")));
-    assert.equal(failure.receipt.error, elapsedMs > 900000 ? "spawnSync docker ETIMEDOUT" : undefined);
+    assert.equal(failure.receipt.error, expectTimeout ? "spawnSync docker ETIMEDOUT" : undefined);
+    if (expectTimeout) assert.equal(failure.receipt.status, timeoutStatus);
     const plan = JSON.parse(await readFile(join(out, "plan.json")));
     const oldInventory = plan.inventory.map((entry) => {
       if (entry.app !== "topcoat") return entry;
