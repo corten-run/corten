@@ -449,10 +449,15 @@ test("Evidence covers every real source-custody root and its descendants", () =>
 });
 
 test("native kernel controls run for fixture and tooling inputs, not portable source custody alone", () => {
+  const watchlist = "scripts/smoke/page-writes.mjs";
+  assert.equal(selectEvidence([watchlist]), true);
+  assert.equal(selectKernel([watchlist]), false);
   for (const path of ["bench/workloads/isolated/bootstrap.mjs", "scripts/benchmark-kernel-ci.sh",
-    "scripts/ci-docker-hub-mirror.sh", "scripts/ci-docker-hub-mirror.mjs",
+    "scripts/benchmark-ssh-ingress-ci.sh", "scripts/ci-docker-hub-mirror.sh", "scripts/ci-docker-hub-mirror.mjs",
+    "scripts/benchmark-scope.mjs", "scripts/smoke-other/new-helper.mjs",
     ".github/workflows/benchmark-evidence.yml", "package-lock.json"]) {
     assert.equal(selectKernel([path]), true, path);
+    assert.equal(selectKernel([watchlist, path]), true, path);
   }
   for (const path of ["crates/corten/src/lib.rs", "Cargo.toml", "Cargo.lock", "docs/design.md"]) {
     assert.equal(selectKernel([path]), false, path);
@@ -489,7 +494,11 @@ function kernelEntries() {
 }
 
 test("every local module used by native kernel controls selects the kernel job", async () => {
-  const inputs = await localImports(kernelEntries());
+  // Alongside the kernel shell's entries and spawned fixtures, the workflow, SSH ingress
+  // shell and registry-mirror shell run these Node modules directly.
+  const inputs = await localImports([...kernelEntries(), "bench/workloads/cloud-bootstrap-execution.test.mjs",
+    "bench/json-api/load-resource-probe.mjs", "bench/workloads/cloud-contract.mjs",
+    "bench/workloads/isolated/control-admission.mjs", "scripts/ci-docker-hub-mirror.mjs"]);
   assert.deepEqual(inputs.filter(input => !selectKernel([input])).sort(), [], "unselected native kernel inputs");
 });
 

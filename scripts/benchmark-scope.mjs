@@ -72,7 +72,8 @@ export function selectEvidence(paths) {
 }
 
 export function selectKernel(paths) {
-  return paths === undefined || paths.some(path => matches(path, kernelInputs));
+  // The watchlist's browser smoke helpers are portable evidence inputs, not native fixtures.
+  return paths === undefined || paths.some(path => matches(path, kernelInputs) && !path.startsWith("scripts/smoke/"));
 }
 
 export function selectRequestCost(paths) {
