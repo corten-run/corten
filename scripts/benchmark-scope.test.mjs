@@ -465,8 +465,7 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
   assert.equal(selectKernel(undefined), true);
 });
 
-function kernelEntries() {
-  const read = path => readFileSync(new URL(path, root), "utf8");
+function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8")) {
   const steps = parse(read(".github/workflows/benchmark-evidence.yml")).jobs.kernel.steps;
   const commands = steps.map(step => step.run ?? "").join("\n");
   const shells = [...new Set(Array.from(commands.matchAll(/\b((?:scripts|bench)\/[\w/.-]+\.sh)\b/g), match => match[1]))];
@@ -474,7 +473,7 @@ function kernelEntries() {
   const script = [commands, ...shells.map(path =>
     read(path).replaceAll("$here/", path.slice(0, path.lastIndexOf("/") + 1)))].join("\n");
   // Read Node arguments and inline imports, including the generated unit's test path.
-  const paths = [...script.matchAll(/(?:^|[\s"'`])(?:\$checkout\/|\.\/)?([\w/.$\-{}]+\.mjs)(?=[\s"'`]|$)/g)]
+  const paths = [...script.matchAll(/(?:^|[\s"'`])(?:\$checkout\/|\.\/)?([\w/.$\-{}]+\.mjs)(?=[\s"'`;&|()<>]|$)/g)]
     .map(([, path]) => path);
   assert.ok(paths.length > 0, "no kernel Node entries");
   const entries = paths.flatMap(path => {
@@ -498,6 +497,14 @@ function kernelEntries() {
   }
   return { shells, modules: [...new Set([...entries, ...spawned])] };
 }
+
+test("the native input guard sees a module before a shell command terminator", () => {
+  const helper = "scripts/smoke/parts.test.mjs";
+  const { modules } = kernelEntries(path => readFileSync(new URL(path, root), "utf8") +
+    (path === "scripts/benchmark-ssh-ingress-ci.sh" ? `\nif true; then "$node" ${helper}; fi\n` : ""));
+  assert.ok(modules.includes(helper));
+  assert.equal(selectKernel([helper]), false);
+});
 
 test("every local module used by native kernel controls selects the kernel job", async () => {
   const { shells, modules } = kernelEntries();
