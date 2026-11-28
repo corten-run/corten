@@ -43,6 +43,15 @@ function loadEvidence(p, browser) {
   else assert.ok(!Object.hasOwn(p, "codingCounts") && !Object.hasOwn(p, "unobserved200s"), "coding coverage belongs only to browser-offer rows");
 }
 const outcomeText = (p) => `${p.failed} of ${p.requests} requests failed (${(p.failedRate * 100).toFixed(2)}%), ${p.dropped} fixed-rate iterations dropped, ${p.checksFailed} checks failed`;
+function timedCodingMark(runs, phase) {
+  const passes = runs.map((r) => r.phases[phase]).filter(Boolean);
+  if (!passes.length) return " (no timed pass)";
+  const declared = codingCategories.filter((key) => passes.some((p) => p.codingCounts[key] > 0));
+  const parts = [declared.length ? `${declared.length > 1 ? "mixed" : "declared"}: ${declared.join(", ")}` : "no declared coding observed"];
+  if (declared.includes("identity")) parts.push("unmatched compression");
+  if (passes.some((p) => p.unobserved200s || p.requests === p.failed)) parts.push("incomplete coverage");
+  return ` (${parts.join("; ")})`;
+}
 // An app container that stopped during a load phase is its outcome (#1128), recorded on the
 // profile's last run, which ran only the phases before it. It must agree with itself and the run.
 function stopEvidence(run) {
@@ -363,7 +372,8 @@ export function report(s, { convergence = null } = {}) {
           `|---|${split ? "---|" : ""}---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|${split ? "---:|---:|" : ""}`);
         for (const { app, a, droplet, corten } of rows) {
           const p = a.phases[key][phase];
-          const mark = (p.appOutcomes ? ` * (${p.appOutcomes} of ${p.passes} passes)` : "") + (p.stopped ? stoppedMark(p.passes, p.asked) : "");
+          const mark = (p.appOutcomes ? ` * (${p.appOutcomes} of ${p.passes} passes)` : "") + (p.stopped ? stoppedMark(p.passes, p.asked) : "")
+            + (encoding === "browser" ? timedCodingMark(a.runs[key], phase) : "");
           const metrics = ["rps", "p50", "p95", "p99", "cpuAvgPct", "cpuPerRequestUsec", "memAvgMiB", "memMaxMiB", "perCpuSecond"];
           const failed = p.passes ? { median: p.failedRate.median * 100, min: p.failedRate.min * 100, max: p.failedRate.max * 100 } : null;
           // Each app beside its own droplet's Corten, as a ratio of medians. A stopped stage's

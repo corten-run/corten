@@ -153,7 +153,9 @@ records coding before the status check. Replay checks the exact k6 command and r
 every checked 200 needs an observation, and any shortfall must fit both the unchecked
 successes and the bounded unfinished iterations. The summary counts those successes as
 unobserved without assigning a coding. Identity includes an absent header. An unsupported
-declaration is counted separately without naming the server's header value.
+declaration is counted separately without naming the server's header value. Each browser-offer
+timing row names the declarations from its own measured passes and flags mixed declarations,
+identity fallback or incomplete coverage. The separate untimed sample does not label that row.
 
 After ordinary source qualification and parity and before timing, one bounded, untimed
 GET per offer is made to each of the four `item_1` routes on the checked app and source.

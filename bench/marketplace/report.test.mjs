@@ -18,6 +18,23 @@ import { groupApps } from "./groups.mjs";
 import { boundedFeatureProfile, boundedQualificationSettings, featureProfile, produceBoundedQualification, qualification, qualificationSettings } from "./feature-contract.mjs";
 import { boundedQualificationProbes, qualificationProbes } from "./qualification-fixture.mjs";
 
+test("a browser-offer timing row labels its own declarations, independent of the untimed sample", () => {
+  const round = summaryFixture("a".repeat(40), { schema: browserRowsSchema });
+  const first = round.apps.corten.runs["api-neutral-json-browser"][0].phases.fixed;
+  const fixed = () => report(round).split("## Locale-neutral JSON")[1].split("### HTTP source · Browser offer")[1]
+    .split("#### Fixed ")[1].split("#### ")[0].split("\n").find((line) => /^\| corten /i.test(line));
+  assert.match(fixed(), /declared: zstd\)/);
+  first.codingCounts.identity = first.codingCounts.zstd;
+  first.codingCounts.zstd = 0;
+  assert.match(fixed(), /mixed: identity, zstd; unmatched compression/);
+  first.codingCounts.identity--;
+  first.unobserved200s = 1;
+  assert.match(fixed(), /incomplete coverage/);
+  first.codingCounts.unsupported = first.codingCounts.identity;
+  first.codingCounts.identity = 0;
+  assert.match(fixed(), /unsupported/);
+});
+
 test("v7 counts both offers in the convergence denominator but the optional pass is identity context only", (t) => {
   const round = summaryFixture("a".repeat(40), { schema: browserRowsSchema });
   const selected = round.options.apps;
