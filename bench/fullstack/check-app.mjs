@@ -25,6 +25,14 @@ docker("network", "create", network);
 const key = "run.corten.fullstack.review", owner = randomUUID();
 const label = `${key}=${owner}`;
 const created = new Map();
+// The guide asks reviewers to post the output; do not copy arbitrary daemon messages into it.
+function problem(r) {
+  if (r.error?.code === "ENOENT") return "Docker executable not found";
+  if (r.error?.code === "ETIMEDOUT") return "Docker command timed out";
+  if (/port is already allocated|address already in use/i.test(r.stderr ?? "")) return "host port already in use";
+  if (/container name .*already in use/i.test(r.stderr ?? "")) return "container name already in use";
+  return r.status === 0 ? "unexpected Docker output" : Number.isInteger(r.status) ? `Docker exit ${r.status}` : "Docker command failed";
+}
 function owned(id) {
   const inspect = docker("container", "inspect", "--format", `{{.Id}} {{index .Config.Labels "${key}"}}`, id);
   return inspect.status === 0 && inspect.stdout.trim() === `${id} ${owner}`;
@@ -47,9 +55,11 @@ for (const n of new Set([reference, name])) {
   const result = docker("create", "--label", label, ...args);
   const id = result.stdout?.trim();
   if (result.status !== 0 || !id || !/^[0-9a-f]{64}$/.test(id))
-    throw new Error(`fsw-${n}: create not acknowledged; the name must be free. Inspect containers with label ${label}`);
+    throw new Error(`fsw-${n}: create not acknowledged (${problem(result)}); inspect containers with label ${label}`);
   created.set(n, id);
-  if (!owned(id) || docker("start", id).status !== 0) throw new Error(`fsw-${n}: start not confirmed for ${id}`);
+  if (!owned(id)) throw new Error(`fsw-${n}: container ownership not confirmed; start refused`);
+  const start = docker("start", id);
+  if (start.status !== 0) throw new Error(`fsw-${n}: start not confirmed for ${id} (${problem(start)})`);
 }
 const base = `http://localhost:${app.port}`;
 for (const n of [reference, name]) {

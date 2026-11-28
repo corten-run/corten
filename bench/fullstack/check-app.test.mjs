@@ -22,7 +22,8 @@ async function fake(mode) {
     if (op === "network") return result(0);
     if (op === "create") {
       const slot = index++;
-      if (mode === "collision" && slot === 1) return result(125);
+      if (mode === "missing-docker") return { status: null, stdout: null, stderr: null, error: { code: "ENOENT" } };
+      if (mode === "collision" && slot === 1) return { ...result(125), stderr: "Container name privateCanary already in use" };
       if (mode === "unacknowledged") return result(0, "fsw-corten");
       const label = args[args.indexOf("--label") + 1];
       if (!/^run\.corten\.fullstack\.review=.+$/.test(label)) throw Error("missing owner label");
@@ -37,7 +38,7 @@ async function fake(mode) {
       if (mode === "wrong-id" && id === ids[0]) return result(0, ids[1] + " " + labels.get(id));
       return result(0, id + " " + labels.get(id));
     }
-    if (op === "start") return result(mode === "failed-start" ? 1 : 0);
+    if (op === "start") return mode === "failed-start" ? { ...result(1), stderr: "privateCanary: port is already allocated" } : result(0);
     if (op === "logs") return result(0, "owned app diagnostics");
     if (op === "rm" && args.join(" ") === "rm -f -v " + id) return result(mode === "failed-remove" ? 1 : 0);
     throw Error("unexpected Docker operation");
@@ -57,7 +58,7 @@ async function fake(mode) {
 
 for (const [mode, code, removed] of [
   ["normal", 0, [0, 1]], ["keep", 0, []], ["collision", 1, [0]], ["replacement", 1, [1]],
-  ["unacknowledged", 1, []], ["foreign", 1, []], ["wrong-id", 1, []], ["failed-start", 1, [0]],
+  ["unacknowledged", 1, []], ["missing-docker", 1, []], ["foreign", 1, []], ["wrong-id", 1, []], ["failed-start", 1, [0]],
   ["failed-remove", 1, [0, 1]], ["bad-parity", 1, [0, 1]], ["unready", 1, [0, 1]], ["unready-foreign", 1, [1]],
 ]) {
   test("fullstack app review containers: " + mode, () => {
@@ -71,6 +72,11 @@ for (const [mode, code, removed] of [
     if (["unacknowledged", "foreign", "wrong-id"].includes(mode)) assert.ok(!calls.some(([op]) => op === "start"));
     if (mode === "replacement" || mode === "failed-remove") assert.match(r.stderr, /removal not confirmed/);
     if (mode === "collision" || mode === "unacknowledged") assert.match(r.stderr, /create not acknowledged/);
+    if (mode === "collision") assert.match(r.stderr, /container name already in use/);
+    if (mode === "wrong-id" || mode === "foreign") assert.match(r.stderr, /ownership not confirmed; start refused/);
+    if (mode === "missing-docker") assert.match(r.stderr, /Docker executable not found/);
+    if (mode === "failed-start") assert.match(r.stderr, /host port already in use/);
+    assert.doesNotMatch(r.stderr, /privateCanary/);
     assert.deepEqual(calls.filter(([op]) => op === "logs").map(([, id]) => id), mode === "unready" ? [ids[0]] : []);
     if (mode === "unready") assert.match(r.stderr, /owned app diagnostics/);
     if (code === 0) assert.match(r.stdout, /all passed/);
