@@ -363,8 +363,11 @@ benchmark IDs through an app. If a plan assigns two operations the same native r
 the load phase refuses ambiguous attribution rather than changing the seed/plan or filling
 expected counters. A prior pending read cannot be reassigned to another operation. Orphan
 fetches, cached work, failed cancellation and any loaded semantic failure reject the window.
-Every complete cycle is checked by the unchanged mixed oracle. Expensive oracle checks are
-outside individual primary HTTP latency observations, never a substitute for real responses.
+Every complete cycle is checked by the mixed oracle. The load worker validates and freezes its
+own plan and records before warmup, then reuses the expected pages formatted on warmup cycles.
+It still checks each new capture; saved replay independently validates the plan and records.
+Oracle checks are outside individual primary HTTP latency observations, never a substitute for
+real responses.
 
 Defaults are three passes, a 15-second native warmup, a 30-second calibration and 120-second
 steady admission window, with at most 16 complete cycles and 120 seconds to drain the last

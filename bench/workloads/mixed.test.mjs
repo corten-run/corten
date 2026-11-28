@@ -9,7 +9,7 @@ import { inspect } from "node:util";
 import { sources as marketplaceSources } from "../catalog/contract.mjs";
 import { locales as marketplaceLocales } from "../marketplace/contract.mjs";
 import { expectedPage, labels } from "../marketplace/records.mjs";
-import { bindNativeForm, categories, createPlan, locales, outcomes, planSchema, responseStatuses, resultSchema, sources, validateResults, workload } from "./mixed.mjs";
+import { bindNativeForm, categories, createPlan, locales, outcomes, planSchema, prepareResultsValidator, responseStatuses, resultSchema, sources, validateResults, workload } from "./mixed.mjs";
 
 // Small numeric marketplace records, not a frozen adapter inventory or deployment profile.
 function fixture() {
@@ -82,6 +82,54 @@ function setup(changes) {
 }
 const find = (capture, category, variant) => capture.results.find((r) => r.request.category === category && (variant === undefined || r.request.variant === variant));
 const validate = ({ plan, capture, input }) => validateResults(plan, capture, input.records);
+
+test("prepared validation reuses only frozen worker inputs and checks each new capture like replay", () => {
+  const { plan, capture, input: { records } } = setup();
+  Object.freeze(plan);
+  Object.freeze(records); // A frozen root alone must not admit mutable children.
+  const check = prepareResultsValidator(plan, records);
+  assert.throws(() => { plan.requests[0].query.sort = "desc"; }, TypeError);
+  assert.throws(() => { records.item_1.listings[0].quantity++; }, TypeError);
+
+  const expected = validateResults(plan, capture, records);
+  assert.equal(expected.functionalPassed, true);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(JSON.stringify(check(plan, structuredClone(capture), records)), JSON.stringify(expected));
+  }
+  const otherPlan = structuredClone(plan), otherRecords = structuredClone(records);
+  assert.deepEqual(validateResults(otherPlan, capture, otherRecords), expected);
+  assert.throws(() => check(otherPlan, capture, records), /prepared plan or records differ/);
+  assert.throws(() => check(plan, capture, otherRecords), /prepared plan or records differ/);
+
+  for (const [alter, reason] of [
+    [(c) => { c.effectivePlan.requests[0].locale = null; }, /saved effective plan/],
+    [(c) => { find(c, "page").page.title = "Changed"; }, /localized page\/listings\/message differs/],
+    [(c) => { find(c, "json").record.title = "Changed"; }, /numeric JSON differs/],
+    [(c) => { find(c, "accepted-write").state.readback.alerts = []; }, /write effect\/readback differs/],
+    [(c) => { find(c, "slow", "deadline").upstream.pending = 1; }, /upstream work leaked/],
+  ]) {
+    const changed = structuredClone(capture);
+    alter(changed);
+    assert.throws(() => validateResults(plan, changed, records), reason);
+    assert.throws(() => check(plan, changed, records), reason);
+  }
+  assert.deepEqual(check(plan, capture, records), expected);
+});
+
+test("preparation refuses a changed plan or records and accessor-backed input", () => {
+  const { plan, input: { records } } = setup();
+  const otherPlan = structuredClone(plan);
+  otherPlan.requests[0].locale = null;
+  assert.throws(() => prepareResultsValidator(otherPlan, structuredClone(records)), /effective plan is corrupt or incompatible/);
+  const changedRecords = structuredClone(records);
+  changedRecords.item_1.title = "Different but schema-valid";
+  assert.throws(() => prepareResultsValidator(plan, changedRecords), /effective plan is corrupt or incompatible/);
+  const accessorRecords = structuredClone(records);
+  let reads = 0;
+  Object.defineProperty(accessorRecords.item_1, "title", { get() { reads++; return "Not data"; } });
+  assert.throws(() => prepareResultsValidator(plan, accessorRecords), /prepared inputs must be plain JSON data/);
+  assert.equal(reads, 0);
+});
 
 test("seeded plan covers every category, source, locale and variant without a load profile", () => {
   const { plan, input } = setup();

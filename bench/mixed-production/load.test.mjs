@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { records as fixture } from "../marketplace/fixtures.mjs";
 import { expectedPage, labels } from "../marketplace/records.mjs";
 import { createPlan } from "../workloads/mixed.mjs";
-import { control, expectedOutcome, sleep, upstreamEvidence } from "./capture.mjs";
+import { control, expectedOutcome, prepareOracle, sleep, upstreamEvidence } from "./capture.mjs";
 import { loadCycle, loadPaths } from "./load-capture.mjs";
 import { loadUpstream } from "./load-upstream.mjs";
 import { deriveWindow, observedCpuCeiling } from "./metrics.mjs";
@@ -27,7 +27,7 @@ const records = fixture(), plan = createPlan({ seed: 42, clients: 2, repetitions
 const settings = { completeDelayMs: 1, slowDelayMs: 50, cleanupMs: 1 };
 
 // Oracle test vectors only. These objects are never native app/benchmark receipts.
-async function vector(source, corrupt = false) {
+async function vector(source, corrupt = false, { checkCycle, cyclePlan = plan, cycleRecords = records, pause = sleep } = {}) {
   const states = new Map(), modes = new Map(), saved = [];
   let active = 0, maximumActive = 0, unitClock = 0;
   const transport = {
@@ -35,7 +35,7 @@ async function vector(source, corrupt = false) {
       contentType: "application/x-www-form-urlencoded", fields: ["email", "target_price"], transport: { secret: "PRIVATE-TRANSPORT" } }; },
     async readState(request) { return structuredClone(states.get(request.client) ?? []); },
     async send(request, binding, evidence) {
-      active++; maximumActive = Math.max(maximumActive, active); await sleep(1); active--;
+      active++; maximumActive = Math.max(maximumActive, active); await pause(1); active--;
       if (!corrupt && request.category === "accepted-write") states.set(request.client, [...(states.get(request.client) ?? []), { item_id: request.itemId, email: request.input.email, target_minor: request.targetMinor }]);
       const outcome = expectedOutcome(request), status = outcome === "cancelled" ? 0 : outcome === "deadline" ? 503 : 200;
       evidence.stages.push({ stage: "primary", status, elapsedMs: 0.1 });
@@ -57,7 +57,7 @@ async function vector(source, corrupt = false) {
         pending: 0, mode, events: source === "api" ? [{ path }] : [] };
     },
   };
-  const captured = await loadCycle({ plan, records, app: "corten", source, settings, transport, injector,
+  const captured = await loadCycle({ plan: cyclePlan, records: cycleRecords, app: "corten", source, settings, transport, injector, checkCycle,
     // Unit metric vectors must not inherit a loaded host's process-start delay.
     // The real native worker supplies its own actual performance.now() epoch.
     now: () => ++unitClock, save: async (request, value) => saved.push({ requestId: request.id, ...value }) });
@@ -86,6 +86,20 @@ test("API slow/cancel/deadline vectors retain path-scoped observations and uncha
   const { captured } = await vector("api");
   assert.equal(captured.passed, true); assert.equal(captured.operations.length, 31);
   assert.equal(captured.operations.filter((r) => r.category === "slow").length, 9);
+});
+
+test("prepared fixture and API cycles save the same receipts and keep readback refusals", async () => {
+  for (const source of ["fixture", "api"]) {
+    const cyclePlan = structuredClone(plan), cycleRecords = structuredClone(records);
+    const pause = async () => {}; // Deterministic concurrent completion order and unit-clock receipts.
+    const checkCycle = prepareOracle(cyclePlan, cycleRecords);
+    for (const corrupt of [false, false, true]) { // Fill and hit the cache, then refuse a new bad capture.
+      const baseline = await vector(source, corrupt, { pause });
+      const actual = await vector(source, corrupt, { cyclePlan, cycleRecords, checkCycle, pause });
+      assert.equal(baseline.captured.passed, !corrupt);
+      assert.equal(JSON.stringify(actual), JSON.stringify(baseline));
+    }
+  }
 });
 
 test("ambiguous native paths are refused rather than manufacturing request attribution or changing the seed", () => {
