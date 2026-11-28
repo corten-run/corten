@@ -74,9 +74,10 @@ The v4 namespace keeps the existing SHA-256 references and the binary byte contr
 The sorted `packed` subset of `structured` marks pages stored as a single zlib stream
 over canonical JSON plus a newline. Timed DOM capture still writes byte-identical v3
 pages. After the journey, the completed-cell writer first reuses a fully retained
-raw layout, adding no files or bytes. Otherwise it checks packing before publishing;
-if packing fails the record or remaining inventory bounds, it tries the raw v3 layout
-instead. The store hashes and rechecks the physical bytes like every
+raw layout, adding no files or bytes. Otherwise it checks packing before publishing
+and prefers the raw layout if it adds fewer files or bytes without adding more of
+the other. If packing fails the record or remaining inventory bounds, it tries the
+raw layout instead. The store hashes and rechecks the physical bytes like every
 other blob. Replay inflates with an output limit, rejects trailing data and refuses
 mixed-codec structural edges within a root. A raw page is canonical JSON plus a newline.
 A page is a two-element tuple: `["v",value]` for

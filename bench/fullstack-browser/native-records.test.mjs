@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EvidenceStore, openEvidence, encoded, sha256 } from "./native-evidence.mjs";
-import { jsonSha256, encodeMetadata } from "./json-records.mjs";
+import { jsonSha256, encodeMetadata, writeJSON } from "./json-records.mjs";
 
 // Repeated native journals/proofs and cumulative upstream samples, not large
 // error strings. Each logical occurrence must survive, including failed cells.
@@ -126,9 +126,10 @@ test("timed store JSON keeps the exact raw page while completed records can use 
   const raw = store.json(observation);
   assert.equal(raw.sha256, sha256(encoded(["v", observation])));
   assert.equal(store.packed.size, 0);
-  const packed = store.recordJSON("result", { observation: raw });
+  const result = { observation: raw, proof: "result-".repeat(64) };
+  const packed = store.recordJSON("result", result);
   assert.deepEqual(store.readJSON(raw), observation);
-  assert.deepEqual(store.readJSON(packed), { observation: raw });
+  assert.deepEqual(store.readJSON(packed), result);
   assert.deepEqual(store.seal().packed, [packed.sha256]);
   const reader = openEvidence(folder);
   assert.deepEqual(reader.json(reader.json(packed).observation), observation);
@@ -184,6 +185,46 @@ test("a zero-cost raw record leaves the last slot and bytes for later observatio
     assert.deepEqual(reader.json(next), second);
     reader.finish();
   });
+});
+
+test("a partially retained raw record costs less than packing and leaves room for the next timed page", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "browser-records-prefix-")); t.after(() => rmSync(folder, { recursive: true }));
+  const store = new EvidenceStore(folder);
+  const receipt = (id) => ({ id, observations: Array.from({ length: 4 }, (_, i) => sha256(`${id}/${i}`)) });
+  const chunks = Object.fromEntries(Array.from({ length: 18 }, (_, chunk) => [
+    `chunk-${chunk}`, Array.from({ length: 64 }, (_, i) => receipt(chunk * 64 + i)),
+  ]));
+  const initial = store.json(chunks);
+  const value = { ...chunks, "chunk-17": [...chunks["chunk-17"], receipt(18 * 64)] };
+  const original = store.files;
+  const plan = (packed) => {
+    const pages = new Map();
+    const ref = writeJSON(value, (bytes) => {
+      const hash = sha256(bytes);
+      if (!original.has(hash)) pages.set(hash, bytes.length);
+      return { path: `native-evidence/blobs/${hash}`, bytes: bytes.length, sha256: hash };
+    }, new Set(), packed);
+    return { ref, count: pages.size, bytes: [...pages.values()].reduce((sum, n) => sum + n, 0) };
+  };
+  const raw = plan(false), packed = plan(true);
+  const costs = ({ count, bytes }) => `${count} files, ${bytes} bytes`;
+  assert.ok(raw.count > 0 && raw.count < packed.count && raw.bytes < packed.bytes, `raw: ${costs(raw)}; packed: ${costs(packed)}`);
+  const near = new Map(original);
+  Object.defineProperty(near, "size", { get: () => 50_000 - packed.count + [...near.keys()].filter((key) => !original.has(key)).length });
+  store.files = near;
+  let result, next;
+  try {
+    result = store.recordJSON("result", value);
+    next = store.json({ next: "timed page after record storage" });
+  } finally { store.files = new Map(near); }
+  assert.deepEqual(result, raw.ref);
+  assert.equal(store.packed.size, 0);
+  store.seal();
+  const reader = openEvidence(folder);
+  assert.deepEqual(reader.json(initial), chunks);
+  assert.deepEqual(reader.json(result), value);
+  assert.deepEqual(reader.json(next), { next: "timed page after record storage" });
+  reader.finish();
 });
 
 test("byte consumption cannot stand in for validating a packed declaration", (t) => {

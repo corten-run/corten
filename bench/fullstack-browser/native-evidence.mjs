@@ -91,27 +91,33 @@ export class EvidenceStore {
     assert.equal(this.sealed, false);
     // Completed records are outside the timed journey. Try the wider layout
     // without touching the store: inlining can cost more than sharing.
-    const plan = (packed, reuseOnly = false) => {
+    const plan = (packed, ceiling) => {
       const pages = new Map();
-      let added = 0, total = this.total;
+      const cost = { files: 0, bytes: 0 };
       const root = writeJSON(value, (bytes) => {
         const hash = sha256(bytes), ref = { path: refPath(hash), bytes: bytes.length, sha256: hash };
         if (!this.files.has(hash) && !pages.has(hash)) {
-          assert.ok(!reuseOnly, "Raw JSON page not retained");
-          added++; total += bytes.length;
-          assert.ok(this.files.size + added <= maxFiles && total <= maxTotal, "Native evidence inventory exceeds bounds");
+          cost.files++; cost.bytes += bytes.length;
+          assert.ok(this.files.size + cost.files <= maxFiles && this.total + cost.bytes <= maxTotal,
+            "Native evidence inventory exceeds bounds");
+          assert.ok(!ceiling || cost.files <= ceiling.files && cost.bytes <= ceiling.bytes, "Raw layout costs more than its ceiling");
         }
         pages.set(hash, bytes);
         return ref;
       }, new Set(), packed);
-      return { pages, root, packed };
+      return { pages, root, packed, cost };
     };
-    let chosen;
-    // Never spend the remaining file/byte budget duplicating a complete raw
-    // record. Leave this quick check on the first page we do not already have.
-    try { chosen = plan(false, true); } catch {
-      try { chosen = plan(true); } catch { chosen = plan(false); }
+    const tryPlan = (packed, ceiling) => {
+      try { return plan(packed, ceiling); } catch { return null; }
+    };
+    // Start with zero-cost reuse. For other records keep the wider layout
+    // unless raw sharing is cheaper without spending more of either budget.
+    let chosen = tryPlan(false, { files: 0, bytes: 0 }) ?? tryPlan(true);
+    if (chosen?.packed) {
+      const raw = tryPlan(false, chosen.cost);
+      if (raw && (raw.cost.files < chosen.cost.files || raw.cost.bytes < chosen.cost.bytes)) chosen = raw;
     }
+    chosen ??= plan(false);
     for (const page of chosen.pages.values()) {
       const ref = this.blob(page); this.structured.add(ref.sha256);
       if (chosen.packed) this.packed.add(ref.sha256);
