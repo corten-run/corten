@@ -11440,8 +11440,15 @@ rules something out.
     gave is the trend's of 2026-11-26, tag `evidence/trend-2026-11-26`, which sized K = 60 on
     `plain` and K = 28 on `unstaged` from pilots of 100 placements, and both A/As resolved, with
     bounds of +0.62% as recorded and +0.31% with the labels swapped on `plain` and +0.47% and
-    +0.61% on `unstaged`: one run, which does not test how often an A/A so sized fails); a
-    spread measured on one setup holds
+    +0.61% on `unstaged`. In `evidence/own-http1-cycles`, the eligible pilot for `own-http1-on`'s
+    `get` sized K = 30: 6,905 of 200,000 draws failed in the normal model and 7,995 of 200,000
+    in the smoothed model (3.45% and 4.00%). Its gated A/A read +1.01% as recorded and +0.66%
+    with the labels swapped. The gate turned the reading away as intended; no saving was
+    claimed and the part was not run again, by the [maintainer's ruling](https://github.com/corten-run/corten/pull/2133#issuecomment-7233143961).
+    The gated reports in these two tags give 12 pilot-sized workload A/As, 11 resolved and
+    one unresolved. The miss is one draw, possible under either model, not a test of the
+    failure rate. The reports do not establish how often the rule misses or whether a pilot's
+    spread holds across runs or setups); a spread measured on one setup holds
     for another kernel or toolchain with the same CPU model, allocator and preloaded libraries,
     protocol and code;
     a second never-called function of 16 to 64 bytes laid last in `.text` costs a request
@@ -11629,7 +11636,11 @@ rules something out.
     2026-11-27 (UTC), the trend's first run, read from its tag at `d4a002f34`
     (`evidence/trend-2026-11-26`) for each pilot's K and sizing counts, each gated part's K,
     and its A/A's bounds as recorded and with the labels swapped, from each part's
-    `results/report.json`.
+    `results/report.json`; 2026-11-28, the eligible `get` pilot's sizing receipt and its gated
+    report in `evidence/own-http1-cycles` at `98c1618aa`: K = 30, +1.01% as recorded and +0.66%
+    swapped, reopening this Choice. The unresolved A/A turned the reading away, with no saving
+    claimed and no repeat. Counted the 12 pilot-sized workload A/As from the gated reports in
+    that tag and `evidence/trend-2026-11-26`. Their outcomes do not establish the failure rate.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -13328,13 +13339,11 @@ rules something out.
     its app's answers are 20 KiB and a little, short beside the megabyte and more either
     connection wrote there before it stopped.
 
-    One thing here is the runtime's and neither connection's: Tokio takes a socket it has just
-    accepted for readable before the socket's first event, so requests that come at once with
-    their client's end behind them may all be answered, by both connections alike, where on a
-    connection the server already holds the last of them is not.
-    `answers_made_are_sent_before_the_connection_closes` fixes the second (a review found it
-    had passed by the order of tasks, and would have passed with no look at all) and takes
-    either for the first. Tests:
+    A TCP read can take the requests before it sees their client's end, even on an established
+    connection. Then both connections may answer the last request as well.
+    `answers_made_are_sent_before_the_connection_closes` holds both TCP cases to a closed
+    connection and a whole, ordered prefix of four or five answers. It holds both connections
+    to exactly four when a pipe gives them all five requests and the end together. Tests:
     `a_request_whose_client_has_closed_its_side_by_its_turn_is_not_answered`,
     `a_request_that_comes_with_its_clients_end_is_answered_by_neither`.
 
@@ -13575,9 +13584,9 @@ rules something out.
     holds, by `bench/request-cost` as it is on `main`, callgrind over a socket with jemalloc
     preloaded, three counts of each case that agree within 1 and three runs of each idle figure
     over 5,000 connections, for `main` at `0e1d764fb`, for this change at `568aa8d1a`, with the
-    switch off and on (on by one call added to the kit's probe); between `568aa8d1a` and the
-    commit that wrote this, no file under `crates/` differs but in its tests and in
-    documentation comments, so the counts were not taken again;
+    switch off and on (on by one call added to the kit's probe); between `568aa8d1a` and
+    `2f8984ddc`, no file under `crates/` differs but in its tests and in documentation comments,
+    so the counts were not taken again in that range;
     the figures are in the
     text above, and the ones of earlier heads it names were taken the same way against the
     `main` of their time: `f02d8511f` against `8270df196`, `7076a0c95` and `8dbd3db5f` against
