@@ -155,6 +155,7 @@ async function stepBase(page) {
     { name: "an aligned maximum", min: "0", max: "2", step: "1", from: "0", key: "End", to: "2" },
     { name: "a maximum just above a whole step", min: "0", max: "2.00000001", step: "1", from: "0", key: "End", to: "2" },
     { name: "a maximum just below a whole step", min: "0", max: "1.99999999", step: "1", from: "0", key: "End", to: "1" },
+    { name: "a large maximum between cent steps", min: "1000000000000", max: "1000000000000.025", step: "0.01", from: "1000000000000", key: "End", to: "1000000000000.02" },
     { name: "the last fractional step below the maximum", min: "0.25", max: "0.9", step: "0.5", from: "0.25", key: "End", to: "0.75" },
     { name: "the last step below a negative maximum", min: "-2.3", max: "-0.1", step: "1", from: "-2.3", key: "End", to: "-0.3" },
     { name: "an exponent value in its native notation", min: "-5e-7", step: "0.00000001", from: "0", key: "Home", to: "-5e-7" },

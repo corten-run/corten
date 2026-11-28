@@ -548,11 +548,15 @@ macro_rules! float {
                 // With this many fixed digits (excluding sign and point), a float's rounding
                 // error is less than half the final decimal place. A grid point that reads back
                 // as this float must already be the spelling we wrote.
-                if text.len() <= $safe_digits + usize::from(decimals != 0) + usize::from(self.is_sign_negative()) {
-                    return text;
-                }
-                if let Some(max) = max {
+                let Some(max) = max else { return text };
+                if text.len() > $safe_digits + usize::from(decimals != 0) + usize::from(self.is_sign_negative()) {
                     prefer_step_decimal(&mut text, self, Bounds { min, max, step }, || (self as f64 - min as f64) / step as f64);
+                }
+                // Precision is for padding, not coercion. If a fractional prefill rounded
+                // to a different number, let the user see and correct its actual value.
+                if self.trunc() != self && text.parse::<$t>().ok() != Some(self) {
+                    text.clear();
+                    self.write_value(&mut text);
                 }
                 text
             }
@@ -1004,6 +1008,13 @@ mod tests {
 
     #[test]
     fn a_stepped_prefill_does_not_snap_an_invalid_value_to_the_grid() {
+        for value in [0.54f64, 0.46, 0.04] {
+            let bounds = Bounds::new(0.5, 10.0).step(1.0);
+            assert!(!bounds.holds(value));
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, format!(r#" value="{value}""#));
+        }
         let bounds = Bounds::new(0.25f32, 2e6).step(0.1);
         for (bounds, submitted, expected) in [
             (bounds, "1000000.50", "1000000.50"),

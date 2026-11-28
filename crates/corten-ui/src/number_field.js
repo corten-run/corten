@@ -123,7 +123,7 @@ function maximum(input) {
   // Some engines accept a near-grid max as valid. A zero step snaps it without
   // decrementing an aligned max; for an off-grid max they may still need stepDown.
   input.stepUp(0);
-  if (input.validity.stepMismatch) input.stepDown();
+  if (input.validity.stepMismatch || input.validity.rangeOverflow) input.stepDown();
   return input.valueAsNumber;
 }
 
