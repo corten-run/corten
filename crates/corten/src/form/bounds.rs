@@ -405,6 +405,7 @@ impl<T: Numeric> Stepped for T {}
 
 trait Float: Numeric {
     fn write_value(self, out: &mut String);
+    fn input_decimal(self) -> Option<Decimal>;
 }
 
 fn number_attr<T: Float>(name: &str, value: T, out: &mut String) {
@@ -493,6 +494,23 @@ macro_rules! float {
     ($($t:ty),*) => {$(
         impl sealed::Sealed for $t {}
         impl Float for $t {
+            fn input_decimal(self) -> Option<Decimal> {
+                // A decimal with at most six significant digits survives decimal -> f32 (or
+                // f64) -> six digits. No other equally short or shorter decimal can read as
+                // that float. Multiplication only proposes a candidate; division in the
+                // field's own type must read the exact same value as the stored float.
+                let mut n = (self * 1000.0).round() as i32;
+                if n.unsigned_abs() >= 1_000_000 || n as Self / 1000.0 != self {
+                    return Decimal::of(self);
+                }
+                let mut exponent = if n == 0 { 0 } else { -3 };
+                while n != 0 && n % 10 == 0 {
+                    n /= 10;
+                    exponent += 1;
+                }
+                Some(Decimal { digits: i128::from(n), exponent })
+            }
+
             fn write_value(self, out: &mut String) {
                 // Written out unless that would take more than 18 digits. Measured on 6,222 numbers,
                 // each between the doubles next to it: Chromium and WebKit took every one written
@@ -537,14 +555,14 @@ macro_rules! float {
                 (!text.starts_with('+') && digit_after).then_some(value)
             }
             fn on_step(self, from: Self, step: Self) -> bool {
-                Decimal::stored_step(self, from, step, false).is_some()
+                Decimal::stored_step(self, from, step, false, Decimal::of).is_some()
             }
             fn shown(self, step: Self) -> String {
                 self.shown_from(0.0, self, step)
             }
             fn shown_from(self, min: Self, max: Self, step: Self) -> String {
                 if min <= self && self <= max && step > 0.0 && !(step == 1.0 && min.fract() == 0.0) {
-                    if let Some(point) = Decimal::stored_step(self, min, step, self == max) {
+                    if let Some(point) = Decimal::stored_step(self, min, step, self == max, Self::input_decimal) {
                         return point.fixed();
                     }
                 }
@@ -555,7 +573,7 @@ macro_rules! float {
                 if step == 1.0 && from.fract() == 0.0 && self.fract() == 0.0 {
                     return None;
                 }
-                let (max, min, step) = (Decimal::of(self)?, Decimal::of(from)?, Decimal::of(step)?);
+                let (max, min, step) = (self.input_decimal()?, from.input_decimal()?, step.input_decimal()?);
                 let (k, aligned) = max.steps_from(min, step, false)?;
                 if aligned { None } else { Some(min.plus_steps(step, k)?.fixed()) }
             }
@@ -575,12 +593,12 @@ struct Decimal {
 impl Decimal {
     /// Find a decimal step that reads as the stored float, the same witness used by the handler
     /// and the renderer. At the maximum only consider points at or below its decimal hint.
-    fn stored_step<T>(value: T, min: T, step: T, at_max: bool) -> Option<Self>
+    fn stored_step<T>(value: T, min: T, step: T, at_max: bool, decimal: impl Fn(T) -> Option<Self>) -> Option<Self>
     where
-        T: Copy + std::fmt::LowerExp + Into<f64> + std::str::FromStr + PartialEq,
+        T: Copy + Into<f64> + std::str::FromStr + PartialEq,
     {
         use std::fmt::Write;
-        let (v, from, spacing) = (Self::of(value)?, Self::of(min)?, Self::of(step)?);
+        let (v, from, spacing) = (decimal(value)?, decimal(min)?, decimal(step)?);
         let (near, aligned) = v.steps_from(from, spacing, !at_max).or_else(|| {
             // Preserve the handler's bounded estimate when the aligned digits exceed i128.
             let estimate = ((value.into() - min.into()) / step.into()).round();
@@ -682,6 +700,40 @@ impl<const N: usize> std::fmt::Write for Buf<N> {
 mod tests {
     use super::*;
     use crate::form::Entry;
+
+    #[test]
+    fn render_decimals_match_the_shortest_spelling_including_its_scale() {
+        // All signed candidates, including the trailing zeroes in a whole power of ten.
+        for n in -999_999..=999_999 {
+            let x = n as f32 / 1000.0;
+            let y = f64::from(n) / 1000.0;
+            assert_eq!(x.input_decimal(), Decimal::of(x));
+            assert_eq!(y.input_decimal(), Decimal::of(y));
+        }
+        for y in [
+            -0.0,
+            -999.999,
+            0.025,
+            0.12,
+            999.999,
+            1000.0,
+            1e-12,
+            0.300000000002,
+            1_000_000.0 + 0.125,
+            f64::from(f32::MAX),
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            let x = y as f32;
+            for v in [x.next_down(), x, x.next_up()] {
+                assert_eq!(v.input_decimal(), Decimal::of(v), "{v:e}");
+            }
+            for v in [y.next_down(), y, y.next_up()] {
+                assert_eq!(v.input_decimal(), Decimal::of(v), "{v:e}");
+            }
+        }
+    }
 
     #[test]
     fn whole_numbers_hold_from_min_to_max_on_a_step() {
