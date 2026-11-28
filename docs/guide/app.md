@@ -1678,6 +1678,10 @@ That holds for text and `Json<T>` too, and for a custom extractor inside `Option
 request identity. Use Corten's own extractors on staged routes that need shared caching.
 Extractor signatures, request cancellation, and caching on routes that say `unstaged` do not change.
 
+On upgrade, purge existing entries for affected URLs (including variants) from shared caches you
+operate after all origins serve the new policy. New response headers do not recall a still-fresh
+copy at a CDN or in a browser that has not contacted the origin.
+
 A `Public` answer cannot set a cookie the way a private one does: the page inside
 `Public<HtmlResult>` is made for everyone (`HtmlResponse<ForAll>`), and `with_cookie` on it does
 not compile. `req.page`, `req.redirect` and the other `Req` methods take who the page is for from
@@ -1852,7 +1856,8 @@ only inputs that cannot tell who is asking. A page is kept when each of them is 
 own for a page (`Params`, `Form`, `State`, `Req`, `Signal`, `Method`, `Uri`), as Corten fills
 it, since all those read of a page's request is in the key below. An `Option` of one is not,
 nor a `Form` before the handler's last argument: Corten fills neither, so it would be the app's
-own. (`State` is not yet held to this: [#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031).) An extractor of the app's own that is `Anonymous`
+own. For `State<T>`, the handler is eligible only when Corten fills it from the router's state
+through `FromRef`, not when an extractor of the app's own fills it. An extractor of the app's own that is `Anonymous`
 may read another header (a device, a country) and still not tell who asks, so a page whose
 handler takes one is made for every request, and an extractor has no way to say otherwise. A
 value the URL alone gives (a page number, a filter) is read with `Params` instead, as a query

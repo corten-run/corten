@@ -8604,8 +8604,11 @@ rules something out.
     handler's last argument, the one place Corten reads it; and an `Option` of one, which
     Corten never fills, is not keyed
     ([#1803 A hand-written impl of a doc-hidden route trait can read a header under `Params`](https://github.com/corten-run/corten/issues/1803)).
-    `State` is not yet bound that way, since the rule does not see the router's state type
-    ([#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031)).
+    For `State<T>`, the type alone cannot decide: `Anonymous::KEYED` does not see the router's state.
+    When a staged route is built, Corten also checks which extractor implementation that state selects.
+    Corten's implementation through `FromRef` can enable the store; an app's implementation for the
+    same `State<T>` cannot, even when it returns a constant. This covers the store admission case in
+    [#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031).
     A page whose handler takes another is made for every request. What those inputs read of the whole document's `GET` is the key:
     the `Host`, the path and the query, and the `Accept-Language` when the page's `Vary` names
     it (`App::messages`, or a locale negotiated from it, named in `Vary` once the handler's answer is finished and before it is kept, however late the read). The header is compared as it was
@@ -8878,6 +8881,27 @@ rules something out.
     mark, without changing the signal an extractor reads or the cancellation it carries. App code
     that renders on a separately constructed request outside extraction is still responsible for
     that render. Unstaged routes keep their existing policy.
+
+    What conservatively treating a harmless extractor this way costs, against `6f659f673`:
+    in a Linux release build, an in-process request for plain text, public text with the store off,
+    and a kept public text hit took 15, 20 and 18 allocations, respectively, on both builds.
+    With a custom extractor returning a constant and middleware adding shared-cache headers and an
+    `ETag`, text went from 18 to 20 allocations and JSON from 20 to 22, each 180 more bytes
+    requested. Three batches of 200 requests after ten warmups gave identical counts, including
+    request construction and body consumption; no reallocations. These are origin costs only.
+
+    Losing a cache hit is a separate cost. A loopback HTTP/1.1 client asked for the same
+    1,792-byte `Public` text three times: first GET, unconditional repeat, then `If-None-Match`.
+    With Corten's `State`, both builds sent 200/200/304, 2,553/2,561/716 response bytes
+    (headers included, no compression), and ran the handler once. A downstream `State` extractor
+    returning a constant did the same before; afterward it sent 200/200/200, 2,509 bytes each
+    time, and ran the handler three times. The conditional GET to that upgraded route carried the
+    earlier build's actual validator.
+    A fresh Chromium context fetching twice normally and once with `cache: "no-cache"` made two
+    origin requests (200/304) when it could serve the fresh repeat itself. With the custom extractor
+    after the change it made three (all 200); it had no validator. No remote CDN or WAN latency was
+    measured. An origin's new headers cannot evict an existing fresh copy elsewhere.
+
     An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
     poll of the stages' chain read and reset: a middleware that polled `next` on a scoped thread
     and rebuilt both sides sent a keyed `Public` answer as `public, max-age=60`
@@ -9965,7 +9989,9 @@ rules something out.
     against the sentence that a placement run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
+    Last checked: 2026-11-28 for extractor store admission with
+    `only_framework_state_extraction_can_enable_the_kept_store`, the allocation and HTTP/1.1 counts
+    above and Chromium 159.0.8154.6; 2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
     `an_absolute_form_write_drops_the_page_named_by_a_matching_location` checks which `Location`
     invalidates the kept page; 2026-11-23 for the buffer past the table read across placements, `8d02090bf`
     against `14126d2a8` on the Xeon Platinum 8280 with jemalloc 5.3.0, rustc 1.100.0 and Linux

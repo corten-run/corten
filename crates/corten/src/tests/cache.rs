@@ -1397,6 +1397,33 @@ impl crate::Middleware for OnAThread {
     }
 }
 
+/// The same typed handler takes State<Value> in both tables. Only the implementation used
+/// with the actual router state can authorize a store. No handler or settlement runs here.
+#[test]
+fn only_framework_state_extraction_can_enable_the_kept_store() {
+    use crate::extract::{FromRequestParts, State};
+
+    #[derive(Clone)]
+    struct Value;
+    #[derive(Clone)]
+    struct AppState;
+    impl FromRequestParts<AppState> for State<Value> {
+        type Rejection = std::convert::Infallible;
+
+        async fn from_request_parts(_: &mut http::request::Parts, _: &AppState) -> std::result::Result<Self, Self::Rejection> {
+            Ok(State(Value))
+        }
+    }
+
+    async fn same(_: State<Value>) -> Public<&'static str> {
+        Public::new(Duration::from_secs(60), "constant")
+    }
+    let built_in = Table::<Value>::new().route("/", crate::route::get(same).0);
+    let app_impl = Table::<AppState>::new().route("/", crate::route::get(same).0);
+    assert!(built_in.keeps(), "Corten extracts State<Value> from Value");
+    assert!(!app_impl.keeps(), "a downstream implementation for AppState is not a store key");
+}
+
 /// Conservative caching does not require observing a mutation or a submit key. Exercise the
 /// policy with harmless extractors that leave the request alone.
 #[tokio::test]
