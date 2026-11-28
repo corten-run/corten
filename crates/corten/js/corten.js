@@ -2194,11 +2194,11 @@ const NAV = "a[href][data-nav]";
 const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
 
 /**
- * Sets `aria-current="page"` on `<a data-nav>` links to this page (`data-nav="section"`: to this
- * page or any page under it) and removes it from the rest, after a navigation and after a patch
- * that puts one on the page or removes one. A link whose `href` is not a path on this site
- * (`isPath`) is never current, and its URL is not parsed: one no browser can parse (`//[`) does not
- * stop the rest from being ranked. Of the links of one `data-nav-group` (`Req::nav_of`),
+ * Sets `aria-current="page"` on HTML and SVG `<a href data-nav>` links to this page
+ * (`data-nav="section"`: to this page or any page under it) and removes it from the rest, after a
+ * navigation and after a patch that puts one on the page or removes one. A link whose `href` is
+ * not a path on this site (`isPath`) is never current, and its URL is not parsed: one no browser
+ * can parse (`//[`) does not stop the rest from being ranked. Of the links of one `data-nav-group` (`Req::nav_of`),
  * only the deepest that holds the page is current; a link holds it at its own URL or, in a group the
  * server named with a trailing `+`, at one of the paths in its `data-nav-also` (`NavTo::also`), all
  * of them compared by comparison key there (`alsoDepth`). The shell is not re-rendered by client
@@ -2220,12 +2220,16 @@ function markCurrent(kept = []) {
   /** The comparison key of `here`, made for the first group with other addresses. @type {string | undefined} */
   let page;
   for (const link of Array.from(document.querySelectorAll(NAV))) {
+    // An anchor adopted from another document can keep its original realm's prototype.
+    const ns = link.namespaceURI;
+    const html = ns === "http://www.w3.org/1999/xhtml";
+    if (!html && ns !== "http://www.w3.org/2000/svg") continue;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
     let depth = -1;
-    // Tested before the URL is parsed, which one that is not a path (`//[`) may fail.
-    if (isPath(link)) {
-      const path = new URL(/** @type {HTMLAnchorElement} */ (link).href).pathname;
+    const href = /** @type {string} */ (link.getAttribute("href"));
+    const path = isPath(href) ? (html ? /** @type {HTMLAnchorElement} */ (link).pathname : svgNavPath(link, href)) : "";
+    if (path) {
       const base = path.replace(/\/+$/, "");
       if (named?.endsWith("+")) depth = alsoDepth(link, path, (page ??= keyOf(here)));
       else if (here === path || (link.getAttribute("data-nav") === "section" && here.startsWith(`${base}/`))) depth = base.length;
@@ -2246,6 +2250,20 @@ function markCurrent(kept = []) {
   }
   // In the next frame, once the page is laid out.
   if (made.length) requestAnimationFrame(() => made.forEach(([link, leave]) => inView(link, leave)));
+}
+
+/**
+ * SVG exposes an animated `href`, not a URL; resolve the written attribute against its base.
+ * @param {Element} link @param {string} href
+ */
+function svgNavPath(link, href) {
+  try {
+    const url = new URL(href, link.baseURI);
+    const origin = location.origin;
+    if (origin !== "null" && url.origin === origin) return url.pathname;
+  } catch {
+    // A path cannot be resolved against an unusable base (for example, `mailto:`).
+  }
 }
 
 /**
@@ -2286,9 +2304,9 @@ function keyOf(path) {
  * tests the same text (`is_path`), so neither marks a link to another site, a relative URL or
  * `?tab=2`, whose pathname may be this page's. The server leaves such an address out of
  * `data-nav-also`.
- * @param {Element} link
+ * @param {string} href
  */
-const isPath = (link) => /^\/(?![/\\\t\n\r])/.test(/** @type {string} */ (link.getAttribute("href")));
+const isPath = (href) => /^\/(?![/\\\t\n\r])/.test(href);
 
 /** The nav links `markCurrent` has seen. @type {WeakSet<Element>} */
 const seenNav = new WeakSet();
