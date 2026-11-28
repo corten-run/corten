@@ -449,10 +449,15 @@ test("Evidence covers every real source-custody root and its descendants", () =>
 });
 
 test("native kernel controls run for fixture and tooling inputs, not portable source custody alone", () => {
+  const watchlist = "scripts/smoke/page-writes.mjs";
+  assert.equal(selectEvidence([watchlist]), true);
+  assert.equal(selectKernel([watchlist]), false);
   for (const path of ["bench/workloads/isolated/bootstrap.mjs", "scripts/benchmark-kernel-ci.sh",
-    "scripts/ci-docker-hub-mirror.sh", "scripts/ci-docker-hub-mirror.mjs",
+    "scripts/benchmark-ssh-ingress-ci.sh", "scripts/ci-docker-hub-mirror.sh", "scripts/ci-docker-hub-mirror.mjs",
+    "scripts/benchmark-scope.mjs", "scripts/smoke-other/new-helper.mjs",
     ".github/workflows/benchmark-evidence.yml", "package-lock.json"]) {
     assert.equal(selectKernel([path]), true, path);
+    assert.equal(selectKernel([watchlist, path]), true, path);
   }
   for (const path of ["crates/corten/src/lib.rs", "Cargo.toml", "Cargo.lock", "docs/design.md"]) {
     assert.equal(selectKernel([path]), false, path);
@@ -460,10 +465,15 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
   assert.equal(selectKernel(undefined), true);
 });
 
-function kernelEntries() {
-  const script = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
+function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8")) {
+  const steps = parse(read(".github/workflows/benchmark-evidence.yml")).jobs.kernel.steps;
+  const commands = steps.map(step => step.run ?? "").join("\n");
+  const shells = [...new Set(Array.from(commands.matchAll(/\b((?:scripts|bench)\/[\w/.-]+\.sh)\b/g), match => match[1]))];
+  assert.ok(shells.length, "no kernel shell entries");
+  const script = [commands, ...shells.map(path =>
+    read(path).replaceAll("$here/", path.slice(0, path.lastIndexOf("/") + 1)))].join("\n");
   // Read Node arguments and inline imports, including the generated unit's test path.
-  const paths = [...script.matchAll(/(?:^|[\s"'`])(?:\$checkout\/|\.\/)?([\w/.$\-{}]+\.mjs)(?=[\s"'`]|$)/g)]
+  const paths = [...script.matchAll(/(?:^|[\s"'`])(?:\$checkout\/|\.\/)?([\w/.$\-{}]+\.mjs)(?=[\s"'`;&|()<>]|$)/g)]
     .map(([, path]) => path);
   assert.ok(paths.length > 0, "no kernel Node entries");
   const entries = paths.flatMap(path => {
@@ -485,11 +495,20 @@ function kernelEntries() {
       spawned.push(path.startsWith("./") ? new URL(path, new URL(entry, root)).href.slice(root.href.length) : path);
     }
   }
-  return [...new Set([...entries, ...spawned])];
+  return { shells, modules: [...new Set([...entries, ...spawned])] };
 }
 
+test("the native input guard sees a module before a shell command terminator", () => {
+  const helper = "scripts/smoke/parts.test.mjs";
+  const { modules } = kernelEntries(path => readFileSync(new URL(path, root), "utf8") +
+    (path === "scripts/benchmark-ssh-ingress-ci.sh" ? `\nif true; then "$node" ${helper}; fi\n` : ""));
+  assert.ok(modules.includes(helper));
+  assert.equal(selectKernel([helper]), false);
+});
+
 test("every local module used by native kernel controls selects the kernel job", async () => {
-  const inputs = await localImports(kernelEntries());
+  const { shells, modules } = kernelEntries();
+  const inputs = [...shells, ...await localImports(modules)];
   assert.deepEqual(inputs.filter(input => !selectKernel([input])).sort(), [], "unselected native kernel inputs");
 });
 
