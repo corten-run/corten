@@ -40,7 +40,11 @@ function owned(id) {
 // Synchronous, so it runs on every way out: the last check, a thrown error, an app that never
 // answers, or Ctrl+C (made an exit below, since a signal ends Node without one).
 process.on("exit", () => {
-  if (!keep) for (const [n, id] of created) {
+  if (keep) {
+    if (created.size) console.error(`keep: inspect containers with label ${label}`);
+    return;
+  }
+  for (const [n, id] of created) {
     if (owned(id) && docker("rm", "-f", "-v", id).status === 0) continue;
     console.error(`fsw-${n}: removal not confirmed for ${id}; inspect containers with label ${label}`);
     if (!process.exitCode) process.exitCode = 1;
@@ -137,5 +141,5 @@ if (!pages) {
   check("home page links item_5", (await (await fetchAgain(`${base}/`)).text()).includes('href="/items/item_5"'));
 }
 const again = secondTries ? ` (${secondTries} ${secondTries === 1 ? "request" : "requests"} needed a second try)` : "";
-console.log(`${failures.length ? `${failures.length} failed` : "all passed"}${again}`);
+console.log(`${failures.length ? `${failures.length} failed` : "parity checks passed"}${again}`);
 process.exit(failures.length ? 1 : 0);

@@ -34,7 +34,7 @@ async function fake(mode) {
     if (op === "container" && args[1] === "inspect") {
       if (mode === "unready-foreign" && index === 2 && id === ids[0]) return result(0, id + " different-owner");
       if (mode === "replacement" && checking && id === ids[0]) return result(1);
-      if (mode === "foreign" && id === ids[0]) return result(0, id + " different-owner");
+      if ((mode === "foreign" || mode === "foreign-keep") && id === ids[0]) return result(0, id + " different-owner");
       if (mode === "wrong-id" && id === ids[0]) return result(0, ids[1] + " " + labels.get(id));
       return result(0, id + " " + labels.get(id));
     }
@@ -62,6 +62,7 @@ for (const [mode, code, removed] of [
   ["unacknowledged", 1, []], ["missing-docker", 1, []], ["foreign", 1, []], ["wrong-id", 1, []], ["failed-start", 1, [0]],
   ["failed-remove", 1, [0, 1]], ["bad-parity", 1, [0, 1]], ["unready", 1, [0, 1]], ["unready-foreign", 1, [1]],
   ["unready-log-error", 1, [0, 1]], ["unready-keep", 1, []],
+  ["foreign-keep", 1, []],
 ]) {
   test("fullstack app review containers: " + mode, () => {
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", `await (${fake})(${JSON.stringify(mode)})`], {
@@ -83,6 +84,8 @@ for (const [mode, code, removed] of [
     assert.ok(!calls.some(([op]) => op === "logs"));
     if (mode.startsWith("unready")) assert.match(r.stderr, /did not answer in 120 s/);
     if (mode === "unready-keep") assert.ok(r.stderr.includes("docker logs " + ids[0]));
-    if (code === 0) assert.match(r.stdout, /all passed/);
+    if (mode.endsWith("keep")) assert.match(r.stderr, /keep: inspect containers with label run\.corten\.fullstack\.review=[0-9a-f-]+/);
+    if (code === 0 || mode === "failed-remove") assert.match(r.stdout, /parity checks passed/);
+    if (mode === "failed-remove") assert.doesNotMatch(r.stdout, /all passed/);
   });
 }

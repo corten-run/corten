@@ -81,7 +81,9 @@ Keep the `/live/...` routes: [bench/live](../live/README.md) measures them from 
 
 `check-app.mjs` must pass. It needs the item fixture (`bench/fullstack/fixtures/items.json`), which
 is made from an item API that is not in this repository (caveat 2), so a Corten maintainer runs it
-on the pull request and posts its output. With a fixture of your own (items shaped as in
+on the pull request. Report the app, commit, and whether the command exited successfully
+(including cleanup when not using `keep`). On failure, name the check or stage, not its raw
+output: a mismatch can quote private fixture text. With a fixture of your own (items shaped as in
 `examples/card-market/fixtures/demo.json`, under the ids `bench/fullstack/fixtures/fetch.mjs`
 lists), from the repository root:
 
