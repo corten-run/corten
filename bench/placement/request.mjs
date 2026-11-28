@@ -12,6 +12,11 @@ const getScript = new URL("./get.lua", import.meta.url);
 /** Explicit method, body or batch opts into the shared wire definition. */
 export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.batch !== undefined;
 
+const finalWithBody = (status) => Number.isInteger(status) && status >= 200 && status <= 599 && ![204, 205, 304].includes(status);
+export const wireStatusProblem = (r, status) => declarative(r) && !finalWithBody(status)
+  ? "a declarative request needs a final status that allows content; 1xx, 204, 205 and 304 are unsupported"
+  : null;
+
 export function requestProblems(r) {
   const why = [];
   if (typeof r.path !== "string" || !/^\/[\x21-\x7e]*$/.test(r.path) || /['"\\#]/.test(r.path)) why.push("request.path, from /, of printable ASCII, with no quote, backslash or fragment (#)");
@@ -101,8 +106,9 @@ export function readBatch(port, r, bound = 10_000) {
         const at = frame.indexOf("\r\n\r\n") + 4, raw = frame.subarray(0, at), body = frame.subarray(at);
         const lines = raw.toString("latin1").split("\r\n"), line = lines[0];
         const status = /^HTTP\/1\.[01] ([2-5]\d\d)(?: |$)/.exec(line)?.[1];
-        if (!status || lines.some((h) => /^transfer-encoding:/i.test(h)) || lines.filter((h) => /^content-length:/i.test(h)).length !== 1)
-          return end("each reply must be a final HTTP/1.x response with one Content-Length");
+        if (!finalWithBody(Number(status))) return end("each reply must be a final HTTP/1.x response whose status allows content");
+        if (lines.some((h) => /^transfer-encoding:/i.test(h)) || lines.filter((h) => /^content-length:/i.test(h)).length !== 1)
+          return end("each reply must have one Content-Length and no transfer coding");
         replies.push({ raw, body, status, line });
         complete += frame.length;
       }

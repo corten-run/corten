@@ -22,7 +22,7 @@
 //       checks the script against the plan (prints "yes" for a declarative request)
 //   node answers.mjs compare-wire <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <expect or empty>
 //   node answers.mjs start-wire <say> <port> <plan.json> <workload> <request.lua> <out prefix>
-//   node answers.mjs starts-wire <say> <plan.json> <workload> <request.lua> <file> <SHA-256> <file> <SHA-256>
+//   node answers.mjs starts-wire <say> <plan.json> <workload> <request.lua> <prefix> <SHA-256> <prefix> <SHA-256>
 //       as compare/start/starts below, but check all ordered replies; start-wire also writes
 //       <out prefix>.headers.json, which its reported SHA-256 binds for starts-wire
 //   node answers.mjs compare <say> <answers dir> <A port> <B port> <path> <headers.txt> <status> <mask.json> [<expect>]
@@ -50,18 +50,23 @@ import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, r
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { finalBlock, finalLines, problems, starts, stated } from "./mask.mjs";
-import { checkScript, readBatch, wireProof } from "./request.mjs";
+import { checkScript, readBatch, requestProblems, wireProof, wireStatusProblem } from "./request.mjs";
 
 /** A failure this module says as it is, with no stack. */
 export class Refusal extends Error {}
 const refuse = (why) => { throw new Refusal(why); };
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-async function captureWire(port, request, prefix) {
+const replyFile = (prefix, replies, i) => replies === 1 ? prefix : `${prefix}.${i + 1}`;
+
+async function captureWire(port, request, status, prefix) {
+  const bad = requestProblems(request), statusProblem = wireStatusProblem(request, status);
+  if (statusProblem) bad.push(statusProblem);
+  if (bad.length) refuse(bad.join("; "));
   let replies;
   try { replies = await readBatch(port, request); } catch (e) { refuse(e.message); }
   for (const [i, r] of replies.entries()) {
-    const at = replies.length === 1 ? prefix : `${prefix}.${i + 1}`;
+    const at = replyFile(prefix, replies.length, i);
     create(`${at}.raw-headers`, r.raw);
     create(`${at}.body`, r.body);
   }
@@ -181,6 +186,44 @@ function finalLine(raw) {
   return { line: b?.line ?? "", code: b?.code ?? null };
 }
 
+const startLine = (mask) => `two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})`;
+const startHeads = (heads) => Buffer.from(JSON.stringify(heads.map((raw) => raw.toString("base64"))) + "\n");
+const startRecord = (wire, sums) => `wire starts ${wire.script} sha256 ${sums.join(" ")}`;
+
+// Re-read the original slot captures in order. The hash given by start-wire binds the
+// manifest, and the manifest must still be exactly what the retained slot files give.
+function wireStarts(w, wire, captures) {
+  const bad = problems(w.mask);
+  if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
+  const [x, y] = captures.map(([prefix, sum]) => {
+    const file = `${prefix}.headers.json`, bytes = regularBytes(file);
+    if (sha256(bytes) !== sum) refuse(`${file} is not the headers its start recorded`);
+    const heads = Array.from({ length: wire.replies }, (_, i) => {
+      const f = `${replyFile(prefix, wire.replies, i)}.raw-headers`, raw = regularBytes(f);
+      if (finalLine(raw).code !== String(w.status)) refuse(`${f} does not have the planned status ${w.status}`);
+      return raw;
+    });
+    if (!bytes.equals(startHeads(heads))) refuse(`${file} is not the ordered headers in its start's captures`);
+    return heads;
+  });
+  for (const [i, h] of x.entries()) {
+    const why = starts(w.mask, h.toString("latin1"), y[i].toString("latin1"));
+    if (why.length) refuse(`reply ${i + 1}: ${why.join("; ")}`);
+  }
+}
+
+/** Recheck the declarative mask from both original captures, as named after both stops. */
+export function replayWireStarts(dir, w, wire) {
+  const at = join(dir, "verify");
+  const [line, record, tail, ...rest] = regularBytes(join(at, "starts.txt")).toString("utf8").split("\n");
+  const sums = /^wire starts [a-f0-9]{64} sha256 ([a-f0-9]{64}) ([a-f0-9]{64})$/.exec(record ?? "")?.slice(1);
+  if (!sums || line !== startLine(w.mask) || record !== startRecord(wire, sums) || tail !== "" || rest.length)
+    refuse("starts.txt is not the ordered mask proof for the declared wire request");
+  const logged = regularBytes(join(dir, "verify.log")).toString("utf8").split("\n").filter((l) => l.startsWith("wire starts "));
+  if (logged.length !== 1 || logged[0] !== record) refuse("verify.log does not confirm the saved two-start mask proof");
+  wireStarts(w, wire, sums.map((sum, i) => [join(at, `start-${i + 1}`), sum]));
+}
+
 /**
  * An answer's header lines as compared, from the bytes curl wrote: each line's own CR before its
  * LF taken off, every Date line left out, each line of a header the plan masks in the final
@@ -252,7 +295,7 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
   try {
     for (const [name, port] of [["A", aport], ["A-again", aport], ["B", bport]]) {
       const at = join(dir, name);
-      const replies = request ? await captureWire(port, request, at) : [await capture(port, path, lines, at)];
+      const replies = request ? await captureWire(port, request, status, at) : [await capture(port, path, lines, at)];
       const many = replies.length > 1, heads = [], bodies = [];
       for (const [i, { raw, body, status: got, line }] of replies.entries()) {
         const slot = many ? ` reply ${i + 1}` : "";
@@ -384,13 +427,14 @@ async function main([mode, say, ...a]) {
   const planned = (file, name, script) => {
     const w = json(file)?.workloads?.find((w) => w.name === name);
     if (!w) refuse("the plan has no such workload");
+    const bad = wireStatusProblem(w.request ?? {}, w.status);
+    if (bad) refuse(bad);
     try { return { w, wire: checkScript(w.request, regularBytes(script)) }; } catch (e) { refuse(e.message); }
   };
   const expected = (f) => {
     if (f) try { return regularBytes(f); } catch (e) { refuse(`the plan's expected difference, ${f}, cannot be read: ${e.message}`); }
     return null;
   };
-  const sayStarts = (mask) => process.stdout.write(`two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})\n`);
   if (!say) usage();
   try {
     if (mode === "wire" && a.length === 3) {
@@ -411,36 +455,24 @@ async function main([mode, say, ...a]) {
     } else if (mode === "start-wire" && a.length === 5) {
       const [p, file, name, script, prefix] = a, { w, wire } = planned(file, name, script);
       if (!wire) refuse("start-wire needs a declarative request");
-      const replies = await captureWire(port(p), w.request, prefix);
+      const replies = await captureWire(port(p), w.request, w.status, prefix);
       for (const [i, r] of replies.entries()) if (r.status !== String(w.status))
         refuse(`${r.line} on ${p}, reply ${i + 1}, not status ${w.status}: an answer of another status is no evidence for the plan's mask`);
-      const heads = Buffer.from(JSON.stringify(replies.map((r) => r.raw.toString("base64"))) + "\n");
+      const heads = startHeads(replies.map((r) => r.raw));
       create(`${prefix}.headers.json`, heads);
       process.stdout.write(`${sha256(heads)}\n`);
     } else if (mode === "starts-wire" && a.length === 7) {
       const [file, name, script, one, s1, two, s2] = a, { w, wire } = planned(file, name, script);
       if (!wire) refuse("starts-wire needs a declarative request");
-      const bad = problems(w.mask);
-      if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
-      const [x, y] = [[one, s1], [two, s2]].map(([f, s]) => {
-        const b = regularBytes(f);
-        if (sha256(b) !== s) refuse(`${f} is not the headers its start recorded`);
-        const heads = JSON.parse(b);
-        if (!Array.isArray(heads) || heads.length !== wire.replies || heads.some((h) => typeof h !== "string")) refuse(`${f} does not hold all of its start's replies`);
-        return heads.map((h) => Buffer.from(h, "base64").toString("latin1"));
-      });
-      for (const [i, h] of x.entries()) {
-        const why = starts(w.mask, h, y[i]);
-        if (why.length) refuse(`reply ${i + 1}: ${why.join("; ")}`);
-      }
-      sayStarts(w.mask);
+      wireStarts(w, wire, [[one, s1], [two, s2]]);
+      process.stdout.write(`${startLine(w.mask)}\n${startRecord(wire, [s1, s2])}\n`);
     } else if (mode === "starts" && a.length === 5) {
       const [file, one, s1, two, s2] = a, mask = json(file), bad = problems(mask);
       if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
       const [x, y] = [[one, s1], [two, s2]].map(([f, s]) => { const b = regularBytes(f); if (sha256(b) !== s) refuse(`${f} is not the headers its start recorded`); return b.toString("latin1"); });
       const why = starts(mask, x, y);
       if (why.length) refuse(why.join("; "));
-      sayStarts(mask);
+      process.stdout.write(`${startLine(mask)}\n`);
     } else if (mode === "verified" && (a.length === 3 || a.length === 6)) {
       const [dir, log, turns, ...plan] = a, wire = plan.length ? planned(...plan).wire : null;
       const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"], wire);

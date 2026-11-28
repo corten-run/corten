@@ -64,8 +64,10 @@ connection headers and does not support HEAD or CONNECT. A batch is at most 1 Mi
 
 For each capture, the checker makes one loopback connection, writes the complete batch at once
 and reads all its replies in order. It uses the request-cost kit's length-framed reader: each
-reply must be a final HTTP/1.0 or HTTP/1.1 response with one `Content-Length`. Chunked,
-close-delimited and interim responses are not supported in this mode and do not pass.
+reply must be a final HTTP/1.0 or HTTP/1.1 response with one `Content-Length` and a status
+that allows content. Declarative plans cannot name 1xx, 204, 205 or 304; observing any of these
+statuses cannot pass either. Chunked and close-delimited responses are also unsupported in this
+mode.
 The whole batch has 10 seconds and a 16 MiB receive limit. Every reply must have the plan's
 status; comparison and the mask checks run at each reply position. For a batch, the kept
 response files are numbered in order. The header diff labels each block `reply N:` and
@@ -73,7 +75,10 @@ the body lengths and digests in `diff.txt` and `bodies.txt` describe the ordered
 with each body prefixed by its decimal length and a newline. This keeps even a difference
 only in the order or boundaries from passing. The handoff additionally seals the generated
 script's digest and reply count; replay requires that proof for both unpadded verification
-and the placement comparisons.
+and the placement comparisons. When the plan masks headers, replay also checks the original
+ordered header captures from both starts, bound by their digests in `verify/starts.txt` and
+`verify.log`. The mask must differ at every reply position. Earlier default GET results still
+use their saved verdicts; this does not re-prove their two-start mask check.
 
 No saved result is rewritten. An archived run that used an opaque Lua script can still be
 inspected with its original kit, but this kit will not report it as qualified answer parity.
@@ -170,7 +175,10 @@ failed request, a placement past its time limit, a second pad of a wrong size, f
 longer what `plan.mjs` listed, a run `run.sh` must refuse and a counter that read zero each stop
 what they must. Name a case to run it alone (`answers`, `failed`, `limit`, `map`, `inputs`,
 `refusals`, `zero`). `map`, `inputs` and `refusals` start no server; `answers`, `failed`, `limit`
-and `zero` start the base's first placement. `inputs`, `refusals` and `zero` run `build.sh` and
+and `zero` start the base's first placement and require the default GET plan. In particular,
+`failed` substitutes its own path and expected 404; it does not change a generated wire
+request. The other cases can be selected independently with a declarative plan.
+`inputs`, `refusals` and `zero` run `build.sh` and
 `run.sh` on copies of the plan under `<work dir>/selftest`, so they build nothing and leave the
 work directory's own build and results alone; `zero` puts a stand-in for `perf` that reports 0
 first on `PATH`.

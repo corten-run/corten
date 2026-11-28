@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { replayWireStarts } from "./answers.mjs";
 import { requestScript, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -263,6 +264,8 @@ test("verify.sh and turns.sh take complete batches and use both starts' last rep
   const pass = await verify(t, "batches", "/page", { kind: "batch", pads: "1", before });
   assert.equal(pass.status, 0, pass.said);
   assert.deepEqual(lines(join(pass.work, "slot")), Array.from({ length: 5 }, () => [1, 2, 3]).flat());
+  writeFileSync(join(pass.work, "verify.log"), pass.stdout);
+  replayWireStarts(pass.work, { status: 200, mask: [{ header: "x-nonce" }] }, wireProof(request));
   const ans = join(pass.work, "verify", "base-p1", "answers");
   assert.deepEqual(JSON.parse(readFileSync(join(ans, "handoff.json"))).wire, wireProof(request));
   assert.equal(readFileSync(join(ans, "B.3.body"), "utf8"), "3");
@@ -270,6 +273,40 @@ test("verify.sh and turns.sh take complete batches and use both starts' last rep
   assert.notEqual(fail.status, 0);
   assert.match(fail.said, /reply 3: x-nonce: two starts/);
   assert.ok(!existsSync(join(fail.work, "verify", "starts.txt")));
+});
+
+test("the turning selftests refuse generated plans, and failed still supplies the default GET 404 override", LINUX, (t) => {
+  const { work } = prepare(t, "selftest", "/page", { pads: "1", turns: `#!/bin/sh
+set -eu
+[ "$PLACEMENT_PLAN" = "${join(tmp, "selftest", "plan", "plan.json")}" ]
+[ "$REQ_PATH" = /no-such-path ] && [ "$STATUS" = 404 ]
+mkdir -p "$1"
+printf 'pair,version\\n' >"$1/counts-$2.csv"
+echo 'errors in pair'
+exit 1
+` });
+  const base = { path: "/page", headers: [] };
+  const pl = join(work, "plan"), out = join(work, "selftest");
+  const requestPlan = (request) => {
+    writeFileSync(join(pl, "plan.json"), JSON.stringify({ workloads: [{ name: "plain", status: 200, request, mask: [] }] }));
+    writeFileSync(join(pl, "request.lua"), requestScript(request));
+  };
+  const run = (which) => spawnSync("sh", [join(here, "selftest", "selftest.sh"), work, which], {
+    encoding: "utf8", timeout: 8000, env: { ...process.env, PLACEMENT_PLAN: "unrelated.json" },
+  });
+  mkdirSync(out);
+  writeFileSync(join(out, "untouched"), "kept");
+  requestPlan({ ...base, batch: 3 });
+  for (const which of ["answers", "failed"]) {
+    const r = run(which);
+    assert.equal(r.status, 1, r.error ?? r.stderr);
+    assert.match(r.stderr, /require the default GET request/);
+    assert.equal(readFileSync(join(out, "untouched"), "utf8"), "kept");
+  }
+  requestPlan(base);
+  const r = run("failed");
+  assert.equal(r.status, 0, r.error ?? r.stdout + r.stderr);
+  assert.match(r.stdout, /failed: a turn with failed requests recorded nothing.*\nSELFTEST-OK/);
 });
 
 test("verify.sh refuses a historical opaque script before starting any server", LINUX, async (t) => {

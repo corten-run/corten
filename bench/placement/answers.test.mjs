@@ -105,6 +105,18 @@ test("a batch with a missing, truncated, or unsupported reply cannot pass", asyn
   }
 });
 
+test("declarative captures refuse no-content statuses at admission and when returned", async (t) => {
+  const unused = await batchServer(t, (socket) => socket.end());
+  for (const status of [103, 204, 205, 304])
+    await refused(compared([unused.port, unused.port], { request: POST, status }), "needs a final status that allows content");
+  assert.deepEqual(unused.requests, []);
+
+  const get = { path: "/cached", headers: [], batch: 1 };
+  const cached = await batchServer(t, (socket) => socket.end("HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n"), get);
+  await assert.rejects(readBatch(cached.port, get, 1500), /status allows content/);
+  assert.equal(cached.requests.length, 1);
+});
+
 test("expected differences and masks still bind every slot, including a reversed pair and the last reply", LINUX, async (t) => {
   const serve = (bodies, details = []) => batchServer(t, (socket) => socket.end(Buffer.concat(bodies.map((x, i) => frame(x, details[i])))));
   const a = await serve(["same", "one", "two"]), b = await serve(["same", "two", "one"], [{ age: 3 }, { age: 3 }, { age: 3 }]);

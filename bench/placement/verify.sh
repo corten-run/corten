@@ -138,7 +138,7 @@ for s in 1 2; do
     halt || exit 1
 done
 if [ "$wire" = yes ]; then
-    said=$(answers starts-wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1.headers.json" "$sha1" "$out/start-2.headers.json" "$sha2")
+    said=$(answers starts-wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1" "$sha1" "$out/start-2" "$sha2")
 else
     said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2")
 fi || { echo "VERIFY FAILED: the plan's mask" >&2; exit 1; }

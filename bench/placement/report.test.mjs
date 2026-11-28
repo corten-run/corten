@@ -75,6 +75,9 @@ test("the example plan is usable, and each field that is not is named", () => {
   bad((p) => { p.workloads[0].request.method = "HEAD"; }, "request.method");
   bad((p) => { p.workloads[0].request.body = ["ok"]; }, "request.body: UTF-8 text");
   bad((p) => { p.workloads[0].request.batch = 257; }, "request.batch");
+  for (const status of [103, 204, 205, 304])
+    bad((p) => { p.workloads[0].request.batch = 2; p.workloads[0].status = status; }, "status that allows content");
+  assert.deepEqual(problems(plan((p) => { p.workloads[0].status = 304; })), []);
   bad((p) => { p.workloads[0].request.batch = 3; p.workloads[0].request.headers = ["Connection: close"]; }, "no framing or connection headers");
   bad((p) => { p.workloads[0].request.body = "b".repeat(4096); p.workloads[0].request.batch = 256; }, "exceeds 1 MiB");
   bad((p) => { p.workloads[0].mask = [{ header: "age", value: "3" }]; }, "age has a field other than header and range");
@@ -417,6 +420,63 @@ test("declarative replay checks the generated script and sealed batch count for 
   const old = report(dir("old"));
   assert.equal(old.exit, 2);
   has(old.json.refused, "did not seal the declared wire request and reply count");
+});
+
+test("masked declarative replay requires the two original captures and checks their last slot", () => {
+  const request = { path: "/batch", headers: [], batch: 3 }, wire = wireProof(request);
+  const mask = [{ header: "X-Nonce" }];
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const dir = (mode) => results({
+    edit: (p) => { Object.assign(p.workloads[0], { request, mask }); },
+    touch: (_res, put, r) => {
+      const bodies = `body 9 bytes as received, sha256 ${"1".repeat(16)} A and ${"1".repeat(16)} B\n`;
+      const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire }) + "\n";
+      const log = `turns: plain: handoff sha256 ${sha(seal)}\n`;
+      const confirmed = (d) => {
+        for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]])
+          put(join(d, file), data);
+      };
+      const bins = new Set();
+      for (const { comparison, i } of r.schedule) {
+        for (const b of sides(comparison, i, r.P, r.Q)) bins.add(b);
+        const d = join(comparison, `p${String(i).padStart(3, "0")}`, "answers");
+        confirmed(d);
+        put(join(d, "confirmed.txt"), log);
+      }
+      for (const b of bins) {
+        confirmed(join("verify", b, "answers"));
+        put(join("verify", `${b}.log`), log);
+      }
+      if (mode === "absent") return;
+      const sums = [1, 2].map((start) => {
+        const prefix = join("verify", `start-${start}`);
+        const heads = [1, 2, 3].map((slot) => {
+          const value = mode === "stable" && slot === 3 ? "same" : `${start}-${slot}`;
+          const raw = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: 1\r\nX-Nonce: ${value}\r\n\r\n`);
+          if (!(mode === "missing-slot" && start === 2 && slot === 3)) put(`${prefix}.${slot}.raw-headers`, raw);
+          return raw.toString("base64");
+        });
+        const manifest = JSON.stringify(heads) + "\n";
+        put(`${prefix}.headers.json`, manifest);
+        return sha(manifest);
+      });
+      const marked = `wire starts ${wire.script} sha256 ${sums.join(" ")}\n`;
+      const proof = "two starts of base: every header the plan masks differs between them (X-Nonce)\n" + marked;
+      put(join("verify", "starts.txt"), proof);
+      put("verify.log", mode === "unlogged" ? "" : proof);
+    },
+  });
+  const valid = report(dir());
+  assert.equal(valid.exit, 0, valid.md);
+  assert.match(valid.md, /checked the original two-start mask proof at every reply position/);
+  for (const [mode, wanted] of [["absent", "starts.txt"], ["missing-slot", "start-2.3.raw-headers"], ["unlogged", "verify.log"], ["stable", "reply 3: X-Nonce: two starts"]]) {
+    const refused = report(dir(mode));
+    assert.equal(refused.exit, 2, refused.md);
+    has(refused.json.refused, wanted);
+  }
+  const legacy = report(results({ edit: (p) => { p.workloads[0].mask = mask; } }));
+  assert.equal(legacy.exit, 0, legacy.md);
+  assert.match(legacy.md, /original GET mask check is not replayed/);
 });
 
 test("a pilot is read for its spread and sizes a K only when it is eligible", () => {

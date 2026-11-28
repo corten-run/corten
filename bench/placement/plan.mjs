@@ -27,7 +27,7 @@ import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
 import { problems as maskProblems, sed } from "./mask.mjs";
 import { coverage, pads, problems as padProblems } from "./pads.mjs";
-import { requestProblems, requestScript } from "./request.mjs";
+import { requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
 import { comparisons, lines, PARTS, schedule } from "./schedule.mjs";
 import { ord, upperRank } from "./stats.mjs";
 
@@ -94,7 +94,9 @@ export function problems(plan, { historical = false } = {}) {
     // replay of a known GET. The report still refuses the selected workload if it used one.
     const { script, ...request } = r;
     why.push(...requestProblems(historical && relative(script) ? request : r).map((x) => `${at}: ${x}`));
+    const statusProblem = wireStatusProblem(r, w.status);
     if (!int(w.status, 100) || w.status > 599) bad(`${at}: status`);
+    else if (statusProblem) bad(`${at}: status: ${statusProblem}`);
     if (w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot"`);
     if (w.K === "pilot" && plan.pilot === undefined) bad(`${at}: K is "pilot" and the plan has no pilot`);
     if (w.K === "pilot" ? w.sizedFrom !== undefined : !(printable(w.sizedFrom) && w.sizedFrom.trim())) bad(`${at}: sizedFrom, which eligible A/A a K given as a number was sized from (where it is kept, its run and its comparison), and only with such a K`);
