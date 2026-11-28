@@ -11,7 +11,7 @@ import { selectedApps } from "../workloads/registry.mjs";
 import { inventory, nativePorts, portFor, recordedInventory, scenarios, settingsFor, workloadFor } from "./native.mjs";
 import { wireEvents, wireSnapshots, wireResources, wireResumes } from "./wire.mjs";
 import { fanoutJourney, fanoutProfile, verifyFanout } from "./fanout.mjs";
-import { select, runRound, verifyArtifact, browserJourney } from "./parity.mjs";
+import { select, runRound, runLiveAdapters, verifyArtifact, browserJourney } from "./parity.mjs";
 import { verifyRound } from "./verify.mjs";
 
 const delivery = new URL("./evidence/native-delivery/", import.meta.url);
@@ -208,6 +208,49 @@ test("Topcoat registration binds its native wire without upgrading historical in
   assert.ok(!selectedApps("live-delivery").includes("topcoat"), "registration must not change approved group membership");
   const manifest = await readFile(new URL("./apps/topcoat/Cargo.toml", import.meta.url), "utf8");
   assert.doesNotMatch(manifest, /^opt-level\s*=\s*[01]\s*$/m);
+});
+
+test("Topcoat cold build has its own bounded deadline before any native scenario", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "live-topcoat-build-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const group = "recoverable-live", profile = "native-feed";
+  for (const elapsedMs of [360_000, 900_001]) {
+    const out = join(root, String(elapsedMs)), calls = [];
+    let launched = false;
+    const ok = await runLiveAdapters({ group, out, requested: "topcoat", build: true, profile, measure: true }, {
+      chromium: { launch() { launched = true; throw new Error("unexpected browser"); } },
+      spawn(program, args, { timeout }) {
+        calls.push([program, args[0], timeout]);
+        if (args[0] === "build" && elapsedMs > timeout) {
+          return { status: 255, signal: null, error: new Error("spawnSync docker ETIMEDOUT"), stdout: "", stderr: "" };
+        }
+        if (args[0] === "build") return { status: 0, signal: null, stdout: "", stderr: "" };
+        // Stop at post-build inspection without launching a container.
+        return { status: 1, signal: null, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(ok, false);
+    assert.equal(launched, false);
+    assert.deepEqual(calls.map(([program, operation]) => [program, operation]),
+      elapsedMs <= 900000 ? [["docker", "image"], ["docker", "build"], ["docker", "image"]]
+        : [["docker", "image"], ["docker", "build"]]);
+    assert.equal(calls[1][2], 900000);
+    const ledger = JSON.parse(await readFile(join(out, "coverage.json")));
+    const cell = ledger.cells.find(({ app }) => app === "topcoat");
+    assert.equal(cell.parity, "failed");
+    assert.equal(cell.measurement, "not-run");
+    assert.equal(ledger.readyForLoad, false);
+    assert.equal(Object.hasOwn(cell, "artifact"), false);
+    const failure = JSON.parse(await readFile(join(out, "topcoat-failure.json")));
+    assert.equal(failure.receipt.error, elapsedMs > 900000 ? "spawnSync docker ETIMEDOUT" : undefined);
+    const plan = JSON.parse(await readFile(join(out, "plan.json")));
+    const oldInventory = plan.inventory.map((entry) => {
+      if (entry.app !== "topcoat") return entry;
+      const { buildTimeoutMs: _unrecorded, ...rest } = entry;
+      return rest;
+    });
+    assert.deepEqual(recordedInventory(group, oldInventory, profile, 2), oldInventory);
+  }
 });
 
 test("Topcoat shared wire binding retains native resume and overflow resources", () => {
