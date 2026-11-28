@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
 import { chromium } from "@playwright/test";
@@ -176,6 +176,22 @@ test("a full buffer of disabled script preloads cannot hide a later stylesheet f
     assert.ok(rows.includes("/required.css: HTTP 503; document 2 (/next); requested during visit 2; reported during visit 2"), rows.join("\n"));
     assert.match(rows.at(-1), /^[1-9]\d* further observations omitted$/);
   } finally { await browser.close(); }
+});
+
+test("pending requests do not crowd out the only confirmed script block", async () => {
+  const session = new EventEmitter();
+  session.send = async () => ({ frameTree: { frame: { id: "main" } } });
+  const steps = await assetSteps(session, "http://catalog.test", false);
+  const start = (id, type) => session.emit("Network.requestWillBeSent", {
+    requestId: id, type, frameId: "main", loaderId: "one", request: { url: "http://catalog.test/" + id },
+  });
+  start("blocked.js", "Script");
+  session.emit("Network.loadingFailed", { requestId: "blocked.js", blockedReason: "csp" });
+  for (let i = 0; i < 20; i++) start(`pending-${i}.css`, "Stylesheet");
+  const rows = steps.evidence();
+  assert.ok(rows[0].startsWith("/blocked.js: request failed;"));
+  assert.equal(rows.filter((line) => line.includes("no terminal event observed")).length, 15);
+  assert.equal(rows.at(-1), "5 further observations omitted");
 });
 
 test("a redirected document keeps one generation and uses its destination address", async (t) => {

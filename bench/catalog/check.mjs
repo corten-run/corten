@@ -73,13 +73,16 @@ export async function assetSteps(session, base, javaScriptEnabled = true) {
     },
     evidence() {
       const rows = [...observations];
+      // Prefer confirmed blocks to speculation. If room remains for both, retain
+      // a pending example too, rather than filling the report with preload blocks.
+      const free = 16 - rows.length;
+      rows.push(...disabledScriptBlocks.slice(0, free - (pending.size && free > 1 ? 1 : 0)));
       // Chromium does not always emit a terminal event to a second CDP session
       // on document teardown. Do not guess which pending request Playwright saw fail.
       for (const { asset, document, step } of pending.values()) {
         if (rows.length === 16) break;
         rows.push(`${asset}: no terminal event observed; ${document}; requested during ${step}`);
       }
-      rows.push(...disabledScriptBlocks.slice(0, 16 - rows.length));
       const extra = omitted + observations.length + pending.size + disabledScriptBlocks.length - rows.length;
       if (extra) rows.push(`${extra} further observations omitted`);
       return rows;
