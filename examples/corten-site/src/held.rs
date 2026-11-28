@@ -15,7 +15,7 @@ const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 27] = [
+const HELD: [(&str, &str, &str, &str); 28] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -60,7 +60,7 @@ const HELD: [(&str, &str, &str, &str); 27] = [
         "round browser-2 measured 29.5 ms for Corten, and three reruns of that step on one CPU model gave 4.9, 20.7 and 6.3 ms",
     ),
     (CERT, "corten-run 0.3", MANIFEST, "version = \"0.3."),
-    (SURFACE, "16.5 KB gzipped", README, "A 16.5 KB (gzip) runtime."),
+    (SURFACE, "16.7 KB gzipped", README, "A 16.7 KB (gzip) runtime."),
     (AFTER, "there Corten rendered 29,160 a second", R24, "| corten | 29,160 [28,051, 29,803] (3/3) |"),
     (AFTER, "29,160 a second against 25,709", R24, "| axum-maud | 25,709 [25,201, 25,920] (3/3) |"),
     (AFTER, "from memory at 64 users", R24, "At 64 users, Corten had the highest successful page throughput"),
@@ -82,6 +82,12 @@ const HELD: [(&str, &str, &str, &str); 27] = [
     ),
     (AFTER, "You need Rust 1.89 or later", MANIFEST, "rust-version = \"1.89\""),
     (AFTER, "Corten is 0.3: usable and tested", README, "Corten is 0.3: usable and tested, on Rust 1.89 or later"),
+    (
+        AFTER,
+        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
+        README,
+        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
+    ),
     (
         AFTER,
         "the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses",

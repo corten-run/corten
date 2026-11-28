@@ -40,9 +40,11 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkedVerdict, regularBytes, replayWireStarts } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
+import { checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { across, margin, ord, pct, placement, resolution, win } from "./stats.mjs";
 
@@ -90,13 +92,16 @@ export function read(dir) {
   const bytes = readFileSync(join(dir, "plan", "plan.json")), planSha = createHash("sha256").update(bytes).digest("hex");
   let plan, saved;
   try { plan = JSON.parse(bytes.toString("utf8")); saved = JSON.parse(text(join("plan", "resolved.json"))); } catch (e) { return { refused: [`the results' plan is not JSON: ${e.message}`] }; }
-  const bad = problems(plan);
+  const bad = problems(plan, { historical: true });
   if (bad.length) return { refused: bad.map((x) => `plan.json: ${x}`) };
   if (saved.plan !== planSha) refused.push(`resolved.json was written for plan ${saved.plan}, not the results' plan.json (${planSha})`);
   // What the plan names by path, as the results hold it, against the list plan.mjs resolved.
   const expect = join(dir, "plan", "expect.txt");
-  let list;
-  try { list = inputs(join(dir, "probe"), join(dir, "plan", "request.lua"), existsSync(expect) ? expect : null); } catch (e) { return { refused: [...refused, e.message] }; }
+  let list, script;
+  try {
+    script = regularBytes(join(dir, "plan", "request.lua"));
+    list = inputs(join(dir, "probe"), script, existsSync(expect) ? expect : null);
+  } catch (e) { return { refused: [...refused, e.message] }; }
   if (list.sha256 !== saved.inputs) refused.push(`the results' probe, request script and expected answer are not the files plan.mjs resolved (inputs sha256 ${list.sha256}, resolved ${saved.inputs})`);
   const hostId = Object.fromEntries(text("host-id.txt").replace(/\n$/, "").split("\n").map((l) => [l.split(" ")[0], l.slice(l.indexOf(" ") + 1).trim()]));
   if (saved.sized && saved.sized.model !== hostId.model) refused.push(`K was checked from an A/A read on "${saved.sized.model}", and this run's host is "${hostId.model}": an A/A sizes a run on its own setup`);
@@ -109,6 +114,13 @@ export function read(dir) {
   for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
   if (text("schedule.txt") !== scheduleLines(r.schedule)) refused.push(`schedule.txt is not the seeded order of ${r.part} ${r.workload}, K = ${r.K}, seed ${r.seed}`);
   const { part, workload: W, K, R, P, Q } = r;
+  const workload = plan.workloads.find((x) => x.name === W);
+  let wire, expected;
+  try {
+    wire = checkScript(workload.request, script);
+    if (wire && workload.mask.length) replayWireStarts(dir, workload, wire);
+    if (wire && workload.expect) expected = regularBytes(expect);
+  } catch (e) { return { refused: [...refused, `${W}: ${e.message}`] }; }
 
   // Each side's record of code aligned beyond 16 bytes, from its unpadded link's map.
   const records = {};
@@ -147,6 +159,9 @@ export function read(dir) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));
     if (!shas.has(b)) { refused.push(`${b}: not in sha256.txt`); continue; }
     if (verified.get(b) !== side) refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
+    if (wire) try {
+      checkedVerdict(join(dir, "verify", b, "answers"), regularBytes(join(dir, "verify", `${b}.log`)).toString("utf8"), `turns: ${W}`, ["same"], wire);
+    } catch (e) { refused.push(`${b}: ${e.message}`); }
     if (!check(join("layout", `${b}.txt`), { pad, second })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes (layout/${b}.txt)`);
     if (second && !(secondPads.get(b)?.pad === pad && check(join("layout", `${b}-map.txt`), { pad, second: secondPads.get(b).second }))) refused.push(`${b}: no second pad's line with a passing map check (second-pads.txt, layout/${b}-map.txt)`);
   }
@@ -168,7 +183,12 @@ export function read(dir) {
       const started = /^started (\S+Z)$/.exec(got[6] ?? ""), ended = /^ended (\S+Z)$/.exec(got[7] ?? "");
       if (off >= 0) { why.push(`${name}: placement.txt line ${off + 1} is "${got[off] ?? ""}", not "${head[off]}"`); continue; }
       if (got.length !== 8 || !started || !ended) { why.push(`${name}: placement.txt has no started and ended lines: its pairs were not all in`); continue; }
-      if (!/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(readFileSync(join(p, "answers", "verdict.txt"), "utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
+      if (!wire && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(readFileSync(join(p, "answers", "verdict.txt"), "utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
+      if (wire) try {
+        const a = join(p, "answers"), want = c === `change-${W}` && expected;
+        const h = checkedVerdict(a, regularBytes(join(a, "confirmed.txt")).toString("utf8"), `turns: ${W}`, [want ? "expected" : "same"], wire);
+        if (want && !want.equals(h.diff)) throw new Error("its sealed difference is not the plan's expected difference");
+      } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs;
       try { pairs = readPairs(join(p, `counts-${W}.csv`)); } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       if (pairs.length !== R || pairs.some((x, j) => x.pair !== String(j + 1))) { why.push(`${name}: pairs ${pairs.map((x) => x.pair).join(",") || "none"}, not 1..${R}`); continue; }
@@ -184,7 +204,7 @@ export function read(dir) {
     if (t.ended < t.started) return { refused: [`${t.c} p${t.i}: ended before it started`] };
     if (j && times[j - 1].ended > t.started) return { refused: [`${t.c} p${t.i} (seq ${t.seq}) started before ${times[j - 1].c} p${times[j - 1].i} (seq ${times[j - 1].seq}) ended: the placements did not run one after another`] };
   }
-  return { ...r, plan, planSha, inputs: list, setup: setup(plan, plan.workloads.find((x) => x.name === W)), runId, hostId, records, second, secondPads, results, sized: saved.sized ?? null };
+  return { ...r, plan, planSha, inputs: list, setup: setup(plan, workload), wire, runId, hostId, records, second, secondPads, results, sized: saved.sized ?? null };
 }
 
 /** A comparison across placements in one measure: as recorded and with the labels swapped; no bound when incomplete. */
@@ -239,10 +259,15 @@ export function report(dir) {
   if (dry) out.push("**DRY RUN: a test of the scripts, read for nothing. No figure below is a measurement of anything.**", "");
   out.push(`Run ${run.runId}, plan sha256 ${run.planSha}, inputs sha256 ${run.inputs.sha256} (the ${run.inputs.files} files the plan names by path: the probe's, the request script and any expected answer, kept with these results); base ${run.base}${part === "gated" ? `, head ${run.head}` : ""}; CPU ${run.hostId.model ?? "?"}, kernel ${run.hostId.kernel ?? "?"}. K = ${K} placements, R = ${R} recorded pairs in each after one that is not, ${run.seconds} s turns of \`wrk -t${plan.load.threads} -c${plan.load.connections}\`, every turn on a freshly started binary, the order drawn from seed ${run.seed}. Figures are per request, B / A - 1 per pair; a placement's statistic is the median of its pairs; the bound is the ${ord(run.rank)} smallest of the ${K} placement medians and the lower bound the ${ord(run.lowerRank)}. Every recorded turn is one in which wrk reported no failed request and every counter ran 100% of the turn.`, "");
   out.push(`The workload as the plan declares it: ${w.declared}`, "");
+  if (run.wire) out.push(`Answer checks use the generated ${w.request.method ?? "GET"} request: ${run.wire.replies} ${run.wire.replies === 1 ? "reply" : "replies"} in order per connection write (request.lua SHA-256 ${run.wire.script}).`, "");
+  if (w.mask.length) out.push(run.wire
+    ? "Replay checked the original two-start mask proof at every reply position."
+    : "The original GET mask check is not replayed; this report reads the saved placement verdicts.", "");
   // A K nothing checked is said in every reading: no bare pass for a K nobody checked.
   const unchecked = run.sized ? "" : "; K not checked by the kit";
   if (part === "gated") out.push(dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`, "");
   const json = { exit: 0, name: plan.name, run: run.runId, plan: run.planSha, inputs: run.inputs.sha256, part, workload: W, dry: Boolean(dry), K, sizedFrom: run.sizedFrom, sized: part === "gated" ? run.sized : undefined, R, seed: run.seed, host: run.hostId, base: run.base, head: part === "gated" ? run.head : null, complete: {}, problems: {}, records: run.records, secondPads: [...run.secondPads.values()].map((x) => x.line) };
+  if (run.wire) json.wire = run.wire;
   for (const c of run.comparisons) {
     json.complete[c] = results[c].complete; json.problems[c] = results[c].why;
     if (!results[c].complete) out.push(`**${c} has no bound** (${results[c].placements.length} of ${K} placements read; none is rerun, replaced or dropped): ${results[c].why.join("; ")}.`, "");

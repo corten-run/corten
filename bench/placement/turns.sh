@@ -10,6 +10,7 @@
 #   START       the command that serves HTTP on 127.0.0.1:$PORT from $BIN, run under taskset with
 #               an environment of PATH, HOME, PORT and BIN alone (env -i)
 #   REQ_PATH    the request's path; HEADERS, a file of its header lines, one a line
+#   PLACEMENT_PLAN  the sealed plan.json, for checking the known script and reading declarative requests
 #   SCRIPT      the wrk script, whose done() prints
 #               "RESULT <requests> <connect> <read> <write> <status> <timeout>" (get.lua)
 #   MASK_JSON   the plan's mask: the header values masked, and the ranges it states (mask.mjs)
@@ -28,8 +29,9 @@
 #   PORT_A, PORT_B  the ports on 127.0.0.1 A's and B's servers listen on (18081 and 18082, as
 #               plan.mjs writes them)
 # A compared answer is the status line, every header line but Date with the plan's mask applied,
-# each byte as curl wrote it but the CR before each line's end, and the body as received, byte for
-# byte. answers.mjs captures, checks, compares and keeps the answers: curl takes each answer once,
+# each header byte but the CR before each line's end, and the body as received, byte for byte.
+# For declarative requests answers.mjs captures an ordered batch with the same wire definition
+# as the generated wrk script. For the default GET, curl takes each answer once,
 # with the request verify.sh's starts send too (Host and the plan's header lines, curl's own Accept
 # and User-Agent left out), straight into answers/ files answers.mjs has just created new and holds
 # open, and the system diff compares the masked headers once, through those same files; the
@@ -94,13 +96,19 @@ fail() { echo "turns: $workload: $*" >&2; exit 1; }
 # header); timeout's --foreground keeps it in this shell's process group, so the placement's
 # deadline TERM reaches it and its curl too. Never with the servers' inputs open.
 answers() {
-    bound=30; [ "$1" != compare ] || bound=60
+    bound=30; case "$1" in compare|compare-wire) bound=60 ;; esac
     mode=$1; shift
     hst=0; env -i PATH="$PATH" timeout --foreground -k 5 "$bound" node "$KIT/answers.mjs" "$mode" "turns: $workload" "$@" 5>&- 6>&- || hst=$?
     case $hst in 124|137) echo "turns: $workload: answers.mjs $mode did not end within $bound s, and was stopped" >&2 ;; esac
     return $hst
 }
 
+wire=
+if [ -n "${PLACEMENT_PLAN:-}" ]; then
+    wire=$(answers wire "$PLACEMENT_PLAN" "$workload" "$SCRIPT") || exit 1
+else
+    cmp -s "$SCRIPT" "$KIT/get.lua" || fail "only the kit's default GET can run without a resolved plan"
+fi
 aport=$PORT_A; bport=$PORT_B
 # Before any start, nothing takes a connection on either port: curl's 7 is a refused one, and
 # anything else (an answer, or one taken and never answered, 28) is something already there.
@@ -215,14 +223,18 @@ fresh() { # <A|B>: (re)starts that binary; its server's process number is then i
 fresh A; fresh B
 
 # The two binaries answer the same: status and headers but Date, after the plan's mask, and the
-# body as received. answers.mjs has curl take A's answer twice and B's once, each once, and diff
+# body as received. answers.mjs takes A's answer (or batch) twice and B's once, and has diff
 # compare the masked headers once (see the header). It runs in a subshell of its own, a command
 # substitution that closes descriptors 5 and 6 before it runs anything, so it does not hold the
 # servers' inputs open, and a KILL of this shell while it stalls still stops both servers. It
 # prints how the answers compare (same, expected: they differ only as the plan's expected
 # difference says, or differ) and the SHA-256 of the handoff.json it sealed, and says why when it
 # fails, which ends this shell with status 1.
-res=$(exec 5>&- 6>&-; answers compare "$ans" $aport $bport "$path" "$HEADERS" "$status" "$MASK_JSON" "${EXPECT:-}") || exit 1
+if [ "$wire" = yes ]; then
+    res=$(exec 5>&- 6>&-; answers compare-wire "$ans" $aport $bport "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "${EXPECT:-}") || exit 1
+else
+    res=$(exec 5>&- 6>&-; answers compare "$ans" $aport $bport "$path" "$HEADERS" "$status" "$MASK_JSON" "${EXPECT:-}") || exit 1
+fi
 outcome=${res%% *}; seal=${res#* }
 case $seal in *[!0-9a-f]*|'') fail "the answers' comparison named no handoff: $res";; esac
 [ ${#seal} = 64 ] || fail "the answers' comparison named no handoff: $res"
@@ -247,6 +259,7 @@ esac
 # then left running.
 halt A B || fail "stopping the two servers after their answers were compared failed or is unconfirmed: no verdict"
 answers put "$ans/verdict.txt" "$verdict" || exit 1
+[ "$wire" != yes ] || answers put "$ans/confirmed.txt" "turns: $workload: handoff sha256 $seal" || exit 1
 echo "$verdict"
 echo "turns: $workload: handoff sha256 $seal"
 turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head rows
@@ -262,8 +275,12 @@ turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head r
     perfpid=$!
     sleep 0.1 5>&- 6>&-
     set --
-    while IFS= read -r h; do [ -z "$h" ] || set -- "$@" -H "$h"; done <"$HEADERS"
-    taskset -c "$load" wrk -t"$WRK_T" -c"$WRK_C" -d"${secs}s" "$@" -s "$SCRIPT" "http://127.0.0.1:$port$path" >"$tw" 5>&- 6>&-
+    if [ "$wire" = yes ]; then
+        PLACEMENT_REQUEST_PORT=$port taskset -c "$load" wrk -t"$WRK_T" -c"$WRK_C" -d"${secs}s" -s "$SCRIPT" "http://127.0.0.1:$port$path" >"$tw" 5>&- 6>&-
+    else
+        while IFS= read -r h; do [ -z "$h" ] || set -- "$@" -H "$h"; done <"$HEADERS"
+        taskset -c "$load" wrk -t"$WRK_T" -c"$WRK_C" -d"${secs}s" "$@" -s "$SCRIPT" "http://127.0.0.1:$port$path" >"$tw" 5>&- 6>&-
+    fi
     wait $perfpid
     # Its perf and wrk output, each read once, as bytes, by answers.mjs: it appends them to the raw
     # log as they are and, when they are a turn to record, the turn's row to the CSV.

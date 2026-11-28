@@ -84,7 +84,10 @@ const ORDER: [(&str, &str); 4] = [
         "Compile-time safety, and one way to do each thing",
         "A mistake the compiler can catch is a compile error, not a startup panic or a check on every request.",
     ),
-    ("Developer convenience", "Last, on purpose."),
+    (
+        "Developer convenience",
+        "AI coding agents can help maintain specialized code. Where both versions are correct and reliable, we ask what harder-to-read code saves in latency, CPU time or memory. When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
+    ),
 ];
 
 /// The quick start as a reader types it: each command, with the README's note after it.
