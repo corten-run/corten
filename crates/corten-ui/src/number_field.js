@@ -10,8 +10,11 @@ import { keep } from "corten";
 const HOLD = 400;
 const REPEAT = 60;
 
-/** The field's press and hold, and the button each pointer is pressing, by pointer id. */
-const held = () => keep(() => ({ timer: 0, pressed: /** @type {Map<number, HTMLButtonElement>} */ (new Map()) }));
+/** Per field: its press and hold, and its step grid while the bounds stay the same. */
+const held = () => keep(() => ({
+  timer: 0, pressed: /** @type {Map<number, HTMLButtonElement>} */ (new Map()),
+  grid: /** @type {{ base: string, max: string, step: string, end: ReturnType<typeof gridEnd> } | undefined} */ (undefined),
+}));
 
 /**
  * When the field joins the page: the buttons match the value, after a form reset too (which
@@ -20,14 +23,15 @@ const held = () => keep(() => ({ timer: 0, pressed: /** @type {Map<number, HTMLB
  * @param {AbortSignal} signal
  */
 export function connect(decrease, input, increase, signal) {
-  sync(decrease, input, increase);
+  const s = held();
+  const update = () => buttons(decrease, input, increase, s);
+  update();
   // `reset` comes before the form puts its values back.
   const form = input.form;
   if (form) {
     const add = form.addEventListener;
-    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(() => sync(decrease, input, increase)), { signal });
+    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(update), { signal });
   }
-  const s = held();
   /** @param {Event} event */
   const release = (event) => {
     clearTimeout(s.timer);
@@ -55,7 +59,7 @@ export function press(event, button, input, by) {
   s.pressed.set(event.pointerId, button);
   /** @param {number} delay */
   const tick = (delay) => {
-    if (step(input, by)) s.timer = setTimeout(() => tick(REPEAT), delay);
+    if (step(input, by, s)) s.timer = setTimeout(() => tick(REPEAT), delay);
   };
   clearTimeout(s.timer);
   tick(HOLD);
@@ -67,9 +71,9 @@ export function press(event, button, input, by) {
  * @param {MouseEvent} event @param {HTMLButtonElement} button @param {HTMLInputElement} input @param {number} by
  */
 export function click(event, button, input, by) {
-  const { pressed } = held();
+  const s = held(), { pressed } = s;
   const pointer = event.detail > 0 ? [...pressed].find(([, pressing]) => pressing === button)?.[0] : undefined;
-  if (pointer === undefined) step(input, by);
+  if (pointer === undefined) step(input, by, s);
   else pressed.delete(pointer);
 }
 
@@ -79,9 +83,9 @@ export function key(event, input) {
   // as in a text field, rather than go to an endpoint. The arrow keys stay the browser's:
   // they can land on a hinted end, even if the handler refuses it.
   if (input.step === "any") return;
-  if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10);
-  else if (event.key === "Home" && input.min !== "") set(input, false);
-  else if (event.key === "End" && input.max !== "") set(input, true);
+  if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10, held());
+  else if (event.key === "Home" && input.min !== "") set(input, input.min);
+  else if (event.key === "End" && input.max !== "") set(input, maximum(input, held())?.last);
   else return;
   event.preventDefault();
 }
@@ -91,33 +95,41 @@ export function key(event, input) {
  * @param {HTMLButtonElement} decrease @param {HTMLInputElement} input @param {HTMLButtonElement} increase
  */
 export function sync(decrease, input, increase) {
+  buttons(decrease, input, increase, held());
+}
+
+/** @param {HTMLButtonElement} decrease @param {HTMLInputElement} input @param {HTMLButtonElement} increase @param {ReturnType<typeof held>} s */
+function buttons(decrease, input, increase, s) {
   const value = input.valueAsNumber;
   const known = !Number.isNaN(value);
   const off = input.disabled || input.step === "any";
   decrease.disabled = off || (known && input.min !== "" && value <= Number(input.min));
-  const end = !off && known && maximum(input);
-  increase.disabled = off || (!!end && compare(input.value, end.last) === 0);
+  const end = !off && known && input.max && maximum(input, s);
+  increase.disabled = off || (!!end && (compare(input.value, input.max) > 0 ||
+    (compare(input.value, end.last) === 0 && input.validity.valid)));
 }
 
 /**
  * Adds `by` steps; false when the value did not change (at a bound, or disabled).
- * @param {HTMLInputElement} input @param {number} by
+ * @param {HTMLInputElement} input @param {number} by @param {ReturnType<typeof held>} s
  */
-function step(input, by) {
+function step(input, by, s) {
   if (input.disabled || input.readOnly) return false;
   const before = input.value;
+  let target;
   try {
-    const end = by > 0 && maximum(input);
-    if (end && before && compare(before, end.previous) >= 0) input.value = end.last;
-    else if (by > 0) {
+    if (by > 0) {
+      if (before && input.max && compare(before, input.max) > 0) return false;
       input.stepUp(by);
-      if (end && compare(input.value, end.last) > 0) input.value = end.last;
-    }
-    else input.stepDown(-by);
+      const end = input.max && maximum(input, s);
+      if (end && ((before && compare(before, end.previous) >= 0) || compare(input.value, end.last) >= 0)) {
+        target = end.last;
+      }
+    } else input.stepDown(-by);
   } catch {
     return false; // step="any" has no step
   }
-  return commit(input, before);
+  return commit(input, before, target);
 }
 
 /** @param {string} text */
@@ -163,30 +175,18 @@ function gridEnd(base, max, step) {
   return { last: remainder ? fixed(last) : max, previous: fixed(last - stride) };
 }
 
-/** @type {WeakMap<HTMLInputElement, { base: string, max: string, step: string, end: ReturnType<typeof gridEnd> }>} */
-const ends = new WeakMap();
-
-/** Last point of the HTML step grid; never probe or rewrite the live draft to find it. @param {HTMLInputElement} input */
-function maximum(input) {
-  const max = input.max;
-  if (!max) return;
-  const base = input.min || input.defaultValue || "0", step = input.step || "1";
-  let saved = ends.get(input);
-  if (!saved || saved.base !== base || saved.max !== max || saved.step !== step) {
-    saved = { base, max, step, end: gridEnd(base, max, step) };
-    ends.set(input, saved);
+/** @param {HTMLInputElement} input @param {ReturnType<typeof held>} s */
+function maximum(input, s) {
+  const base = input.min || input.defaultValue || "0", max = input.max, step = input.step || "1";
+  if (!s.grid || s.grid.base !== base || s.grid.max !== max || s.grid.step !== step) {
+    s.grid = { base, max, step, end: gridEnd(base, max, step) };
   }
-  return saved.end;
+  return s.grid.end;
 }
 
-/** @param {HTMLInputElement} input @param {boolean} end */
-function set(input, end) {
-  if (input.disabled || input.readOnly) return;
-  const before = input.value;
-  const target = end ? maximum(input)?.last : input.min;
-  if (target === undefined) return;
-  input.value = target;
-  commit(input, before);
+/** @param {HTMLInputElement} input @param {string | undefined} target */
+function set(input, target) {
+  if (!input.disabled && !input.readOnly && target !== undefined) commit(input, input.value, target);
 }
 
 /** @param {string} bound */
@@ -196,10 +196,18 @@ function decimals(bound) {
 
 /**
  * Pads to the minimum and step's scale without rounding away any of the native value.
- * @param {HTMLInputElement} input @param {string} before
+ * @param {HTMLInputElement} input @param {string} before @param {string} [target] decimal endpoint
  */
-function commit(input, before) {
+function commit(input, before, target) {
+  if (target !== undefined) {
+    // A decimal endpoint may not be a spelling the browser admits. Prefer its
+    // own valid step result in that case, or leave the draft as it was.
+    const fallback = input.validity.valid ? input.value : before;
+    input.value = target;
+    if (!input.value || !input.validity.valid) input.value = fallback;
+  }
   const value = input.value;
+  if (value === before) return false;
   const places = Math.max(decimals(input.min), decimals(input.step));
   if (value && places > 0 && places <= 100 && !/[eE]/.test(value)) {
     const missing = places - decimals(value);

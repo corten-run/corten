@@ -179,6 +179,25 @@ async function stepCases(page) {
     { name: "an off-grid edit above the endpoint", min: "0", max: "2.4", step: "1", from: "2", edit: "2.2", to: "2", terminal: true },
     { name: "an edit distinct from the endpoint at double precision", min: "0", max: "2.4", step: "1", from: "2", edit: "2.00000000000000001", to: "2", terminal: true },
   ];
+  // Ask an unenhanced number input which spellings this engine accepts. In Chromium
+  // and WebKit a mathematically aligned endpoint here fails native form validation.
+  const limits = { min: "0", max: "0.000000001", step: "0.0000000000000000029" };
+  const last = "0.0000000009999999994";
+  for (const [key, from] of [["End", "0"], [undefined, "0.0000000009999999965"],
+    ["PageUp", "0.0000000009999999936"], [undefined, last]]) {
+    const { admits, native } = await page.evaluate(({ limits, last, from, key }) => {
+      const input = document.createElement("input");
+      Object.assign(input, { type: "number", ...limits, value: last });
+      const admits = input.validity.valid;
+      input.value = from;
+      if (key !== "End") input.stepUp(key === "PageUp" ? 10 : 1);
+      return { admits, native: input.validity.valid ? input.value : from };
+    }, { limits, last, from, key });
+    const to = admits ? last : native;
+    cases.push({ name: `the native-admitted result of ${key || "Increase"} from ${from}`, ...limits,
+      from, key, to, alternate: admits && Number(native) === Number(last) ? native : to,
+      events: to !== from ? 1 : 0, enabled: !(admits && from === last), terminal: admits });
+  }
   // An independent oracle: enumerate the legal values in integer hundredths, then
   // put the maximum just below, on, and just above a grid point.
   for (const base of [-125, 25]) for (const stride of [5, 50, 100]) for (const offset of [-1, 0, 1]) {
@@ -222,7 +241,8 @@ async function stepCases(page) {
   check("End recomputes from changed max, min, step and value base, without expanding an unbounded exponent",
     JSON.stringify(rebound) === JSON.stringify([["2", true], ["3", true], ["3.25", true], ["3.05", true], ["2.9", true], ["2.9", false]]),
     JSON.stringify(rebound));
-  for (const [i, { name, min, max, step, from, to, key, terminal, edit }] of cases.entries()) {
+  const displayed = [];
+  for (const [i, { name, min, max, step, from, to, key, terminal, edit, events = 1, enabled = true, alternate = to }] of cases.entries()) {
     await page.locator("#weight").evaluate((weight, { i, min, max, step, from }) => {
       const form = document.getElementById("step-base-smoke");
       const field = /** @type {Element} */ (weight.closest("[data-scope=ui-number-field]")?.cloneNode(true));
@@ -252,10 +272,30 @@ async function stepCases(page) {
       else increase.click();
       return { draft, enabled, value: input.value, valid: input.validity.valid, inputs, changes, atEnd: increase.disabled };
     }, key);
-    check(`NumberField keeps ${name} valid`, state.valid && state.inputs === 1 && state.changes === 1 &&
-      state.draft === (edit ?? from) && (key || state.enabled) && state.value === to &&
-      (!(key === "End" || terminal) || state.atEnd), JSON.stringify(state));
+    displayed.push(state.value);
+    check(`NumberField keeps ${name} valid`, state.valid && state.inputs === events && state.changes === events &&
+      state.draft === (edit ?? from) && (key || state.enabled === enabled) && (state.value === to || state.value === alternate) &&
+      (terminal !== undefined ? state.atEnd === terminal : key !== "End" || state.atEnd), JSON.stringify(state));
   }
+  const overflow = await page.locator("#weight").evaluate((input) => {
+    const form = document.createElement("form");
+    form.id = "overflow-smoke";
+    document.body.append(form);
+    input.setAttribute("form", form.id);
+    Object.assign(input, { min: "0.5", max: "2.5", step: "1", value: "3.5" });
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    let changes = 0, inputs = 0, rejected = 0, submitted = 0;
+    input.addEventListener("input", () => inputs++);
+    input.addEventListener("change", () => changes++);
+    input.addEventListener("invalid", () => rejected++);
+    form.addEventListener("submit", event => { event.preventDefault(); submitted++; });
+    input.nextElementSibling.click();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true, cancelable: true }));
+    form.requestSubmit();
+    return { value: input.value, inputs, changes, rejected, submitted };
+  });
+  check("Increase and Page Up leave an aligned overflow for native submission to reject",
+    overflow.value === "3.5" && !overflow.inputs && !overflow.changes && overflow.rejected === 1 && !overflow.submitted, JSON.stringify(overflow));
   const form = page.locator("#step-base-smoke");
   if (!await form.evaluate((f) => f.checkValidity())) {
     check("the browser admits every stepped value for submission", false);
@@ -268,5 +308,5 @@ async function stepCases(page) {
   ]);
   const sent = new URL(response.url()).searchParams;
   check("the native form submits the exact stepped values to the gallery", response.ok() &&
-    sent.size === cases.length && cases.every(({ to }, i) => sent.get(`case-${i}`) === to), sent.toString());
+    sent.size === displayed.length && displayed.every((value, i) => sent.get(`case-${i}`) === value), sent.toString());
 }
