@@ -377,7 +377,9 @@ that serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 6. **Small surface, deliberate dependencies.** A dependency or a new concept has to clearly earn
    its place. The framework owns what nearly every app needs, like security headers,
    cancellation, error pages and assets. Domain logic and things only some apps use belong to the
-   app or platform.
+   app or platform. Build higher-level features from the same small, typed pieces an app can use
+   directly; specialize the implementation without making apps give up those pieces or learn a
+   second way to use them.
 7. **Good defaults, easy overrides.** `corten::serve(App::new(routes))` should be production-ready.
    Every default can be replaced in one line, and the common case stays short.
 8. **One server, every surface.** The same handler and data serve the browser, native apps and AI
@@ -395,6 +397,12 @@ When two values conflict, this order decides:
 3. Compile-time safety and one way to do things: a mistake the compiler can catch is a compile
    error, not a startup panic or a per-request check ([design rules](docs/design.md#rules)).
 4. Developer convenience.
+
+Corten is built on the premise that AI coding agents make specialized code easier to write and
+maintain. Users still pay for the time each request takes and the memory each connection holds.
+Between equally correct and reliable implementations, we will take code that is harder to read
+when measurements show a meaningful saving in latency, CPU time or memory. When the measurements
+show no meaningful difference, prefer the clearer code.
 
 So the deadline timer that cost 640 ns per request was reworked rather than kept for
 convenience, and a nicer API that slows every page loses. Every pull request is reviewed against
