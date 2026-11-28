@@ -106,7 +106,7 @@ function buttons(decrease, input, increase, s) {
   decrease.disabled = off || (known && input.min !== "" && value <= Number(input.min));
   const end = !off && known && input.max && maximum(input, s);
   increase.disabled = off || (!!end && (compare(input.value, input.max) > 0 ||
-    (compare(input.value, end.last) === 0 && input.validity.valid)));
+    (compare(input.value, end.last) === 0 && fits(input))));
 }
 
 /**
@@ -194,29 +194,40 @@ function decimals(bound) {
   return /\.(\d+)$/.exec(bound)?.[1]?.length ?? 0;
 }
 
+/** The number control's own constraints, not a message the app may clear on input. @param {HTMLInputElement} input */
+function fits(input) {
+  const v = input.validity;
+  return input.value !== "" && !v.badInput && !v.rangeUnderflow && !v.rangeOverflow && !v.stepMismatch;
+}
+
 /**
  * Pads to the minimum and step's scale without rounding away any of the native value.
  * @param {HTMLInputElement} input @param {string} before @param {string} [target] decimal endpoint
  */
 function commit(input, before, target) {
   if (target !== undefined) {
-    // A decimal endpoint may not be a spelling the browser admits. Prefer its
-    // own valid step result in that case, or leave the draft as it was.
-    const fallback = input.validity.valid ? input.value : before;
+    const native = input.value;
     input.value = target;
-    if (!input.value || !input.validity.valid) input.value = fallback;
+    if (!fits(input)) input.value = native;
   }
   const value = input.value;
   if (value === before) return false;
   const places = Math.max(decimals(input.min), decimals(input.step));
-  if (value && places > 0 && places <= 100 && !/[eE]/.test(value)) {
+  const number = input.valueAsNumber;
+  if (!fits(input)) {
+    // Even stepUp can write a spelling with stepMismatch. Try the same number
+    // at the grid's precision; if the browser still refuses it, keep the draft.
+    if (places <= 100 && Number.isFinite(number)) input.value = number.toFixed(places);
+    if (!Object.is(input.valueAsNumber, number) || !fits(input)) {
+      input.value = before;
+      return false;
+    }
+  } else if (places > 0 && places <= 100 && !/[eE]/.test(value)) {
     const missing = places - decimals(value);
     if (missing > 0) {
-      const number = input.valueAsNumber;
-      const valid = input.validity.valid;
       input.value = value + (value.includes(".") ? "" : ".") + "0".repeat(missing);
       // Keep the native spelling if padding changes how the browser reads it.
-      if (!Object.is(input.valueAsNumber, number) || input.validity.valid !== valid) input.value = value;
+      if (!Object.is(input.valueAsNumber, number) || !fits(input)) input.value = value;
     }
   }
   if (input.value === before) return false;

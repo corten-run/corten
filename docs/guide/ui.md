@@ -37,8 +37,10 @@ End goes to the last decimal step at or below the maximum: with a maximum of `0.
 example, it goes to `0.75`. Increase is disabled there, but not for an off-step edit such
 as `0.8`: pressing Increase then returns to `0.75`. Increase does not lower an entry above
 the maximum. Typing alone never snaps a draft.
-If the browser rejects the last decimal step, End leaves the entry alone. Increase and Page Up
-keep the browser's own valid step result, or the prior entry if neither result is valid.
+If the browser rejects the last decimal step, End leaves the entry alone. If a native step
+produces an invalid spelling, the buttons and Page keys try the same number at the grid's
+decimal precision. If neither spelling fits, they leave the entry alone without sending an
+event. An app's custom validity message does not block an edit: its input handler can clear it.
 The buttons keep the browser's spelling rather than pad it if it uses an exponent,
 needs more than 100 decimal places, or padding would change its value or validity.
 

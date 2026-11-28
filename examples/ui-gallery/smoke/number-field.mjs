@@ -179,6 +179,24 @@ async function stepCases(page) {
     { name: "an off-grid edit above the endpoint", min: "0", max: "2.4", step: "1", from: "2", edit: "2.2", to: "2", terminal: true },
     { name: "an edit distinct from the endpoint at double precision", min: "0", max: "2.4", step: "1", from: "2", edit: "2.00000000000000001", to: "2", terminal: true },
   ];
+  for (const key of ["End", undefined, "PageUp"]) {
+    cases.push({ name: `the edit that clears an app error on ${key || "Increase"}`,
+      min: "0", max: "1", step: "0.5", from: "0.5", to: "1.0", key, custom: true, terminal: true });
+  }
+  const fine = { min: "10", max: "11", step: "0.000000000000009", from: "10" };
+  // Chrome and WebKit admit this spelling of the native step result; Firefox
+  // rejects it. An engine that admits neither spelling must keep the draft.
+  const fineValue = await page.evaluate((fine) => {
+    const input = document.createElement("input");
+    Object.assign(input, { type: "number", min: fine.min, max: fine.max, step: fine.step, value: fine.from });
+    input.stepUp(10);
+    if (input.validity.valid) return input.value;
+    const number = input.valueAsNumber;
+    input.value = "10.000000000000099";
+    return input.validity.valid && input.valueAsNumber === number ? input.value : fine.from;
+  }, fine);
+  cases.push({ name: "a submittable interior Page Up at fifteen decimal places", ...fine, key: "PageUp",
+    to: fineValue, events: Number(fineValue !== fine.from) });
   // Ask an unenhanced number input which spellings this engine accepts. In Chromium
   // and WebKit a mathematically aligned endpoint here fails native form validation.
   const limits = { min: "0", max: "0.000000001", step: "0.0000000000000000029" };
@@ -242,7 +260,7 @@ async function stepCases(page) {
     JSON.stringify(rebound) === JSON.stringify([["2", true], ["3", true], ["3.25", true], ["3.05", true], ["2.9", true], ["2.9", false]]),
     JSON.stringify(rebound));
   const displayed = [];
-  for (const [i, { name, min, max, step, from, to, key, terminal, edit, events = 1, enabled = true, alternate = to }] of cases.entries()) {
+  for (const [i, { name, min, max, step, from, to, key, terminal, edit, custom = false, events = 1, enabled = true, alternate = to }] of cases.entries()) {
     await page.locator("#weight").evaluate((weight, { i, min, max, step, from }) => {
       const form = document.getElementById("step-base-smoke");
       const field = /** @type {Element} */ (weight.closest("[data-scope=ui-number-field]")?.cloneNode(true));
@@ -262,18 +280,27 @@ async function stepCases(page) {
       check("Increase is disabled before editing the last legal value", await control.evaluate((input) => input.nextElementSibling.disabled));
       await control.fill(edit);
     }
-    const state = await control.evaluate((input, key) => {
+    const state = await control.evaluate((input, { key, custom }) => {
       const increase = input.nextElementSibling;
       let changes = 0, inputs = 0;
       input.addEventListener("change", () => changes++);
-      input.addEventListener("input", () => inputs++);
+      let appError = false, mismatch = false;
+      if (custom) input.setCustomValidity("Edit this value before submitting");
+      input.addEventListener("input", () => {
+        inputs++;
+        mismatch ||= input.validity.stepMismatch;
+        if (custom) {
+          appError = input.validity.customError;
+          input.setCustomValidity("");
+        }
+      });
       const draft = input.value, enabled = !increase.disabled;
       if (key) input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       else increase.click();
-      return { draft, enabled, value: input.value, valid: input.validity.valid, inputs, changes, atEnd: increase.disabled };
-    }, key);
+      return { draft, enabled, value: input.value, valid: input.validity.valid, inputs, changes, appError, mismatch, atEnd: increase.disabled };
+    }, { key, custom });
     displayed.push(state.value);
-    check(`NumberField keeps ${name} valid`, state.valid && state.inputs === events && state.changes === events &&
+    check(`NumberField keeps ${name} valid`, state.valid && !state.mismatch && state.appError === custom && state.inputs === events && state.changes === events &&
       state.draft === (edit ?? from) && (key || state.enabled === enabled) && (state.value === to || state.value === alternate) &&
       (terminal !== undefined ? state.atEnd === terminal : key !== "End" || state.atEnd), JSON.stringify(state));
   }
