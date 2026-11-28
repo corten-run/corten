@@ -7,7 +7,7 @@ import { steady } from "../../scripts/steady.mjs";
 import { records } from "./fixtures.mjs";
 import { expectedArticle, expectedPageChecks, verifyDocumentHeaderChecks, verifyDocumentHeaders } from "./contract.mjs";
 import { catalogServer } from "./upstream.mjs";
-import { checkApp, compareStyle, intentionalDisabledPreload, isScriptPreload, referenceHtml, snapshotArticle } from "./check.mjs";
+import { assetSteps, checkApp, compareStyle, intentionalDisabledPreload, isScriptPreload, referenceHtml, snapshotArticle } from "./check.mjs";
 
 const documentHeaders = {
   "Content-Security-Policy": "style-src 'unsafe-inline'; SCRIPT-SRC 'self'; frame-ancestors 'none'",
@@ -100,6 +100,33 @@ test("browser outline detects extra native markup, text, hidden rows, wrong scop
   } finally { await browser.close(); }
 });
 
+test("a script still loading when the checker navigates retains its earlier request step", { timeout: 20000 }, async (t) => {
+  const app = createServer((req, res) => {
+    if (req.url === "/slow.js") return; // Hold the response until Chromium leaves this document.
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(req.url === "/first" ? '<script async src="/slow.js"></script>' : "next");
+  });
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
+  t.after(() => { app.close(); app.closeAllConnections(); });
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const steps = assetSteps(page, base);
+    steps.begin("visit", "/first");
+    await Promise.all([page.waitForRequest(base + "/slow.js", { timeout: 5000 }),
+      page.goto(base + "/first", { waitUntil: "domcontentloaded" })]);
+    steps.begin("related", "/second");
+    const [detail] = await Promise.all([
+      page.waitForEvent("requestfailed", { predicate: (r) => r.url() === base + "/slow.js", timeout: 5000 })
+        .then((r) => [r.failure()?.errorText, steps.describe(r)]),
+      page.goto(base + "/second"),
+    ]);
+    assert.deepEqual(detail, ["net::ERR_ABORTED", "requested during visit 1; reported during related 2; referrer /first"]);
+  } finally { await browser.close(); }
+});
+
 test("complete check exercises both sources, no-JS/JS forms, independent styles, error propagation and single uncached reads", { timeout: 180000 }, async () => {
   const catalog = records();
   const upstream = catalogServer(catalog);
@@ -164,7 +191,8 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
     omitPolicy = false;
     scriptUnavailable = true;
     await assert.rejects(checkApp({ base, catalog, source, upstream: upstreamBase, browser }),
-      (error) => error.actual?.includes(`${base}/required.js: HTTP 503`));
+      (error) => /desktop-light js=true: browser\/resource errors/.test(error.message)
+        && error.actual?.some((line) => line.startsWith(`${base}/required.js: HTTP 503 (requested during visit 1; reported during visit 1; referrer /catalog/record_1)`)));
     scriptUnavailable = false;
     const newContext = browser.newContext.bind(browser);
     browser.newContext = async (options) => {
@@ -173,7 +201,8 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
       return context;
     };
     await assert.rejects(checkApp({ base, catalog, source, upstream: upstreamBase, browser }),
-      (error) => error.actual?.includes(`${base}/required.js: net::ERR_ABORTED`));
+      (error) => /desktop-light js=true: browser\/resource errors/.test(error.message)
+        && error.actual?.some((line) => line.startsWith(`${base}/required.js: net::ERR_ABORTED (requested during visit 1; reported during visit 1; referrer /catalog/record_1)`)));
     broken = true;
     await assert.rejects(checkApp({ base, catalog, source: "fixture", upstream: upstreamBase, browser }), /fixture mismatch/);
   } finally {

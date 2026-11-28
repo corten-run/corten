@@ -22,6 +22,28 @@ export function intentionalDisabledPreload({ javaScriptEnabled, resourceType, er
   return !javaScriptEnabled && resourceType === "script" && errorText === "csp" && scriptPreload && !hasCsp;
 }
 
+// A request can outlive the checker step that started it. Report the browser's
+// referrer only when it identifies a known checker address, not an arbitrary header.
+export function assetSteps(page, base) {
+  const started = new WeakMap();
+  const addresses = new Map();
+  let number = 0;
+  let step = "unknown";
+  page.on("request", (request) => {
+    if (["stylesheet", "script"].includes(request.resourceType())) started.set(request, step);
+  });
+  return {
+    begin(kind, path) {
+      step = `${kind} ${++number}`;
+      addresses.set(new URL(path, base).href, path);
+    },
+    describe(request) {
+      const path = addresses.get(request.headers().referer) ?? "unknown";
+      return `requested during ${started.get(request) ?? "unknown"}; reported during ${step}; referrer ${path}`;
+    },
+  };
+}
+
 // Executed in the browser. Only framework wrappers/metadata are transparent, not native
 // elements, hidden data rows, extra text, or missing list/table containers.
 export function snapshotArticle() {
@@ -166,16 +188,18 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
       const failedResources = [];
       const documentResponses = [];
       const scriptPreloads = new Set();
+      const steps = assetSteps(page, base);
       let metaCsp = false;
       page.on("pageerror", (error) => failures.push(error.message));
       page.on("console", (message) => { if (message.type() === "error") failures.push(message.text()); });
-      page.on("requestfailed", (request) => { if (["stylesheet", "script"].includes(request.resourceType())) failedResources.push({ url: request.url(), resourceType: request.resourceType(), errorText: request.failure()?.errorText }); });
+      page.on("requestfailed", (request) => { if (["stylesheet", "script"].includes(request.resourceType())) failedResources.push({ url: request.url(), resourceType: request.resourceType(), errorText: request.failure()?.errorText, detail: steps.describe(request) }); });
       page.on("response", (response) => {
         if (response.request().resourceType() === "document") documentResponses.push(response);
-        if (["stylesheet", "script"].includes(response.request().resourceType()) && response.status() >= 400) failures.push(`${response.url()}: HTTP ${response.status()}`);
+        if (["stylesheet", "script"].includes(response.request().resourceType()) && response.status() >= 400) failures.push(`${response.url()}: HTTP ${response.status()} (${steps.describe(response.request())})`);
       });
       const visit = async (r, prefix = "") => {
         const path = catalogPagePath(r.id, prefix);
+        steps.begin("visit", path);
         const response = await page.goto(base + path, { waitUntil: "load" });
         assert.equal(response?.status(), 200, path);
         await observeDocument(response, path);
@@ -201,12 +225,14 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
         await visit(record);
         const prefix = filterPrefixes(record)[1];
         await page.locator('article input[name="field"]').fill(prefix);
+        steps.begin("submit", catalogPagePath(record.id, prefix));
         await page.locator('article button[type="submit"]').click();
         await page.waitForURL((url) => url.pathname === `/catalog/${record.id}` && url.searchParams.get("field") === prefix);
         await page.waitForFunction(() => document.querySelector('article input[name="field"]')?.value === new URL(location.href).searchParams.get("field"));
         assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(record, prefix), "GET form submission");
         const related = record.related[0];
         assert.ok(related, "record_1 must exercise related navigation");
+        steps.begin("related", catalogPagePath(related.id));
         await page.locator(`article nav a[href="/catalog/${related.id}"]`).click();
         await page.waitForURL((url) => url.pathname === `/catalog/${related.id}`);
         await page.waitForFunction((title) => document.querySelector("article h1")?.textContent === title, catalog[related.id].title);
@@ -215,9 +241,9 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
         const disabledScriptPreloads = [];
         for (const failure of failedResources) {
           if (intentionalDisabledPreload({ ...failure, javaScriptEnabled, scriptPreload: scriptPreloads.has(failure.url), hasCsp })) disabledScriptPreloads.push(failure.url);
-          else failures.push(`${failure.url}: ${failure.errorText}`);
+          else failures.push(`${failure.url}: ${failure.errorText} (${failure.detail})`);
         }
-        assert.deepEqual(failures, [], `${profile}: browser/resource errors`);
+        assert.deepEqual(failures, [], `${profile} js=${javaScriptEnabled}: browser/resource errors`);
         result.profiles.push({ profile, javaScriptEnabled, forms: true, related: true, styles: true, disabledScriptPreloads: [...new Set(disabledScriptPreloads)] });
       } finally { await context.close(); }
     }
