@@ -10,6 +10,9 @@ fn only_one_forces_the_own_http1_test_default() {
         assert!(!own_http1_test_override(Some(OsStr::new(value))), "{value:?}");
     }
     assert!(own_http1_test_override(Some(OsStr::new("1"))));
+
+    let forced = std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref() == Some(OsStr::new("1"));
+    assert_eq!(crate::app::Connections::default().own, forced);
 }
 
 /// Whether this system has an IPv6 loopback address to listen on.
