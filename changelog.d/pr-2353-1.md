@@ -1,0 +1,1 @@
+- The Next.js benchmark app now serves missing Marketplace items through its native Marketplace route, so the Browser benchmark can verify the 404 and the return to a valid item. [Fullstack Browser rejects the Next.js 404 route announcer shadow root](https://github.com/corten-run/corten/issues/2351).
