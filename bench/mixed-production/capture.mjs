@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { bindNativeForm, resultSchema, validateResults, workload } from "../workloads/mixed.mjs";
+import { bindNativeForm, prepareResultsValidator, resultSchema, validateResults, workload } from "../workloads/mixed.mjs";
 import { parsePublicRecord } from "./response-evidence.mjs";
 
 export const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -12,10 +12,13 @@ export function unsent(request, outcome = "not-run") {
 export const emptyCapture = (plan, app) => ({ schema: resultSchema, workload, app, effectivePlan: plan, results: plan.requests.map((r) => unsent(r)) });
 
 // Never serialize arbitrary exception text: native URLs, bodies and tokens can be in it.
-export function oracle(plan, capture, records) {
-  try { return { valid: true, result: validateResults(plan, capture, records), error: null }; }
+const oracleFor = (validate) => (plan, capture, records) => {
+  try { return { valid: true, result: validate(plan, capture, records), error: null }; }
   catch (e) { return { valid: false, result: null, error: e.message.startsWith("mixed contract:") ? e.message : "mixed contract: invalid evidence" }; }
-}
+};
+export const oracle = oracleFor(validateResults);
+export const prepareOracle = (plan, records) => oracleFor(prepareResultsValidator(plan, records));
+
 export function checkCell(plan, capture, records, request) {
   // Validate this cell with its real preceding state transitions, not fabricated success rows.
   const isolated = { ...capture, results: capture.results.map((row) => row.request.id === request.id || row.request.index < request.index

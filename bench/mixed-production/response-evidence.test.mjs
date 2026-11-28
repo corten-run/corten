@@ -15,7 +15,12 @@ test("actual Chromium DOM source reads replay the unchanged native snapshot, not
     await page.route("**/*", (r) => r.fulfill({ status: 200, contentType: "text/html", body: html }));
     await page.goto("http://localhost/marketplace/en-US/item_1");
     const actual = await page.evaluate(snapshotMixedPage, { readPath: "/marketplace/en-US/item_1" });
-    const receipt = await page.evaluate(collectDOMReads, { source: snapshotMixedPage.toString(), readPath: "/marketplace/en-US/item_1" });
+    const args = { source: snapshotMixedPage.toString(), readPath: "/marketplace/en-US/item_1" };
+    const receipt = await page.evaluate(collectDOMReads, args);
+    const wire = await page.evaluate(collectDOMReads, { ...args, json: true });
+    assert.equal(typeof wire, "string");
+    assert.equal(wire, JSON.stringify(receipt));
+    assert.deepEqual(replayDOMReads(JSON.parse(wire)), actual);
     assert.equal(receipt.failure, null); assert.ok(receipt.events.length > 100);
     assert.deepEqual(replayDOMReads(receipt), actual);
     const changed = structuredClone(receipt); changed.page.title = "forged normalized title";
@@ -25,7 +30,10 @@ test("actual Chromium DOM source reads replay the unchanged native snapshot, not
     const roots = structuredClone(receipt); roots.roots.global = roots.roots.document; assert.throws(() => replayDOMReads(roots));
     await page.setContent(html.replace("</body>", '<input type="hidden" value="credential-canary"><div class="marketplace__title">credential-canary</div></body>'));
     await page.locator("h1").evaluate((el) => { el.textContent = "credential-canary"; });
-    const filtered = await page.evaluate(collectDOMReads, { source: snapshotMixedPage.toString(), readPath: "/marketplace/en-US/item_1" });
+    const filtered = await page.evaluate(collectDOMReads, args);
+    const filteredWire = await page.evaluate(collectDOMReads, { ...args, json: true });
+    assert.equal(filteredWire, JSON.stringify(filtered));
+    assert.doesNotMatch(filteredWire, /credential-canary/);
     assert.equal(filtered.failure, "credential-filter-blocked"); assert.equal(filtered.page, null);
     assert.doesNotMatch(JSON.stringify(filtered), /credential-canary/);
     await context.close();
