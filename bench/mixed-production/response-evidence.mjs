@@ -24,7 +24,7 @@ export function responseSourceWriter(folder) {
 
 // Runs only in the browser against the actual parsed native response. The source
 // argument is the installed, pinned snapshot function, never saved artifact code.
-export function collectDOMReads({ source, readPath }) {
+export function collectDOMReads({ source, readPath, json = false }) {
   const events = [], objects = new Map(), originals = new Map(); let next = 0;
   const urlAttributes = ["action", "formaction", "href", "src", "data-src"];
   const publicQuery = (url, key) => {
@@ -94,16 +94,19 @@ export function collectDOMReads({ source, readPath }) {
     } }); originals.set(proxy, target); return proxy;
   };
   const roots = { document: idFor(document), location: idFor(location), global: idFor(globalThis) };
-  if (unsafeURL) return { schema: "mixed-native-dom-reads/v1", roots, readPath, events, page: null, failure: "credential-filter-blocked" };
+  const receipt = (page, failure) => {
+    const value = { schema: "mixed-native-dom-reads/v1", roots, readPath, events, page, failure };
+    return json ? JSON.stringify(value) : value;
+  };
+  if (unsafeURL) return receipt(null, "credential-filter-blocked");
   const styles = (el) => {
     const target = originals.get(el), result = encode(getComputedStyle(target));
     events.push({ target: null, kind: "style", key: "getComputedStyle", args: [{ object: idFor(target) }], result }); return decoded(result);
   };
   const snapshot = new Function("document", "location", "globalThis", "getComputedStyle", "URL", `return (${source});`)
     (wrap(document), wrap(location), wrap(globalThis), styles, URL);
-  try { return { schema: "mixed-native-dom-reads/v1", roots, readPath, events, page: snapshot({ readPath }), failure: null }; }
-  catch (error) { return { schema: "mixed-native-dom-reads/v1", roots, readPath, events, page: null,
-    failure: error.message === "credential-filter-blocked" ? "credential-filter-blocked" : "native-dom-snapshot-failed" }; }
+  try { return receipt(snapshot({ readPath }), null); }
+  catch (error) { return receipt(null, error.message === "credential-filter-blocked" ? error.message : "native-dom-snapshot-failed"); }
 }
 
 export function replayDOMReads(receipt) {

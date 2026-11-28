@@ -716,6 +716,8 @@ journal with an expired peer lease, the matching audit delivery and no terminal
 or close record, collection evidence or recovery lock. It rechecks those bytes
 and the same census before create. This records the failed attempt without
 trying to recover or qualify it.
+Replay checks the roster in the original digest-bound subject. A newly listed
+adapter is required for new deliveries, not for a previously sealed audit.
 
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
@@ -778,7 +780,10 @@ native readiness, independent review and operator approval requirements apply.
 If prepare or detach refuses before writing intent, `fleet-operation-failed`
 can name the failing stage: `continuation-admission`, `prepare-reservation`,
 `initial-plan` or `locked-plan` (including exact approval checks), or
-`final-pre-intent-recheck`. Admission adds a fixed label: `lock-busy` means the
+`final-pre-intent-recheck`. On independent detach, `attempt-lock` names the
+exclusive creation of the attempt's `.fleet-operation.lock` after initial approval.
+It does not establish who owns that lock or authorize removing it or retrying.
+Admission adds a fixed label: `lock-busy` means the
 continuation lock exists (not that its owner is live); `lock-check` means some
 other lock operation failed. `batch-owner` means the indexed fleet's batch
 owner could not be shown to have stopped. `custody-replay` means the selected
@@ -2178,9 +2183,12 @@ Existing locks are never taken over or cleared by recovery.
 The saved measured commit and failure evidence remain unchanged; no validation,
 successful exit or collection result is invented. Fleet inspection reports
 `native-failed-retired` or `cleanup-pending`, never a qualified baseline.
-For the destroyed r27 and r41 marketplace hosts, replay uses the original
-per-locale roster to regenerate the three custody scripts and check their saved
-hashes. That roster cannot authorize a reservation, launch or live custody check.
+During [independent group continuation](#independent-group-continuation), the
+destroyed r27 and r41 marketplace hosts and the r67, r99 and r105 JSON API hosts
+retired after native failure replay against their exact original rosters. This
+regenerates the three custody scripts for comparison with their saved hashes;
+it does not make these historical rosters valid in standalone fleet inspection,
+reservation, launch or live custody checks.
 
 After independent review and merge, an operator previews the exact action with:
 
