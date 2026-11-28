@@ -9,7 +9,7 @@ use super::*;
 use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// How long a client waits for a server that should answer, or close, at once.
@@ -82,7 +82,7 @@ async fn one(client: &mut TcpStream) -> String {
 
 /// `count` answers that say their lengths, as `client` receives them: in one read or in several,
 /// which is the server's to choose.
-async fn several(client: &mut TcpStream, count: usize) -> String {
+pub(super) async fn several(client: &mut (impl AsyncRead + Unpin), count: usize) -> String {
     let mut got = Vec::new();
     let mut buf = vec![0u8; 16 * 1024];
     loop {

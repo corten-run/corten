@@ -445,31 +445,40 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     server.await.unwrap().unwrap();
 }
 
-/// One connection keeps hyper's body representation after handing over a request with a body.
+/// One connection keeps hyper's body representation after handing over a request with a body,
+/// whether the next request is pipelined or sent only after the POST's whole answer arrives.
 #[tokio::test]
 async fn a_bodiless_request_before_and_after_handoff_has_its_connections_body() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    let first = concat!(
+        "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\n",
+        "POST /told HTTP/1.1\r\nhost: localhost\r\ncontent-length: 2\r\n\r\nhi",
+    );
+    let last = "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
     let routes = Table::new().route("/told", crate::router::any(told));
     let connect = super::h1_fuzz::serve_app(App::new(Routes::from(routes)), true, 32 * 1024);
-    let (mut client, server) = tokio::io::duplex(16 * 1024);
-    connect.send(server).unwrap();
-    client
-        .write_all(
-            concat!(
-                "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\n",
-                "POST /told HTTP/1.1\r\nhost: localhost\r\ncontent-length: 2\r\n\r\nhi",
-                "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n",
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-    let mut got = String::new();
-    tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got)).await.unwrap().unwrap();
-    assert_eq!(super::h1::statuses(&got), [200; 3], "{got}");
-    let bodies: Vec<_> = got.split("HTTP/1.1 ").skip(1).map(|answer| answer.split_once("\r\n\r\n").unwrap().1).collect();
-    assert_eq!(bodies, [OWN_ENDED, SIZED_BODY, HYPER_ENDED]);
+    let assert_answers = |got: &str, expected: &[&str]| {
+        assert_eq!(super::h1::statuses(got), vec![200; expected.len()], "{got}");
+        let bodies: Vec<_> = got.split("HTTP/1.1 ").skip(1).map(|answer| answer.split_once("\r\n\r\n").unwrap().1).collect();
+        assert_eq!(bodies, expected);
+    };
+
+    for pipelined in [true, false] {
+        let (mut client, server) = tokio::io::duplex(16 * 1024);
+        connect.send(server).unwrap();
+        let mut got = String::new();
+        if pipelined {
+            client.write_all([first, last].concat().as_bytes()).await.unwrap();
+        } else {
+            client.write_all(first.as_bytes()).await.unwrap();
+            got = super::h1::several(&mut client, 2).await;
+            assert_answers(&got, &[OWN_ENDED, SIZED_BODY]);
+            client.write_all(last.as_bytes()).await.unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got)).await.unwrap().unwrap();
+        assert_answers(&got, &[OWN_ENDED, SIZED_BODY, HYPER_ENDED]);
+    }
 }
 
 /// At a route's deadline, over a socket, a request with no body is the server's 503 though its
