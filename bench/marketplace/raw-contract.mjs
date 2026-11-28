@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { locales } from "./contract.mjs";
 import { boundedDeadlineMs, boundedResponseBytes } from "./feature-contract.mjs";
+import { readLoadSummary } from "./run-contract.mjs";
 
 export const evidenceVersion = "marketplace-raw/v3";
 export const maxStatsSamples = 1000;
@@ -19,30 +20,50 @@ function fields(value, keys) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
-export function validateCodingCounts(counts, served) {
+function observedCodings(counts) {
   assert.ok(fields(counts, codingCategories), "missing or unexpected response coding categories");
   assert.ok(codingCategories.every((key) => Number.isSafeInteger(counts[key]) && counts[key] >= 0), "invalid response coding count");
   const sum = codingCategories.reduce((n, key) => n + counts[key], 0);
-  assert.ok(Number.isSafeInteger(sum) && sum === served, "coding counts must partition HTTP 200s");
+  assert.ok(Number.isSafeInteger(sum), "invalid response coding total");
+  return sum;
 }
-export function readCodingCounts(summary, traffic, browser) {
+export function validateCodingCoverage({ codingCounts, unobserved200s }, served) {
+  const observed = observedCodings(codingCounts);
+  assert.ok(Number.isSafeInteger(unobserved200s) && unobserved200s >= 0 && unobserved200s === served - observed,
+    "declared coding counts and unobserved successes must partition HTTP 200s");
+}
+export function readLoadWithCoding(summary, browser) {
+  const traffic = readLoadSummary(summary);
   const metricNames = Object.keys(summary.metrics).filter((key) => key.startsWith(codingPrefix));
   assert.ok(metricNames.every((key) => browser && codingCategories.includes(key.slice(codingPrefix.length))), "unexpected response coding metric");
-  if (!browser) return undefined;
-  const counts = Object.fromEntries(codingCategories.map((key) => {
+  if (!browser) return { traffic };
+  const codingCounts = Object.fromEntries(codingCategories.map((key) => {
     const name = codingPrefix + key;
-    if (!Object.hasOwn(summary.metrics, name)) return [key, 0]; // k6 omits unsampled counters.
+    // k6 omits unsampled counters. Do not assign any unobserved success to a category.
+    if (!Object.hasOwn(summary.metrics, name)) return [key, 0];
     const metric = summary.metrics[name];
-    assert.ok(metric && (!Object.hasOwn(metric, "type") || metric.type === "counter"), "wrong response coding metric type");
-    return [key, (metric.values ?? metric).count];
+    assert.ok(metric && typeof metric === "object" && !Array.isArray(metric) &&
+      (!Object.hasOwn(metric, "type") || metric.type === "counter"), "wrong response coding metric type");
+    const values = Object.hasOwn(metric, "values") ? metric.values : metric;
+    assert.ok(values && typeof values === "object" && !Array.isArray(values) && Number.isFinite(values.rate) && values.rate >= 0,
+      "invalid response coding counter");
+    return [key, values.count];
   }));
   const served = traffic.requests - traffic.failed;
-  validateCodingCounts(counts, served);
-  assert.equal(summary.root_group.checks["marketplace status 200"].passes, served, "coding counts need a status check for every HTTP 200");
-  return counts;
+  const observed = observedCodings(codingCounts);
+  assert.ok(observed <= served, "coding counts exceed HTTP 200s");
+  // The producer adds its sole coding counter before the status check. All
+  // completed iterations have both checks; a checked 200 cannot lack a
+  // coding sample. The ordinary reader already bounds unfinished work by VUs.
+  const checked200s = summary.root_group.checks["marketplace status 200"].passes;
+  const iterations = summary.metrics.iterations;
+  const unfinished = traffic.requests - (iterations.values ?? iterations).count;
+  const unobserved200s = served - observed;
+  assert.ok(unobserved200s <= Math.min(served - checked200s, unfinished), "coding counts do not cover checked HTTP 200s");
+  return { traffic, coding: { codingCounts, unobserved200s } };
 }
 
-// A single bound, fixed-shape pair per route, not a decoded representation or timed total.
+// A bounded pair per route: declared coding and entity length, not a decode or timed total.
 export function validateEncodingSamples(value) {
   assert.ok(fields(value, ["schema", "item", "browserAcceptEncoding", "samples"]) &&
     value.schema === "marketplace-encoding-samples/v1" && value.item === "item_1" && value.browserAcceptEncoding === browserAcceptEncoding,

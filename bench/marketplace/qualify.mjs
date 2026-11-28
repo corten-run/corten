@@ -11,7 +11,8 @@ const responseCodings = ["identity", ...browserOffer.split(", ")];
 // Explicit untimed sampling, once per request variant on an already configured app.
 // codedBodyBytes is the HTTP entity after removal of transfer framing but before
 // decoding Content-Encoding. It is neither an average, a wire size nor a timed total.
-// An identity answer to the browser offer is an observation, not matched compression work.
+// Coding is the header declaration. The sampler does not decode the body or
+// claim equivalent work for an identity fallback or matching declarations.
 export async function sampleBrowserEncoding({ base }) {
   let url;
   try { if (typeof base === "string") url = new URL(base); } catch { /* reported below without saved input */ }

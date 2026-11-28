@@ -12,7 +12,7 @@ import { admitted, boundedFeatureProfile, boundedQualificationSettings, validate
 import { validateMarketplace } from "./records.mjs";
 import { commandRunner } from "../catalog/output.mjs";
 import { sampleStats } from "../catalog/stats.mjs";
-import { browserAcceptEncoding, containerReceipt, encodingSampleWindowMs, evidenceVersion, imageReceipt, loadCommand, nodeImage, readCodingCounts, sourceTree, validateEncodingSamples } from "./raw-contract.mjs";
+import { browserAcceptEncoding, containerReceipt, encodingSampleWindowMs, evidenceVersion, imageReceipt, loadCommand, nodeImage, readLoadWithCoding, sourceTree, validateEncodingSamples } from "./raw-contract.mjs";
 import { retainLoadEvidence } from "./load-evidence.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 
@@ -245,8 +245,9 @@ async function load(name, profile, phase, seconds, raw, pass) {
       seen: { ...seen, summary: undefined, errors: seen.errors.map((e) => ({ ...e, error: String(e.error?.message ?? e.error) })) } });
     // Throws for a harness or parity failure, including one the app's stop does not explain (#1128).
     const stop = phaseEnd(seen);
-    const traffic = readLoadSummary(seen.summary);
-    const codingCounts = options.browserRows ? readCodingCounts(seen.summary, traffic, profile.encoding === "browser") : undefined;
+    let coding;
+    if (options.browserRows) ({ coding } = readLoadWithCoding(seen.summary, profile.encoding === "browser"));
+    else readLoadSummary(seen.summary);
     if (stop) {
       // An upstream error answer may be what stopped the app: that stays the harness's failure.
       if (reads) {
@@ -256,7 +257,7 @@ async function load(name, profile, phase, seconds, raw, pass) {
       throw new AppStopped(stop);
     }
     const metrics = readOutcome(seen.summary);
-    if (codingCounts) metrics.codingCounts = codingCounts;
+    if (coding) Object.assign(metrics, coding);
     if (reads) {
       const errors = upstreamErrors(upstreamReads.before, upstreamReads.after);
       assert.equal(errors, 0, `the upstream answered ${errors} record reads with an error during ${phase}: a harness failure, not the app's outcome`);

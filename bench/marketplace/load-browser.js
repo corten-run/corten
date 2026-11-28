@@ -33,11 +33,13 @@ export default function () {
     headers: { "Accept-Encoding": "gzip, deflate, br, zstd", Accept: target === "json" ? "application/json" : "text/html" },
     redirects: 0, timeout: "10s", tags: { name: target === "json" ? "/api/marketplace/:id" : "/marketplace/:id" },
   });
-  check(response, { "marketplace status 200": (r) => r.status === 200,
-    "marketplace content type": (r) => r.status !== 200 || (r.headers["Content-Type"] ?? "").includes(target === "json" ? "application/json" : "text/html") });
+  // Record before the status check: even at cutoff, a checked 200 must
+  // already have a coding sample. Neither observation decodes the body.
   if (response.status === 200) {
     const header = response.headers["Content-Encoding"];
     const coding = header === undefined ? "identity" : typeof header === "string" ? header.trim().toLowerCase() : "unsupported";
     (codings.get(coding) ?? codings.get("unsupported")).add(1);
   }
+  check(response, { "marketplace status 200": (r) => r.status === 200,
+    "marketplace content type": (r) => r.status !== 200 || (r.headers["Content-Type"] ?? "").includes(target === "json" ? "application/json" : "text/html") });
 }

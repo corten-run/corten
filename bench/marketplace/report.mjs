@@ -10,7 +10,7 @@ import { groupApps } from "./groups.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, featureProfile, qualificationSettings, validateActiveQualification, validateQualification } from "./feature-contract.mjs";
 import { aggregateCold, browserRowsSchema, cpuSettings, inventory, loadPhases, parsePart, phases, profileEncoding, readableSchemas, resultSchema, roundIdentity, sources, splitApps, splitSubject, stageAggregate, timedProfilesFor, v3Schema, v5Schema, validateBrowserRowsOptions } from "./run-contract.mjs";
 import { betweenDroplets, cleanOutcome, differText, outcomeFields, subjectMetrics } from "./split.mjs";
-import { browserAcceptEncoding, codingCategories, maxStatsSamples, validateCodingCounts, validateEncodingSamples } from "./raw-contract.mjs";
+import { browserAcceptEncoding, codingCategories, maxStatsSamples, validateCodingCoverage, validateEncodingSamples } from "./raw-contract.mjs";
 const finite = (n, min = 0) => assert.ok(Number.isFinite(n) && n >= min, "missing/invalid measurement");
 const time = (s) => { const n = Date.parse(s); assert.ok(Number.isFinite(n), "missing/invalid timestamp"); return n; };
 /**
@@ -39,8 +39,8 @@ function loadEvidence(p, browser) {
   assert.ok(Number.isSafeInteger(p.dropped) && p.dropped >= 0); assert.ok(Number.isSafeInteger(p.checksFailed) && p.checksFailed >= 0);
   assert.ok(p.checksFailed <= p.failed && p.failed - p.checksFailed <= Math.max(1, p.requests / 100), "failed status checks contradict failed requests");
   assert.equal(p.appOutcome, p.failed > 0 || p.dropped > 0 || p.checksFailed > 0, "appOutcome must mark exactly the phases the app did not fully serve");
-  if (browser) validateCodingCounts(p.codingCounts, p.requests - p.failed);
-  else assert.ok(!Object.hasOwn(p, "codingCounts"), "coding counts belong only to browser-offer rows");
+  if (browser) validateCodingCoverage(p, p.requests - p.failed);
+  else assert.ok(!Object.hasOwn(p, "codingCounts") && !Object.hasOwn(p, "unobserved200s"), "coding coverage belongs only to browser-offer rows");
 }
 const outcomeText = (p) => `${p.failed} of ${p.requests} requests failed (${(p.failedRate * 100).toFixed(2)}%), ${p.dropped} fixed-rate iterations dropped, ${p.checksFailed} checks failed`;
 // An app container that stopped during a load phase is its outcome (#1128), recorded on the
@@ -309,7 +309,7 @@ export function report(s, { convergence = null } = {}) {
     `${s.schema === resultSchema || browserRows ? `Timed page requests rotate through ${locales.join("/")}; each source reports one combined result, not per-locale throughput. The cold page probe uses ${locales[0]}.` : "Pages cover all three locales;"} JSON is locale-neutral and timed once per source/pass${browserRows ? " for each offer" : ""}. ${gate}`,
     `Fixed load asks for ${s.options.rate} requests/second. Closed-loop 64/256-user results are observed throughput and latency, not proven maximum capacity. Warmup ${s.options.warmup}s; each phase ${s.options.duration}s; ${browserRows ? `separate identity and browser-offer rows (Accept-Encoding: ${browserAcceptEncoding}); neither sends conditional validators` : "identity encoding"}.`,
     "CPU % is sampled app-container usage (100% = one core). CPU us/request and requests/CPU-second use counted whole-container cgroup CPU, not instructions or handler-only time. CPU % and steady memory average the central 15%-95% of samples; peak memory is the sampled maximum, not an unsampled high-water mark.",
-    browserRows ? "Load timings do not measure browser interactivity, response entity sizes, build cost or instructions. Coding counts describe only the HTTP 200s; identity fallback is unmatched compression work, and unsupported is not a negotiated coding." : "These load results do not measure browser interactivity, bytes, build cost or instructions.",
+    browserRows ? "Load timings do not measure browser interactivity, response entity sizes, build cost or instructions. For HTTP 200s, coding counts describe the declared Content-Encoding, not verified decodability or compression work. Identity includes an absent header; unsupported means an unrecognized or unsupported declaration. Unobserved successes are counted separately, not assigned a coding." : "These load results do not measure browser interactivity, bytes, build cost or instructions.",
     "A stage marked * is the app's measured outcome under this profile: some requests got an answer other than 200 or timed out (10 s), or the fixed rate could not be started. It is recorded, not retried, and the later phases still ran. Its req/s, latency percentiles and requests/CPU-second count every request sent, failed ones included.",
     "A stage marked (stopped: n of 3 passes) is also the app's outcome: its container exited or was OOM-killed during a load phase (warmup included), and the line below the table says when. That profile's later phases and passes were not run, so the stage's numbers come from the n passes before the stop, or none. A 200 of the wrong content type, an app that stopped during its cold start or before a phase began, or an upstream error fails the run instead."];
   const cell = (r, digits = 2) => `${r.median.toFixed(digits)} [${r.min.toFixed(digits)}-${r.max.toFixed(digits)}]`;
@@ -343,7 +343,7 @@ export function report(s, { convergence = null } = {}) {
     : apps.map((app) => ({ app, a: s.apps[app], droplet: null, at: "", corten: null }));
   if (split) lines.push(...betweenLines(s, cell, hostCpu));
   const timedProfiles = s.measurement.profiles;
-  const codingLine = (app, pass, phase, p) => `HTTP 200 coding counts (${app}, pass ${pass}, ${phase}): ${codingCategories.map((key) => `${key}=${p.codingCounts[key]}`).join(", ")}.`;
+  const codingLine = (app, pass, phase, p) => `HTTP 200 declared coding counts (${app}, pass ${pass}, ${phase}): ${codingCategories.map((key) => `${key}=${p.codingCounts[key]}`).join(", ")}; unobserved=${p.unobserved200s}.`;
   for (const locale of new Set(timedProfiles.map((p) => p.locale))) {
     lines.push("", `## ${locale === "rotating" ? `Rotating pages (${locales.join("/")})` : locale ?? "Locale-neutral JSON"}`);
     for (const { key, source, encoding } of timedProfiles.filter((p) => p.locale === locale)) {
@@ -389,8 +389,8 @@ export function report(s, { convergence = null } = {}) {
   }
   if (browserRows) {
     lines.push("", "## Untimed entity samples", "",
-      "One GET per offer at each item_1 route, after parity and before load. These coded body bytes exclude headers and chunk framing. They are not decoded bytes, wire totals, averages, or timed k6 totals.", "",
-      "| Adapter | Source | Case | Identity bytes | Browser-offer coding | Browser-offer bytes |", "|---|---|---|---:|---|---:|");
+      "One GET per offer at each item_1 route, after parity and before load. These coded body bytes exclude headers and chunk framing. They are not decoded bytes, wire totals, averages, or timed k6 totals. The coding is declared by the header; the sampler does not decode or verify the body.", "",
+      "| Adapter | Source | Case | Identity bytes | Browser-offer declared coding | Browser-offer bytes |", "|---|---|---|---:|---|---:|");
     for (const { app, a } of rows) for (const source of sources) for (const sample of a.encodingSamples[source].samples)
       lines.push(`| ${app} | ${source} | ${sample.locale ?? "neutral JSON"} | ${sample.identity.codedBodyBytes} | ${sample.browser.coding === "identity" ? "identity fallback (unmatched compression)" : sample.browser.coding} | ${sample.browser.codedBodyBytes} |`);
   }

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
 import { boundedResponseBytes } from "./feature-contract.mjs";
 import { sampleBrowserEncoding } from "./qualify.mjs";
 import { k6Image, nodeImage } from "./raw-contract.mjs";
@@ -72,6 +72,18 @@ test("a peer that ignores the offer still records a real identity sample", async
     assert.deepEqual(row.identity, { coding: "identity", codedBodyBytes: body.length });
     assert.deepEqual(row.browser, row.identity);
   }
+});
+
+test("the sampler observes a coding declaration, not whether its body can be decoded", async (t) => {
+  const notBrotli = Buffer.from("this is not Brotli");
+  assert.throws(() => brotliDecompressSync(notBrotli));
+  const base = await loopback(t, (req, res) => {
+    res.setHeader("Content-Type", accept(req.url));
+    if (req.headers["accept-encoding"] === offer) res.setHeader("Content-Encoding", "br");
+    res.end(notBrotli);
+  });
+  for (const row of (await sampleBrowserEncoding({ base })).samples)
+    assert.deepEqual(row.browser, { coding: "br", codedBodyBytes: notBrotli.length });
 });
 
 test("sampling rejects bad responses without copying raw headers, bodies, locations or causes", async (t) => {
@@ -159,7 +171,8 @@ test("browser producer keeps the identity schedule, work, checks and clock and a
           timeout: "10s", tags: { name: TARGET === "page" ? "/marketplace/:id" : "/api/marketplace/:id" } }]);
       assert.deepEqual(legacyEvents[get + 1], ["check", { "marketplace status 200": status === 200, "marketplace content type": i !== 2 }]);
       legacyEvents[get][2].headers["Accept-Encoding"] = offer;
-      assert.deepEqual(events, [...legacyEvents, ...(expected === undefined ? [] : [[`marketplace_coding_${expected}`, 1]])]);
+      const checks = legacyEvents.pop();
+      assert.deepEqual(events, [...legacyEvents, ...(expected === undefined ? [] : [[`marketplace_coding_${expected}`, 1]]), checks]);
     });
   }
   for (const env of [{ TARGET: "page" }, { TARGET: "page", LOCALE: "en-US" }, { TARGET: "json", LOCALE: "rotating" }])
@@ -167,7 +180,7 @@ test("browser producer keeps the identity schedule, work, checks and clock and a
 });
 
 // No external network, no pulls, one VU and one two-second loopback fixture phase.
-test("pinned k6 counts actual HTTP codings without counting a failed compressed reply", { skip: process.env.MARKETPLACE_BROWSER_ENCODING_K6 !== "1" }, (t) => {
+test("pinned k6 counts declared HTTP codings without counting a failed compressed reply", { skip: process.env.MARKETPLACE_BROWSER_ENCODING_K6 !== "1" }, (t) => {
   const folder = mkdtempSync(join(tmpdir(), "marketplace-browser-k6-")), ids = [];
   const path = join(folder, "summary.json");
   const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", timeout: 25000, maxBuffer: 2 ** 20, windowsHide: true }).trim();
@@ -216,5 +229,5 @@ test("pinned k6 counts actual HTTP codings without counting a failed compressed 
   for (const [i, coding] of ["identity", "gzip", "deflate", "br", "zstd"].entries())
     assert.equal(metrics[`marketplace_coding_${coding}`]?.count, Math.floor((requests + 5 - i) / 6), coding);
   assert.equal(metrics.marketplace_coding_unsupported?.count ?? 0, 0);
-  t.diagnostic(`${requests} requests, ${metrics.http_req_failed.passes} failed, five observed coding categories on 200s`);
+  t.diagnostic(`${requests} requests, ${metrics.http_req_failed.passes} failed, five declared coding categories on 200s`);
 });

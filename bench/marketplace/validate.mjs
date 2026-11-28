@@ -10,7 +10,7 @@ import { admitted } from "./feature-contract.mjs";
 import { qualificationValidator, validateSummary } from "./report.mjs";
 import { browserRowsSchema, imageProvenance, inventory, loadPhases, parseArgs, passPlan, phaseEnd, profileEncoding, rawPassName, readLoadSummary, readOutcome, resultSchema, roundIdentity, sources, timedProfilesFor, upstreamErrors, v5Schema } from "./run-contract.mjs";
 import { validateLoadExecution } from "./load-evidence.mjs";
-import { encodingSampleWindowMs, evidenceVersion, k6Image, loadCommand, loadEnvironment, maxStatsSamples, nodeImage, producerSchema, readCodingCounts, sourceTree, upstreamInterpretation, validateEncodingSamples, validateLocaleCounters } from "./raw-contract.mjs";
+import { encodingSampleWindowMs, evidenceVersion, k6Image, loadCommand, loadEnvironment, maxStatsSamples, nodeImage, producerSchema, readLoadWithCoding, sourceTree, upstreamInterpretation, validateEncodingSamples, validateLocaleCounters } from "./raw-contract.mjs";
 import { savedFiles } from "./saved-files.mjs";
 import { assertSameEvidence, verifyK6Provenance } from "../load-tool.mjs";
 
@@ -324,10 +324,9 @@ function replay({ folder, round, commit }) {
         same(k6.cmd, loadCommand(profile), "k6 argv differs from the saved profile");
         const k6Summary = files.json(`${base}/${phase}.json`);
         const clock = files.json(`${base}/${phase}-clock.json`), seconds = phase === "warmup" ? s.options.warmup : s.options.duration;
-        const browserTraffic = browserRows ? readLoadSummary(k6Summary) : null;
-        const codingCounts = browserRows ? readCodingCounts(k6Summary, browserTraffic, profile.encoding === "browser") : undefined;
+        const browserEvidence = browserRows ? readLoadWithCoding(k6Summary, profile.encoding === "browser") : undefined;
         validateLoadExecution({ load: k6, summary: k6Summary, clock, start, end, seconds });
-        const traffic = browserTraffic ?? readLoadSummary(k6Summary);
+        const traffic = browserEvidence?.traffic ?? readLoadSummary(k6Summary);
         validateLocaleCounters(profile, k6Summary.metrics, clock.testRunDurationMs, seconds, k6.env);
         const rawCounters = files.json(`${base}/${phase}-cpu.json`);
         const counted = Object.fromEntries(Object.keys(raw.before).filter((n) => raw.after[n] !== undefined).map((n) => [n, { usec: raw.after[n] - raw.before[n] }]));
@@ -371,7 +370,7 @@ function replay({ folder, round, commit }) {
           assert.deepEqual(raw.seen.sidecars, sidecars.map((c) => ({ name: c.name, startedAt: c.state.StartedAt, state: c.state })), "stop sidecar identities/state differ from runtime receipts");
         }
         const metrics = stop ? null : readOutcome(k6Summary);
-        if (metrics && codingCounts) metrics.codingCounts = codingCounts;
+        if (metrics && browserEvidence?.coding) Object.assign(metrics, browserEvidence.coding);
         if (participants.length) {
           // Even an app stop needs the two artifacts that only a successful
           // sampler stop writes together. It never needs full-phase coverage.

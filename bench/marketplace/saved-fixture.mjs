@@ -42,7 +42,7 @@ export function summaryFixture(commit, { historical = false, schema = resultSche
       profiles: locales.flatMap((locale) => [false, true].flatMap((javaScriptEnabled) => [false, true].map((mobile) => ({ locale, javaScriptEnabled, mobile, passed: true })))),
       upstream: source === "api" ? { readsPerRequest: 1, uncachedPage: true, uncachedJson: true, jsonReserialized: true, errors: true } : null };
     const coding = app === "corten" ? "zstd" : "identity";
-    const counts = (n) => ({ codingCounts: Object.fromEntries(codingCategories.map((key) => [key, key === coding ? n : 0])) });
+    const counts = (n) => ({ codingCounts: Object.fromEntries(codingCategories.map((key) => [key, key === coding ? n : 0])), unobserved200s: 0 });
     if (v7) a.encodingSamples = Object.fromEntries(sources.map((source) => [source, { schema: "marketplace-encoding-samples/v1", item: "item_1", browserAcceptEncoding,
       samples: [...locales, null].map((locale) => ({ target: locale === null ? "json" : "page", locale, identity: { coding: "identity", codedBodyBytes: 100 },
         browser: { coding, codedBodyBytes: coding === "identity" ? 100 : 60 } })) }]));

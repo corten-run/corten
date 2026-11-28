@@ -127,7 +127,7 @@ export function compare(current, baseline, { unchangedApps = [] } = {}) {
   const comparedApps = ["corten", ...result.unchangedApps];
   warn("New marketplace-v2 baseline only: no r16 or catalog cross-workload delta. Caller-attested unchanged adapters are not independently verified. Median deltas are observations, not significance or maximum-capacity claims; overlapping pass ranges do not establish a difference.");
   warn("Corten is always compared as the regression subject, not an unchanged reference. Cohort median percentage changes provide context only; they do not normalize Corten or establish causation.");
-  if (current.schema === browserRowsSchema) warn("Browser-offer phase deltas require the same single supported non-identity coding across both rounds' completed passes. Cold start used identity for both offers. Untimed entity samples are not compared as performance.");
+  if (current.schema === browserRowsSchema) warn("Browser-offer phase deltas require complete, nonzero coverage and the same single supported non-identity declaration in every measured pass of both rounds. Header agreement does not prove decodability or equal work. Cold start used identity for both offers. Untimed entity samples are not compared as performance.");
   const excluded = current.options.apps.filter((app) => !comparedApps.includes(app));
   if (excluded.length) warn(`No reference deltas for adapters not declared unchanged: ${excluded.join(", ")}.`);
   if (!result.unchangedApps.length) warn("No non-Corten unchanged reference cohort supplied; Corten deltas have no cohort context.");
@@ -156,15 +156,19 @@ export function compare(current, baseline, { unchangedApps = [] } = {}) {
       if (now.appOutcomes > was.appOutcomes || worse(was.failedRate, now.failedRate) || worse(was.dropped, now.dropped)) result.newOutcomes.push(outcome);
     }
     if (encoding === "browser") {
-      const observed = (s) => codingCategories.filter((coding) => s.apps[app].runs[key].some((run) => run.phases[phase]?.codingCounts[coding] > 0));
-      const b = observed(baseline), c = observed(current);
+      const readings = (s) => s.apps[app].runs[key].map((run) => run.phases[phase]);
+      const previous = readings(baseline), candidate = readings(current);
+      const observed = (ps) => codingCategories.filter((coding) => ps.some((p) => p?.codingCounts[coding] > 0));
+      const b = observed(previous), c = observed(candidate);
       row.responseCodings = { baseline: b, current: c };
       if ([...b, ...c].includes("identity")) row.warnings.push("Identity fallback: unmatched compression work.");
-      if ([...b, ...c].includes("unsupported")) row.warnings.push("Unsupported response coding observed.");
-      if (row.metrics && (b.length !== 1 || c.length !== 1 || b[0] !== c[0] || ["identity", "unsupported"].includes(b[0]))) {
+      if ([...b, ...c].includes("unsupported")) row.warnings.push("Unsupported declared response coding observed.");
+      const covered = [...previous, ...candidate].every((p) => p && p.unobserved200s === 0 && p.requests > p.failed);
+      if (row.metrics && (!covered || b.length !== 1 || c.length !== 1 || b[0] !== c[0] || ["identity", "unsupported"].includes(b[0]))) {
         row.metrics = null;
         row.encodingExcluded = true;
-        row.warnings.push("No matched browser coding; no deltas for this phase.");
+        row.warnings.push(covered ? "No matching declared coding; no deltas for this phase." :
+          "Incomplete or zero declared coding coverage; no deltas for this phase.");
       }
     }
     for (const [name, summary] of [["baseline", baseline], ["current", current]]) for (const run of summary.apps[app].runs[key]) {

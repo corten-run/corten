@@ -148,10 +148,12 @@ run first; they do not constitute an order-randomized paired experiment. The bro
 script sends `Accept-Encoding: gzip, deflate, br, zstd`, with no conditional validators
 or redirects. This is not a browser navigation or a conditional-cache hit workload. The
 cold probe still uses identity for both sets of passes. A browser phase's fixed counters
-must account for its HTTP 200s, not failed responses, and replay checks the exact k6 command
-and each phase's raw counts against its summary. Missing coverage is not synthesized.
-An identity fallback is useful evidence but is unmatched compression work. Unsupported
-response coding is counted separately and does not name the server's header value.
+describe the declared `Content-Encoding` on HTTP 200s, not failed responses. The script
+records coding before the status check. Replay checks the exact k6 command and raw counts:
+every checked 200 needs an observation, and any shortfall must fit both the unchecked
+successes and the bounded unfinished iterations. The summary counts those successes as
+unobserved without assigning a coding. Identity includes an absent header. An unsupported
+declaration is counted separately without naming the server's header value.
 
 After ordinary source qualification and parity and before timing, one bounded, untimed
 GET per offer is made to each of the four `item_1` routes on the checked app and source.
@@ -159,18 +161,18 @@ Each request has a five-second deadline and a 1 MiB coded entity bound; unsuppor
 or transfer coding, non-200, wrong type, or incomplete responses fail the observation.
 The compact receipt binds this sample to the checked container/image and source, including a
 same-start check after the sample and before the next gate (or the load CPU sidecar for the
-last gate). The readings retain only the allowlisted coding and coded entity byte length.
+last gate). The readings retain only the allowlisted declared coding and coded entity byte length.
 No raw headers or bodies from the sampler are saved. These are single observations, not
 averages, HTTP wire bytes (no headers or chunk framing), decoded bytes, timed totals,
-or proof of equal work.
+or proof of equal work. Neither the sampler nor timed coding counts verify decodability.
 
 Use `validate.mjs <folder> <round> <commit>` from the measured checkout before reporting
 verified v7 results. The report labels the offers separately and shows the untimed samples
 apart from load. Comparison never mixes v7 with older matrices. Between v7 rounds it
-withholds a browser-offer stage's delta when the same single supported non-identity coding
-was not observed across both rounds' completed passes. Even matching coding is not proof
-that the middleware or bytes served were equal. No real comparative round is implied by
-the presence of the runner or its synthetic replay tests.
+withholds a browser-offer stage's delta if any pass has incomplete or zero coding coverage,
+or if the passes do not all declare the same single supported non-identity coding. Even
+matching declarations do not prove equal middleware or bytes. The runner and its synthetic
+replay tests do not establish any comparative result.
 An optional convergence pass is identity-only context for v7, not a like-for-like comparison
 or evidence for any browser-offer cell; its coverage denominator includes the full v7 matrix.
 

@@ -64,9 +64,10 @@ test("standalone v7 replays the selected commit, both offers and paired samples;
   const peer = summary.options.apps.at(-1), markdown = report(summary);
   assert.match(markdown, /Memory source · Identity offer/);
   assert.match(markdown, /HTTP source · Browser offer/);
-  assert.match(markdown, /HTTP 200 coding counts \(corten, pass 1, fixed\): identity=0, gzip=0, deflate=0, br=0, zstd=2250, unsupported=0/);
+  assert.match(markdown, /HTTP 200 declared coding counts \(corten, pass 1, fixed\): identity=0, gzip=0, deflate=0, br=0, zstd=2250, unsupported=0; unobserved=0/);
   assert.match(markdown, /identity fallback \(unmatched compression\)/);
   assert.match(markdown, /not decoded bytes, wire totals, averages, or timed k6 totals/);
+  assert.match(markdown, /coding is declared by the header; the sampler does not decode or verify the body/);
   const cli = (name, ...argv) => spawnSync(process.execPath, [join("bench", "marketplace", name), ...argv], { encoding: "utf8", timeout: 60000 });
   const validation = cli("validate.mjs", folder, "r17", commit);
   assert.equal(validation.status, 0, validation.stderr);
@@ -97,9 +98,62 @@ test("standalone v7 replays the selected commit, both offers and paired samples;
   p.codingCounts.zstd--; p.codingCounts.unsupported++;
   const missingDelta = compare(unsupported, summary).rows.find((row) => row.profile === "api-neutral-json-browser" && row.phase === "fixed");
   assert.equal(missingDelta.metrics, null);
-  assert.match(missingDelta.warnings.join(" "), /Unsupported response coding observed/);
+  assert.match(missingDelta.warnings.join(" "), /Unsupported declared response coding observed/);
+
+  const zero = structuredClone(next);
+  const noObservation = zero.apps.corten.runs["api-neutral-json-browser"][0].phases.fixed;
+  noObservation.unobserved200s = noObservation.codingCounts.zstd;
+  noObservation.codingCounts.zstd = 0;
+  const noCoverage = compare(zero, summary).rows.find((row) => row.profile === "api-neutral-json-browser" && row.phase === "fixed");
+  // Later passes declaring zstd do not stand in for the pass without observations.
+  assert.deepEqual(noCoverage.responseCodings, { current: ["zstd"], baseline: ["zstd"] });
+  assert.equal(noCoverage.metrics, null);
+  assert.match(noCoverage.warnings.join(" "), /Incomplete or zero declared coding coverage/);
 
   const base = "fixture/corten/p1-rotating-page-browser", sample = "fixture/corten/encoding-samples.json";
+  await t.test("a bounded cutoff preserves traffic, reports the gap, and withholds only the affected stage deltas", () => {
+    const rawFile = join(folder, base, "fixed.json"), summaryFile = join(folder, "summary.json");
+    const priorRaw = readFileSync(rawFile), priorSummary = readFileSync(summaryFile);
+    const raw = JSON.parse(priorRaw), cutoff = JSON.parse(priorSummary);
+    for (const name of ["iterations", "marketplace_coding_zstd"]) {
+      const m = raw.metrics[name];
+      m.rate *= (m.count - 1) / m.count;
+      m.count--;
+    }
+    raw.root_group.checks["marketplace status 200"].passes--;
+    raw.root_group.checks["marketplace content type"].passes--;
+    raw.metrics.checks.passes -= 2;
+    const phase = cutoff.apps.corten.runs["fixture-rotating-page-browser"][0].phases.fixed;
+    phase.codingCounts.zstd--;
+    phase.unobserved200s = 1;
+    try {
+      writeFileSync(rawFile, JSON.stringify(raw));
+      writeFileSync(summaryFile, JSON.stringify(cutoff));
+      const replayed = validateSaved(args);
+      assert.deepEqual(replayed, cutoff);
+      assert.equal(phase.requests, 2250);
+      assert.match(report(replayed), /zstd=2249, unsupported=0; unobserved=1/);
+      const earlier = { ...replayed, host: { ...replayed.host, ...hostFields } };
+      for (const comparison of [compare(next, earlier), compare({ ...earlier, round: "r18", options: next.options }, summary)]) {
+        const row = (profile, stage) => comparison.rows.find((r) => r.profile === profile && r.phase === stage);
+        const affected = row("fixture-rotating-page-browser", "fixed");
+        assert.deepEqual(affected.responseCodings, { current: ["zstd"], baseline: ["zstd"] });
+        assert.equal(affected.metrics, null);
+        assert.match(affected.warnings.join(" "), /Incomplete or zero declared coding coverage/);
+        assert.equal(row("fixture-rotating-page-browser", "sat64").metrics.rps.percentChange, 0);
+        assert.equal(row("fixture-rotating-page", "fixed").metrics.rps.percentChange, 0);
+      }
+      phase.unobserved200s = 0;
+      assert.throws(() => validateSummary(cutoff), /must partition HTTP 200s/);
+      delete phase.unobserved200s;
+      assert.throws(() => validateSummary(cutoff), /must partition HTTP 200s/);
+      phase.codingCounts.zstd++;
+      phase.unobserved200s = 0;
+      validateSummary(cutoff); // A plausible summary still cannot overrule replay.
+      writeFileSync(summaryFile, JSON.stringify(cutoff));
+      assert.throws(() => validateSaved(args), /summary metrics differ from raw/);
+    } finally { writeFileSync(rawFile, priorRaw); writeFileSync(summaryFile, priorSummary); }
+  });
   const canary = "PrivateEncodingCanary";
   const afterStart = (successor) => (sample) => {
     const start = Date.parse(JSON.parse(readFileSync(join(folder, successor))).state.StartedAt);
@@ -141,8 +195,8 @@ test("standalone v7 replays the selected commit, both offers and paired samples;
     ["wrong phase", `${base}/fixed-receipt.json`, (r) => { r.identity.phase = "warmup"; }, /raw phase identity differs/],
     ["wrong variant", `${base}/fixed-receipt.json`, (r) => { r.identity.encoding = "identity"; }, /raw phase identity differs/],
     ["identity argv in browser row", `${base}/fixed-receipt.json`, (r) => { r.load.cmd[4] = "/bench/marketplace/load.js"; }, /k6 argv differs/],
-    ["missing coding counts", `${base}/fixed.json`, (s) => { delete s.metrics.marketplace_coding_zstd; }, /partition HTTP 200s/],
-    ["wrong coding partition", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_zstd.count++; }, /partition HTTP 200s/],
+    ["missing coding counts", `${base}/fixed.json`, (s) => { delete s.metrics.marketplace_coding_zstd; }, /do not cover checked HTTP 200s/],
+    ["wrong coding partition", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_zstd.count++; }, /exceed HTTP 200s/],
     ["wrong native coding rate", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_zstd.rate = 1; }, /count\/rate differs/],
     ["raw coding contradicts summary", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_gzip = s.metrics.marketplace_coding_zstd; delete s.metrics.marketplace_coding_zstd; }, /summary metrics differ/],
   ]) await t.test(name, () => {
