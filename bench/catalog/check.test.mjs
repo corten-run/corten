@@ -157,6 +157,27 @@ test("two failures at the same address and checker step retain distinct Chromium
   } finally { await browser.close(); }
 });
 
+test("a full buffer of disabled script preloads cannot hide a later stylesheet failure", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ javaScriptEnabled: false });
+    const base = "http://catalog.test";
+    const steps = await assetSteps(await page.context().newCDPSession(page), base, false);
+    const preloads = Array.from({ length: 20 }, (_, i) => `<link rel="modulepreload" href="/preload-${i}.js">`).join("");
+    await page.route(base + "/preloads", (route) => route.fulfill({ contentType: "text/html", body: preloads }));
+    await page.route(base + "/next", (route) => route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/required.css">' }));
+    await page.route(base + "/required.css", (route) => route.fulfill({ status: 503, contentType: "text/css", body: "" }));
+    for (const path of ["/preloads", "/next"]) {
+      steps.begin("visit", path);
+      await page.goto(base + path);
+    }
+    const rows = steps.evidence();
+    assert.equal(rows.length, 17, "sixteen observations and an omitted count");
+    assert.ok(rows.includes("/required.css: HTTP 503; document 2 (/next); requested during visit 2; reported during visit 2"), rows.join("\n"));
+    assert.match(rows.at(-1), /^[1-9]\d* further observations omitted$/);
+  } finally { await browser.close(); }
+});
+
 test("a redirected document keeps one generation and uses its destination address", async (t) => {
   const app = createServer((req, res) => {
     if (req.url === "/old") { res.writeHead(302, { location: "/actual" }); res.end(); return; }

@@ -24,11 +24,12 @@ export function intentionalDisabledPreload({ javaScriptEnabled, resourceType, er
 
 // A request can outlive its document. Keep these diagnostics separate from
 // Playwright's pass/fail events: matching the two streams by URL is ambiguous.
-export async function assetSteps(session, base) {
+export async function assetSteps(session, base, javaScriptEnabled = true) {
   const addresses = new Map();
   const documents = new Map();
   const pending = new Map();
   const observations = [];
+  const disabledScriptBlocks = [];
   const origin = new URL(base).origin;
   let number = 0;
   let step = "unknown";
@@ -42,20 +43,26 @@ export async function assetSteps(session, base) {
     pending.delete(requestId);
     if (type === "Script" || type === "Stylesheet") {
       const url = URL.parse(request.url);
-      pending.set(requestId, { asset: url?.origin === origin ? url.pathname.slice(0, 160) : "other origin",
+      pending.set(requestId, { type, asset: url?.origin === origin ? url.pathname.slice(0, 160) : "other origin",
         document: documents.get(loaderId)?.label ?? "unknown document", step });
     }
   });
-  const observe = (id, outcome) => {
+  const observe = (id, outcome, blockedReason) => {
     const entry = pending.get(id);
     if (!entry) return;
-    if (observations.length < 16) observations.push(`${entry.asset}: ${outcome}; ${entry.document}; requested during ${entry.step}; reported during ${step}`);
+    // JS-disabled Chromium can report a whole page of module preloads as CSP blocks.
+    // Keep a sample without letting those events crowd out an HTTP or stylesheet failure.
+    // This order is diagnostic only; the Playwright gate still evaluates each request.
+    const bucket = !javaScriptEnabled && entry.type === "Script" && blockedReason === "csp" ? disabledScriptBlocks : observations;
+    if (bucket.length < 16) bucket.push(`${entry.asset}: ${outcome}; ${entry.document}; requested during ${entry.step}; reported during ${step}`);
     else omitted++;
   };
   session.on("Network.responseReceived", ({ requestId, response }) => {
     if (response.status >= 400) observe(requestId, `HTTP ${response.status}`);
   });
-  session.on("Network.loadingFailed", ({ requestId }) => { observe(requestId, "request failed"); pending.delete(requestId); });
+  session.on("Network.loadingFailed", ({ requestId, blockedReason }) => {
+    observe(requestId, "request failed", blockedReason); pending.delete(requestId);
+  });
   session.on("Network.loadingFinished", ({ requestId }) => pending.delete(requestId));
   await session.send("Network.enable");
   return {
@@ -72,7 +79,8 @@ export async function assetSteps(session, base) {
         if (rows.length === 16) break;
         rows.push(`${asset}: no terminal event observed; ${document}; requested during ${step}`);
       }
-      const extra = omitted + observations.length + pending.size - rows.length;
+      rows.push(...disabledScriptBlocks.slice(0, 16 - rows.length));
+      const extra = omitted + observations.length + pending.size + disabledScriptBlocks.length - rows.length;
       if (extra) rows.push(`${extra} further observations omitted`);
       return rows;
     },
@@ -226,7 +234,7 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
         const documentResponses = [];
         const scriptPreloads = new Set();
         const network = await context.newCDPSession(page);
-        steps = await assetSteps(network, base);
+        steps = await assetSteps(network, base, javaScriptEnabled);
         if (result.documentHeaders) await network.send("Network.setCacheDisabled", { cacheDisabled: true });
         let metaCsp = false;
         page.on("pageerror", (error) => failures.push(error.message));

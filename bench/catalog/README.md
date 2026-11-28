@@ -719,6 +719,9 @@ later network failure can describe the same request. A failure reported during t
 navigation still fails the check. Its timing alone does not explain the abort.
 Chromium may omit a terminal event from the diagnostic session during teardown. In
 that case a pending request is shown as such, not identified as the failed request by URL.
+With JavaScript disabled, Chromium's CSP blocks for scripts are listed after other
+observations so a page of blocked preloads cannot crowd out a stylesheet or HTTP error.
+This display order does not excuse any failure.
 
 This first suite measures server rendering, JSON, cold start and CPU/memory under load. Its
 browser checks prove parity and functionality, not interactive timing; marketplace build,
