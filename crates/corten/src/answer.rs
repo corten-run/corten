@@ -2879,6 +2879,7 @@ where
     T: 'static,
 {
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
+    const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
         self.public()?.ok()
@@ -2889,7 +2890,7 @@ where
         if !self.shared {
             return None;
         }
-        Some(if !self.keyed {
+        Some(if !self.keyed || !H::PRESERVES_IDENTITY {
             Err(Verdict::Unkeyed)
         } else if O::PAGE {
             Ok(Shape::Page)

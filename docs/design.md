@@ -8867,7 +8867,18 @@ rules something out.
     `next`. That holds for an answer that comes back through the `next` of the request the
     stages gave: a middleware that asks another router for an answer on its own and makes a new
     response of that one without its extensions takes the mark away, and the guide says to keep
-    them. An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
+    them. An app's extractor, which receives mutable parts or the whole request
+    ([Choice 21](#choice-own-extractors)), can replace the extensions or read from other parts.
+    Comparing the signal before and after it runs says nothing about an extraction that happened
+    inside it. Corten therefore marks the answer of a staged handler with any unproven extractor
+    before middleware sees it, including plain text and JSON. Only the actual implementations
+    of Corten's own extractors vouch for preserving the request as they extract; `Option` and
+    `Result` inherit that decision. The router chooses the wrapper at construction, and the kept
+    store cannot answer in place of such an extractor. The existing no-reuse policy handles the
+    mark, without changing the signal an extractor reads or the cancellation it carries. App code
+    that renders on a separately constructed request outside extraction is still responsible for
+    that render. Unstaged routes keep their existing policy.
+    An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
     poll of the stages' chain read and reset: a middleware that polled `next` on a scoped thread
     and rebuilt both sides sent a keyed `Public` answer as `public, max-age=60`
     (`tests::cache::an_answer_a_middleware_rebuilt_on_a_thread_of_its_own_keeps_its_submit_key_from_shared_caches`

@@ -1294,6 +1294,8 @@ pub use corten_macros::routes;
 pub(crate) struct NoStoreHandler<H>(pub(crate) H);
 
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for NoStoreHandler<H> {
+    const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
+
     #[inline]
     fn call(
         self,
@@ -3887,6 +3889,7 @@ where
     R::Path: __private::ReadPath,
     R::Params: Send,
 {
+    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
     type Rejection = ParamsRejection;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, ParamsRejection> {
@@ -4710,6 +4713,8 @@ fn unshared(headers: &mut http::HeaderMap, no_store: bool) {
 pub(crate) struct Watched<H>(pub(crate) H);
 
 impl<H: crate::handler::Handler<T, S>, T, S> crate::handler::Handler<T, S> for Watched<H> {
+    const PRESERVES_IDENTITY: bool = H::PRESERVES_IDENTITY;
+
     #[inline]
     fn call(
         self,
@@ -4887,9 +4892,9 @@ pub mod __private {
         let handler = handler.into_handler();
         // Known from the answer's type, folded in a release build.
         if <<H as crate::answer::Signature<T>>::Out as crate::response::IntoResponse>::may_share().0 {
-            UnstagedMethods(crate::router::get(super::Watched(handler)))
+            UnstagedMethods(crate::router::unstaged_get(super::Watched(handler)))
         } else {
-            UnstagedMethods(crate::router::get(handler))
+            UnstagedMethods(crate::router::unstaged_get(handler))
         }
     }
 

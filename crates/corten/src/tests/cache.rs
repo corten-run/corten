@@ -1397,6 +1397,82 @@ impl crate::Middleware for OnAThread {
     }
 }
 
+/// Conservative caching does not require observing a mutation or a submit key. Exercise the
+/// policy with harmless extractors that leave the request alone.
+#[tokio::test]
+async fn staged_answers_with_unproven_extraction_are_not_reused() {
+    use crate::extract::{FromRequest, OptionalFromRequestParts};
+    use crate::route::get as typed;
+    use std::convert::Infallible;
+
+    struct MaybeInput;
+    impl<S: Sync> OptionalFromRequestParts<S> for MaybeInput {
+        type Rejection = Infallible;
+
+        async fn from_request_parts(_: &mut http::request::Parts, _: &S) -> Result<Option<Self>, Infallible> {
+            Ok(None)
+        }
+    }
+
+    struct Whole;
+    impl<S: Sync> FromRequest<S> for Whole {
+        type Rejection = Infallible;
+
+        async fn from_request(_: Request, _: &S) -> Result<Self, Infallible> {
+            Ok(Self)
+        }
+    }
+
+    // Both visible caching headers and validators are deliberately allowed on the control.
+    // RebuiltAnswer discards response extensions; OnAThread moves the route poll across threads.
+    struct Caches;
+    impl crate::Middleware for Caches {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> Response {
+            let no_store = req.uri().path() == "/no-store";
+            let mut res = next.run(req).await;
+            let cache = if no_store { "public, max-age=60, no-store" } else { "public, max-age=60" };
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+            res.headers_mut().insert(header::ETAG, HeaderValue::from_static("\"given\""));
+            res
+        }
+    }
+
+    let minute = Duration::from_secs(60);
+    let routes = Table::new()
+        .route("/public", typed(|_: http::Method, _: Req| async { "framework inputs" }).0)
+        .route("/parts", typed(move |_: Device, _: Req| async move { Public::new(minute, "opaque parts") }).0)
+        .route("/optional", typed(|_: Option<MaybeInput>| async { "optional input" }).0)
+        .route("/no-store", typed(|_: Result<Whole, Infallible>| async { "opaque whole request" }).0);
+    #[cfg(feature = "json")]
+    let routes = routes.route("/json", typed(|_: Device, _: Req| async { Json("opaque JSON") }).0);
+    // Do not put a fresh or artificial signal into an extractor; prove the guard independent of
+    // which request extensions the middleware forwards.
+    let app = App::new(Routes::from(routes)).middleware((Caches, RebuiltAnswer, Rebuilds::Fresh, OnAThread(Hop::Polled)));
+    let router = app.router();
+    let (status, headers, body) = fetch(&router, "GET", "/public", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "framework inputs");
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(headers[header::ETAG], "\"given\"");
+    assert!(CDN_OVERRIDES.iter().all(|name| headers.contains_key(*name)));
+
+    for (uri, cache, expected) in [
+        ("/parts", "private, no-cache", "opaque parts"),
+        ("/optional", "private, no-cache", "optional input"),
+        ("/no-store", "private, no-store", "opaque whole request"),
+        #[cfg(feature = "json")]
+        ("/json", "private, no-cache", "\"opaque JSON\""),
+    ] {
+        let (status, headers, body) = fetch(&router, "GET", uri, &[("if-none-match", "\"given\"")]).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(body, expected, "{uri}");
+        assert_eq!(headers[header::CACHE_CONTROL], cache, "{uri}");
+        assert!(!headers.contains_key(header::ETAG), "{uri}");
+        assert!(!headers.contains_key(header::AGE), "{uri}");
+        assert!(CDN_OVERRIDES.iter().all(|name| !headers.contains_key(*name)), "{uri}");
+    }
+}
+
 /// The keyed answers `steps()`'s middleware sends open to a CDN (`private, no-cache` is the only
 /// right `Cache-Control`; no CDN caching header the middleware wrote, no tag), for `/text`, a
 /// `Public` text whose handler drew a form's new submit key, `/page`, a `Public` page with such
@@ -4330,6 +4406,8 @@ struct Named {
 }
 
 impl crate::handler::Handler<(), ()> for Named {
+    const PRESERVES_IDENTITY: bool = true;
+
     fn keeps(&self) -> Option<crate::kept::Shape> {
         Some(crate::kept::Shape::Body)
     }
