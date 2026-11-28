@@ -2174,10 +2174,14 @@ async fn a_cookie_a_middleware_sets_on_the_usual_page_takes_its_cdn_caching_head
 /// any answer that draws one does; one that draws none keeps it.
 #[tokio::test]
 async fn a_refused_write_s_page_is_not_shared() {
-    let refused = |keyed: bool, cache: &'static str| {
+    let refused = |keyed: bool, request_mark: bool, cache: &'static str| {
         let router = App::new(Routes::from(Table::new().route("/", get(|| async { "home" }).post(|| async { "saved" }))))
             .error_page(
                 move |_: Failure, req: Req| async move {
+                    if request_mark {
+                        // Model a render observed only by the request; the body has no key.
+                        req.signal().mark_key_drawn();
+                    }
                     let form = html! {
                         <form method="post">if keyed { {crate::SubmitKey::field(KeyedWrite::FIELDS.submit)} }</form>
                     };
@@ -2206,15 +2210,17 @@ async fn a_refused_write_s_page_is_not_shared() {
             res.headers().clone()
         }
     };
-    for (keyed, cache, sent) in [
-        (true, "no-store", "private, no-store"),
-        (true, "public, max-age=60", "private, no-cache"),
-        (false, "no-store", "private, no-store"),
-        (false, "public, max-age=60", "private, no-cache"),
+    for (keyed, request_mark, cache, sent) in [
+        (true, false, "no-store", "private, no-store"),
+        (true, false, "public, max-age=60", "private, no-cache"),
+        (false, false, "no-store", "private, no-store"),
+        (false, false, "public, max-age=60", "private, no-cache"),
+        (false, true, "no-store", "private, no-store"),
+        (false, true, "public, max-age=60", "private, no-cache"),
     ] {
-        let headers = refused(keyed, cache).await;
+        let headers = refused(keyed, request_mark, cache).await;
         assert_eq!(headers[header::CACHE_CONTROL], sent, "keyed {keyed}, {cache}");
-        if keyed {
+        if keyed || request_mark {
             assert!(!headers.contains_key(header::ETAG), "a keyed refusal sends no tag ({cache}): {headers:?}");
         } else {
             assert_eq!(headers[header::ETAG], "\"given\"", "a refusal with no key keeps its tag ({cache})");
