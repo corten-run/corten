@@ -31,6 +31,11 @@ Only the matched build's root App Router layout waits for `connection()` so Next
 renders its native not-found page per request too, with that request's nonce
 instead of static nonce-less bootstrap/Flight scripts.
 The default build retains native static not-found prerendering.
+For a missing Marketplace record, its Pages Router route renders the visible error
+with HTTP 404, leaving other not-found routes unchanged. The Pages Router's
+live announcement stays mounted when JavaScript is enabled. The browser
+suite checks that the actual 404 document is captured and replayed in both
+JavaScript modes.
 
 Checks from this directory:
 
