@@ -402,7 +402,8 @@ Corten is built on the premise that AI coding agents make specialized code easie
 maintain. Users still pay for the time each request takes and the memory each connection holds.
 Between equally correct and reliable implementations, we will take code that is harder to read
 when measurements show a meaningful saving in latency, CPU time or memory. When the measurements
-show no meaningful difference, prefer the clearer code.
+show no meaningful difference, keep the compile-time guarantees and the same way to do each
+thing. Between implementations that preserve both, prefer the clearer code.
 
 So the deadline timer that cost 640 ns per request was reworked rather than kept for
 convenience, and a nicer API that slows every page loses. Every pull request is reviewed against

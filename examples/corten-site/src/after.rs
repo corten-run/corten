@@ -86,7 +86,7 @@ const ORDER: [(&str, &str); 4] = [
     ),
     (
         "Developer convenience",
-        "AI coding agents can help maintain specialized code. Where both versions are correct and reliable, we ask what harder-to-read code saves in latency, CPU time or memory. When the measurements show no meaningful difference, prefer the clearer code.",
+        "AI coding agents can help maintain specialized code. Where both versions are correct and reliable, we ask what harder-to-read code saves in latency, CPU time or memory. When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
     ),
 ];
 

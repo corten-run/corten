@@ -1107,7 +1107,8 @@ conflict, the order in the README decides. What to look for:
    allocation, bytes shipped, a round trip) with no before-and-after number, or a number taken
    with a measurement that cannot see the change. When performance is the reason for harder-to-read
    framework code, check what it saves over the clearer version. If the measurements show no
-   meaningful difference, ask for the clearer code.
+   meaningful difference, ask for the clearer version that preserves the same compile-time
+   guarantees and uses the same primitives.
 - Compile-time safety and one way to do things: a mistake left to startup or to a request that
    the compiler could catch, a guarantee with no `compile_fail` doctest or `@ts-expect-error`
    line, a string at a seam (a URL, a ref, a class, a message key), or a second way to do

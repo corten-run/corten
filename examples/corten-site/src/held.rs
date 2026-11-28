@@ -76,9 +76,9 @@ const HELD: [(&str, &str, &str, &str); 21] = [
     (AFTER, "Corten is 0.3: usable and tested", README, "Corten is 0.3: usable and tested, on Rust 1.89 or later"),
     (
         AFTER,
-        "latency, CPU time or memory. When the measurements show no meaningful difference, prefer the clearer code.",
+        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
         README,
-        "latency, CPU time or memory. When the measurements show no meaningful difference, prefer the clearer code.",
+        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
     ),
     (
         AFTER,
