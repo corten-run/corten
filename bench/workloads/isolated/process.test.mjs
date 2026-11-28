@@ -1,12 +1,81 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { limits, startupOutcome, supervise } from "./process.mjs";
+import { browserSealRefusal, limits, requestBrowserExecutableSeal, startupOutcome, supervise } from "./process.mjs";
 import { fakeChild } from "./test-fixtures/process.mjs";
 
 const cwd = fileURLToPath(new URL("../../../", import.meta.url));
 const plan = (...args) => ({ executable: "node", argv: ["bench/workloads/dispatcher-fixtures/native.mjs", ...args], shell: false });
+const sealTask = "browser-01234567-abc", sealImages = ["sha256:" + "a".repeat(64)], sealContainers = ["b".repeat(64)];
+const sealRequest = { type: "browser-executable-seal", task: sealTask, images: sealImages, containers: sealContainers };
+
+test("native Browser checkpoint failures never cancel cleanup and never report success", async (t) => {
+  for (const mode of ["ok", "refused", "lost", "timeout", "missing", "duplicate"]) await t.test(mode, async (t) => {
+    let calls = 0, cleaned = 0;
+    const child = fakeChild(() => {
+      if (mode === "missing") { cleaned++; child.close(0); }
+      else child.emit("message", sealRequest);
+    });
+    const send = child.send;
+    child.send = (message, sent) => {
+      assert.notEqual(message.type, "cancel");
+      if (message.type !== "browser-executable-seal-ack") return send(message, sent);
+      assert.equal(message.ok, !["refused", "timeout"].includes(mode));
+      sent(mode === "lost" ? new Error("private pipe failure") : null);
+      if (mode === "duplicate") child.emit("message", sealRequest);
+      queueMicrotask(() => { cleaned++; child.close(0); });
+    };
+    t.mock.method(childProcess, "spawn", () => child);
+    let checkpointSignal;
+    const result = await supervise(plan("unused"), { cwd, env: {}, log() {}, onBrowserExecutableSeal(message, signal) {
+      calls++; checkpointSignal = signal; assert.deepEqual(message, sealRequest);
+      if (mode === "refused") throw new Error("private refusal");
+      if (mode === "timeout") return new Promise((accept) => signal.addEventListener("abort", accept, { once: true }));
+    } }, { readyMs: 250, runMs: 5000, stopMs: 50, killMs: 50 });
+    assert.equal(cleaned, 1); assert.equal(calls, mode === "missing" ? 0 : 1);
+    if (checkpointSignal) assert.equal(checkpointSignal.aborted, true);
+    assert.equal(result.cancelled || result.forced, false);
+    assert.equal(result.success, mode === "ok");
+    assert.equal(result.error, mode === "ok" ? null : browserSealRefusal);
+  });
+});
+
+test("Browser requests are bounded on a lost ack and release their IPC listeners", async () => {
+  const channel = new EventEmitter(); channel.connected = true;
+  channel.send = (message, sent) => {
+    assert.deepEqual(message, sealRequest);
+    sent(null);
+  };
+  await assert.rejects(requestBrowserExecutableSeal(sealTask, sealImages, sealContainers, channel, 20), { message: browserSealRefusal });
+  assert.equal(channel.listenerCount("message") + channel.listenerCount("disconnect"), 0);
+  channel.emit("message", { type: "browser-executable-seal-ack", ok: true });
+});
+
+test("the real native bootstrap exchanges the Browser seal acknowledgement before cleanup", { timeout: 15000 }, async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "native-browser-seal-ipc-"));
+  const entry = join(scratch.path, "seal.mjs"), source = new URL("./process.mjs", import.meta.url).href;
+  writeFileSync(entry, `import { requestBrowserExecutableSeal } from ${JSON.stringify(source)};
+    try { await requestBrowserExecutableSeal(${[sealTask, sealImages, sealContainers].map((value) => JSON.stringify(value)).join(", ")}); console.log("acknowledged"); }
+    catch { console.log("refused"); process.exitCode = 1; }
+    finally { console.log("cleaned"); }`);
+  for (const accepted of [true, false]) {
+    let output = "";
+    const result = await supervise({ executable: "node", argv: [entry], shell: false }, { cwd, env: process.env,
+      log(bytes) { output += bytes; }, onBrowserExecutableSeal(message) {
+        assert.deepEqual(message, sealRequest);
+        if (!accepted) throw new Error("private refusal");
+      },
+    });
+    assert.equal(result.success, accepted);
+    assert.equal(result.error, accepted ? null : browserSealRefusal);
+    assert.deepEqual(output.trim().split(/\r?\n/), [accepted ? "acknowledged" : "refused", "cleaned"]);
+  }
+});
 test("existing IPC bootstrap preserves native arguments and actual failure codes", { timeout: 15000 }, async () => {
   for (const code of [0, 7]) {
     let output = "";

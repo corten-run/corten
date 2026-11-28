@@ -1,9 +1,9 @@
 // Synthetic retained OS records test replay only, never real host qualification.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, posix, resolve, sep } from "node:path";
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { deploymentSha256 } from "../deployments.mjs";
 import { campaignRounds, definition, groupNames, nativeArtifactRoot, runnerFor, selectedApps } from "../registry.mjs";
 import { browserCpus } from "../../fullstack-browser/contract.mjs";
 import { participantSnapshot, replayExecution } from "../../fullstack-browser/native-execution.mjs";
-import { composeHostProof, inspectLifetime, processIdentity, processRole, inspectBrowserParticipants, inspectLiveActors, resolveParticipantExecutables } from "./host-lifetime.mjs";
+import { browserExecutableOrigins, composeHostProof, inspectLifetime, processIdentity, processRole, inspectBrowserParticipants, inspectLiveActors, resolveParticipantExecutables } from "./host-lifetime.mjs";
 import { executableIdentity, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
 import { jsonPhase, mixedPhase, productionRecipes } from "./campaign-contract.mjs";
 import { clientComparisonRecipe, nativeExecution } from "./contract.mjs";
@@ -137,6 +137,109 @@ test("standalone compiler target is removed when the build throws", async (t) =>
     throw new Error("test build failed");
   }), { message: "test build failed" });
   assert.equal(existsSync(target), false);
+});
+
+test("Browser retirement selects only exclusively owned original-image observations from an absent inventory", () => {
+  const own = "browser-01234567-abc", owned = "owned", retained = "retained", foreign = "foreign", image = "original";
+  const docker = (...rows) => ({ gaps: [], inventory: rows.map(([id]) => id), participants: rows.map(([id, imageId, task, ...refs]) => ({
+    container: { id, imageId, task }, kernel: { processes: refs.map((executableRef) => ({ executableRef })) },
+  })) });
+  const scopes = () => {
+    const tracker = browserExecutableOrigins();
+    tracker.observe([{ executableRef: "common" }], docker(
+      [owned, image, own, "only", "mixed-image", "mixed-task", "mixed-created", "common", "separate-mount"],
+      [retained, "retained-image", own, "retained", "mixed-image"],
+      ["unknown-create", image, own, "unknown-create", "mixed-created"],
+      [foreign, image, "different-task", "foreign", "mixed-task"]), ({ task }) => task, ({ executableRef }) => executableRef !== "separate-mount");
+    return tracker;
+  };
+  assert.throws(() => scopes().select(own, [image], [owned, retained]), /checkpoint unconfirmed/);
+  const tracker = scopes();
+  tracker.observe([], docker());
+  assert.deepEqual(tracker.select(own, [image], [owned, retained]), ["only"]);
+  assert.equal(tracker.observe([], docker(["new-id", image, own, "new-ref"]), ({ task }) => task), true);
+  tracker.observe([], docker());
+  assert.throws(() => tracker.recheck(), /checkpoint unconfirmed/, "a later empty census cannot erase recurrence");
+});
+
+for (const mode of ["before", "on-return", "after", "recurrence", "unchanged-unlink"]) test(`Browser retirement verifies the live descriptor: ${mode}`, {
+  skip: process.platform !== "linux", timeout: 15000,
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-inode-")), path = join(dir, "executable"), pending = participantExecutables();
+  const stamp = 1700000000;
+  function mutate() {
+    const bytes = readFileSync(path); bytes[bytes.length - 1] ^= 1;
+    writeFileSync(path, bytes); utimesSync(path, stamp, stamp);
+  }
+  try {
+    copyFileSync("/bin/cat", path); utimesSync(path, stamp, stamp);
+    const child = spawn(path, [], { timeout: 5000 }), terminal = once(child, "close");
+    let record;
+    try {
+      await once(child, "spawn"); record = pending.capture(child.pid);
+      child.stdin.end(); assert.deepEqual(await terminal, [0, null]);
+    } finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await terminal; }
+    if (mode === "before") mutate();
+    const retire = () => pending.retire([record.executableRef], AbortSignal.timeout(5000), () => { if (mode === "on-return") mutate(); });
+    if (["before", "on-return"].includes(mode)) {
+      await assert.rejects(retire(), { operation: mode === "before" ? "executable-hash-before" : "executable-hash-recheck", code: "identity-ctime" });
+      return;
+    }
+    const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+    await retire();
+    if (mode === "recurrence") {
+      // A different ref on the same inode must not bypass the retired inode fence.
+      utimesSync(path, stamp, stamp);
+      const repeated = spawn(path, [], { timeout: 5000 }), terminal = once(repeated, "close");
+      try { await once(repeated, "spawn"); assert.throws(() => pending.capture(repeated.pid), /retired executable inode recurred/); }
+      finally { repeated.stdin.end(); await terminal; }
+      return;
+    }
+    if (mode === "after") mutate();
+    unlinkSync(path);
+    if (mode === "after") assert.throws(() => pending.finish(), { operation: "executable-hash-recheck", executableRef: record.executableRef });
+    else assert.deepEqual(pending.finish().executables, [{ ref: record.executableRef, identity: record.executableIdentity, sha256: digest }]);
+  } finally { pending.close(); rmSync(dir, { recursive: true }); }
+});
+
+test("owned Docker original removal changes a sampled inode after a valid Browser seal", {
+  skip: (process.platform !== "linux" || process.env.CORTEN_BROWSER_SEAL_DOCKER_TEST !== "1") && "requires opt-in native Linux Docker with host PID access",
+  timeout: 45000,
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-docker-inode-")), task = `browser-seal-${randomBytes(8).toString("hex")}`;
+  const exec = (file, args, input) => execFileSync(file, args, { input, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" }).trim();
+  const docker = (...args) => exec("docker", args);
+  const control = participantExecutables(), treatment = participantExecutables();
+  let image, id, fd;
+  try {
+    const source = join(dir, "probe.c"); writeFileSync(source, "#include <unistd.h>\nint main(void) { return sleep(60); }\n");
+    exec("cc", ["-static", "-O2", "-o", join(dir, "probe"), source]);
+    const layer = join(dir, "image.tar"); exec("tar", ["-cf", layer, "-C", dir, "probe"]);
+    image = docker("image", "import", "-c", "LABEL agent.owner=codex", "-c", `LABEL agent.task=${task}`, layer);
+    assert.match(image, /^sha256:[a-f0-9]{64}$/);
+    id = docker("create", "--pull=never", "--label", "agent.owner=codex", "--label", `agent.task=${task}`, image, "/probe");
+    assert.match(id, /^[a-f0-9]{64}$/);
+    docker("start", id);
+    const pid = Number(docker("container", "inspect", "-f", "{{.State.Pid}}", id));
+    fd = openSync(`/proc/${pid}/exe`, "r");
+    const observed = control.capture(pid), eligible = treatment.capture(pid, true);
+    assert.deepEqual(eligible, observed); assert.equal(treatment.isRootMounted(eligible), true);
+    const digest = hashExecutableDescriptor(fd, observed.executableIdentity);
+    docker("rm", "-fv", id); id = undefined;
+    assert.equal(fstatSync(fd, { bigint: true }).nlink, 1n);
+    await treatment.retire([observed.executableRef], AbortSignal.timeout(5000), () => {});
+    docker("image", "rm", image); image = undefined;
+    assert.equal(fstatSync(fd, { bigint: true }).nlink, 0n);
+    assert.notEqual(executableIdentity(fd).ctimeNs, observed.executableIdentity.ctimeNs);
+    assert.throws(() => control.finish(), { operation: "executable-hash-before", code: "identity-ctime", executableRef: observed.executableRef });
+    assert.deepEqual(treatment.finish().executables, [{ ref: observed.executableRef, identity: observed.executableIdentity, sha256: digest }]);
+  } finally {
+    try { if (id) docker("rm", "-fv", id); }
+    finally {
+      try { if (image) docker("image", "rm", image); }
+      finally { control.close(); treatment.close(); if (fd !== undefined) closeSync(fd); rmSync(dir, { recursive: true }); }
+    }
+  }
 });
 
 test("sealed deferred executable records replay without rewriting sample timestamps", (t) => {

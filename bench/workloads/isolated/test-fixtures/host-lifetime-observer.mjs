@@ -108,6 +108,7 @@ export async function fixture(t, nativePids = [], dockerGroup = false, onFault, 
   if (deferred || inline) {
     t.mock.method(fs, "openSync", (path, ...args) => {
       if (f.failProofWrite && path === join(directory, "executables.json") && args[0] === "wx") throw missing("ENOSPC");
+      if (f.rootMounted && path === `/proc/${f.nextPid}/root`) return original.openSync(temporary, ...args);
       if (!/^\/proc\/\d+\/exe$/.test(String(path))) return original.openSync(path, ...args);
       f.override(String(path), "open");
       const fd = original.openSync(executableFor(path), ...args); held.add(fd); return fd;
@@ -115,6 +116,7 @@ export async function fixture(t, nativePids = [], dockerGroup = false, onFault, 
     t.mock.method(fs, "closeSync", (fd) => { held.delete(fd); return original.closeSync(fd); });
     f.held = held;
     f.proof = () => JSON.parse(original.readFileSync(join(directory, "executables.json")));
+    f.unlinkNextExecutable = () => fs.unlinkSync(nextExecutable);
     f.mutateImage = (which, text = "modified executable") => original.writeFileSync(which === "old" ? executable : nextExecutable, text);
     f.hasTerminal = () => fs.existsSync(join(directory, "terminal.json"));
   }
@@ -190,6 +192,7 @@ export async function fixture(t, nativePids = [], dockerGroup = false, onFault, 
     const text = String(path).replaceAll("\\", "/");
     if (!text.startsWith("/sys/fs/cgroup") && !text.startsWith("/proc/")) return original.readFileSync(path, ...args);
     f.reads.push(text); const value = f.override(text); if (value !== undefined) return value;
+    if (f.rootMounted && /^\/proc\/self\/fdinfo\/\d+$/.test(text)) return "mnt_id:\t123\n";
     if (text === "/proc/self/cgroup") return `0::${parent}/supervisor\n`;
     if (text === "/proc/sys/kernel/random/boot_id") return "boot\n";
     if (browser && text === "/proc/uptime") return `${(f.clock / 1000).toFixed(2)} 0.00\n`;
@@ -214,6 +217,7 @@ export async function fixture(t, nativePids = [], dockerGroup = false, onFault, 
   observer = await beginLifetime({ campaign, binding, invocation, directory, command: 0, pid, signal, onFault, browserDockerGate });
   f.clock += attachGapMs; await observer.attach(pid);
   f.drain = () => observer.drain();
+  f.seal = (request, signal) => observer.sealBrowserExecutables(request, signal);
   f.tick = async () => { f.capture(); await f.drain(); };
   f.samples = () => original.readFileSync(join(directory, "samples.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
   f.records = () => original.readdirSync(join(directory, "processes")).map((name) => JSON.parse(original.readFileSync(join(directory, "processes", name))));

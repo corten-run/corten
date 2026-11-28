@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { limits } from "./process.mjs";
 
@@ -9,6 +9,9 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const serial = (value) => JSON.stringify(value);
 const helper = fileURLToPath(import.meta.url);
 const keys = ["dev", "ino", "size", "mtimeNs", "ctimeNs"];
+const inode = ({ dev, ino }) => `${dev}:${ino}`;
+const helperOutputLimit = 16 * 2 ** 20;
+const helperEnv = { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" };
 const hashOperations = ["executable-hash-before", "executable-hash-read", "executable-hash-after"];
 const proofOperations = [...hashOperations, "executable-hash-helper", "executable-hash-result", "executable-hash-recheck", "executable-proof-publish"];
 const proofCodes = ["identity-ctime", "ENOENT", "EACCES", "EPERM", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "EBADF",
@@ -26,18 +29,29 @@ export function executableProofFailureMessage(failure) {
   return `host-executable-proof-incomplete: ${failure.operation}: ${failure.code}${ref}`;
 }
 
-export function executableIdentity(fd) {
-  const info = fstatSync(fd, { bigint: true });
+function fileIdentity(info) {
   assert.ok(info.isFile());
   return Object.fromEntries(keys.map((key) => [key, String(info[key])]));
+}
+export function executableIdentity(fd) { return fileIdentity(fstatSync(fd, { bigint: true })); }
+
+function onProcessRootMount(fd, pid) {
+  const mount = (fd) => /^mnt_id:[ \t]+(\d+)$/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1];
+  let root;
+  try {
+    root = openSync(`/proc/${pid}/root`, constants.O_RDONLY | constants.O_DIRECTORY);
+    const id = mount(fd);
+    return id !== undefined && id === mount(root);
+  } catch { return false; } // Uncertain or separately mounted bytes must use the ordinary final seal.
+  finally { if (root !== undefined) closeSync(root); }
 }
 export function executableReference(identity) {
   assert.deepEqual(Object.keys(identity), keys);
   for (const value of Object.values(identity)) assert.match(value, /^\d+$/);
   return hash(serial(identity));
 }
-function checkIdentity(fd, identity) {
-  const actual = executableIdentity(fd);
+function checkIdentity(fd, identity, info = fstatSync(fd, { bigint: true })) {
+  const actual = fileIdentity(info);
   if (actual.ctimeNs !== identity.ctimeNs && keys.every((key) => key === "ctimeNs" || actual[key] === identity[key]))
     throw Object.assign(new Error("executable change time differs"), { code: "identity-ctime" });
   assert.deepEqual(actual, identity, "sampled executable inode changed");
@@ -68,19 +82,27 @@ function sealExecutables(values, descriptors) {
   let bytes;
   try {
     bytes = execFileSync(process.execPath, [helper, "--hash-open-executables"], {
-      input: serial(values), encoding: "utf8", timeout: limits.readyMs, maxBuffer: 16 * 2 ** 20,
+      input: serial(values), encoding: "utf8", timeout: limits.readyMs, maxBuffer: helperOutputLimit,
       stdio: ["pipe", "pipe", "ignore", ...descriptors], windowsHide: true,
-      env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" },
+      env: helperEnv,
     });
   } catch (error) {
-    let reported;
-    if (error.status === 2 && !error.signal && typeof error.stdout === "string" && error.stdout.length <= 256) {
-      try { reported = JSON.parse(error.stdout); } catch { /* Not a fixed helper failure. */ }
-    }
-    if (hashOperations.includes(reported?.operation) && proofCodes.includes(reported.code) && values.some(({ ref }) => ref === reported.executableRef))
-      throw executableProofFailure(reported.operation, reported, reported.executableRef);
-    throw executableProofFailure("executable-hash-helper", error);
+    throw helperFailure(values, error);
   }
+  return checkSeal(bytes, values, descriptors);
+}
+
+function helperFailure(values, error) {
+  let reported;
+  if (error.status === 2 && !error.signal && typeof error.stdout === "string" && error.stdout.length <= 256) {
+    try { reported = JSON.parse(error.stdout); } catch { /* Not a fixed helper failure. */ }
+  }
+  if (hashOperations.includes(reported?.operation) && proofCodes.includes(reported.code) && values.some(({ ref }) => ref === reported.executableRef))
+    return executableProofFailure(reported.operation, reported, reported.executableRef);
+  return executableProofFailure("executable-hash-helper", error);
+}
+
+function checkSeal(bytes, values, descriptors) {
   let result;
   try {
     result = JSON.parse(bytes); assert.ok(Array.isArray(result)); assert.equal(result.length, values.length);
@@ -97,9 +119,39 @@ function sealExecutables(values, descriptors) {
   return result;
 }
 
+// Only the Browser teardown checkpoint uses the asynchronous helper. It inherits
+// the same descriptors and never takes the Docker census gate.
+function sealWhileSampling(values, descriptors, signal) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [helper, "--hash-open-executables"], {
+      stdio: ["pipe", "pipe", "ignore", ...descriptors], windowsHide: true, env: helperEnv,
+    });
+    const chunks = []; let length = 0, problem;
+    function stop(error) { problem ??= error; child.kill("SIGKILL"); }
+    const abort = () => stop(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    child.stdout.on("data", (bytes) => {
+      if (problem) return;
+      length += bytes.length;
+      if (length > helperOutputLimit) stop({ code: "ENOBUFS" }); else chunks.push(bytes);
+    });
+    child.stdout.on("error", stop);
+    child.stdin.on("error", (error) => { problem ??= error; });
+    child.on("error", (error) => { problem ??= error; });
+    child.once("close", (status, signalName) => {
+      signal.removeEventListener("abort", abort);
+      const stdout = Buffer.concat(chunks).toString("utf8");
+      if (problem || status !== 0 || signalName) reject(helperFailure(values, problem ?? { status, signal: signalName, stdout }));
+      else resolve(stdout);
+    });
+    child.stdin.end(serial(values));
+  });
+}
+
 /** Pin the actual sampled inode, not a pathname that could be replaced after exit. */
 export function participantExecutables() {
-  const entries = new Map(), transactions = []; let closed = false;
+  const entries = new Map(), transactions = [], retired = new Map(), rootMounted = new WeakSet(); let closed = false;
   return Object.freeze({
     transaction(action) {
       assert.equal(closed, false);
@@ -118,7 +170,7 @@ export function participantExecutables() {
         }
       }
     },
-    capture(pid) {
+    capture(pid, checkRootMount = false) {
       assert.equal(closed, false); assert.equal(process.platform, "linux");
       assert.ok(Number.isSafeInteger(pid) && pid > 0);
       const path = `/proc/${pid}/exe`, fd = openSync(path, "r");
@@ -126,14 +178,18 @@ export function participantExecutables() {
       try {
         const identity = executableIdentity(fd), info = statSync(path, { bigint: true });
         assert.deepEqual(Object.fromEntries(keys.map((key) => [key, String(info[key])])), identity);
+        if (retired.size) assert.ok(!retired.has(inode(identity)), "retired executable inode recurred");
         const ref = executableReference(identity);
         if (!entries.has(ref)) {
           entries.set(ref, { fd, identity }); retained = true;
           transactions.at(-1)?.push(ref);
         }
-        return { executableRef: ref, executableIdentity: identity };
+        const evidence = { executableRef: ref, executableIdentity: identity };
+        if (checkRootMount && onProcessRootMount(fd, pid)) rootMounted.add(evidence);
+        return evidence;
       } finally { if (!retained) closeSync(fd); }
     },
+    isRootMounted(evidence) { return rootMounted.has(evidence); },
     recheck(pid, evidence, observing) {
       assert.equal(closed, false);
       const expected = evidence.executableIdentity;
@@ -150,14 +206,58 @@ export function participantExecutables() {
       assert.ok(entry);
       assert.deepEqual(executableIdentity(entry.fd), evidence.executableIdentity);
     },
+    async retire(refs, signal, recheck) {
+      assert.ok(!closed && !transactions.length && !retired.size);
+      if (!refs.length) return;
+      const owned = new Set(refs);
+      assert.equal(owned.size, refs.length);
+      const selected = refs.map((ref) => entries.get(ref));
+      const inodes = new Set(selected.map(({ identity }) => inode(identity)));
+      const checkAliases = () => {
+        for (const [ref, { identity }] of entries)
+          assert.ok(!inodes.has(inode(identity)) || owned.has(ref), "retiring executable has a different sampled identity");
+      };
+      checkAliases();
+      const values = refs.map((ref, i) => ({ ref, identity: selected[i].identity }));
+      const fds = selected.map(({ fd }) => fd);
+      const links = fds.map((fd) => fstatSync(fd, { bigint: true }).nlink);
+      assert.ok(links.every((count) => count > 0n), "retiring executable already unlinked");
+      const bytes = await sealWhileSampling(values, fds, signal);
+      signal.throwIfAborted(); assert.ok(!closed && !transactions.length);
+      recheck(); checkAliases();
+      const result = checkSeal(bytes, values, fds);
+      fds.forEach((fd, i) => {
+        const info = fstatSync(fd, { bigint: true });
+        assert.ok(info.nlink === links[i], "retiring executable link count changed");
+        checkIdentity(fd, values[i].identity, info);
+      });
+      result.forEach((entry) => retired.set(inode(entry.identity), entry));
+    },
     finish() {
       assert.equal(closed, false); assert.equal(transactions.length, 0); closed = true;
-      const values = [...entries].map(([ref, { identity }]) => ({ ref, identity }));
       try {
-        // Hash only after the final resource sample. The fixed helper receives
-        // already-open descriptors, never archive paths. It must exit cleanly
-        // inside the existing bootstrap bound before the next command can start.
-        const result = values.length ? sealExecutables(values, [...entries.values()].map(({ fd }) => fd)) : [];
+        const captured = [...entries];
+        const values = captured.map(([ref, { fd, identity }]) => {
+          if (!retired.has(inode(identity))) return { ref, identity };
+          const info = fstatSync(fd, { bigint: true }), actual = fileIdentity(info);
+          if (actual.ctimeNs === identity.ctimeNs || info.nlink !== 0n ||
+            !keys.every((key) => key === "ctimeNs" || actual[key] === identity[key])) return { ref, identity };
+          // Only an already sealed descriptor may present unlink metadata.
+          // Verify its bytes again under the current identity, not a path.
+          return { ref: executableReference(actual), identity: actual };
+        });
+        let sealed;
+        try { sealed = values.length ? sealExecutables(values, captured.map(([, { fd }]) => fd)) : []; }
+        catch (error) {
+          const i = values.findIndex(({ ref }) => ref === error?.executableRef);
+          if (i >= 0 && captured[i][0] !== error.executableRef) throw executableProofFailure(error.operation, error, captured[i][0]);
+          throw error;
+        }
+        const result = sealed.map(({ sha256 }, i) => {
+          const [ref, { identity }] = captured[i], early = retired.get(inode(identity));
+          if (early && sha256 !== early.sha256) throw executableProofFailure("executable-hash-recheck", { code: "ERR_ASSERTION" }, ref);
+          return { ref, identity, sha256 };
+        });
         return { schema: "benchmark-participant-executables/v1", executables: result };
       } finally { for (const { fd } of entries.values()) closeSync(fd); entries.clear(); }
     },

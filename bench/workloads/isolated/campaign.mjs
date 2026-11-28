@@ -142,6 +142,9 @@ export function createCampaign({ authorize }) {
         env: { PATH: "/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: os.homedir(), LANG: "C.UTF-8", TZ: "UTC",
           GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", ...binding.resources.requestedCpuEnv, ...compilerTarget?.env,
           ...(browserDockerGate && { [browserDockerGateEnv]: browserDockerGate.identity }) }, signal: commandSignal, browserDockerFd,
+        ...(browserDockerGate && group === "fullstack-browser" && {
+          onBrowserExecutableSeal: (request, signal) => observer.sealBrowserExecutables(request, signal),
+        }),
         log(bytes) { let offset = 0; while (offset < bytes.length) { const n = writeSync(fd, bytes, offset, bytes.length - offset); assert.ok(n > 0); offset += n; } },
         onStartupRejected(outcome) {
           try { disposeObserver(); }

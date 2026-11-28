@@ -121,6 +121,75 @@ function probe(gate, mode = "-x") {
   } finally { closeSync(fd); }
 }
 
+test("official Browser checkpoint hashes off the census gate and leaves periodic samples live", { ...linux, timeout: 15000 }, async (t) => {
+  const { gate } = anchor(t), f = await fixture(t, [], true, undefined, 0, false, null, gate);
+  const task = "browser-01234567-abc", image = "sha256:" + "b".repeat(64), pid = 5000, scope = `/system.slice/docker-${id}.scope`;
+  const labels = { "agent.owner": "codex", "agent.task": task };
+  let present = true;
+  f.nextPid = pid; f.rootMounted = true;
+  const state = { Status: "running", Pid: pid, Running: true, Paused: false, Restarting: false,
+    Dead: false, OOMKilled: false, ExitCode: 0, StartedAt: new Date(f.clock).toISOString(), FinishedAt: "0001-01-01T00:00:00Z" };
+  f.docker = (argv) => argv[3] === "ls" ? present ? id : ""
+    : JSON.stringify([{ Id: id, Image: image, State: state, RestartCount: 0, Config: { Labels: labels } }]);
+  f.override = (path) => {
+    if (path === `/proc/${pid}/cgroup`) return `0::${scope}\n`;
+    if (path === `/sys/fs/cgroup${scope}/cgroup.procs`) return `${pid}\n`;
+    if (path === `/sys/fs/cgroup${scope}/cgroup.events`) return "populated 1\n";
+  };
+  const tick = async () => { f.clock += 100; await f.tick(); };
+  await tick();
+  const sampled = f.samples().at(-1).docker.participants[0].kernel.processes[0];
+  present = false;
+  t.mock.method(childProcess, "execFile", (file, args, _options, callback) => {
+    assert.equal(file, "docker"); assert.deepEqual(args, ["--host", "unix:///var/run/docker.sock", "image", "inspect", image]);
+    callback(null, JSON.stringify([{ Id: image, Config: { Labels: labels } }]));
+  });
+  const spawn = childProcess.spawn;
+  const { promise: helperDone, resolve: entered } = Promise.withResolvers(), { promise: release, resolve: letReturn } = Promise.withResolvers();
+  t.mock.method(childProcess, "spawn", (...args) => {
+    const child = spawn(...args), emit = child.emit;
+    if (args[1]?.[1] === "--hash-open-executables") child.emit = function (event, ...values) {
+      if (event !== "close") return emit.call(this, event, ...values);
+      entered(); release.then(() => emit.call(this, event, ...values)); return true;
+    };
+    return child;
+  });
+  syncBuiltinESMExports();
+  let acknowledged = false;
+  const seal = f.seal({ task, images: [image], containers: [id] }, AbortSignal.timeout(5000)).then(() => { acknowledged = true; });
+  try {
+    await new Promise(setImmediate);
+    assert.equal(acknowledged, false, "must wait for a fresh ordinary sample");
+    await tick(); await Promise.race([helperDone, seal]);
+    assert.equal(acknowledged, false); assert.equal(probe(gate), 0);
+    const before = f.samples().length;
+    for (let i = 0; i < 12; i++) await tick();
+    assert.equal(f.samples().length - before, 12); assert.equal(acknowledged, false);
+  } finally { letReturn(); await seal; }
+  f.unlinkNextExecutable();
+  assert.equal((await f.finish()).status, "verified");
+  assert.ok(f.proof().executables.some((entry) => entry.ref === sampled.executableRef));
+});
+
+test("a Browser checkpoint refusal does not suppress owned original-image removal", async (t) => {
+  const task = "browser-01234567-abc", image = "sha256:" + "b".repeat(64), owned = new OwnedDocker(task);
+  const operations = [];
+  owned.containers.add(id); owned.participants.set(id, {}); owned.images.add("original-tag"); owned.imageIds.set("original-tag", image);
+  owned.remove = async (value) => { operations.push(["container", value]); owned.containers.delete(value); };
+  const replacement = t.mock.method(childProcess, "spawn", (file, args) => {
+    assert.equal(file, "docker"); operations.push(args);
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    queueMicrotask(() => { child.stdout.end(); child.stderr.end(); child.emit("close", 0, null); });
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    const errors = await owned.cleanup(async (...args) => { operations.push(args); throw new Error("untrusted detail"); });
+    assert.deepEqual(operations, [["container", id], [task, [image], [id]], ["image", "rm", image]]);
+    assert.deepEqual(errors, ["Browser executable cleanup checkpoint unconfirmed"]);
+  } finally { replacement.mock.restore(); syncBuiltinESMExports(); }
+});
+
 for (const group of ["live-delivery", "recoverable-live"]) {
   test(`${group}: the 100 ms census fences an exact owned removal and keeps its terminal anchor`, linux, async (t) => {
     const { gate, close } = anchor(t), peer = reopenBrowserDockerGate(gate);

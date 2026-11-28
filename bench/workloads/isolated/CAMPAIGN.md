@@ -387,15 +387,32 @@ the actual `/proc/<observed-pid>/exe` inode,
 records its device/inode/size/nanosecond modification/change identity and rechecks it
 with the live PID/start/cgroup bookends. It pins that descriptor while continuing raw
 sampling; it does not hash executable contents synchronously in a sampling interval.
-After the final resource sample, a fixed local Node helper hashes only those inherited
-descriptors. Before/after descriptor identity must equal the original sampled identity.
+The official Fullstack Browser command has one bounded cleanup checkpoint after the
+journeys, Chromium and owned containers have closed, before removing original built
+images. A fresh ordinary census must show those participants absent and only the command
+leader in its scope. The observer checks original image IDs and run-owner labels against
+Docker. Only references seen exclusively on the process root mount in this run's
+registered create IDs from those exact images can be sealed early. Common-process, borrowed,
+separately mounted, retained, and mixed-origin pins
+keep the final seal. The helper inherits the pinned descriptors, checks the complete
+sampled identity before and after hashing and on return, and runs without holding the
+Docker gate or pausing the ordinary sampler. Recurrence of a retired participant or
+inode refuses proof. Refusal, timeout or lost IPC acknowledgement blocks qualification
+but does not prevent safe owned cleanup.
+
+After the final resource sample, a fixed local Node helper hashes only the inherited
+descriptors. Before/after descriptor identity must equal the original sampled identity,
+except that an early-sealed pin may now have zero links and a new ctime. Its other
+identity fields must still match, and hashing under that stable post-removal identity
+must reproduce the early digest. The saved sidecar still binds the original observation.
 The helper must exit successfully within the existing 30-second bootstrap bound before
 finish returns or another command starts. Descriptor closure is unconditional. Unresolved,
 changed or unsealed hashes cannot qualify; `executables.json` binds the resolved digest
 to its sampled reference. When sealing fails, `terminal.json` distinguishes starting or
 running the helper, reading an inherited descriptor, rechecking its identity, and publishing
 the proof. An identity failure can name its sampled reference, not the executable path or
-arbitrary helper output. A ctime-only mismatch is still a failure, not proof of unlink.
+arbitrary helper output. A ctime-only mismatch without the early seal, zero links and
+matching digest is still a failure, not proof of unlink.
 Sample timestamps and the one-second gap gate are not rewritten
 or relaxed. This post-sampling work is not benchmark timing and is not an OS authority
 claim by the saved JSON. The existing pre-gated bootstrap executable check is unchanged.
