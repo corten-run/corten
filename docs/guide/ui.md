@@ -40,7 +40,9 @@ the maximum. Typing alone never snaps a draft.
 If the browser rejects the last decimal step, End leaves the entry alone. If a native step
 produces an invalid spelling, the buttons and Page keys try the same number at the grid's
 decimal precision. If neither spelling fits, they leave the entry alone without sending an
-event. An app's custom validity message does not block an edit: its input handler can clear it.
+event. That includes an unfinished edit such as a lone minus: a refused step does not turn it
+into an empty optional value. An app's custom validity message does not block an edit: its
+input handler can clear it.
 The buttons keep the browser's spelling rather than pad it if it uses an exponent,
 needs more than 100 decimal places, or padding would change its value or validity.
 

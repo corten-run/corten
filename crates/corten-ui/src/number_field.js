@@ -84,8 +84,7 @@ export function key(event, input) {
   // they can land on a hinted end, even if the handler refuses it.
   if (input.step === "any") return;
   if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10, held());
-  else if (event.key === "Home" && input.min !== "") set(input, input.min);
-  else if (event.key === "End" && input.max !== "") set(input, maximum(input, held())?.last);
+  else if ((event.key === "Home" && input.min) || (event.key === "End" && input.max)) step(input, event.key, held());
   else return;
   event.preventDefault();
 }
@@ -110,15 +109,19 @@ function buttons(decrease, input, increase, s) {
 }
 
 /**
- * Adds `by` steps; false when the value did not change (at a bound, or disabled).
- * @param {HTMLInputElement} input @param {number} by @param {ReturnType<typeof held>} s
+ * Steps or goes to an endpoint; false when the value did not change.
+ * @param {HTMLInputElement} field @param {number | "Home" | "End"} by @param {ReturnType<typeof held>} s
  */
-function step(input, by, s) {
-  if (input.disabled || input.readOnly) return false;
-  const before = input.value;
+function step(field, by, s) {
+  if (field.disabled || field.readOnly) return false;
+  const before = field.value;
+  // An incomplete edit such as "-" reads as "". No assignment can restore it.
+  const input = !before && field.validity.badInput ? /** @type {HTMLInputElement} */ (field.cloneNode()) : field;
   let target;
   try {
-    if (by > 0) {
+    if (by === "Home" || by === "End") {
+      target = by === "Home" ? input.min : maximum(input, s)?.last;
+    } else if (by > 0) {
       if (before && input.max && compare(before, input.max) > 0) return false;
       input.stepUp(by);
       const end = input.max && maximum(input, s);
@@ -129,7 +132,16 @@ function step(input, by, s) {
   } catch {
     return false; // step="any" has no step
   }
-  return commit(input, before, target);
+  if (!commit(input, before, target)) return false;
+  if (input !== field) {
+    // Clear the unfinished edit only after acceptance: WebKit can otherwise
+    // keep refusing native form submission even with the new valid value.
+    field.value = "";
+    field.value = input.value;
+  }
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
 }
 
 /** @param {string} text */
@@ -184,11 +196,6 @@ function maximum(input, s) {
   return s.grid.end;
 }
 
-/** @param {HTMLInputElement} input @param {string | undefined} target */
-function set(input, target) {
-  if (!input.disabled && !input.readOnly && target !== undefined) commit(input, input.value, target);
-}
-
 /** @param {string} bound */
 function decimals(bound) {
   return /\.(\d+)$/.exec(bound)?.[1]?.length ?? 0;
@@ -230,8 +237,5 @@ function commit(input, before, target) {
       if (!Object.is(input.valueAsNumber, number) || !fits(input)) input.value = value;
     }
   }
-  if (input.value === before) return false;
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-  return true;
+  return input.value !== before;
 }

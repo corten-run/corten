@@ -151,10 +151,67 @@ async function stepBase(page) {
   try {
     await probe.goto(page.url());
     await probe.waitForFunction(() => document.querySelector('[data-scope=ui-combo-box] [role="combobox"]:not([hidden])'));
+    await incompleteDraft(probe);
     await stepCases(probe);
   } finally {
     await probe.close();
   }
+}
+
+/** @param {import("@playwright/test").Page} page */
+async function incompleteDraft(page) {
+  const admits = await page.locator("#weight").evaluate(weight => {
+    const form = document.createElement("form");
+    form.id = "draft-smoke";
+    const field = weight.closest("[data-scope=ui-number-field]").cloneNode(true);
+    const i = field.querySelector("input");
+    i.id = "draft-smoke-input";
+    for (const button of field.querySelectorAll("button")) button.setAttribute("aria-controls", i.id);
+    form.append(field);
+    document.body.append(form);
+    Object.assign(i, { min: "0", max: "0.000000001", step: "0.0000000000000000029", required: false, value: "" });
+    form.oninput = () => {
+      form.events.push("input");
+      if (i.validity.customError) { form.events.push("app-error"); i.setCustomValidity(""); }
+    };
+    form.onchange = () => form.events.push("change");
+    i.oninvalid = () => form.events.push("invalid");
+    form.onsubmit = e => { e.preventDefault(); form.events.push("submit"); };
+    form.events = [];
+    const endpoint = i.cloneNode();
+    endpoint.value = "0.0000000009999999994";
+    return endpoint.validity.valid;
+  });
+  // Use the keyboard: assigning "-" would sanitize it to genuinely empty.
+  const input = page.locator("#draft-smoke-input"), form = page.locator("#draft-smoke");
+  for (const key of ["End", "Home", "PageUp", "Increase", "PageDown", "Decrease", "Empty"]) {
+    if (key === "PageDown") await input.evaluate(i => Object.assign(i, { min: "-10", max: "10", step: "1" }));
+    await input.fill("");
+    if (key !== "Empty") {
+      await input.press("-");
+      check(`${key} starts with an unobservable number draft`, await input.evaluate(i => i.value === "" && i.validity.badInput));
+    }
+    await form.evaluate(f => { f.events.length = 0; });
+    if (key === "Home") await input.evaluate(i => i.setCustomValidity("Edit this value"));
+    if (key === "Increase" || key === "Decrease") await form.getByRole("button").nth(Number(key === "Increase")).click();
+    else if (key !== "Empty") await input.press(key);
+    const state = await form.evaluate(f => {
+      const i = f.querySelector("input");
+      f.requestSubmit();
+      return { value: i.value, bad: i.validity.badInput, events: f.events.join(" ") };
+    });
+    const refuses = key === "End" && !admits;
+    check(`${key} submits only an accepted number edit or a genuinely empty optional field`,
+      state.bad === refuses && state.events === (refuses ? "invalid" : key === "Empty" ? "submit" :
+        key === "Home" ? "input app-error change submit" : "input change submit") &&
+      (refuses || key === "Empty" ? state.value === "" : key === "End" ? Number(state.value) === 9.999999994e-10 : state.value !== ""),
+      JSON.stringify(state));
+    if (refuses) {
+      await input.press("1");
+      check("typing can finish the original minus after a refused End", Number(await input.inputValue()) === -1);
+    }
+  }
+  await form.evaluate(f => f.remove());
 }
 
 /** @param {import("@playwright/test").Page} page */
