@@ -74,7 +74,7 @@ async function counting(name, depth, asked = {}) {
   Object.assign(process.env, stand.env, asked);
   try {
     const window = await counted(stand.probe, name, { cpu: "3", port: await free(), depth, scratch: stand.directory });
-    return { window, started: stand.notes("started.json"), parts: stand.notes("parts.json"), taskset: readFileSync(join(stand.directory, "held-to"), "utf8") };
+    return { window, started: stand.notes("started.json"), parts: stand.notes("parts.json"), connections: stand.notes("connections.json"), taskset: readFileSync(join(stand.directory, "held-to"), "utf8") };
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key];
     Object.assign(process.env, before);
@@ -194,6 +194,31 @@ test("a count is the first thread's dump of the 1,000 requests after the 240, on
   assert.equal(started.configuration, "api");
   assert.equal(started.PROBE_IDLE_MEMORY, null);
   assert.deepEqual([started.LD_PRELOAD, started.MALLOC_CONF, started.PROBE_ALLOCATOR], ["libjemalloc.so.2", "background_thread:false,tcache_max:524288", "jemalloc"]);
+});
+
+test("the handed GET sends one POST before both dumps and counts only GETs on that connection", { skip }, async () => {
+  const { window, started, parts, connections } = await counting("get-handed-own", 1);
+  assert.equal(started.PROBE_OWN_HTTP1, "1");
+  assert.equal(window.serving, 1_000_600);
+  assert.deepEqual(parts, [
+    { requests: 241, opened: 1, closed: 0, mostInARead: 1 },
+    { requests: 1000, opened: 0, closed: 0, mostInARead: 1 },
+    { requests: 0, opened: 0, closed: 1, mostInARead: 0 },
+  ]);
+  const port = Number(started.port);
+  const post = `POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Type: text/plain\r\nContent-Length: 2`;
+  assert.deepEqual(connections, [[post, ...Array(1240).fill(sent("get", port))]]);
+});
+
+test("the handed case captures the GET answer, not the first POST's answer", { skip }, async (t) => {
+  const answers = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(answers, { recursive: true, force: true }));
+  const run = await running("count.mjs", ["--cases", "get-handed-own", "--answers", answers]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.own, "1");
+  const post = cases.post.request(run.port).latin1Slice().split("\r\n\r\n", 1)[0];
+  assert.deepEqual(run.connections, [[post, ...Array(3).fill(sent("get", run.port))]]);
+  assert.equal(readFileSync(join(answers, "get-handed-own.http"), "latin1"), "HTTP/1.1 200 OK\r\ncontent-length: 1\r\ndate: -\r\n\r\n3");
 });
 
 test("at a depth both the 240 and the 1,000 are written that many at a time, in whole batches", { skip }, async () => {

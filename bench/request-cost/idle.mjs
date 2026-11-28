@@ -26,7 +26,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { held, resident } from "./figures.mjs";
-import { Connection, WithoutOwnHttp1, send, start } from "./probe.mjs";
+import { Connection, WithoutOwnHttp1, connect, send, start } from "./probe.mjs";
 import { cases, named } from "./requests.mjs";
 
 const { values, positionals } = parseArgs({
@@ -83,7 +83,7 @@ try {
   if (values.allocator) await probe.memory();
   // Warm: the first connections and requests allocate what the probe keeps for all of them.
   for (let warm = 0; warm < 50; warm += 1) {
-    const connection = await Connection.open(port);
+    const connection = await connect(name, port);
     await send(connection, name, 1);
     await connection.close();
   }
@@ -95,7 +95,8 @@ try {
   const began = performance.now();
   for (let at = 0; at < connections; at += 1) {
     // An address is bound only to spread the connections: a bound client opens them more slowly.
-    const connection = await Connection.open(port, addresses > 1 ? `127.0.0.${1 + (at % addresses)}` : undefined);
+    const from = addresses > 1 ? `127.0.0.${1 + (at % addresses)}` : undefined;
+    const connection = values.silent ? await Connection.open(port, from) : await connect(name, port, from);
     if (!values.silent) await send(connection, name, requests);
     all.push(connection);
   }

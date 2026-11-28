@@ -1,5 +1,5 @@
 // What run.test.mjs runs in place of the probe, of valgrind running it and of callgrind_control:
-// a server that answers the kit's GET cases as the probe does and writes dumps that say what it
+// a server that answers the kit's requests as the probe does and writes dumps that say what it
 // was asked to do since the dump before, so a test can tell which dump a count read and what
 // was in its window. Nothing here counts anything.
 //
@@ -74,7 +74,7 @@ function serve() {
     process.exit(Number(process.env.STAND_IN_EXIT ?? "1"));
   }
   /** @type {Record<string, Record<string, string>>} */
-  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, pages: { "GET /text": "ok" } };
+  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, pages: { "GET /text": "ok" } };
   const notFoundFrom = Number(process.env.STAND_IN_NOT_FOUND_FROM ?? Infinity);
 
   const fresh = () => ({ requests: 0, opened: 0, closed: 0, mostInARead: 0 });
@@ -142,8 +142,17 @@ function serve() {
     let unread = "";
     socket.on("data", (chunk) => {
       unread += chunk.latin1Slice();
-      const heads = unread.split("\r\n\r\n");
-      unread = /** @type {string} */ (heads.pop());
+      const heads = [];
+      for (;;) {
+        const end = unread.indexOf("\r\n\r\n");
+        if (end < 0) break;
+        const head = unread.slice(0, end);
+        const length = Number(/^content-length:[ \t]*(\d+)\r?$/im.exec(head)?.[1] ?? 0);
+        const next = end + 4 + length;
+        if (unread.length < next) break;
+        heads.push(head);
+        unread = unread.slice(next);
+      }
       part.mostInARead = Math.max(part.mostInARead, heads.length);
       for (const head of heads) {
         seen.push(head);

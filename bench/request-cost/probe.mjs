@@ -224,6 +224,19 @@ export class Connection {
   }
 }
 
+/** Opens a connection and checks the case's uncounted first request, if any. @param {string} name @param {number} port @param {string} [from] */
+export async function connect(name, port, from) {
+  const connection = await Connection.open(port, from);
+  const before = cases[name]?.before;
+  try {
+    if (before) await send(connection, before, 1);
+    return connection;
+  } catch (error) {
+    connection.socket.destroy();
+    throw error;
+  }
+}
+
 /**
  * `count` requests of a case on a connection, `depth` written at a time, each batch after the
  * answers to the one before it; a `count` that `depth` does not divide sends whole batches only
@@ -252,8 +265,8 @@ export async function send(connection, name, count, depth = 1) {
 }
 
 /**
- * The window of a case's counted requests: the probe under callgrind answers `WARM` requests on
- * one connection, then `COUNTED` more on the same one (`depth` at a time), with a dump before
+ * The window of a case's counted requests: on one connection, the probe under callgrind answers
+ * any uncounted first request, `WARM` requests, then `COUNTED` more (`depth` at a time), with a dump before
  * them and one after. A dump writes what each thread ran since the dump before it, a file a
  * thread, so the second holds those requests and nothing of the probe's start, of the
  * connection's opening and closing, or of shutdown.
@@ -282,7 +295,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   };
   let seconds = 0;
   try {
-    const connection = await Connection.open(port);
+    const connection = await connect(name, port);
     await send(connection, name, WARM, depth);
     const began = performance.now();
     dump(1);

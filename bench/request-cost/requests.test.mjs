@@ -72,10 +72,14 @@ test("each case is its request, byte for byte, to its configuration", () => {
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
   const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long"];
   assert.deepEqual(OWN, own);
-  const all = { ...expected, ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])) };
+  const all = {
+    ...expected,
+    ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
+    "get-handed-own": [...expected.get, "own", "post"],
+  };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, own, request }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(own ? ["own"] : [])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, request, before }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(own ? ["own"] : []), ...(before ? [before] : [])]]),
     ),
     all,
   );
@@ -138,6 +142,7 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "pipeline-own": "ok",
     "get-browser-own": "3",
     "unstaged-any-long-own": "3",
+    "get-handed-own": "3",
   })) {
     assert.equal(unexpected(name, answer(body)), null, name);
     assert.match(String(unexpected(name, answer(body, "", "404 Not Found"))), /^not a 200: HTTP\/1\.1 404 Not Found$/, name);

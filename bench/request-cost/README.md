@@ -33,7 +33,7 @@ item 2 asks for cycles under load as well, which this kit does not give.
 
 ## The cases
 
-Each case is one request, sent to one of the probe's two configurations: `api`, an app with an
+Each case measures one request, sent to one of the probe's two configurations: `api`, an app with an
 API and no pages, and `pages`, an app without an API. Both keep every `App` default, and answer
 to the names an app answers to by default (`localhost`, a name under it and IP addresses) but in
 the eight cases with `-any` in their name, where the probe is started with `HOSTS=*` and answers
@@ -57,18 +57,18 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-short` | `api`, `HOSTS=*` | As `unstaged` to `Host: a.test` and the port, a name of 6 bytes | `3` |
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
+| `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` hands the connection to hyper; bodiless `get` requests follow on the same connection | `3` |
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
-an app has it unless it asks. The seven with `-own` in their name send the same request to the same
-configuration with the switch on, so that a change to Corten's own HTTP/1.1 connection
-([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. They are the requests that
-connection changes most: the bare `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and
-`page-browser` with a browser's lines, and `unstaged-any-long`, whose head is longer than that
-connection's first read of 2,560 bytes. `post-own` is a steady-state control: the first warm-up
-POST hands the connection to hyper, and the count is of later requests on that same connection.
-A change confined to the handoff needs another case or the measured way. There are seven and
-not nineteen switch-on cases to leave time for setup, builds and readings (The hosted job,
-below). The probe is started for them with
+an app has it unless it asks. Seven of the eight with `-own` in their name repeat switch-off
+requests, so that a change to Corten's own HTTP/1.1 connection
+([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
+`get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
+browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
+of 2,560 bytes. In `post-own`, the first warm-up POST hands the connection to hyper, and the count
+is of later POSTs. In `get-handed-own`, the initial POST's answer is checked before sending any
+GET, and the 240 warm-up requests and the counted window contain only bodiless GETs. Neither
+case counts the handoff itself. The probe is started for the switch-on cases with
 `PROBE_OWN_HTTP1=1`, read once as it starts; every other case is started without it, whatever
 the environment the kit runs in holds, so the cases without `-own` count what they counted
 before the switch was a case.
@@ -234,9 +234,9 @@ receipt, including one from an earlier kit with allocator fields under `kind: "i
 
 ## How a number is read
 
-**Instructions.** A count is one run of the probe under callgrind. A client opens a connection
-and sends 240 requests, each after it has read the answer before it; the probe is then made to
-dump its counts (`callgrind_control -d`), which also sets them to zero; the client sends 1,000
+**Instructions.** A count is one run of the probe under callgrind. A client opens a connection,
+checks the case's first request if it has one, and sends 240 warm-up requests, each after it has
+read the answer before it; the probe is then made to dump its counts (`callgrind_control -d`), which also sets them to zero; the client sends 1,000
 more requests on the same connection; and the probe dumps again. The count is what the second
 dump holds for the thread that serves, over 1,000 (over 992 at a depth of 16, which sends whole
 batches), to the nearest instruction. So the probe's start, the connection's opening and

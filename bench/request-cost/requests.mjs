@@ -45,7 +45,8 @@ const PAGE = /^<!DOCTYPE html>.*<td>119<\/td><td>A row of the page, about as lon
  * `hosts` is the `HOSTS` the probe is started with (`*`: it answers to any host); without it
  * the probe answers to its own, `localhost` and IP addresses. `own` starts the probe with
  * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); without it the switch is off, as an app has it.
- * @typedef {{ configuration: "api" | "pages", hosts?: "*", own?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" }} Case
+ * `before` names a request sent once and checked on the same connection before the case's requests.
+ * @typedef {{ configuration: "api" | "pages", hosts?: "*", own?: true, before?: "post", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -93,8 +94,12 @@ const off = {
  */
 export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long"];
 
-/** Every case: those above with the switch off, then those of `OWN` with it on. @type {Record<string, Case>} */
-export const cases = { ...off, ...Object.fromEntries(OWN.map((name) => [`${name}-own`, { .../** @type {Case} */ (off[name]), own: /** @type {const} */ (true) }])) };
+/** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
+export const cases = {
+  ...off,
+  ...Object.fromEntries(OWN.map((name) => [`${name}-own`, { .../** @type {Case} */ (off[name]), own: /** @type {const} */ (true) }])),
+  "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
+};
 
 /** The cases a list names, or an error naming the one that is not a case. @param {string} list */
 export function named(list) {

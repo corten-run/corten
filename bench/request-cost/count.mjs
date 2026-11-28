@@ -14,9 +14,10 @@
 //          and the requests they are over), for compare.mjs to read
 //        A case whose name ends in `-own` is sent with `App::own_http1` on (requests.mjs, `OWN`).
 //
-// A count is one run of the probe under callgrind: 240 requests on one connection, then the 1,000
-// that are counted on the same connection, each written after the answer before it (or `--depth`
-// at a time), with a callgrind dump before those 1,000 and one after. The count is what the
+// A count is one run of the probe under callgrind: any uncounted first request, 240 warm-up
+// requests, then the 1,000 that are counted, all on one connection. The warm-up and counted
+// requests are written after the answer before them (or `--depth` at a time), with a callgrind
+// dump before those 1,000 and one after. The count is what the
 // probe's first thread, which serves, ran between the two dumps, over the requests (`counted` in
 // probe.mjs). What other threads ran there is not in it: a run where they ran more than Corten's
 // clock does, or where the first thread did not serve, is refused. The serving thread also does
@@ -32,7 +33,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { allocatorCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
-import { Connection, WithoutOwnHttp1, counted, send, start } from "./probe.mjs";
+import { WithoutOwnHttp1, connect, counted, send, start } from "./probe.mjs";
 import { cases, named } from "./requests.mjs";
 
 const { values, positionals } = parseArgs({
@@ -144,7 +145,7 @@ async function answers(/** @type {string} */ directory) {
       continue;
     }
     try {
-      const connection = await Connection.open(port);
+      const connection = await connect(name, port);
       writeFileSync(join(directory, `${name}.http`), await send(connection, name, 3));
       await connection.close();
     } finally {
