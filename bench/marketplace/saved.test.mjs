@@ -121,6 +121,16 @@ test("standalone v7 replays the selected commit, both offers and paired samples;
     ["changed bytes", sample, (s) => { s.samples.samples[0].identity.codedBodyBytes++; }, /samples differ from raw/],
     ["nonscalar sample clock", sample, (s) => { s.startedAt = [s.startedAt]; }, /invalid encoding sample clock/],
     ["impossible sample clock", sample, (s) => { s.finishedAt = saved.finishedAt; }, /bounded untimed observation/],
+    ["qualification after the sample", "fixture/corten/qualification-container.json", (c) => {
+      const after = Date.parse(JSON.parse(readFileSync(join(folder, sample))).checkedAfter.observedAt);
+      c.state.StartedAt = new Date(after + 100).toISOString(); c.state.FinishedAt = new Date(after + 200).toISOString();
+    }, /qualification did not finish before parity/],
+    ["qualification still running when parity starts", "fixture/corten/qualification-container.json", (c) => {
+      c.state.FinishedAt = JSON.parse(readFileSync(join(folder, "fixture/corten/check-container.json"))).state.StartedAt.replace("Z", "000001Z");
+    }, /qualification did not finish before parity/],
+    ["sample starts before parity exits", "fixture/corten/check-container.json", (c) => {
+      c.state.FinishedAt = JSON.parse(readFileSync(join(folder, sample))).startedAt.replace("Z", "000001Z");
+    }, /bounded untimed observation/],
     ["missing recheck", sample, (s) => { delete s.checkedAfter; }, /invalid encoding sample receipt/],
     ["wrong recheck container", sample, (s) => { s.checkedAfter.appId = "d".repeat(64); }, /did not recheck the same app lifetime/],
     ["recheck after restart", sample, (s) => { s.checkedAfter.startedAt = s.finishedAt; }, /did not recheck the same app lifetime/],

@@ -236,16 +236,19 @@ function replay({ folder, round, commit }) {
       const base = `${source}/${app}`;
       const gate = gates.get(base);
       const checkedApp = gate?.checkedApp ?? appRuntime(files.json(`${base}/app-container.json`), app, source);
+      let qualification;
       if (s.options.group) {
         const q = validateQualificationRecord(files.json(`${base}/qualification.json`));
         assert.deepEqual(q, a.qualification[source], "saved qualification differs from raw probes");
-        checker(files.json(`${base}/qualification-container.json`), checkedApp, source, "qualify", "qualification", 512 * 2 ** 20);
+        qualification = files.json(`${base}/qualification-container.json`);
+        checker(qualification, checkedApp, source, "qualify", "qualification", 512 * 2 ** 20);
         if (!q.eligible) continue;
       }
       assert.deepEqual(files.json(`${base}/checks.json`), a.checks[source], "saved browser/content gate differs from raw check result");
       const check = files.json(`${base}/check-container.json`);
       checker(check, checkedApp, source, "check", "checks", 2 * 2 ** 30);
       if (browserRows) {
+        assert.ok(terminalSampleAt(qualification.state.FinishedAt) <= time(check.state.StartedAt), "qualification did not finish before parity");
         const text = files.text(`${base}/encoding-samples.json`);
         assert.ok(Buffer.byteLength(text) <= 4096, "encoding sample receipt exceeds its byte bound");
         let sample;
@@ -255,7 +258,7 @@ function replay({ folder, round, commit }) {
         assert.ok(typeof sample.startedAt === "string" && typeof sample.finishedAt === "string", "invalid encoding sample clock");
         const start = time(sample.startedAt), end = time(sample.finishedAt);
         assert.ok(new Date(start).toISOString() === sample.startedAt && new Date(end).toISOString() === sample.finishedAt, "invalid encoding sample clock");
-        assert.ok(start >= time(check.state.FinishedAt) && end >= start && end <= firstLoad && end - start <= encodingSampleWindowMs,
+        assert.ok(start >= terminalSampleAt(check.state.FinishedAt) && end >= start && end <= firstLoad && end - start <= encodingSampleWindowMs,
           "encoding sample is not a bounded untimed observation after parity");
         const after = sample.checkedAfter;
         assert.ok(record(after) && sameKeys(after, ["appId", "startedAt", "observedAt"]) &&
