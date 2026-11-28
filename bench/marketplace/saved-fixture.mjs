@@ -16,7 +16,7 @@ export function summaryFixture(commit, { historical = false, schema = resultSche
   const v7 = schema === browserRowsSchema;
   const group = whole ? "localized-marketplace" : "production-performant";
   const apps = whole ? groupApps(group) : splitApps(group, 3)[0];
-  const measured = whole ? apps.slice(0, 2) : apps;
+  const measured = v7 ? [apps[0], apps.at(-1)] : whole ? apps.slice(0, 2) : apps;
   const timedProfiles = timedProfilesFor(schema);
   const s = { schema, workload, round: "r17", runId: "marketplace-r17-0123456789", commit, dirty: false,
     finishedCommit: commit, finishedDirty: false, complete: true, checksPassed: true, failures: [], cleanupFailures: [],
@@ -114,7 +114,9 @@ export function writeSavedFixture(folder, commit, tree, options) {
       write(`${base}/${output}.json`, output === "checks" ? a.checks[source] : a.qualification[source]);
       if (script === "check" && v7) {
         write(`${base}/encoding-samples.json`, { identity: { app, source, appId: c.id, imageId: c.imageId },
-          startedAt: check.state.FinishedAt, finishedAt: new Date(gateClock + 2500).toISOString(), samples: a.encodingSamples[source] });
+          startedAt: check.state.FinishedAt, finishedAt: new Date(gateClock + 2500).toISOString(),
+          checkedAfter: { appId: c.id, startedAt: c.state.StartedAt, observedAt: new Date(gateClock + 2700).toISOString() },
+          samples: a.encodingSamples[source] });
       }
       gateClock += 3000;
     }

@@ -142,18 +142,21 @@ async function encodingSample(app, source, checkedApp) {
       i.Config.Env?.includes(`MARKETPLACE_SOURCE=${source}`) && i.State?.Running && !i.State.OOMKilled &&
       i.State.StartedAt === checkedApp.state.StartedAt && !i.State.Restarting &&
       port?.HostIp === "127.0.0.1" && /^\d{1,5}$/.test(port.HostPort), "encoding sample app identity or private port differs");
-    return `http://127.0.0.1:${port.HostPort}`;
+    return { id: i.Id, startedAt: i.State.StartedAt, base: `http://127.0.0.1:${port.HostPort}` };
   };
-  const base = await binding();
+  const { base } = await binding();
   const { sampleBrowserEncoding } = await import("./qualify.mjs");
   const startedAt = new Date().toISOString();
   const samples = await sampleBrowserEncoding({ base });
   const finishedAt = new Date().toISOString();
   assert.ok(Date.parse(finishedAt) >= Date.parse(startedAt) && Date.parse(finishedAt) - Date.parse(startedAt) <= encodingSampleWindowMs,
     "encoding sample window exceeded its bound");
-  assert.ok(await binding() === base, "encoding sample private port changed");
+  const after = await binding();
+  assert.ok(after.base === base, "encoding sample private port changed");
+  const checkedAfter = { appId: after.id, startedAt: after.startedAt, observedAt: new Date().toISOString() };
+  assert.ok(checkedAfter.observedAt >= finishedAt, "encoding sample recheck clock moved backwards");
   validateEncodingSamples(samples);
-  return { identity: { app, source, appId: checkedApp.id, imageId: checkedApp.imageId }, startedAt, finishedAt, samples };
+  return { identity: { app, source, appId: checkedApp.id, imageId: checkedApp.imageId }, startedAt, finishedAt, checkedAfter, samples };
 }
 async function coldStart(name, source, target, image, raw) {
   await owned(["create", ...appArgs(name, source, image)], name);

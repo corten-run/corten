@@ -213,13 +213,29 @@ function replay({ folder, round, commit }) {
     mounts(c, [["/repo", repoMount], ["/results", outputRoot, false]]);
   }
   const images = files.json("images.json"); exactKeys(images, s.options.apps);
+  const gates = new Map();
+  if (browserRows) {
+    // Gates run serially in source/app order, with the app removed before the next
+    // gate. The CPU sidecar starts only after the last gate. Include excluded apps:
+    // their starts still bound an earlier gate, even if they have no sample.
+    let nextStart = Math.min(time(cpu.state.StartedAt), firstLoad);
+    for (const source of [...sources].reverse()) for (const app of [...s.options.apps].reverse()) {
+      const base = `${source}/${app}`;
+      const checkedApp = appRuntime(files.json(`${base}/app-container.json`), app, source);
+      const start = time(checkedApp.state.StartedAt);
+      assert.ok(start <= nextStart, "checked apps do not follow the serial gate order");
+      gates.set(base, { checkedApp, nextStart });
+      nextStart = start;
+    }
+  }
   for (const app of s.options.apps) {
     const a = s.apps[app], i = images[app]; imageId(i.id); assert.equal(i.id, a.imageId, "raw app image differs");
     assert.deepEqual(imageProvenance(i.labels, commit, false), { builtCommit: a.builtCommit, builtDirty: a.builtDirty });
     if (s.options.group) assert.equal(i.labels["run.corten.marketplace.profile"], featureProfile);
     for (const source of sources) {
       const base = `${source}/${app}`;
-      const checkedApp = appRuntime(files.json(`${base}/app-container.json`), app, source);
+      const gate = gates.get(base);
+      const checkedApp = gate?.checkedApp ?? appRuntime(files.json(`${base}/app-container.json`), app, source);
       if (s.options.group) {
         const q = validateQualificationRecord(files.json(`${base}/qualification.json`));
         assert.deepEqual(q, a.qualification[source], "saved qualification differs from raw probes");
@@ -234,13 +250,20 @@ function replay({ folder, round, commit }) {
         assert.ok(Buffer.byteLength(text) <= 4096, "encoding sample receipt exceeds its byte bound");
         let sample;
         try { sample = JSON.parse(text); } catch { throw new Error("invalid encoding sample receipt JSON"); }
-        assert.ok(record(sample) && sameKeys(sample, ["identity", "startedAt", "finishedAt", "samples"]), "invalid encoding sample receipt");
+        assert.ok(record(sample) && sameKeys(sample, ["identity", "startedAt", "finishedAt", "checkedAfter", "samples"]), "invalid encoding sample receipt");
         same(sample.identity, { app, source, appId: checkedApp.id, imageId: checkedApp.imageId }, "encoding sample app/source differs from the checked container");
         assert.ok(typeof sample.startedAt === "string" && typeof sample.finishedAt === "string", "invalid encoding sample clock");
         const start = time(sample.startedAt), end = time(sample.finishedAt);
         assert.ok(new Date(start).toISOString() === sample.startedAt && new Date(end).toISOString() === sample.finishedAt, "invalid encoding sample clock");
         assert.ok(start >= time(check.state.FinishedAt) && end >= start && end <= firstLoad && end - start <= encodingSampleWindowMs,
           "encoding sample is not a bounded untimed observation after parity");
+        const after = sample.checkedAfter;
+        assert.ok(record(after) && sameKeys(after, ["appId", "startedAt", "observedAt"]) &&
+          after.appId === checkedApp.id && after.startedAt === checkedApp.state.StartedAt, "encoding sample did not recheck the same app lifetime");
+        assert.ok(typeof after.observedAt === "string", "invalid encoding sample recheck clock");
+        const observed = time(after.observedAt);
+        assert.ok(new Date(observed).toISOString() === after.observedAt, "invalid encoding sample recheck clock");
+        assert.ok(end <= observed && observed < gate.nextStart, "encoding sample is outside the checked app's available lifetime");
         validateEncodingSamples(sample.samples);
         same(sample.samples, a.encodingSamples[source], "encoding samples differ from raw receipt");
       }

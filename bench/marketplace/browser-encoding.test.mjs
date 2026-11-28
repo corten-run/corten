@@ -179,7 +179,7 @@ test("pinned k6 counts actual HTTP codings without counting a failed compressed 
     } finally { rmSync(path, { force: true }); rmdirSync(folder); }
   });
   const create = (...args) => {
-    const id = docker("create", "--pull=never", "--platform=linux/amd64", "--label", "agent.owner=codex", "--label", "agent.task=i1852-browser-rows", ...args);
+    const id = docker("create", "--pull=never", "--platform=linux/amd64", "--label", "run.corten.marketplace.fixture=browser-encoding", ...args);
     ids.push(id); return id;
   };
   const serve = `const gzip=require('node:zlib'); let count=0;

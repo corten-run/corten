@@ -61,7 +61,7 @@ test("standalone v7 replays the selected commit, both offers and paired samples;
   const saved = writeSavedFixture(folder, commit, tree, { schema: browserRowsSchema });
   const summary = validateSaved(args);
   assert.deepEqual(summary, saved);
-  const peer = summary.options.apps[1], markdown = report(summary);
+  const peer = summary.options.apps.at(-1), markdown = report(summary);
   assert.match(markdown, /Memory source · Identity offer/);
   assert.match(markdown, /HTTP source · Browser offer/);
   assert.match(markdown, /HTTP 200 coding counts \(corten, pass 1, fixed\): identity=0, gzip=0, deflate=0, br=0, zstd=2250, unsupported=0/);
@@ -101,6 +101,12 @@ test("standalone v7 replays the selected commit, both offers and paired samples;
 
   const base = "fixture/corten/p1-rotating-page-browser", sample = "fixture/corten/encoding-samples.json";
   const canary = "PrivateEncodingCanary";
+  const afterStart = (successor) => (sample) => {
+    const start = Date.parse(JSON.parse(readFileSync(join(folder, successor))).state.StartedAt);
+    sample.startedAt = new Date(start + 100).toISOString();
+    sample.finishedAt = new Date(start + 200).toISOString();
+    sample.checkedAfter.observedAt = new Date(start + 300).toISOString();
+  };
   for (const [name, path, mutate, expected] of [
     ["false opt-in", "summary.json", (s) => { s.options.browserRows = false; }, /true-only/],
     ["missing opt-in", "summary.json", (s) => { delete s.options.browserRows; }, /true-only/],
@@ -115,6 +121,13 @@ test("standalone v7 replays the selected commit, both offers and paired samples;
     ["changed bytes", sample, (s) => { s.samples.samples[0].identity.codedBodyBytes++; }, /samples differ from raw/],
     ["nonscalar sample clock", sample, (s) => { s.startedAt = [s.startedAt]; }, /invalid encoding sample clock/],
     ["impossible sample clock", sample, (s) => { s.finishedAt = saved.finishedAt; }, /bounded untimed observation/],
+    ["missing recheck", sample, (s) => { delete s.checkedAfter; }, /invalid encoding sample receipt/],
+    ["wrong recheck container", sample, (s) => { s.checkedAfter.appId = "d".repeat(64); }, /did not recheck the same app lifetime/],
+    ["recheck after restart", sample, (s) => { s.checkedAfter.startedAt = s.finishedAt; }, /did not recheck the same app lifetime/],
+    ["recheck before end", sample, (s) => { s.checkedAfter.observedAt = s.startedAt; }, /outside the checked app's available lifetime/],
+    ["fixture sample after API successor", sample, afterStart("api/corten/app-container.json"), /outside the checked app's available lifetime/],
+    ["last-source sample after next app", "api/corten/encoding-samples.json", afterStart(`api/${summary.options.apps[1]}/app-container.json`), /outside the checked app's available lifetime/],
+    ["last gate sample after CPU sidecar start", `api/${peer}/encoding-samples.json`, afterStart("cpu-container.json"), /outside the checked app's available lifetime/],
     ["wrong phase", `${base}/fixed-receipt.json`, (r) => { r.identity.phase = "warmup"; }, /raw phase identity differs/],
     ["wrong variant", `${base}/fixed-receipt.json`, (r) => { r.identity.encoding = "identity"; }, /raw phase identity differs/],
     ["identity argv in browser row", `${base}/fixed-receipt.json`, (r) => { r.load.cmd[4] = "/bench/marketplace/load.js"; }, /k6 argv differs/],

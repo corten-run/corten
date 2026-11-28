@@ -157,10 +157,12 @@ After ordinary source qualification and parity and before timing, one bounded, u
 GET per offer is made to each of the four `item_1` routes on the checked app and source.
 Each request has a five-second deadline and a 1 MiB coded entity bound; unsupported coding
 or transfer coding, non-200, wrong type, or incomplete responses fail the observation.
-The compact receipt binds this sample to the checked container/image and source and retains
-only the allowlisted coding and coded entity byte length. No raw headers or bodies from
-the sampler are saved. These are single observations, not averages, HTTP wire bytes
-(no headers or chunk framing), decoded bytes, timed totals, or proof of equal work.
+The compact receipt binds this sample to the checked container/image and source, including a
+same-start check after the sample and before the next gate (or the load CPU sidecar for the
+last gate). The readings retain only the allowlisted coding and coded entity byte length.
+No raw headers or bodies from the sampler are saved. These are single observations, not
+averages, HTTP wire bytes (no headers or chunk framing), decoded bytes, timed totals,
+or proof of equal work.
 
 Use `validate.mjs <folder> <round> <commit>` from the measured checkout before reporting
 verified v7 results. The report labels the offers separately and shows the untimed samples
@@ -169,6 +171,8 @@ withholds a browser-offer stage's delta when the same single supported non-ident
 was not observed across both rounds' completed passes. Even matching coding is not proof
 that the middleware or bytes served were equal. No real comparative round is implied by
 the presence of the runner or its synthetic replay tests.
+An optional convergence pass is identity-only context for v7, not a like-for-like comparison
+or evidence for any browser-offer cell; its coverage denominator includes the full v7 matrix.
 
 ## State And Collection
 
