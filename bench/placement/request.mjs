@@ -1,0 +1,115 @@
+// One HTTP/1.1 batch template for the answer check and wrk. The existing single GET
+// keeps its curl capture and get.lua (including wrk's original static request path).
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import net from "node:net";
+import { Answers } from "../request-cost/requests.mjs";
+
+const MAX_BATCH = 256, MAX_REQUEST = 1024 * 1024, MAX_ANSWERS = 16 * 1024 * 1024;
+const FRAMING = /^(?:content-length|transfer-encoding|connection|upgrade|expect):/i;
+const getScript = new URL("./get.lua", import.meta.url);
+
+/** Explicit method, body or batch opts into the shared wire definition. */
+export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.batch !== undefined;
+
+export function requestProblems(r) {
+  const why = [];
+  if (typeof r.path !== "string" || !/^\/[\x21-\x7e]*$/.test(r.path) || /['"\\#]/.test(r.path)) why.push("request.path, from /, of printable ASCII, with no quote, backslash or fragment (#)");
+  const headers = Array.isArray(r.headers) && r.headers.every((h) => typeof h === "string" && /^[\x20-\x7e]*$/.test(h) && /^[A-Za-z0-9-]+: ?\S/.test(h));
+  if (!headers) why.push('request.headers, each "Name: value"');
+  if (r.script !== undefined) why.push("request.script is opaque: declare method, body and batch in the plan instead");
+  if (!declarative(r)) return why;
+  if (r.method !== undefined && (typeof r.method !== "string" || !/^[A-Z]{1,32}$/.test(r.method) || /^(HEAD|CONNECT)$/.test(r.method))) why.push("request.method: uppercase method other than HEAD or CONNECT");
+  if (r.body !== undefined && (typeof r.body !== "string" || !r.body.isWellFormed())) why.push("request.body: UTF-8 text");
+  if (r.batch !== undefined && (!Number.isInteger(r.batch) || r.batch < 1 || r.batch > MAX_BATCH)) why.push(`request.batch: an integer from 1 to ${MAX_BATCH}`);
+  if (headers && (r.headers.some((h) => FRAMING.test(h)) || r.headers.filter((h) => /^host:/i.test(h)).length > 1)) why.push("request.headers: at most one Host, and no framing or connection headers in a declarative request");
+  if (!why.length) {
+    const t = template(r);
+    if ((t.before.length + t.after.length + (t.port ? 5 : 0)) * t.count > MAX_REQUEST) why.push("the request batch exceeds 1 MiB");
+  }
+  return why;
+}
+
+// If Host is not supplied, interpolate only the destination port. Build Content-Length
+// from the UTF-8 bytes, not the count of JS characters. No other bytes depend on the port.
+function template(r) {
+  const body = Buffer.from(r.body ?? "", "utf8");
+  const host = r.headers.some((h) => /^host:/i.test(h));
+  const before = Buffer.from(`${r.method ?? "GET"} ${r.path} HTTP/1.1\r\n${host ? "" : "Host: 127.0.0.1:"}`);
+  const fields = [...r.headers, ...(r.body === undefined ? [] : [`Content-Length: ${body.length}`]), "", ""];
+  const after = Buffer.concat([Buffer.from((host ? "" : "\r\n") + fields.join("\r\n")), body]);
+  return { before, after, port: !host, count: r.batch ?? 1 };
+}
+
+export function wireBytes(r, port) {
+  const t = template(r);
+  const one = Buffer.concat([t.before, Buffer.from(t.port ? String(port) : ""), t.after]);
+  return Buffer.concat(Array(t.count).fill(one));
+}
+
+// Lua's decimal byte escapes preserve the body verbatim, including NUL and multibyte text.
+const lua = (bytes) => `"${Array.from(bytes, (b) => b >= 32 && b <= 126 && b !== 34 && b !== 92
+  ? String.fromCharCode(b) : `\\${String(b).padStart(3, "0")}`).join("")}"`;
+
+export function requestScript(r) {
+  const get = readFileSync(getScript);
+  if (!declarative(r)) return get;
+  const { before, after, port, count } = template(r);
+  return Buffer.concat([get, Buffer.from(
+    `\nlocal batch = (${lua(before)}${port ? ' .. assert(os.getenv("PLACEMENT_REQUEST_PORT"))' : ""} .. ${lua(after)}):rep(${count})\n` +
+    "request = function() return batch end\n",
+  )]);
+}
+
+/** The expected capture proof, in the same field order as written in handoff.json. */
+export function wireProof(r) {
+  return declarative(r) ? { script: createHash("sha256").update(requestScript(r)).digest("hex"), replies: r.batch ?? 1 } : null;
+}
+
+/** Bind the executable wrk input to the known GET or the declared template. */
+export function checkScript(r, script) {
+  const why = requestProblems(r);
+  if (why.length) throw new Error(why.join("; "));
+  if (!script.equals(requestScript(r))) throw new Error("request.lua is not the kit's script for the declared request");
+  return wireProof(r);
+}
+
+/** One socket, one write, and exactly one ordered batch of complete length-framed replies. */
+export function readBatch(port, r, bound = 10_000) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port, noDelay: true });
+    const parser = new Answers(), replies = [], wanted = r.batch ?? 1;
+    let received = 0, complete = 0, settled = false;
+    const end = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) reject(new Error(`the answer batch on ${port}: ${error}`));
+      else resolve(replies);
+    };
+    const timer = setTimeout(() => end(`received ${replies.length} of ${wanted} whole replies within ${bound / 1000} s`), bound);
+    socket.on("error", () => end("connection failed"));
+    socket.on("close", () => end(`connection closed after ${replies.length} of ${wanted} whole replies`));
+    socket.once("connect", () => socket.write(wireBytes(r, port)));
+    socket.on("data", (chunk) => {
+      received += chunk.length;
+      if (received > MAX_ANSWERS) return end("replies exceed 16 MiB");
+      let frames;
+      try { frames = parser.push(chunk); } catch { return end("each reply must have Content-Length framing"); }
+      for (const frame of frames) {
+        const at = frame.indexOf("\r\n\r\n") + 4, raw = frame.subarray(0, at), body = frame.subarray(at);
+        const lines = raw.toString("latin1").split("\r\n"), line = lines[0];
+        const status = /^HTTP\/1\.[01] ([2-5]\d\d)(?: |$)/.exec(line)?.[1];
+        if (!status || lines.some((h) => /^transfer-encoding:/i.test(h)) || lines.filter((h) => /^content-length:/i.test(h)).length !== 1)
+          return end("each reply must be a final HTTP/1.x response with one Content-Length");
+        replies.push({ raw, body, status, line });
+        complete += frame.length;
+      }
+      if (replies.length >= wanted) {
+        if (replies.length !== wanted || complete !== received) end("received more bytes than the declared reply batch");
+        else end();
+      }
+    });
+  });
+}
