@@ -95,10 +95,8 @@ export function sync(decrease, input, increase) {
   const known = !Number.isNaN(value);
   const off = input.disabled || input.step === "any";
   decrease.disabled = off || (known && input.min !== "" && value <= Number(input.min));
-  const max = Number(input.max);
-  // Only the last interval can end below max. Probe a copy there, never the user's live edit.
-  increase.disabled = off || (known && input.max !== "" && (value >= max ||
-    (max - value <= (Number(input.step) || 1) && value >= maximum(/** @type {HTMLInputElement} */ (input.cloneNode())))));
+  const end = !off && known && maximum(input);
+  increase.disabled = off || (!!end && compare(input.value, end.last) === 0);
 }
 
 /**
@@ -109,7 +107,12 @@ function step(input, by) {
   if (input.disabled || input.readOnly) return false;
   const before = input.value;
   try {
-    if (by > 0) input.stepUp(by);
+    const end = by > 0 && maximum(input);
+    if (end && before && compare(before, end.previous) >= 0) input.value = end.last;
+    else if (by > 0) {
+      input.stepUp(by);
+      if (end && compare(input.value, end.last) > 0) input.value = end.last;
+    }
     else input.stepDown(-by);
   } catch {
     return false; // step="any" has no step
@@ -117,22 +120,72 @@ function step(input, by) {
   return commit(input, before);
 }
 
-/** Set an input to the last native step and return it. @param {HTMLInputElement} input */
+/** @param {string} text */
+function decimal(text) {
+  // More than enough for every finite Rust number, including an f64 written out in full.
+  // Bound both the integer conversion and the exponentiation for changed DOM attributes.
+  if (text.length > 350) return;
+  const m = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
+  if (!m || !(m[2] || m[3]) || Math.abs(Number(m[4] || 0)) > 324) return;
+  const fraction = m[3] || "";
+  return { digits: BigInt(m[1] + (m[2] || "") + fraction), scale: fraction.length - Number(m[4] || 0) };
+}
+
+/** @param {NonNullable<ReturnType<typeof decimal>>} n @param {number} scale */
+const units = (n, scale) => n.digits * 10n ** BigInt(scale - n.scale);
+
+/** Compare spellings exactly even when they round to the same double. @param {string} a @param {string} b */
+function compare(a, b) {
+  if (a === b) return 0;
+  const apart = Number(a) - Number(b);
+  if (apart) return apart;
+  const x = decimal(a), y = decimal(b);
+  if (!x || !y) return NaN;
+  const scale = Math.max(x.scale, y.scale);
+  return Number(units(x, scale) - units(y, scale));
+}
+
+/** @param {string} base @param {string} max @param {string} step */
+function gridEnd(base, max, step) {
+  const b = decimal(base), m = decimal(max), s = decimal(step);
+  if (!b || !m || !s || s.digits <= 0n) return;
+  const scale = Math.max(0, b.scale, m.scale, s.scale);
+  const limit = units(m, scale), stride = units(s, scale);
+  const remainder = ((limit - units(b, scale)) % stride + stride) % stride;
+  const last = limit - remainder;
+  /** @param {bigint} n */
+  const fixed = (n) => {
+    if (!scale) return String(n);
+    const digits = String(n < 0n ? -n : n).padStart(scale + 1, "0");
+    const fraction = digits.slice(-scale).replace(/0+$/, "");
+    return (n < 0n ? "-" : "") + digits.slice(0, -scale) + (fraction && "." + fraction);
+  };
+  return { last: remainder ? fixed(last) : max, previous: fixed(last - stride) };
+}
+
+/** @type {WeakMap<HTMLInputElement, { base: string, max: string, step: string, end: ReturnType<typeof gridEnd> }>} */
+const ends = new WeakMap();
+
+/** Last point of the HTML step grid; never probe or rewrite the live draft to find it. @param {HTMLInputElement} input */
 function maximum(input) {
-  input.value = input.max;
-  // Some engines accept a near-grid max as valid. A zero step snaps it without
-  // decrementing an aligned max; for an off-grid max they may still need stepDown.
-  input.stepUp(0);
-  if (input.validity.stepMismatch || input.validity.rangeOverflow) input.stepDown();
-  return input.valueAsNumber;
+  const max = input.max;
+  if (!max) return;
+  const base = input.min || input.defaultValue || "0", step = input.step || "1";
+  let saved = ends.get(input);
+  if (!saved || saved.base !== base || saved.max !== max || saved.step !== step) {
+    saved = { base, max, step, end: gridEnd(base, max, step) };
+    ends.set(input, saved);
+  }
+  return saved.end;
 }
 
 /** @param {HTMLInputElement} input @param {boolean} end */
 function set(input, end) {
   if (input.disabled || input.readOnly) return;
   const before = input.value;
-  if (end) maximum(input);
-  else input.value = input.min;
+  const target = end ? maximum(input)?.last : input.min;
+  if (target === undefined) return;
+  input.value = target;
   commit(input, before);
 }
 

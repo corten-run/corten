@@ -146,6 +146,20 @@ export async function numberField(page) {
 
 /** @param {import("@playwright/test").Page} page */
 async function stepBase(page) {
+  // The last check navigates by a real GET, without disturbing the shared gallery form.
+  const probe = await page.context().newPage();
+  try {
+    await probe.goto(page.url());
+    await probe.waitForFunction(() => document.querySelector('[data-scope=ui-combo-box] [role="combobox"]:not([hidden])'));
+    await stepCases(probe);
+  } finally {
+    await probe.close();
+  }
+}
+
+/** @param {import("@playwright/test").Page} page */
+async function stepCases(page) {
+  const tiny = { min: "0", max: "0.000000000000000001", step: "0.0000000000000000001" };
   const cases = [
     { name: "a fractional minimum with a whole step", min: "0.5", step: "1", from: "0.5", to: "1.5" },
     { name: "a fractional value step base without a minimum", min: null, step: "0.25", from: "0.125", to: "0.375" },
@@ -160,16 +174,60 @@ async function stepBase(page) {
     { name: "the last step below a negative maximum", min: "-2.3", max: "-0.1", step: "1", from: "-2.3", key: "End", to: "-0.3" },
     { name: "an exponent value in its native notation", min: "-5e-7", step: "0.00000001", from: "0", key: "Home", to: "-5e-7" },
     { name: "a value at a precision beyond toFixed", min: "0.5", step: `0.${"0".repeat(100)}1`, from: "1", key: "Home", to: "0.5" },
+    { name: "a tiny aligned maximum", ...tiny, from: "0", key: "End", to: "0.0000000000000000010" },
+    { name: "the last step up to a tiny maximum", ...tiny, from: "9e-19", to: "0.0000000000000000010", terminal: true },
+    { name: "an off-grid edit above the endpoint", min: "0", max: "2.4", step: "1", from: "2", edit: "2.2", to: "2", terminal: true },
+    { name: "an edit distinct from the endpoint at double precision", min: "0", max: "2.4", step: "1", from: "2", edit: "2.00000000000000001", to: "2", terminal: true },
   ];
-  for (const { name, min, max, step, from, to, key } of cases) {
-    const state = await page.locator("#weight").evaluate(async (weight, { min, max, step, from, key }) => {
-      // Let Corten connect a fresh copy inside a separate form. Leave the real gallery form,
-      // its listeners, and the state other smoke areas use alone.
-      const form = document.createElement("form");
+  // An independent oracle: enumerate the legal values in integer hundredths, then
+  // put the maximum just below, on, and just above a grid point.
+  for (const base of [-125, 25]) for (const stride of [5, 50, 100]) for (const offset of [-1, 0, 1]) {
+    const limit = base + 4 * stride + offset;
+    let last = base;
+    while (last + stride <= limit) last += stride;
+    const hundredths = (n) => (n / 100).toFixed(2);
+    cases.push({ name: `the last step from ${base}/100 by ${stride}/100 through ${limit}/100`,
+      min: hundredths(base), step: hundredths(stride), max: hundredths(limit), from: hundredths(last - stride),
+      to: hundredths(last), terminal: true });
+  }
+  await page.evaluate(() => {
+    const form = document.createElement("form");
+    form.id = "step-base-smoke";
+    form.action = "/health/live";
+    document.body.append(form);
+  });
+  const rebound = await page.locator("#weight").evaluate((input) => {
+    const increase = input.nextElementSibling;
+    const end = () => {
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+      return [input.value, increase.disabled];
+    };
+    Object.assign(input, { min: "0", max: "2.4", step: "1", value: "0" });
+    const states = [end()];
+    input.max = "3.4";
+    states.push(end());
+    input.min = "0.25";
+    states.push(end());
+    input.step = "0.7";
+    states.push(end());
+    input.removeAttribute("min");
+    input.defaultValue = "1e-1";
+    states.push(end());
+    // A DOM override outside the bounded decimal domain leaves the draft alone.
+    input.step = "1e-999999999";
+    states.push(end());
+    return states;
+  });
+  check("End recomputes from changed max, min, step and value base, without expanding an unbounded exponent",
+    JSON.stringify(rebound) === JSON.stringify([["2", true], ["3", true], ["3.25", true], ["3.05", true], ["2.9", true], ["2.9", false]]),
+    JSON.stringify(rebound));
+  for (const [i, { name, min, max, step, from, to, key, terminal, edit }] of cases.entries()) {
+    await page.locator("#weight").evaluate((weight, { i, min, max, step, from }) => {
+      const form = document.getElementById("step-base-smoke");
       const field = /** @type {Element} */ (weight.closest("[data-scope=ui-number-field]")?.cloneNode(true));
       const input = /** @type {HTMLInputElement} */ (field.querySelector("input"));
-      const increase = /** @type {HTMLButtonElement} */ (field.querySelectorAll("button")[1]);
-      input.id = "step-base-smoke";
+      input.name = input.id = `case-${i}`;
       for (const button of field.querySelectorAll("button")) button.setAttribute("aria-controls", input.id);
       if (min === null) input.removeAttribute("min");
       else input.min = min;
@@ -178,27 +236,37 @@ async function stepBase(page) {
       input.setAttribute("value", from);
       input.value = from;
       form.append(field);
-      /** @type {FormDataEntryValue[]} */
-      const submitted = [];
-      form.addEventListener("submit", (event) => {
-        event.preventDefault();
-        submitted.push(...new FormData(form).getAll(input.name));
-      });
-      let changes = 0;
+    }, { i, min, max, step, from });
+    const control = page.locator(`#case-${i}`);
+    if (edit) {
+      check("Increase is disabled before editing the last legal value", await control.evaluate((input) => input.nextElementSibling.disabled));
+      await control.fill(edit);
+    }
+    const state = await control.evaluate((input, key) => {
+      const increase = input.nextElementSibling;
+      let changes = 0, inputs = 0;
       input.addEventListener("change", () => changes++);
-      document.body.append(form);
-      try {
-        await new Promise((resolve) => setTimeout(resolve)); // let the runtime wire the clone
-        if (key) input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-        else increase.click();
-        form.requestSubmit();
-        return { value: input.value, valid: input.validity.valid, submitted, changes, atEnd: increase.disabled };
-      } finally {
-        form.remove();
-      }
-    }, { min, max, step, from, key });
-    check(`NumberField keeps ${name} valid and submits it`, state.valid && state.changes === 1 &&
-      state.value === to && state.submitted.length === 1 && state.submitted[0] === to &&
-      (key !== "End" || state.atEnd), JSON.stringify(state));
+      input.addEventListener("input", () => inputs++);
+      const draft = input.value, enabled = !increase.disabled;
+      if (key) input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      else increase.click();
+      return { draft, enabled, value: input.value, valid: input.validity.valid, inputs, changes, atEnd: increase.disabled };
+    }, key);
+    check(`NumberField keeps ${name} valid`, state.valid && state.inputs === 1 && state.changes === 1 &&
+      state.draft === (edit ?? from) && (key || state.enabled) && state.value === to &&
+      (!(key === "End" || terminal) || state.atEnd), JSON.stringify(state));
   }
+  const form = page.locator("#step-base-smoke");
+  if (!await form.evaluate((f) => f.checkValidity())) {
+    check("the browser admits every stepped value for submission", false);
+    return;
+  }
+  const action = new URL("/health/live", page.url());
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.request().isNavigationRequest() && r.url().split("?")[0] === action.href),
+    form.evaluate((f) => f.requestSubmit()),
+  ]);
+  const sent = new URL(response.url()).searchParams;
+  check("the native form submits the exact stepped values to the gallery", response.ok() &&
+    sent.size === cases.length && cases.every(({ to }, i) => sent.get(`case-${i}`) === to), sent.toString());
 }
