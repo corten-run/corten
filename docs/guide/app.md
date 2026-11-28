@@ -1769,11 +1769,12 @@ could still keep the answer). A directive with a value (`private="set-cookie"`, 
 shared cache keep the rest, or `no-store=1`) or inside a quoted value does not count, nor does a
 `no-store` beside `must-understand` (with or without a value: a cache that knows the status may
 ignore the `no-store`), which is left as written unless the answer is personal. A `no-store`
-goes out where every reader sees it: several lines are joined into one, and beside a quoted value
-or a byte that is not text it goes out alone (its other directives dropped, so no reader can find
-anything else). A personal answer (it sets a cookie, read a caller, has the CSP nonce, draws a
-form's new submit key, or is a `Cache` answer to a request with credentials) whose header does
-not count goes out
+goes out where every reader sees it: one line of unquoted text such as `no-transform, no-store`
+stays as written, and several lines of unquoted text are joined in their original order. Beside
+a quoted value or a byte that is not text, it goes out alone (its other directives dropped, so no
+reader can find anything else). A personal answer (it sets a cookie, read a caller, has the CSP
+nonce, draws a form's new submit key, or is a `Cache` answer to a request with credentials) whose
+header does not count goes out
 `private, no-cache`, or `private, no-store` if any reader could find a `no-store` in its header.
 
 An answer at a URL that names its content (a hash of its bytes, as an uploaded picture's can be)

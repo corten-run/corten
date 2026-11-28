@@ -539,6 +539,33 @@ async fn a_cache_control_counts_only_for_what_it_plainly_says() {
     }
 }
 
+#[test]
+fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_text() {
+    use crate::cache::{settle, Seen};
+
+    let cases: &[(&[&[u8]], &str)] = &[
+        (&[b"no-transform, no-store"], "no-transform, no-store"),
+        (&[b"no-transform", b"no-store"], "no-transform, no-store"),
+        (&[b"no-store", b"no-transform"], "no-store, no-transform"),
+        (&[b"no-transform, no-store, x=\"a, b\""], "no-store"),
+        (&[b"no-transform, no-store, x=\xE9"], "no-store"),
+        (&[b"x=\"a, b\"", b"no-transform, no-store"], "no-store"),
+        (&[b"no-transform, no-store", b"x=\"a, b\""], "no-store"),
+        (&[b"x=\xE9", b"no-transform, no-store"], "no-store"),
+        (&[b"no-transform, no-store", b"x=\xE9"], "no-store"),
+    ];
+    for &(lines, want) in cases {
+        let mut res = "ok".into_response();
+        for line in lines {
+            res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
+        }
+        let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
+        settle(&mut res, seen, "/");
+        let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
+        assert_eq!(sent, [want.as_bytes()], "{lines:?}");
+    }
+}
+
 /// `private="set-cookie"` limits only that header: a shared cache may still keep the rest, so it
 /// does not stand for a plain `private` on an answer that sets a cookie.
 #[tokio::test]
