@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
-import { control, sleep } from "./capture.mjs";
+import { control, prepareOracle, sleep } from "./capture.mjs";
 import { loadCycle } from "./load-capture.mjs";
 import { nativeTransport } from "./native.mjs";
 import { responseSourceWriter } from "./response-evidence.mjs";
@@ -15,13 +15,14 @@ const result = { schema: "mixed-native-window/v1", app: config.app, source: conf
 let browser, watchdog;
 const phases = [];
 try {
+  const checkCycle = prepareOracle(config.plan, config.records);
   browser = await chromium.launch({ headless: true });
   async function cycleCapture(cycle, phase, now) {
     const dir = join(folder, `${phase}_${cycle}`); mkdirSync(dir);
     const transport = await nativeTransport({ browser, base: config.base, readbackPath: config.readbackPath, settings, saveSource: responseSourceWriter("/out") });
     const idFor = (id) => `${phase}_${cycle}_${id}`;
     try {
-      const captured = await loadCycle({ ...config, transport, now,
+      const captured = await loadCycle({ ...config, transport, now, checkCycle,
         injector: { begin: (id, mode, delayMs, path) => control(upstream, token, idFor(id), { mode, delayMs, path }), read: (id) => control(upstream, token, idFor(id)) },
         save: async (request, value) => save(join(dir, `${request.id}.json`), value),
       });

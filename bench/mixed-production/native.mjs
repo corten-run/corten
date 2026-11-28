@@ -202,7 +202,9 @@ export async function nativeTransport({ browser, base, readbackPath, settings, s
       const visible = response.visible ?? response;
       if (visible.contentType !== "text/html" || ![200, 400, 422].includes(visible.status)) throw new Error("no visible native page");
       return parse(await contextFor(request), visible, request, async (page) => {
-        const reads = await page.evaluate(collectDOMReads, { source: snapshotMixedPage.toString(), readPath: localURL(request.formPage ?? request.path, base).pathname });
+        // Pass JSON text instead of making Playwright encode every node of the receipt.
+        const reads = JSON.parse(await page.evaluate(collectDOMReads, { source: snapshotMixedPage.toString(),
+          readPath: localURL(request.formPage ?? request.path, base).pathname, json: true }));
         if (reads.failure !== "credential-filter-blocked") evidence.redactedNativeDOM = await page.evaluate(redactedDocument);
         evidence.domReads = saveSource ? saveSource(reads) : reads;
         evidence.domResponseSha256 = sha256(visible.body);

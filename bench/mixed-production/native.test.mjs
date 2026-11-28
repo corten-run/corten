@@ -11,7 +11,7 @@ import { records as fixture } from "../marketplace/fixtures.mjs";
 import { createPlan } from "../workloads/mixed.mjs";
 import { captureSource } from "./capture.mjs";
 import { loadCycle } from "./load-capture.mjs";
-import { responseSourceWriter, replayResponseEvidence } from "./response-evidence.mjs";
+import { collectDOMReads, responseSourceWriter, replayResponseEvidence } from "./response-evidence.mjs";
 import { referenceHtml } from "../marketplace/reference.mjs";
 
 test("actual HTTP unknown JSON never reaches functional or load saved normalized records", { skip: !process.env.MIXED_BROWSER_TESTS }, async () => {
@@ -121,6 +121,34 @@ test("native DOM URL filter blocks canaries before row or source persistence and
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
     const rel = relative(root, folder); assert.ok(rel && !isAbsolute(rel) && !rel.startsWith("..")); rmSync(folder, { recursive: true });
   }
+});
+
+test("native snapshot transfers DOM receipts as JSON text and saves the parsed receipt", async () => {
+  const base = "http://127.0.0.1:8080", path = "/marketplace/en-US/item_1";
+  const receipt = { schema: "mixed-native-dom-reads/v1", roots: {}, readPath: path, events: [],
+    page: { title: "Item" }, failure: null };
+  const page = {
+    async route() {},
+    async goto() {},
+    async close() {},
+    async evaluate(callback, args) {
+      if (callback === redactedDocument) return "<html>Item</html>";
+      assert.equal(callback, collectDOMReads);
+      assert.equal(args.json, true);
+      assert.equal(args.readPath, path);
+      return JSON.stringify(receipt);
+    },
+  };
+  const browser = { async newContext() { return { async newPage() { return page; }, async close() {} }; } };
+  const sourceRef = { path: "retained.json" };
+  const transport = await nativeTransport({ browser, base, settings: { requestTimeoutMs: 1000 },
+    saveSource(reads) { assert.deepEqual(reads, receipt); return sourceRef; } });
+  try {
+    const evidence = {};
+    assert.deepEqual(await transport.snapshot({ status: 200, contentType: "text/html", body: Buffer.from("<html>Item</html>") },
+      { source: "fixture", client: 0, path }, evidence), receipt.page);
+    assert.equal(evidence.domReads, sourceRef);
+  } finally { await transport.close(); }
 });
 
 test("native URL binding refuses credentials, fragments and foreign origins", () => {
