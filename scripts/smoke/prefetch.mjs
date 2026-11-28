@@ -662,7 +662,14 @@ export async function navTies(browser, swaps) {
       skip(name, "no Navigation API");
       return;
     }
-    await page.locator("body").evaluate((body) => body.setAttribute("data-nav-tie-smoke", ""));
+    // Move one ranked copy outside main. Only the runtime can change the winner on those nodes.
+    const shellLinks = await page.locator("#nav-tie-copies section").first().evaluateHandle(section => {
+      document.body.append(section);
+      return Array.from(section.querySelectorAll("a"));
+    });
+    const shellWinner = () => shellLinks.evaluate(links => links.every(link => link.isConnected)
+      ? links.filter(link => link.getAttribute("aria-current") === "page").map(link => link.textContent).join(", ")
+      : "replaced");
     const go = async (/** @type {import("@playwright/test").Locator} */ link, /** @type {string} */ path) => {
       const before = await page.locator("#nav-tie-copies").elementHandle();
       await link.click();
@@ -670,10 +677,13 @@ export async function navTies(browser, swaps) {
       await page.waitForFunction((old) => !old?.isConnected, before);
       return current();
     };
+    const firstWinner = await shellWinner();
     const old = await go(page.getByRole("link", { name: "Earlier page" }), earlier);
+    const oldWinner = await shellWinner();
     const back = await go(page.getByRole("link", { name: "Second own" }).first(), legacy);
-    const retained = await page.locator("body[data-nav-tie-smoke]").count();
-    check(name, old === "Alias, Alias" && back === expected && retained === 1, old + " -> " + back);
+    const backWinner = await shellWinner();
+    check(name, old === "Alias, Alias" && back === expected && firstWinner === "First own" && oldWinner === "Alias" && backWinner === "First own",
+      old + " -> " + back + "; retained: " + [firstWinner, oldWinner, backWinner].join(" -> "));
   } finally {
     await context.close();
   }
