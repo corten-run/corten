@@ -104,7 +104,7 @@ test("standalone v7 replays the selected commit, both offers and paired samples;
   for (const [name, path, mutate, expected] of [
     ["false opt-in", "summary.json", (s) => { s.options.browserRows = false; }, /true-only/],
     ["missing opt-in", "summary.json", (s) => { delete s.options.browserRows; }, /true-only/],
-    ["saved split", "summary.json", (s) => { s.split = {}; }, /do not support split/],
+    ["saved split", "summary.json", (s) => { s.split = { [canary]: canary }; }, /do not support split/],
     ["legacy downgrade", "summary.json", () => ({ ...legacy, evidenceVersion }), /saved source and browser rows selection differ/],
     ["missing source marker", "source.json", (s) => { delete s.browserRows; }, /saved source and browser rows selection differ/],
     ["wrong sample image", sample, (s) => { s.identity.imageId = `sha256:${"d".repeat(64)}`; }, /encoding sample app\/source differs/],
@@ -113,6 +113,7 @@ test("standalone v7 replays the selected commit, both offers and paired samples;
     ["wrong sample case", sample, (s) => { s.samples.samples[1].locale = "en-US"; }, /wrong encoding sample case/],
     ["extra saved header text", sample, (s) => { s.samples.samples[0].browser[canary] = canary; }, /unsupported sampled content coding/],
     ["changed bytes", sample, (s) => { s.samples.samples[0].identity.codedBodyBytes++; }, /samples differ from raw/],
+    ["nonscalar sample clock", sample, (s) => { s.startedAt = [s.startedAt]; }, /invalid encoding sample clock/],
     ["impossible sample clock", sample, (s) => { s.finishedAt = saved.finishedAt; }, /bounded untimed observation/],
     ["wrong phase", `${base}/fixed-receipt.json`, (r) => { r.identity.phase = "warmup"; }, /raw phase identity differs/],
     ["wrong variant", `${base}/fixed-receipt.json`, (r) => { r.identity.encoding = "identity"; }, /raw phase identity differs/],

@@ -64,7 +64,7 @@ function replay({ folder, round, commit }) {
   const browserRows = s.schema === browserRowsSchema;
   const timedProfiles = timedProfilesFor(s.schema);
   assert.equal(s.evidenceVersion, evidenceVersion, "raw receipts absent or unsupported; summary-only evidence is not validated");
-  assert.equal(s.split, undefined, "validate each native split part, not its merged summary");
+  if (!browserRows) assert.equal(s.split, undefined, "validate each native split part, not its merged summary");
   validateSummary(s);
   const validateQualificationRecord = s.options.group ? qualificationValidator(s.measurement) : null;
   const { featureProfile, qualificationSettings } = s.measurement;
@@ -238,6 +238,7 @@ function replay({ folder, round, commit }) {
         same(sample.identity, { app, source, appId: checkedApp.id, imageId: checkedApp.imageId }, "encoding sample app/source differs from the checked container");
         assert.ok(typeof sample.startedAt === "string" && typeof sample.finishedAt === "string", "invalid encoding sample clock");
         const start = time(sample.startedAt), end = time(sample.finishedAt);
+        assert.ok(new Date(start).toISOString() === sample.startedAt && new Date(end).toISOString() === sample.finishedAt, "invalid encoding sample clock");
         assert.ok(start >= time(check.state.FinishedAt) && end >= start && end <= firstLoad && end - start <= encodingSampleWindowMs,
           "encoding sample is not a bounded untimed observation after parity");
         validateEncodingSamples(sample.samples);
