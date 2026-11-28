@@ -262,6 +262,8 @@ browser behavior. It extracts the actual native HTML with the existing marketpla
 extractor. The document is fulfilled from the captured native response without another primary
 fetch; native stylesheets can load, scripts cannot run. This parsing is not a CSP/security or
 full marketplace browser qualification.
+The driver sends the filtered DOM read receipt from Chromium as JSON text rather than as
+a recursive Playwright value. Its saved JSON, credential filter, and replay checks are unchanged.
 
 Independent readback is `GET /api/alerts`, HTTP 200 with `Content-Type: application/json`,
 returning a bare, insertion-ordered array:
