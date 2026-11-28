@@ -310,8 +310,8 @@ answers any other ([below](#host-names)). What differs:
    the handler a body that has already ended. Both hold nothing and report that they have ended
    with length 0; only the body's `Debug` text differs for the handler.
 
-What it saves, counted in instructions a request over a socket (release build, jemalloc, one
-connection, at `568aa8d1a`): the shortest request the counting kit sends, to a route that says
+Instruction counts per request over a socket on 2026-11-26 at `568aa8d1a` (release build,
+jemalloc, one connection): the shortest request the counting kit sends, to a route that says
 `unstaged` and answers two bytes, goes from 10,587 to 9,335, a staged API route's `GET` from
 18,354 to 17,096, and a 12 KB page from 33,220 to 32,186, each with three allocations fewer. A
 request with the header lines a browser sends costs as many instructions as it did, to a
@@ -320,8 +320,9 @@ and 211,950), with the three allocations fewer; a request with a body costs what
 request whose head is longer than 2,560 bytes costs more than it did: one with a `Host` name
 of 4,096 bytes goes from 22,503 to 24,313, since Corten's connection reads less at first than
 hyper does and takes such a head in two reads. A
-connection waiting for a request holds 7,424 bytes where hyper's holds 8,471. No time has been
-measured yet, so this is less work for a short request and not yet a claim that it is faster.
+connection waiting for a request holds 7,424 bytes where hyper's holds 8,471. Separate
+[placement runs](../design.md#choice-own-http1) measured cycles before the revised handoff,
+not latency. The instruction counts do not measure latency either.
 
 ## Access logs
 
