@@ -1,0 +1,172 @@
+import { readFile } from "node:fs/promises";
+import { check, skip } from "./helpers.mjs";
+
+/** @param {import("@playwright/test").Browser} browser @param {typeof check} [report] @param {Buffer} [bundle] */
+export async function svgNavigation(browser, report = check, bundle) {
+  const origin = "http://127.0.0.1";
+  const runtime = bundle ?? await readFile(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
+  const shell = `<title>SVG navigation</title><meta name="corten-shell" content="fixture"><script type="module" src="${origin}/runtime.js"></script>`;
+  const csp = { "content-security-policy": "script-src 'self'; require-trusted-types-for 'script'; trusted-types corten" };
+  const mark = (/** @type {boolean} */ on) => on ? ' aria-current="page"' : "";
+  const section = '<a id="section" href="/" data-nav="section" data-nav-group="tree+">Section</a>';
+  const group = 'data-nav data-nav-group="tree+" data-nav-also="/older/current"';
+  const managed = (/** @type {boolean} */ on) => `<a id="svg" href="/items/./current?view=1#pin" ${group}${mark(on)}><text>Item</text></a>`;
+  const peer = (/** @type {boolean} */ on) => `<a id="peer" href="/items/current" ${group}${mark(on)}>Peer</a>`;
+  const foreign = (/** @type {boolean} */ on) => `<foreignObject><a id="foreign" href="/home" data-nav${mark(on)}>Home</a></foreignObject>`;
+  const part = (/** @type {string} */ id, /** @type {string} */ html) =>
+    `<nav id="${id}" data-corten-page>${html}<input name="${id}" value="draft"></nav>`;
+  const owned = (/** @type {string} */ id, /** @type {boolean} */ on) => `<a id="${id}" href="/items/current"${mark(on)}><text>Owned</text></a>`;
+  const patchPanel = (/** @type {boolean} */ after) => `<div id="patch-panel"><input name="patch-draft" value="draft">${after
+    ? '<svg><a id="patch-current" href="/items/current" data-nav></a><a id="patch-other" href="/home" data-nav aria-current="page"></a>' + owned("patch-owned", true) + '</svg>'
+    : '<span>Before patch</span>'}</div>`;
+  const rejected = ["//[", "/\\site.invalid", "/&#9;/site.invalid", "url", "?tab=2", "#here", "http://127.0.0.1/url"];
+  const baseCases = [
+    { name: "SVG URL resolution uses href, not xlink:href, and keeps the existing path admission", href: "/elsewhere/", uri: `${origin}/elsewhere/`, current: "page" },
+    { name: "a malformed base element cannot abort ranking", href: "http://[", uri: `${origin}/url`, current: "fallback" },
+    { name: "a cross-origin base cannot make a marked SVG link current", href: "https://elsewhere.invalid/", uri: "https://elsewhere.invalid/", current: "-" },
+    { name: "an opaque base makes a marked SVG link ineligible without throwing", href: "mailto:test@example.invalid", uri: "mailto:test@example.invalid", current: "-" },
+  ];
+  /** @type {string[]} */
+  const modes = [];
+  /** @type {string[]} */
+  const errors = [];
+  const page = await browser.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await page.route("**/*", (route) => {
+      const request = route.request();
+      const { origin: from, pathname: path } = new URL(request.url());
+      if (from !== origin) return route.abort();
+      if (path === "/runtime.js") return route.fulfill({ contentType: "text/javascript", body: runtime });
+      if (path === "/favicon.ico") return route.fulfill({ status: 204 });
+      if (path === "/ties") return route.fulfill({ contentType: "text/html", headers: csp, body: `<!doctype html>${shell}<main>
+        <a href="/other" data-nav data-nav-group="ties+" data-nav-order="-" data-nav-also="/ties">Alias</a>
+        <a href="/ties" data-nav data-nav-group="ties+" data-nav-order="1">Later entry</a>
+        <svg><a id="svg-winner" href="/ties" data-nav data-nav-group="ties+" data-nav-order="0"><text>Winner</text></a></svg>
+        <a id="html-copy" href="/ties" data-nav data-nav-group="ties+" data-nav-order="0">Same entry</a></main>` });
+      if (path === "/adopt") return route.fulfill({ contentType: "text/html", headers: csp,
+        body: `<!doctype html>${shell}<iframe></iframe><main><a href="/adopt/after" data-no-prefetch>Next</a></main>` });
+      if (path === "/adopt/after") return route.fulfill({ contentType: "text/html", headers: { "corten-page": "1" }, body: "<h1>After adoption</h1>" });
+      if (path === "/url") {
+        const test = baseCases[Number(request.headers()["x-base-case"])];
+        return route.fulfill({ contentType: "text/html", headers: csp, body: `<!doctype html><base href="${test.href}">${shell}<main><svg>
+          <a id="base-link" href="/dot/../url?x=1#point" xlink:href="/wrong" data-nav${mark(test.current !== "page")}></a>
+          <a id="legacy" xlink:href="/url" data-nav aria-current="location"></a>
+          ${rejected.map((href) => `<a class="invalid" href="${href}" data-nav data-nav-group="invalid+" data-nav-also="/url" aria-current="page"></a>`).join("")}
+          </svg><math><a id="math" href="/url" data-nav aria-current="step"></a></math></main>` });
+      }
+      const mode = request.headers().corten;
+      if (mode) modes.push(mode);
+      if (path === "/patch") return route.fulfill({ contentType: "text/html", headers: { "corten-patch": "1" }, body: patchPanel(true) });
+      const home = path === "/home";
+      const written = path === "/write";
+      // The retained region's only server changes are runtime-owned marks. The separate
+      // region's SVG mark belongs to the server and must cause it to be drawn again.
+      const retained = part("retained", section.replace(">Section", `${mark(home)}>Section`) +
+        `<svg>${managed(!home)}${foreign(home && mode === "nav")}${owned("stable-owned", true)}</svg>` + peer(!home));
+      const parts = retained + part("owned-region", `<svg>${owned("owned", home || written)}</svg>`);
+      const body = `<h1>${written ? "Written" : path}</h1><a id="go" href="/items/current" data-no-prefetch>Item</a><a id="alias" href="/older/current" data-no-prefetch>Alias</a>
+        <form method="post" action="/write" data-patch><button>Save</button></form>
+        <form method="post" action="/patch" data-patch><button>Patch</button></form>${patchPanel(false)}`;
+      return route.fulfill({
+        contentType: "text/html",
+        headers: mode === "nav" ? { "corten-page": "1" } : written ? { "corten-shell": "fixture" } : csp,
+        body: mode === "nav" ? parts + body : `<!doctype html>${shell}${parts}<main>${body}</main>`,
+      });
+    });
+    await page.goto(`${origin}/home`);
+    const state = () => page.evaluate(() => {
+      const kept = /** @type {any} */ (window).__retained === document.getElementById("retained");
+      const ownedKept = /** @type {any} */ (window).__owned === document.getElementById("owned-region");
+      const marks = ["section", "svg", "peer", "foreign", "stable-owned", "owned"].map((id) => document.getElementById(id)?.getAttribute("aria-current") ?? "-").join(" ");
+      const drafts = Array.from(document.querySelectorAll("nav input"), (el) => /** @type {HTMLInputElement} */ (el).value).join(" ");
+      return { kept, ownedKept, marks, drafts, foreignHTML: document.getElementById("foreign") instanceof HTMLAnchorElement };
+    });
+    const drawn = (/** @type {string} */ label) => page.waitForFunction((label) => document.querySelector("main h1")?.textContent === label, label);
+    // The full-load fixture leaves foreignObject's link unmarked so only the runtime can mark it.
+    const loaded = await state();
+    report("full load ranks HTML and foreignObject HTML without touching unmarked SVG", loaded.marks === "page - - page page page" && loaded.foreignHTML && !errors.length, JSON.stringify({ loaded, errors }));
+
+    const swapNames = ["navigation", "whole write", "patch", "other nav address"];
+    if (!(await page.evaluate(() => "navigation" in window))) {
+      for (const name of swapNames) skip(`SVG nav after ${name}`, "no Navigation API");
+      for (const kind of ["HTML", "SVG"]) skip(`navigation ranks an adopted ${kind} anchor`, "no Navigation API");
+    } else {
+      await page.locator("#retained input").fill("retained-edit");
+      await page.locator("#owned-region input").fill("owned-edit");
+      const remember = () => page.evaluate(() => {
+        /** @type {any} */ (window).__retained = document.getElementById("retained");
+        /** @type {any} */ (window).__owned = document.getElementById("owned-region");
+      });
+      const after = async (name, expected, marks) => {
+        const seen = await state();
+        report(`SVG nav after ${name}`, modes.join() === expected && seen.kept && !seen.ownedKept &&
+          seen.marks === marks && seen.drafts === "retained-edit owned-edit" && !errors.length, JSON.stringify({ seen, modes, errors }));
+      };
+      await remember();
+      await page.locator("#go").click();
+      await drawn("/items/current");
+      await after("navigation", "nav", "- page page - page -");
+      await remember();
+      await page.getByRole("button", { name: "Save" }).click();
+      await drawn("Written");
+      await after("whole write", "nav,action", "- page page - page page");
+      await page.locator("#patch-panel input").fill("patch-edit");
+      await page.getByRole("button", { name: "Patch" }).click();
+      await page.locator("#patch-current").waitFor({ state: "attached" });
+      const patch = await page.locator("#patch-panel").evaluate((panel) => ({
+        marks: Array.from(panel.querySelectorAll("a"), (a) => a.getAttribute("aria-current") ?? "-").join(" "),
+        draft: panel.querySelector("input")?.value,
+      }));
+      report("SVG nav after patch", modes.join() === "nav,action,action" && patch.marks === "page - page" && patch.draft === "patch-edit" && !errors.length,
+        JSON.stringify({ patch, modes, errors }));
+      await remember();
+      await page.locator("#alias").click();
+      await drawn("/older/current");
+      await after("other nav address", "nav,action,action,nav", "- page page - page -");
+
+      for (const kind of ["HTML", "SVG"]) {
+        errors.length = 0;
+        await page.goto(`${origin}/adopt`);
+        const adopted = await page.evaluate((kind) => {
+          const child = /** @type {Document} */ (document.querySelector("iframe")?.contentDocument);
+          const anchor = kind === "HTML" ? child.createElement("a") : child.createElementNS("http://www.w3.org/2000/svg", "a");
+          anchor.id = "adopted";
+          anchor.setAttribute("href", "/adopt/after");
+          anchor.setAttribute("data-nav", "");
+          document.body.prepend(document.adoptNode(anchor));
+          return anchor.ownerDocument === document && !(anchor instanceof (kind === "HTML" ? HTMLAnchorElement : SVGAElement));
+        }, kind);
+        await page.getByRole("link", { name: "Next" }).click();
+        await drawn("After adoption");
+        const current = await page.locator("#adopted").getAttribute("aria-current");
+        report(`navigation ranks an adopted ${kind} anchor`, adopted && current === "page" && !errors.length, JSON.stringify({ adopted, current, errors }));
+      }
+    }
+
+    await page.goto(`${origin}/ties`);
+    const winners = await page.locator("main [aria-current=page]").evaluateAll((links) => links.map((link) => link.id));
+    report("HTML and SVG copies agree on one winning entry ahead of an alias and a later entry",
+      winners.join() === "svg-winner,html-copy" && !errors.length, JSON.stringify({ winners, errors }));
+    for (const [i, test] of baseCases.entries()) {
+      errors.length = 0;
+      await page.setExtraHTTPHeaders({ "x-base-case": String(i) });
+      await page.goto(`${origin}/url`);
+      const seen = await page.locator("#base-link").evaluate((link) => ({
+        uri: link.baseURI,
+        current: link.getAttribute("aria-current") ?? "-",
+        legacy: document.getElementById("legacy")?.getAttribute("aria-current"),
+        math: document.getElementById("math")?.getAttribute("aria-current"),
+        invalid: document.querySelectorAll(".invalid[aria-current]").length,
+      }));
+      // With malformed <base> Firefox uses the document URL; Chromium and WebKit report about:blank.
+      const baseOK = test.current === "fallback"
+        ? (seen.uri === test.uri && seen.current === "page") || (seen.uri === "about:blank" && seen.current === "-")
+        : seen.uri === test.uri && seen.current === test.current;
+      report(test.name, baseOK && seen.legacy === "location" && seen.math === "step" &&
+        seen.invalid === 0 && !errors.length, JSON.stringify({ seen, errors }));
+    }
+  } finally {
+    await page.context().close();
+  }
+}

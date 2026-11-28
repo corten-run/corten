@@ -2195,7 +2195,7 @@ const NAV = "a[href][data-nav]";
 const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
 
 /**
- * Sets `aria-current="page"` on `<a data-nav>` links to this page (`data-nav="section"`: to this
+ * Sets `aria-current="page"` on HTML and SVG `<a href data-nav>` links to this page (`data-nav="section"`: to this
  * page or any page under it) and removes it from the rest, after a navigation and after a patch
  * that puts one on the page or removes one. A link whose `href` is not a path on this site
  * (`isPath`) is never current, and its URL is not parsed: one no browser can parse (`//[`) does not
@@ -2222,13 +2222,17 @@ function markCurrent(kept = []) {
   const winners = new Map();
   /** The comparison key of `here`, made for the first group with other addresses. @type {string | undefined} */
   let page;
-  for (const link of document.querySelectorAll(NAV)) {
+  for (const link of Array.from(document.querySelectorAll(NAV))) {
+    // An anchor adopted from another document can keep its original realm's prototype.
+    const ns = link.namespaceURI;
+    const html = ns === "http://www.w3.org/1999/xhtml";
+    if (!html && ns !== "http://www.w3.org/2000/svg") continue;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
     let rank = -1;
-    // Tested before the URL is parsed, which one that is not a path (`//[`) may fail.
-    if (isPath(link)) {
-      const path = new URL(/** @type {HTMLAnchorElement} */ (link).href).pathname;
+    const href = /** @type {string} */ (link.getAttribute("href"));
+    const path = isPath(href) ? (html ? /** @type {HTMLAnchorElement} */ (link).pathname : svgNavPath(link, href)) : "";
+    if (path) {
       const section = link.getAttribute("data-nav") === "section";
       if (named?.endsWith("+")) rank = alsoRank(link, path, (page ??= keyOf(here)), section);
       else rank = 2 * navDepth(here, path, section) + 1;
@@ -2265,6 +2269,20 @@ function markCurrent(kept = []) {
 
 /** @param {number} rank */
 const navRankDepth = (rank) => Math.floor(rank / 2);
+
+/**
+ * SVG exposes an animated `href`, not a URL; resolve the written attribute against its base.
+ * @param {Element} link @param {string} href
+ */
+function svgNavPath(link, href) {
+  try {
+    const url = new URL(href, link.baseURI);
+    const origin = location.origin;
+    if (origin !== "null" && url.origin === origin) return url.pathname;
+  } catch {
+    // A path cannot be resolved against an unusable base (for example, `mailto:`).
+  }
+}
 
 /**
  * How deep an entry is, with own URL breaking a tie at that depth. The low bit of the rank
@@ -2306,9 +2324,9 @@ function keyOf(path) {
  * tests the same text (`is_path`), so neither marks a link to another site, a relative URL or
  * `?tab=2`, whose pathname may be this page's. The server leaves such an address out of
  * `data-nav-also`.
- * @param {Element} link
+ * @param {string} href
  */
-const isPath = (link) => /^\/(?![/\\\t\n\r])/.test(/** @type {string} */ (link.getAttribute("href")));
+const isPath = (href) => /^\/(?![/\\\t\n\r])/.test(href);
 
 /** The nav links `markCurrent` has seen. @type {WeakSet<Element>} */
 const seenNav = new WeakSet();
