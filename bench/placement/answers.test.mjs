@@ -16,6 +16,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { capture, compare, create, handoff, masked, Refusal, sha256, turn } from "./answers.mjs";
 import { starts } from "./mask.mjs";
+import { readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "placement-answers-")));
@@ -40,6 +41,117 @@ async function raw(head, body = "aaaa") {
 const plain = (body, more = {}) => (q, s) => { s.setHeader("content-type", "text/plain"); for (const [k, v] of Object.entries(more)) s.setHeader(k, v); s.end(body); };
 const refused = (p, word) => p.then(() => assert.fail(`not refused (${word})`), (e) => { assert.ok(e instanceof Refusal, e?.stack); assert.ok(e.message.includes(word), e.message); });
 const compared = (ports, more = {}) => compare({ dir: fresh(), ports, path: "/page", lines: [], status: 200, mask: [], say: () => {}, ...more });
+
+const POST = { method: "POST", path: "/root/../page?x=1", headers: ["Content-Type: text/plain"], body: "é\0", batch: 3 };
+const frame = (body, { status = "200 OK", age = 2 } = {}) =>
+  Buffer.concat([Buffer.from(`HTTP/1.1 ${status}\r\nContent-Length: ${Buffer.byteLength(body)}\r\nAge: ${age}\r\n\r\n`), Buffer.from(body)]);
+
+// No reply is released before all requests arrive on the same socket. wrk may
+// send many batches on it, but the fixture never waits for another connection.
+async function batchServer(t, respond, request = POST) {
+  const requests = [], sockets = new Set();
+  const server = tcp((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => {});
+    socket.on("close", () => sockets.delete(socket));
+    let pending = Buffer.alloc(0);
+    const length = wireBytes(request, server.address().port).length;
+    socket.on("data", (d) => {
+      pending = Buffer.concat([pending, d]);
+      while (pending.length >= length) {
+        requests.push(pending.subarray(0, length));
+        pending = pending.subarray(length);
+        respond(socket);
+      }
+    });
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => new Promise((done) => { for (const s of sockets) s.destroy(); server.close(done); }));
+  return { port: server.address().port, requests };
+}
+
+test("a POST batch sends the declared target, headers and byte-counted body before any reply", async (t) => {
+  const s = await batchServer(t, (socket) => {
+    const [a, b, c] = ["first", "second", "third"].map((x) => frame(x));
+    socket.write(a.subarray(0, 12));
+    socket.end(Buffer.concat([a.subarray(12), b, c]));
+  });
+  const replies = await readBatch(s.port, POST, 1500);
+  const one = Buffer.from(`POST /root/../page?x=1 HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\né\0`);
+  assert.deepEqual(s.requests, [Buffer.concat([one, one, one])]);
+  assert.deepEqual(replies.map((r) => r.body.toString()), ["first", "second", "third"]);
+});
+
+test("a standalone POST and a 16-deep GET can be declared independently", async (t) => {
+  const post = { path: "/post", headers: ["Host: example.test"], method: "POST", body: "ok" };
+  const postServer = await batchServer(t, (socket) => socket.end(frame("posted")), post);
+  assert.equal((await readBatch(postServer.port, post, 1500))[0].body.toString(), "posted");
+  assert.equal(postServer.requests[0].toString(), "POST /post HTTP/1.1\r\nHost: example.test\r\nContent-Length: 2\r\n\r\nok");
+  const get = { path: "/deep", headers: [], batch: 16 };
+  const bodies = Array.from({ length: 16 }, (_, i) => String(i + 1));
+  const getServer = await batchServer(t, (socket) => socket.end(Buffer.concat(bodies.map((b) => frame(b)))), get);
+  assert.deepEqual((await readBatch(getServer.port, get, 1500)).map((r) => r.body.toString()), bodies);
+  assert.equal(getServer.requests[0].toString(), `GET /deep HTTP/1.1\r\nHost: 127.0.0.1:${getServer.port}\r\n\r\n`.repeat(16));
+});
+
+test("a batch with a missing, truncated, or unsupported reply cannot pass", async (t) => {
+  for (const [last, reason] of [
+    [Buffer.alloc(0), /closed after 2 of 3/],
+    [frame("last").subarray(0, -1), /closed after 2 of 3/],
+    [Buffer.from("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n"), /must have Content-Length/],
+  ]) {
+    const s = await batchServer(t, (socket) => socket.end(Buffer.concat([frame("first"), frame("second"), last])));
+    await assert.rejects(readBatch(s.port, POST, 1500), reason);
+  }
+});
+
+test("declarative captures refuse no-content statuses at admission and when returned", async (t) => {
+  const unused = await batchServer(t, (socket) => socket.end());
+  for (const status of [103, 204, 205, 304])
+    await refused(compared([unused.port, unused.port], { request: POST, status }), "needs a final status that allows content");
+  assert.deepEqual(unused.requests, []);
+
+  const get = { path: "/cached", headers: [], batch: 1 };
+  const cached = await batchServer(t, (socket) => socket.end("HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n"), get);
+  await assert.rejects(readBatch(cached.port, get, 1500), /status allows content/);
+  assert.equal(cached.requests.length, 1);
+});
+
+test("expected differences and masks still bind every slot, including a reversed pair and the last reply", LINUX, async (t) => {
+  const serve = (bodies, details = []) => batchServer(t, (socket) => socket.end(Buffer.concat(bodies.map((x, i) => frame(x, details[i])))));
+  const a = await serve(["same", "one", "two"]), b = await serve(["same", "two", "one"], [{ age: 3 }, { age: 3 }, { age: 3 }]);
+  const mask = [{ header: "Age", range: [1, 4] }], dir = fresh();
+  const difference = await compared([a.port, b.port], { dir, request: POST, mask });
+  assert.equal(difference.outcome, "differ");
+  const log = `turns: plain: handoff sha256 ${difference.seal}\n`, proof = wireProof(POST);
+  assert.match(handoff(dir, log, "turns: plain", ["differ"]), /did not seal the declared wire request/);
+  assert.match(handoff(dir, log, "turns: plain", ["differ"], { ...proof, replies: 1 }), /did not seal the declared wire request/);
+  const { diff: expect } = handoff(dir, log, "turns: plain", ["differ"], proof);
+  assert.equal(expect.toString(), `bodies differ: 16 and 16 bytes, sha256 ${sha256("4\nsame3\none3\ntwo")} and ${sha256("4\nsame3\ntwo3\none")}\n`);
+  assert.equal(readFileSync(join(dir, "B.3.body"), "utf8"), "one");
+  assert.equal((await compared([a.port, b.port], { request: POST, mask, expect })).outcome, "expected");
+  const changed = await serve(["same", "two", "new"]);
+  await refused(compared([a.port, changed.port], { request: POST, mask, expect }), "other than as the plan's expected difference says");
+  const badStatus = await serve(["same", "one", "two"], [{}, {}, { status: "500 Failed" }]);
+  await refused(compared([a.port, badStatus.port], { request: POST, mask }), "B reply 3");
+  const badAge = await serve(["same", "one", "two"], [{}, {}, { age: 5 }]);
+  await refused(compared([a.port, badAge.port], { request: POST, mask }), "B reply 3");
+  const same = await compared([a.port, a.port], { request: POST, mask });
+  assert.equal(same.outcome, "same");
+});
+
+test("real wrk sends exactly the generated POST batch bytes on loopback", { skip: !process.env.PLACEMENT_TEST_WRK }, async (t) => {
+  const s = await batchServer(t, (socket) => socket.write(Buffer.concat([frame("1"), frame("2"), frame("3")])));
+  const script = join(fresh(), "request.lua");
+  writeFileSync(script, requestScript(POST));
+  const { stdout } = await new Promise((resolve, reject) => execFile(process.env.PLACEMENT_TEST_WRK,
+    ["-t1", "-c1", "-d1s", "-s", script, `http://127.0.0.1:${s.port}${POST.path}`],
+    { env: { ...process.env, PLACEMENT_REQUEST_PORT: String(s.port) }, timeout: 5000 },
+    (error, stdout, stderr) => error ? reject(new Error(`${error.message}\n${stdout}\n${stderr}`)) : resolve({ stdout })));
+  assert.match(stdout, /^RESULT [1-9]\d* 0 0 0 0 0$/m);
+  assert.ok(s.requests.length > 1);
+  assert.ok(s.requests.every((r) => r.equals(wireBytes(POST, s.port))));
+});
 
 test("the one request: Host and the plan's header lines alone, none of curl's own (no User-Agent or Accept), and the answer as curl wrote it", LINUX, async (t) => {
   const s = await serving(plain("aaaa", { "x-one": "1" }));

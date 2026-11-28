@@ -19,6 +19,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { replayWireStarts } from "./answers.mjs";
+import { requestScript, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tools = process.platform === "linux" && spawnSync("sh", ["-c", "command -v taskset && command -v timeout && command -v curl"]).status === 0;
@@ -70,12 +72,29 @@ function fixture(kind, life = LIFE, late = 0) {
     ? 'note("asked", Date.now());'
     : kind === "unavailable"
       ? 'if (q.url === "/") s.end("ok"); else { s.statusCode = 503; s.setHeader("x-nonce", String(process.pid) + Math.random()); s.end("busy"); }'
-      : 'if (q.url === "/drop") s.socket.destroy(); else if (q.url === "/hang") note("hung"); else s.end("ok");';
+      : kind.startsWith("batch")
+        ? `if (q.url === "/") { s.end("ok"); return; }
+    const socket = q.socket, parts = [];
+    q.on("data", (c) => parts.push(c));
+    q.on("end", () => {
+      const group = waiting.get(socket) || [], valid = q.method === "POST" && Buffer.concat(parts).toString() === "ok";
+      group.push([s, valid]);
+      if (group.length < 3) { waiting.set(socket, group); return; }
+      waiting.delete(socket);
+      for (const [i, [reply, ok]] of group.entries()) {
+        note("slot", i + 1);
+        reply.statusCode = ok ? 200 : 400;
+        reply.setHeader("x-nonce", ${kind === "batch-stable" ? 'i === 2 ? "stable" : String(process.pid)' : 'String(process.pid)'});
+        reply.end(String(i + 1));
+      }
+    });`
+        : 'if (q.url === "/drop") s.socket.destroy(); else if (q.url === "/hang") note("hung"); else s.end("ok");';
   return `#!/usr/bin/env node
 const at = (f) => require("node:path").join(__dirname, "..", f), note = (f, v = process.pid) => require("node:fs").appendFileSync(at(f), v + "\\n");
 setTimeout(() => process.exit(0), ${life});
 require("node:net").createServer((c) => c.destroy()).listen(at("alive-" + process.pid + ".sock"));
 note("pids");
+const waiting = new WeakMap();
 ${kind === "stubborn" ? 'process.on("SIGTERM", () => note("terms"));' : ""}
 setTimeout(() => require("node:http").createServer((q, s) => { if (q.url !== "/") note("names", q.rawHeaders.filter((_, i) => i % 2 === 0).map((n) => n.toLowerCase()).sort().join(",")); ${answer} }).listen(Number(process.argv[2]), "127.0.0.1"), ${late});
 `;
@@ -101,12 +120,14 @@ function prepare(t, name, path, { kind = "stubborn", start = "$BIN $PORT", life 
   mkdirSync(join(work, "plan"), { recursive: true });
   mkdirSync(join(work, "bin"));
   writeFileSync(join(work, "plan", "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}='${v}'\n`).join(""));
-  for (const [f, text] of [["headers.txt", headers], ["mask.sed", ""], ["mask.json", mask], ["request.lua", ""]]) writeFileSync(join(work, "plan", f), text);
+  for (const [f, text] of [["headers.txt", headers], ["mask.sed", ""], ["mask.json", mask], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(work, "plan", f), text);
   writeFileSync(join(work, "bin", "base"), fixture(kind, life, late), { mode: 0o755 });
   for (const pad of pads.split(" ").filter(Boolean)) writeFileSync(join(work, "bin", `base-p${pad}`), fixture(kind, life, late), { mode: 0o755 });
   if (own) {
     mkdirSync(join(work, "kit"));
-    for (const f of ["serve.mjs", "answers.mjs", "mask.mjs", "turns.sh"]) if (existsSync(join(here, f))) copyFileSync(join(here, f), join(work, "kit", f));
+    for (const f of ["serve.mjs", "answers.mjs", "mask.mjs", "request.mjs", "get.lua", "turns.sh"]) if (existsSync(join(here, f))) copyFileSync(join(here, f), join(work, "kit", f));
+    mkdirSync(join(work, "request-cost"));
+    copyFileSync(join(here, "..", "request-cost", "requests.mjs"), join(work, "request-cost", "requests.mjs"));
     if (serve !== null) writeFileSync(join(work, "kit", "serve.mjs"), serve);
     if (turns !== null) { copyFileSync(join(here, "turns.sh"), join(work, "kit", "turns-kit.sh")); writeFileSync(join(work, "kit", "turns.sh"), turns); }
     if (answers !== null) writeFileSync(join(work, "kit", "answers.mjs"), answers);
@@ -232,6 +253,72 @@ test("verify.sh takes no answer of another status than the plan's as evidence fo
   assert.ok(r.said.includes("verify: HTTP/1.1 503 Service Unavailable on 18083") && r.said.includes("not status 200: an answer of another status is no evidence for the plan's mask"), r.said);
   assert.ok(!r.said.includes("every header the plan masks differs between them") && !existsSync(join(r.work, "verify", "starts.txt")), r.said);
   assert.ok(!r.said.includes("placements answer as their unpadded binary"), r.said);
+});
+
+test("verify.sh and turns.sh take complete batches and use both starts' last reply in the mask proof", LINUX, async (t) => {
+  const request = { method: "POST", body: "ok", batch: 3, path: "/page", headers: [] };
+  const before = (work) => {
+    writeFileSync(join(work, "plan", "plan.json"), JSON.stringify({ workloads: [{ name: "plain", status: 200, request, mask: [{ header: "x-nonce" }] }] }));
+    writeFileSync(join(work, "plan", "request.lua"), requestScript(request));
+  };
+  const pass = await verify(t, "batches", "/page", { kind: "batch", pads: "1", before });
+  assert.equal(pass.status, 0, pass.said);
+  assert.deepEqual(lines(join(pass.work, "slot")), Array.from({ length: 5 }, () => [1, 2, 3]).flat());
+  writeFileSync(join(pass.work, "verify.log"), pass.stdout);
+  replayWireStarts(pass.work, { status: 200, mask: [{ header: "x-nonce" }] }, wireProof(request));
+  const ans = join(pass.work, "verify", "base-p1", "answers");
+  assert.deepEqual(JSON.parse(readFileSync(join(ans, "handoff.json"))).wire, wireProof(request));
+  assert.equal(readFileSync(join(ans, "B.3.body"), "utf8"), "3");
+  const fail = await verify(t, "batch-stable", "/page", { kind: "batch-stable", pads: "1", before });
+  assert.notEqual(fail.status, 0);
+  assert.match(fail.said, /reply 3: x-nonce: two starts/);
+  assert.ok(!existsSync(join(fail.work, "verify", "starts.txt")));
+});
+
+test("the turning selftests refuse generated plans, and failed still supplies the default GET 404 override", LINUX, (t) => {
+  const { work } = prepare(t, "selftest", "/page", { pads: "1", turns: `#!/bin/sh
+set -eu
+[ "$PLACEMENT_PLAN" = "${join(tmp, "selftest", "plan", "plan.json")}" ]
+[ "$REQ_PATH" = /no-such-path ] && [ "$STATUS" = 404 ]
+mkdir -p "$1"
+printf 'pair,version\\n' >"$1/counts-$2.csv"
+echo 'errors in pair'
+exit 1
+` });
+  const base = { path: "/page", headers: [] };
+  const pl = join(work, "plan"), out = join(work, "selftest");
+  const requestPlan = (request) => {
+    writeFileSync(join(pl, "plan.json"), JSON.stringify({ workloads: [{ name: "plain", status: 200, request, mask: [] }] }));
+    writeFileSync(join(pl, "request.lua"), requestScript(request));
+  };
+  const run = (which) => spawnSync("sh", [join(here, "selftest", "selftest.sh"), work, which], {
+    encoding: "utf8", timeout: 8000, env: { ...process.env, PLACEMENT_PLAN: "unrelated.json" },
+  });
+  mkdirSync(out);
+  writeFileSync(join(out, "untouched"), "kept");
+  requestPlan({ ...base, batch: 3 });
+  for (const which of ["answers", "failed"]) {
+    const r = run(which);
+    assert.equal(r.status, 1, r.error ?? r.stderr);
+    assert.match(r.stderr, /require the default GET request/);
+    assert.equal(readFileSync(join(out, "untouched"), "utf8"), "kept");
+  }
+  requestPlan(base);
+  const r = run("failed");
+  assert.equal(r.status, 0, r.error ?? r.stdout + r.stderr);
+  assert.match(r.stdout, /failed: a turn with failed requests recorded nothing.*\nSELFTEST-OK/);
+});
+
+test("verify.sh refuses a historical opaque script before starting any server", LINUX, async (t) => {
+  const before = (work) => {
+    writeFileSync(join(work, "plan", "plan.json"), JSON.stringify({ workloads: [{ name: "plain", status: 200, request: { path: "/page", headers: [], script: "post.lua" }, mask: [] }] }));
+    writeFileSync(join(work, "plan", "request.lua"), 'wrk.method = "POST"\n');
+  };
+  const r = await verify(t, "opaque-requests", "/page", { kind: "yielding", pads: "1", before });
+  assert.equal(r.status, 1, r.said);
+  assert.match(r.said, /request.script is opaque/);
+  assert.deepEqual(r.pids, []);
+  assert.ok(!r.said.includes("answers: same"));
 });
 
 test("verify.sh records no placement whose bodies line or verdict is not what turns.sh sealed, though turns.sh passed it", LINUX, async (t) => {

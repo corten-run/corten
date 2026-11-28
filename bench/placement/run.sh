@@ -122,10 +122,11 @@ cargo_configs() { # the files cargo reads from the directories above the probe's
   echo "microcode $(awk -F': *' '/^microcode/ { print $2; exit }' /proc/cpuinfo)"
   echo "kernel $(uname -r)"
   echo "os $([ -f /etc/os-release ] && . /etc/os-release && echo "$PRETTY_NAME")"; } >"$RES/host-id.txt"
-( cd "$KIT" && find . -type f | LC_ALL=C sort | xargs sha256sum ) >"$RES/kit-sha256.txt"
+( cd "$KIT" && find . -type f | LC_ALL=C sort | xargs sha256sum && sha256sum ../request-cost/requests.mjs ) >"$RES/kit-sha256.txt"
 cp "$PL/schedule.txt" "$RES/schedule.txt"
 export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN EXPECT PORT_A PORT_B
 export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK="$PL/mask.sed" MASK_JSON="$PL/mask.json" WARMUP=1
+export PLACEMENT_PLAN="$PL/plan.json"
 nth() { echo "$2" | cut -d' ' -f"$1"; }
 
 # one <comparison> <i> <out dir> <seq>: placement i of a comparison, stopped after the plan's
