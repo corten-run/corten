@@ -13038,7 +13038,15 @@ rules something out.
     connection handed to hyper holds more idle memory than hyper's own (below), and its reason is
     a win in cycles. The placement runs ([Choice 72](#choice-placement-runs)) at `2f8984ddc`
     and `0bcb3138c` are recorded under `evidence/own-http1-cycles`; they do not include the
-    later handoff change or requests with a browser's header lines.
+    revised handoff or requests with a browser's header lines. By the
+    [maintainer's ruling of 2026-11-28](https://github.com/corten-run/corten/pull/2133#issuecomment-7242776630),
+    the revised handoff stands on its isolated instruction and allocation count, not a cycles
+    comparison. The `post` and `deep` rows keep their figures and are not taken again. The kit
+    compared one `GET` of the path, not the answers to the actual `POST` or 16-at-a-time pipeline.
+    The only answer check for those workloads was `wrk`'s failed-request count, zero in every
+    turn ([#2328 The placement kit compares a workload's answers with one GET, so a POST or pipelined workload's own answers are held only to wrk's failure count](https://github.com/corten-run/corten/issues/2328)).
+    That the two connections answer those requests alike rests on the crate's tests and the
+    differential gate, not those placement runs.
 
     **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
     request's head, calls the connection's service with it, writes the answer into one buffer and
@@ -13596,8 +13604,17 @@ rules something out.
     `e8734f929`; the counts with one of a round's changes taken out are of builds made for the
     count from `db425e336`, `c9b910952` and `ffb331816`, with the switch on, and are committed
     nowhere);
+    measured (isolated count of the revised handoff, accepted by the ruling above in place of
+    a cycles comparison: bodiless `GET`s after a `POST` handed the connection to hyper went
+    from 17,746 to 17,593 instructions and 16 to 15 allocations a request. `post-own` went
+    from 22,247 to 22,253 instructions with allocations unchanged. The 23 switch-off rows
+    stayed within one instruction with allocations unchanged, and all 26 answers matched with
+    `Date` and `ETag` masked);
     measured (cycles by workload across placements at `2f8984ddc` and `0bcb3138c`, the plans
-    and complete reports under `evidence/own-http1-cycles`);
+    and complete reports under `evidence/own-http1-cycles`, before the revised handoff. By the
+    same ruling the `post` and `deep` figures stand without a rerun. The kit compared the
+    answer to one `GET` of the path. For the actual `POST` and 16-at-a-time pipeline, the
+    only answer check was `wrk`'s failed-request count, zero in every turn);
     measured (the gate's long run, seed 20261124, at `568aa8d1a`: 252,454 streams, 252,276
     answered alike, the app answering in 177,925 of them, 178 in the one listed class, none
     failed; one run, which the same seed repeats; before its app had a route whose body
@@ -13695,7 +13712,8 @@ rules something out.
     `2f8984ddc` and `0bcb3138c`; 2026-11-28, the shutdown test fixed on
     `8e456e75f`, read against the connection's polls and run with the switch forced on after
     the merge: five full library suites with no failures, and 200 runs of the shutdown test
-    under load with no failures.
+    under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
+    count and the limits of the tagged `post` and `deep` placement rows.
 
 ## Rules
 
