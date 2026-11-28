@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { passPlan, resultSchema, stageAggregate, timedProfiles, v5Schema } from "./run-contract.mjs";
+import { browserRowsSchema, passPlan, resultSchema, stageAggregate, timedProfiles, v5Schema } from "./run-contract.mjs";
+import { compare } from "./compare.mjs";
 import { boundedFeatureProfile, featureProfile } from "./feature-contract.mjs";
 import { sampleStats, summarizeSamples } from "../catalog/stats.mjs";
 
@@ -51,6 +52,86 @@ function measuredSource(t, schema, declaration = "  export\tconst resultSchema  
 
 test("a summary-only native round passes the read-only summary reader", () => {
   assert.equal(validateSummary(summaryFixture("a".repeat(40))).complete, true);
+});
+
+test("standalone v7 replays the selected commit, both offers and paired samples; no evidence is invented", async (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit }, tree = sourceTree(commit);
+  assert.equal(producerSchema(tree), resultSchema);
+  assert.equal(producerSchema(tree, { browserRows: true }), browserRowsSchema);
+  const saved = writeSavedFixture(folder, commit, tree, { schema: browserRowsSchema });
+  const summary = validateSaved(args);
+  assert.deepEqual(summary, saved);
+  const peer = summary.options.apps[1], markdown = report(summary);
+  assert.match(markdown, /Memory source · Identity offer/);
+  assert.match(markdown, /HTTP source · Browser offer/);
+  assert.match(markdown, /HTTP 200 coding counts \(corten, pass 1, fixed\): identity=0, gzip=0, deflate=0, br=0, zstd=2250, unsupported=0/);
+  assert.match(markdown, /identity fallback \(unmatched compression\)/);
+  assert.match(markdown, /not decoded bytes, wire totals, averages, or timed k6 totals/);
+  const cli = (name, ...argv) => spawnSync(process.execPath, [join("bench", "marketplace", name), ...argv], { encoding: "utf8", timeout: 60000 });
+  const validation = cli("validate.mjs", folder, "r17", commit);
+  assert.equal(validation.status, 0, validation.stderr);
+  assert.match(validation.stdout, /raw saved evidence valid/);
+  const rendered = cli("report.mjs", join(folder, "summary.json"));
+  assert.equal(rendered.status, 0, rendered.stderr);
+  assert.equal(rendered.stdout.replaceAll("\r\n", "\n"), markdown + "\n");
+  const hostFields = { platform: "linux", release: "synthetic", node: "v26.13.1", docker: "synthetic" };
+  Object.assign(summary.host, hostFields);
+  const next = structuredClone(summary);
+  next.round = next.options.round = "r18";
+  writeFileSync(join(folder, "compare-baseline.json"), JSON.stringify(summary));
+  writeFileSync(join(folder, "compare-current.json"), JSON.stringify(next));
+  const compared = cli("compare.mjs", join(folder, "compare-current.json"), join(folder, "compare-baseline.json"), "--unchanged-apps", peer);
+  assert.equal(compared.status, 0, compared.stderr);
+  const comparison = JSON.parse(compared.stdout);
+  assert.equal(comparison.compatible, true);
+  const fixed = (app, profile) => comparison.rows.find((r) => r.app === app && r.profile === profile && r.phase === "fixed");
+  assert.equal(fixed("corten", "api-rotating-page-browser").metrics.rps.percentChange, 0);
+  assert.equal(fixed(peer, "api-rotating-page-browser").metrics, null);
+  assert.match(fixed(peer, "api-rotating-page-browser").warnings.join(" "), /Identity fallback: unmatched/);
+  assert.equal(fixed(peer, "api-rotating-page").metrics.rps.percentChange, 0);
+  const legacy = summaryFixture(commit, { whole: true });
+  Object.assign(legacy.host, hostFields);
+  assert.match(compare(next, legacy).warnings.join(" "), /v7 identity-plus-browser matrix/);
+  const unsupported = structuredClone(next);
+  const p = unsupported.apps.corten.runs["api-neutral-json-browser"][0].phases.fixed;
+  p.codingCounts.zstd--; p.codingCounts.unsupported++;
+  const missingDelta = compare(unsupported, summary).rows.find((row) => row.profile === "api-neutral-json-browser" && row.phase === "fixed");
+  assert.equal(missingDelta.metrics, null);
+  assert.match(missingDelta.warnings.join(" "), /Unsupported response coding observed/);
+
+  const base = "fixture/corten/p1-rotating-page-browser", sample = "fixture/corten/encoding-samples.json";
+  const canary = "PrivateEncodingCanary";
+  for (const [name, path, mutate, expected] of [
+    ["false opt-in", "summary.json", (s) => { s.options.browserRows = false; }, /true-only/],
+    ["missing opt-in", "summary.json", (s) => { delete s.options.browserRows; }, /true-only/],
+    ["saved split", "summary.json", (s) => { s.split = {}; }, /do not support split/],
+    ["legacy downgrade", "summary.json", () => ({ ...legacy, evidenceVersion }), /saved source and browser rows selection differ/],
+    ["missing source marker", "source.json", (s) => { delete s.browserRows; }, /saved source and browser rows selection differ/],
+    ["wrong sample image", sample, (s) => { s.identity.imageId = `sha256:${"d".repeat(64)}`; }, /encoding sample app\/source differs/],
+    ["wrong sample source", sample, (s) => { s.identity.source = "api"; }, /encoding sample app\/source differs/],
+    ["wrong sample container", sample, (s) => { s.identity.appId = "d".repeat(64); }, /encoding sample app\/source differs/],
+    ["wrong sample case", sample, (s) => { s.samples.samples[1].locale = "en-US"; }, /wrong encoding sample case/],
+    ["extra saved header text", sample, (s) => { s.samples.samples[0].browser[canary] = canary; }, /unsupported sampled content coding/],
+    ["changed bytes", sample, (s) => { s.samples.samples[0].identity.codedBodyBytes++; }, /samples differ from raw/],
+    ["impossible sample clock", sample, (s) => { s.finishedAt = saved.finishedAt; }, /bounded untimed observation/],
+    ["wrong phase", `${base}/fixed-receipt.json`, (r) => { r.identity.phase = "warmup"; }, /raw phase identity differs/],
+    ["wrong variant", `${base}/fixed-receipt.json`, (r) => { r.identity.encoding = "identity"; }, /raw phase identity differs/],
+    ["identity argv in browser row", `${base}/fixed-receipt.json`, (r) => { r.load.cmd[4] = "/bench/marketplace/load.js"; }, /k6 argv differs/],
+    ["missing coding counts", `${base}/fixed.json`, (s) => { delete s.metrics.marketplace_coding_zstd; }, /partition HTTP 200s/],
+    ["wrong coding partition", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_zstd.count++; }, /partition HTTP 200s/],
+    ["wrong native coding rate", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_zstd.rate = 1; }, /count\/rate differs/],
+    ["raw coding contradicts summary", `${base}/fixed.json`, (s) => { s.metrics.marketplace_coding_gzip = s.metrics.marketplace_coding_zstd; delete s.metrics.marketplace_coding_zstd; }, /summary metrics differ/],
+  ]) await t.test(name, () => {
+    const file = join(folder, path), prior = readFileSync(file);
+    try {
+      const body = JSON.parse(prior);
+      writeFileSync(file, JSON.stringify(mutate(body) ?? body));
+      assert.throws(() => validateSaved(args), (err) => err.code === "MARKETPLACE_EVIDENCE_INVALID" && expected.test(err.message) && !err.message.includes(canary));
+    } finally { writeFileSync(file, prior); }
+  });
+  const file = join(folder, sample), prior = readFileSync(file);
+  try { unlinkSync(file); invalid(() => validateSaved(args)); }
+  finally { writeFileSync(file, prior); }
 });
 
 test("marketplace Docker projections retain omitted optional defaults as null without replacing commands", () => {

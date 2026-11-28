@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { locales } from "./contract.mjs";
+import { boundedDeadlineMs, boundedResponseBytes } from "./feature-contract.mjs";
 
 export const evidenceVersion = "marketplace-raw/v3";
 export const maxStatsSamples = 1000;
@@ -10,6 +11,58 @@ export const ownerLabel = "run.corten.marketplace";
 export const nodeImage = "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067";
 export { k6Image } from "../load-tool.mjs";
 export const upstreamInterpretation = "single-process upstream; a busy API may be the throughput limit, not the app";
+export const browserAcceptEncoding = "gzip, deflate, br, zstd";
+export const codingCategories = ["identity", ...browserAcceptEncoding.split(", "), "unsupported"];
+const codingPrefix = "marketplace_coding_";
+
+function fields(value, keys) {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+export function validateCodingCounts(counts, served) {
+  assert.ok(fields(counts, codingCategories), "missing or unexpected response coding categories");
+  assert.ok(codingCategories.every((key) => Number.isSafeInteger(counts[key]) && counts[key] >= 0), "invalid response coding count");
+  const sum = codingCategories.reduce((n, key) => n + counts[key], 0);
+  assert.ok(Number.isSafeInteger(sum) && sum === served, "coding counts must partition HTTP 200s");
+}
+export function readCodingCounts(summary, traffic, browser) {
+  const metricNames = Object.keys(summary.metrics).filter((key) => key.startsWith(codingPrefix));
+  assert.ok(metricNames.every((key) => browser && codingCategories.includes(key.slice(codingPrefix.length))), "unexpected response coding metric");
+  if (!browser) return undefined;
+  const counts = Object.fromEntries(codingCategories.map((key) => {
+    const name = codingPrefix + key;
+    if (!Object.hasOwn(summary.metrics, name)) return [key, 0]; // k6 omits unsampled counters.
+    const metric = summary.metrics[name];
+    assert.ok(metric && (!Object.hasOwn(metric, "type") || metric.type === "counter"), "wrong response coding metric type");
+    return [key, (metric.values ?? metric).count];
+  }));
+  const served = traffic.requests - traffic.failed;
+  validateCodingCounts(counts, served);
+  assert.equal(summary.root_group.checks["marketplace status 200"].passes, served, "coding counts need a status check for every HTTP 200");
+  return counts;
+}
+
+// A single bound, fixed-shape pair per route, not a decoded representation or timed total.
+export function validateEncodingSamples(value) {
+  assert.ok(fields(value, ["schema", "item", "browserAcceptEncoding", "samples"]) &&
+    value.schema === "marketplace-encoding-samples/v1" && value.item === "item_1" && value.browserAcceptEncoding === browserAcceptEncoding,
+  "invalid encoding sample envelope");
+  assert.ok(Array.isArray(value.samples) && value.samples.length === locales.length + 1, "missing or extra encoding samples");
+  for (const [i, locale] of [...locales, null].entries()) {
+    const row = value.samples[i];
+    assert.ok(fields(row, ["target", "locale", "identity", "browser"]) && row.locale === locale && row.target === (locale === null ? "json" : "page"),
+      "wrong encoding sample case");
+    for (const variant of ["identity", "browser"]) {
+      const reading = row[variant];
+      assert.ok(fields(reading, ["coding", "codedBodyBytes"]) &&
+        (variant === "identity" ? reading.coding === "identity" : codingCategories.includes(reading.coding) && reading.coding !== "unsupported"),
+      "unsupported sampled content coding");
+      assert.ok(Number.isSafeInteger(reading.codedBodyBytes) && reading.codedBodyBytes > 0 && reading.codedBodyBytes <= boundedResponseBytes,
+        "invalid sampled coded entity size");
+    }
+  }
+}
+export const encodingSampleWindowMs = 8 * boundedDeadlineMs + 1000;
 const environment = ["MARKETPLACE_SOURCE", "MARKETPLACE_FIXTURE_PATH", "API_BASE", "PORT", "HOSTS", "PROFILE", "MAX_CONNECTIONS", "LOCALE", "BASE", "TARGET", "DURATION", "MODE", "RATE", "VUS"];
 
 // Keep only the benchmark's explicit controls, never arbitrary image environment values.
@@ -45,7 +98,7 @@ export function sourceTree(commit) {
 
 // run.mjs takes its schema from this export. Read the measured tree's literal,
 // not a saved copy or the working tree; never execute the committed module.
-export function producerSchema(tree) {
+export function producerSchema(tree, { browserRows = false } = {}) {
   assert.match(tree, /^[a-f0-9]{40}$/);
   const limit = 64 * 1024;
   const entry = gitObject(["ls-tree", "-lz", tree, "--", "bench/marketplace/run-contract.mjs"], 1024);
@@ -56,7 +109,19 @@ export function producerSchema(tree) {
   const declarations = source.split(/^[ \t]*export\s+const\s+resultSchema\b/m);
   const literal = declarations.length === 2 && /^\s*=\s*(["'])(marketplace-results\/v[56])\1\s*;/.exec(declarations[1]);
   assert.ok(literal, "unrecognized or ambiguous measured producer schema");
+  if (browserRows) {
+    const browserDeclarations = source.split(/^[ \t]*export\s+const\s+browserRowsSchema\b/m);
+    assert.ok(literal[2] === "marketplace-results/v6" && browserDeclarations.length === 2 &&
+      /^\s*=\s*(["'])marketplace-results\/v7\1\s*;/.test(browserDeclarations[1]), "measured producer does not declare v7");
+    assert.match(gitObject(["ls-tree", "-lz", tree, "--", "bench/marketplace/load-browser.js"], 1024),
+      /^100(?:644|755) blob [a-f0-9]{40} +[1-9][0-9]*\tbench\/marketplace\/load-browser\.js\0$/, "measured browser load script absent or nonregular");
+    return "marketplace-results/v7";
+  }
   return literal[2];
+}
+export function loadCommand(profile) {
+  return ["run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json",
+    profile.encoding === "browser" ? "/bench/marketplace/load-browser.js" : "/bench/marketplace/load.js"];
 }
 export function loadEnvironment(s, profile, phase, name) {
   return { ...(profile.target === "page" ? { LOCALE: profile.locale } : {}), BASE: `http://${name}:8080`, TARGET: profile.target,

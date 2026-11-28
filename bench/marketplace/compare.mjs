@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
-import { aggregateCold, coldStop, phases, resultSchema, roundIdentity, stopsEarlier, v5Schema } from "./run-contract.mjs";
+import { aggregateCold, browserRowsSchema, coldStop, phases, resultSchema, roundIdentity, stopsEarlier, v5Schema } from "./run-contract.mjs";
+import { codingCategories } from "./raw-contract.mjs";
 import { validateSummary } from "./report.mjs";
 import { admitted } from "./feature-contract.mjs";
 
@@ -29,7 +30,7 @@ const splitShape = (s) => s.split ? s.split.parts.map((p) => ({ apps: p.apps, ad
 export function comparisonKey(s) {
   validateSummary(s);
   for (const key of hostFields) if (typeof s.host[key] !== "string" || !s.host[key]) throw new Error(`Missing host ${key}; no comparison key.`);
-  const input = { schema: s.schema === resultSchema ? resultSchema : v5Schema, workload: s.workload, fixtureSha256: s.fixtureSha256,
+  const input = { schema: [resultSchema, browserRowsSchema].includes(s.schema) ? s.schema : v5Schema, workload: s.workload, fixtureSha256: s.fixtureSha256,
     options: measurementOptions(s.options), measurement: s.measurement,
     host: Object.fromEntries(hostFields.map((k) => [k, s.host[k]])),
     tools: Object.fromEntries(["upstream", "k6"].map((tool) => [tool, s.tools[tool].imageId])),
@@ -101,7 +102,9 @@ export function compare(current, baseline, { unchangedApps = [] } = {}) {
     }
   }
   if (!isDeepStrictEqual(timedProfiles, baseline.measurement.profiles)) {
-    warn("Incompatible timed profile matrices (rotating versus per-locale pages); no deltas.");
+    warn([current.schema, baseline.schema].includes(browserRowsSchema) ?
+      "The v7 identity-plus-browser matrix cannot be compared with another schema; no deltas." :
+      "Incompatible timed profile matrices (rotating versus per-locale pages); no deltas.");
     return result;
   }
   if (now.kind !== "official" || old.kind !== "official" || old.number >= now.number) warn("Comparison requires an earlier official marketplace-v2 r17+ baseline; development, legacy r16 and catalog rounds have no deltas.");
@@ -124,6 +127,7 @@ export function compare(current, baseline, { unchangedApps = [] } = {}) {
   const comparedApps = ["corten", ...result.unchangedApps];
   warn("New marketplace-v2 baseline only: no r16 or catalog cross-workload delta. Caller-attested unchanged adapters are not independently verified. Median deltas are observations, not significance or maximum-capacity claims; overlapping pass ranges do not establish a difference.");
   warn("Corten is always compared as the regression subject, not an unchanged reference. Cohort median percentage changes provide context only; they do not normalize Corten or establish causation.");
+  if (current.schema === browserRowsSchema) warn("Browser-offer phase deltas require the same single supported non-identity coding across both rounds' completed passes. Cold start used identity for both offers. Untimed entity samples are not compared as performance.");
   const excluded = current.options.apps.filter((app) => !comparedApps.includes(app));
   if (excluded.length) warn(`No reference deltas for adapters not declared unchanged: ${excluded.join(", ")}.`);
   if (!result.unchangedApps.length) warn("No non-Corten unchanged reference cohort supplied; Corten deltas have no cohort context.");
@@ -137,7 +141,7 @@ export function compare(current, baseline, { unchangedApps = [] } = {}) {
   // A stage that fails more than in the baseline is reported whatever the percentages say (a 0%
   // baseline has no percent change). Above a nonzero baseline, only a range wholly above it counts.
   const worse = (was, now) => (was.max === 0 && now.max > 0) || now.min > was.max;
-  for (const app of comparedApps) for (const { key } of timedProfiles) for (const phase of phases) {
+  for (const app of comparedApps) for (const { key, encoding } of timedProfiles) for (const phase of phases) {
     const was = baseline.apps[app].phases[key][phase], now = current.apps[app].phases[key][phase];
     const row = { app, ...droplet(app), profile: key, phase, metrics: {}, warnings: [] };
     row.stopped = { baseline: was.stopped ?? null, current: now.stopped ?? null };
@@ -150,6 +154,18 @@ export function compare(current, baseline, { unchangedApps = [] } = {}) {
     } else {
       for (const metric of ["rps", "p50", "p95", "p99", "cpuAvgPct", "cpuPerRequestUsec", "memAvgMiB", "memMaxMiB", "perCpuSecond", "failedRate"]) row.metrics[metric] = delta(was[metric], now[metric]);
       if (now.appOutcomes > was.appOutcomes || worse(was.failedRate, now.failedRate) || worse(was.dropped, now.dropped)) result.newOutcomes.push(outcome);
+    }
+    if (encoding === "browser") {
+      const observed = (s) => codingCategories.filter((coding) => s.apps[app].runs[key].some((run) => run.phases[phase]?.codingCounts[coding] > 0));
+      const b = observed(baseline), c = observed(current);
+      row.responseCodings = { baseline: b, current: c };
+      if ([...b, ...c].includes("identity")) row.warnings.push("Identity fallback: unmatched compression work.");
+      if ([...b, ...c].includes("unsupported")) row.warnings.push("Unsupported response coding observed.");
+      if (row.metrics && (b.length !== 1 || c.length !== 1 || b[0] !== c[0] || ["identity", "unsupported"].includes(b[0]))) {
+        row.metrics = null;
+        row.encodingExcluded = true;
+        row.warnings.push("No matched browser coding; no deltas for this phase.");
+      }
     }
     for (const [name, summary] of [["baseline", baseline], ["current", current]]) for (const run of summary.apps[app].runs[key]) {
       if (run.stopped && row.stopped[name]) row.warnings.push(`${name} pass ${run.pass}: app container ${run.stopped.oomKilled ? "OOM-killed" : `exited (code ${run.stopped.exitCode})`} during ${run.stopped.phase}; the profile's later phases and passes were not run.`);
@@ -178,6 +194,7 @@ export function compare(current, baseline, { unchangedApps = [] } = {}) {
       const groupKey = `${row.profile}/${row.phase ?? "cold"}`;
       if (!groups.has(groupKey)) groups.set(groupKey, { profile: row.profile, ...(row.phase ? { phase: row.phase } : {}), metrics: {} });
       const group = groups.get(groupKey);
+      if (row.encodingExcluded) { (group.encodingExcludedApps ??= []).push(row.app); continue; }
       for (const [metric, value] of Object.entries(row.metrics)) {
         const entries = group.metrics[metric] ??= [];
         entries.push({ app: row.app, percentChange: value.percentChange });
