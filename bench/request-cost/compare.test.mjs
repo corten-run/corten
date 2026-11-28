@@ -83,7 +83,7 @@ function printed(file, measured, page = 4_096) {
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
   const before = Math.ceil(7_577_600 / page) * page;
-  return JSON.stringify({ ...of, bytes: Math.round(grown / of.connections), before, after: before + grown, grown, page, seconds: 0.6 }) + "\n";
+  return JSON.stringify({ ...of, bytes: Math.round(grown / of.connections), before, after: before + grown, grown, page, seconds: 0.6, ...observed, allocator: { ...observed.allocator, live: grown } }) + "\n";
 }
 
 const page = "<!DOCTYPE html><table><tr><td>119</td><td>A row of the page, about as long as a row of a listing is</td><td>833</td></tr></table></main></body></html>";
@@ -91,7 +91,8 @@ const page = "<!DOCTYPE html><table><tr><td>119</td><td>A row of the page, about
 function answer(name) {
   const { body, encoding } = /** @type {typeof cases[string]} */ (cases[name]);
   const sent = typeof body === "string" ? Buffer.from(body) : encoding ? zlib.zstdCompressSync(page) : Buffer.from(page);
-  return Buffer.concat([Buffer.from(`HTTP/1.1 200 OK\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}date: -\r\n\r\n`), sent]);
+  const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : name === "screen-json" ? "content-type: application/json\r\n" : "";
+  return Buffer.concat([Buffer.from(`HTTP/1.1 200 OK\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}${policy}date: -\r\n\r\n`), sent]);
 }
 
 /**
@@ -130,6 +131,10 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   const all = readings();
   assert.equal(all.length, CASES + DEEPS + CASES + READINGS * RUNS);
   assert.equal(RUNS, 3);
+  assert.deepEqual(all.filter(({ expect }) => expect.case === "screen-json").map(({ file, expect }) => [file, expect.kind, expect.depth, expect.requests]), [
+    ["count-screen-json.json", "instructions", 1, 1000],
+    ["allocations-screen-json.json", "allocations", 1, 1000],
+  ]);
   assert.deepEqual(all[0], { file: "count-get.json", script: "count.mjs", options: ["--json", "--cases", "get"], expect: { kind: "instructions", case: "get", depth: 1, requests: 1000 } });
   assert.deepEqual(all.filter(({ options }) => options.includes("--depth")).map(({ file, options, expect: of }) => [file, options.join(" "), of.requests]), [
     ["count-16-pipeline.json", "--json --depth 16 --cases pipeline", 992],
@@ -141,11 +146,11 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   assert.deepEqual(all.filter(({ options }) => options.includes("--allocations")).map(({ options }) => options.at(-1)), names);
   // An idle reading's three runs are not one after another: the other readings are between them.
   const idle = all.filter(({ script }) => script === "idle.mjs");
-  assert.deepEqual(idle.map(({ file, options }) => `${file} ${options.join(" ")}`), [1, 2, 3].flatMap((run) => [`idle-request-${run}.json --json`, `idle-browser-${run}.json --json --case get-browser --requests 3`, `idle-silent-${run}.json --json --silent`, `idle-request-own-${run}.json --json --case pipeline-own`, `idle-browser-own-${run}.json --json --case get-browser-own --requests 3`, `idle-silent-own-${run}.json --json --silent --case pipeline-own`]));
+  assert.deepEqual(idle.map(({ file, options }) => `${file} ${options.join(" ")}`), [1, 2, 3].flatMap((run) => [`idle-request-${run}.json --json --allocator`, `idle-browser-${run}.json --json --allocator --case get-browser --requests 3`, `idle-silent-${run}.json --json --allocator --silent`, `idle-request-own-${run}.json --json --allocator --case pipeline-own`, `idle-browser-own-${run}.json --json --allocator --case get-browser-own --requests 3`, `idle-silent-own-${run}.json --json --allocator --silent --case pipeline-own`]));
   assert.deepEqual(diagnosticPlan, idle.map(({ file, script, options, expect: of }) => ({
-    file: file.replace("idle-", "idle-allocator-"), script, options: ["--json", "--allocator", ...options.slice(1)], expect: { ...of, kind: "idle-allocator" },
+    file: file.replace("idle-", "idle-allocator-"), script, options, expect: { ...of, kind: "idle-allocator" },
   })));
-  assert.deepEqual(all.at(-1)?.expect, { kind: "idle", case: "pipeline-own", requests: 0, connections: 5000, addresses: 1 });
+  assert.deepEqual(all.at(-1)?.expect, { kind: "idle-allocator", case: "pipeline-own", requests: 0, connections: 5000, addresses: 1 });
   // No two runs write one file, and none names the probe, its CPU or its port: the caller's.
   assert.equal(new Set(all.map(({ file }) => file)).size, all.length);
   assert.ok(all.every(({ options }) => !options.some((option) => option === "--cpu" || option === "--port")));
@@ -271,16 +276,16 @@ test("a change inside the budget passes as counted, and the table gives every ru
   assert.ok(markdown.includes("| `get`, 16 at a time | 15,000 | 15,000 | 0 | 0.000% | 15000 15001 15000 "), markdown);
   assert.ok(markdown.includes("| `page-browser` | 16.00 | 16.00 | 0 in 1,000 | 0.00% | 16,000 and 16,000 frees | 16,000 and 16,000 frees |  |"), markdown);
   // Each run's growth in bytes, its rounded figure a connection after it, and what base allows.
-  assert.ok(markdown.includes("| after one request | 42,106,880 | 42,106,880 | 0 | 0.00% | 16,384 | 42,102,784 (8,421) 42,110,976 (8,422) 42,106,880 (8,421) | 42,102,784 (8,421) 42,110,976 (8,422) 42,106,880 (8,421) |  |"), markdown);
+  assert.ok(markdown.includes("| after one request | 42,106,880 | 42,106,880 | 0 | 0.00% | 16,384 | 42,102,784 (42,102,784) 42,110,976 (42,110,976) 42,106,880 (42,106,880) | 42,102,784 (42,102,784) 42,110,976 (42,110,976) 42,106,880 (42,106,880) |  |"), markdown);
   assert.ok(markdown.split("\n").some((line) => line.endsWith("a rise is allowed up to the larger of base's three span and four pages.")), markdown);
   // A row a case and a row a reading, and no section for runs with no figure when all gave one.
   assert.equal(markdown.split("\n").filter((line) => line.startsWith("| `") || /^\| (after|before) /.test(line)).length, CASES + DEEPS + CASES + READINGS);
   // Each idle run is given whole, with its before, after, growth and page size, which decide.
   const record = markdown.split("\n").filter((line) => /^(base|head), .*, run [1-3]: /.test(line));
   assert.equal(record.length, 2 * READINGS * 3, markdown);
-  assert.ok(record.includes("base, after one request, run 2: 8422 bytes a connection (5000 that answered 1 pipeline, from 1 address; 7577600 before, 49688576 after, 42110976 grown, in 4096-byte pages)"), record.join("\n"));
+  assert.ok(record.includes("base, after one request, run 2: 42110976 live bytes; resident 8422 bytes a connection (5000 that answered 1 pipeline, from 1 address; 7577600 before, 49688576 after, 42110976 grown, in 4096-byte pages)"), record.join("\n"));
   assert.doesNotMatch(markdown, /no figure|over the budget|rose|not decided/);
-  assert.match(markdown, /Allocator observer off/);
+  assert.match(markdown, /Only live growth decides/);
 });
 
 test("the explicit allocator report shows both builds' matching diagnostic runs; the gate never reads them", (t) => {
@@ -340,7 +345,31 @@ test("allocator diagnostics refuse valid same-case receipts moved between the ba
   assert.equal(allocatorReport(directory).status, 0);
 });
 
-test("observer-on receipts never decide the observer-off gate, even if all are observer-on", (t) => {
+test("the counted rule reads allocator live bytes, not resident growth or another allocator counter", (t) => {
+  const { base, head } = builds(t);
+  for (const side of [base, head]) for (const { file } of readings().filter(r => r.script === "idle.mjs")) {
+    const at = join(side, file), row = JSON.parse(readFileSync(at, "utf8"));
+    row.kind = "idle-allocator";
+    const rss = side === base ? 0 : 100 * row.page;
+    row.grown = rss;
+    row.after = row.before + rss;
+    row.bytes = Math.round(rss / row.connections);
+    row.allocator = { live: 123, threadNet: rss, active: rss };
+    row.sweepNanos = [1, 1];
+    writeFileSync(at, JSON.stringify(row));
+  }
+  assert.equal(compare(base, head, { description: counting }).holds, true);
+  for (const delta of [16384, 16385]) {
+    for (const n of [1, 2, 3]) {
+      const at = join(head, `idle-request-${n}.json`), row = JSON.parse(readFileSync(at, "utf8"));
+      row.allocator.live = 123 + delta;
+      writeFileSync(at, JSON.stringify(row));
+    }
+    assert.equal(compare(base, head, { description: counting }).holds, delta === 16384);
+  }
+});
+
+test("missing or wrong-mode allocator receipts cannot count, even with valid RSS", (t) => {
   const { base, head } = builds(t);
   const write = (/** @type {string} */ run, /** @type {object} */ fields) => {
     const original = JSON.parse(printed("idle-request-1.json", 10_280));
@@ -351,15 +380,20 @@ test("observer-on receipts never decide the observer-off gate, even if all are o
     assert.deepEqual([status, holds], [1, false]);
     assert.match(verdict(markdown), /idle memory after one request, run 1, has no figure/);
   };
-  for (const fields of [{ kind: "idle-allocator", ...observed }, observed, { allocator: null }, { sweepNanos: null }]) {
+  for (const fields of [{ kind: "idle", ...observed }, { allocator: {} }, { allocator: null }, { sweepNanos: null }]) {
     write(join(head, "idle-request-1.json"), fields);
     check();
   }
   for (const dir of [base, head]) for (const { file } of readings().filter(({ script }) => script === "idle.mjs")) {
     const at = join(dir, file);
-    writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, "utf8")), ...observed }));
+    writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, "utf8")), kind: "idle", allocator: undefined, sweepNanos: undefined }));
   }
   check();
+  // A/A still compares no binaries, but cannot report the missing observation as a passing reading.
+  sums({ base, head }, SUM + "\n", SUM + "\n");
+  const aa = compare(base, head, { description: counting });
+  assert.deepEqual([aa.status, aa.holds], [0, false]);
+  assert.match(verdict(aa.markdown), /One binary: nothing compared.*would not pass:.*has no figure/);
 });
 
 test("requested diagnostics refuse missing, wrong-mode, mismatched or incomplete probe evidence", (t) => {
@@ -447,7 +481,7 @@ test("idle memory is decided by growths in bytes: four pages over base's agreein
   const page = compare(four.base, four.head, { description: counting });
   assert.deepEqual([page.status, page.holds], [0, true], page.markdown);
   assert.match(verdict(page.markdown), /^\*\*Passes as counted\.\*\*/);
-  assert.ok(page.markdown.includes("| after three of a browser's requests | 62,812,160 | 62,828,544 | +16,384 | +0.03% | 16,384 | 62,812,160 (12,562) 62,812,160 (12,562) 62,812,160 (12,562) | 62,828,544 (12,566) 62,828,544 (12,566) 62,828,544 (12,566) |  |"), page.markdown);
+  assert.ok(page.markdown.includes("| after three of a browser's requests | 62,812,160 | 62,828,544 | +16,384 | +0.03% | 16,384 | 62,812,160 (62,812,160) 62,812,160 (62,812,160) 62,812,160 (62,812,160) | 62,828,544 (62,828,544) 62,828,544 (62,828,544) 62,828,544 (62,828,544) |  |"), page.markdown);
   // One, two and three pages more (4,096, 8,192 and 12,288 bytes) are under the four allowed.
   for (const [pages, row] of /** @type {const} */ ([[1, "| 62,812,160 | 62,816,256 | +4,096 | +0.01% | 16,384 |"], [2, "| 62,812,160 | 62,820,352 | +8,192 | +0.01% | 16,384 |"], [3, "| 62,812,160 | 62,824,448 | +12,288 | +0.02% | 16,384 |"]])) {
     const under = builds(t, (base, head) => [agreeing(base, 15_335), agreeing(head, 15_335 + pages)]);
@@ -461,7 +495,7 @@ test("idle memory is decided by growths in bytes: four pages over base's agreein
   const pages = compare(five.base, five.head, { description: counting });
   assert.deepEqual([pages.status, pages.holds], [1, false]);
   assert.match(verdict(pages.markdown), /^\*\*Does not pass as counted:\*\* idle memory after three of a browser's requests rises: the median of head's growths, 62,828,544 bytes over 5,000 connections, is above base's 62,808,064 by 20,480, more than the 16,384 allowed \(the larger of base's span and four 4,096-byte pages\)\. /);
-  assert.ok(pages.markdown.includes("| after three of a browser's requests | 62,808,064 | 62,828,544 | +20,480 | +0.03% | 16,384 | 62,808,064 (12,562) 62,808,064 (12,562) 62,808,064 (12,562) | 62,828,544 (12,566) 62,828,544 (12,566) 62,828,544 (12,566) | rose |"), pages.markdown);
+  assert.ok(pages.markdown.includes("| after three of a browser's requests | 62,808,064 | 62,828,544 | +20,480 | +0.03% | 16,384 | 62,808,064 (62,808,064) 62,808,064 (62,808,064) 62,808,064 (62,808,064) | 62,828,544 (62,828,544) 62,828,544 (62,828,544) 62,828,544 (62,828,544) | rose |"), pages.markdown);
   // A span of base's over four pages still governs. Base's runs after one request span 6 pages
   // (24,576 bytes) about a median of 10,280 pages: head's median 7 pages above is a rise, 6
   // above is not, whatever head's highest run.
@@ -536,7 +570,7 @@ test("an idle run printed without its page size and growth is no figure: its gro
     const { markdown, status, holds } = compare(base, head, { description });
     assert.deepEqual([status, holds], [1, false], description);
     assert.ok(verdict(markdown).includes(`idle memory after one request, run 1, has no figure on head ${why}`), markdown);
-    assert.ok(markdown.includes("| after one request | 42,106,880 | none |  |  |  | 42,102,784 (8,421) 42,110,976 (8,422) 42,106,880 (8,421) | none none none | no figure |"), markdown);
+    assert.ok(markdown.includes("| after one request | 42,106,880 | none |  |  |  | 42,102,784 (42,102,784) 42,110,976 (42,110,976) 42,106,880 (42,106,880) | none none none | no figure |"), markdown);
   }
 });
 
@@ -555,7 +589,7 @@ test("a run with no figure on one build cannot be counted, and why each attempt 
   assert.ok(verdict(markdown).startsWith(`**Does not pass as counted:** \`get\`'s instructions has no figure on head (\`${ended}\`); idle memory after three of a browser's requests, run 2, has no figure on head (\`not attempted, the job's time for readings was spent\`). ${readCounted} By CONTRIBUTING.md (Pull requests, item 2.1) the change is then measured`), markdown);
   assert.ok(markdown.includes("| `get` | 20,000 | none |  |  | 20000 20000 20001 (0.9 s; others 243 in 1) | none | no figure |"), markdown);
   // No median of two runs: the rule's is of three.
-  assert.ok(markdown.includes("| after three of a browser's requests | 45,498,368 | none |  |  |  | 45,498,368 (9,100) 45,498,368 (9,100) 45,502,464 (9,100) | 45,498,368 (9,100) none 45,502,464 (9,100) | no figure |"), markdown);
+  assert.ok(markdown.includes("| after three of a browser's requests | 45,498,368 | none |  |  |  | 45,498,368 (45,498,368) 45,498,368 (45,498,368) 45,502,464 (45,502,464) | 45,498,368 (45,498,368) none 45,502,464 (45,502,464) | no figure |"), markdown);
   assert.ok(markdown.includes(`### Runs that gave no figure\n\n- \`count-get.json\` on head: \`${refusal.trim().slice(7)}\`\n- \`count-get.json\` on head: \`${ended}\`\n- \`idle-browser-2.json\` on head: \`Killed\`\n- \`idle-browser-2.json\` on head: \`not attempted, the job's time for readings was spent\`\n`), markdown);
 });
 
@@ -586,7 +620,7 @@ test("output that is not the whole of the run its file is named for is no figure
     assert.doesNotMatch(verdict(markdown), /Passes|Would pass|would pass\./);
     const not = "(`the run's output is not the whole of the run asked for`)";
     for (const clause of [`\`get\`'s instructions has no figure on base ${not}`, `\`pipeline\`, 16 at a time's instructions has no figure on base ${not}`, `\`text\`'s allocations has no figure on head ${not}`, `idle memory after one request, run 1, has no figure on base ${not}`, `run 2, has no figure on head ${not}`, `run 3, has no figure on head ${not}`]) assert.ok(verdict(markdown).includes(clause), `${clause}\n${markdown}`);
-    assert.ok(markdown.includes("| after one request | none | none |  |  |  | none 42,110,976 (8,422) 42,106,880 (8,421) | 42,102,784 (8,421) none none | no figure |"), markdown);
+    assert.ok(markdown.includes("| after one request | none | none |  |  |  | none 42,110,976 (42,110,976) 42,106,880 (42,106,880) | 42,102,784 (42,102,784) none none | no figure |"), markdown);
   }
   // A run that left nothing on both builds.
   const { base, head } = builds(t, (build, other) => {
@@ -609,7 +643,7 @@ test("a probe that did not build is said once: against base it leaves the change
   assert.equal(counted.status, 1);
   assert.equal(verdict(counted.markdown), `**Does not pass as counted:** ${said}. ${readCounted} By CONTRIBUTING.md (Pull requests, item 2.1) the change is then measured: the description says \`Request path: measured\`, gives what the measured way asks, and keeps these counts.`);
   assert.equal(counted.markdown.match(/\| no figure \|$/gm)?.length, CASES + DEEPS + CASES + READINGS);
-  assert.match(counted.markdown, /^No answer to compare in `get`, `post`, `post-absolute`, `unstaged`, `pipeline`, `text`, `page`, `get-browser`, `text-browser`, `page-browser`, `get-any`, `unstaged-any`, `get-any-last`, `unstaged-any-last`, `unstaged-any-name`, `unstaged-any-long`, `unstaged-any-encoded`, `unstaged-any-short`, `unstaged-subdomain`, `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own`, `get-handed-own`\.$/m);
+  assert.ok(counted.markdown.split("\n").includes(`No answer to compare in ${names.map((name) => `\`${name}\``).join(", ")}.`));
   const measured = compare(empty, head, { description: measuring });
   assert.deepEqual([measured.status, measured.holds], [0, false]);
   assert.equal(verdict(measured.markdown), `**Declared measured: these counts are reported and decide nothing.** As counted they would not pass: ${said}. ${readMeasured}`);
@@ -686,6 +720,8 @@ test("builds that answer differently are said to and fail nothing; a case either
   // No capture, an empty one on both builds (which are the same bytes), one cut short, and another case's.
   const { base, head } = builds(t);
   rmSync(join(base, "answers", "page.http"));
+  // Identical page bytes on both builds do not qualify the public case without its policy.
+  for (const side of [base, head]) writeFileSync(join(side, "answers", "page-public.http"), answer("page"));
   for (const side of [base, head]) writeFileSync(join(side, "answers", "text.http"), "");
   writeFileSync(join(head, "answers", "page-browser.http"), answer("page-browser").subarray(0, -9));
   writeFileSync(join(head, "answers", "post.http"), answer("pipeline"));
@@ -698,7 +734,42 @@ test("builds that answer differently are said to and fail nothing; a case either
     const { markdown, status, holds } = compare(base, head, { description });
     assert.deepEqual([status, holds], [description === measuring ? 0 : 1, false], description);
     for (const clause of ["`post` has no answer on head (`not the body of post: \"ok\"`)", "`text` has no answer on base and head (`no capture`)", "`page` has no answer on base (`no capture`)", `\`page-browser\` has no answer on head ${not}`, `\`get\` has no answer on base ${not}`, `\`pipeline\` has no answer on base ${not}`]) assert.ok(verdict(markdown).includes(clause), `${clause}\n${markdown}`);
-    assert.match(markdown, /^No answer to compare in `get`, `post`, `pipeline`, `text`, `page`, `page-browser`\.$/m);
+    assert.ok(verdict(markdown).includes("`page-public` has no answer on base and head (`not the public page's Cache-Control`)"));
+    assert.match(markdown, /^No answer to compare in `get`, `post`, `pipeline`, `text`, `page`, `page-public`, `page-browser`\.$/m);
+  }
+});
+
+test("matching public pages with Age on both builds are not unkept readings", (t) => {
+  const { base, head } = builds(t);
+  const kept = answer("page-public").latin1Slice().replace("date: -", "Age: 0\r\ndate: -");
+  for (const side of [base, head]) writeFileSync(join(side, "answers", "page-public.http"), kept, "latin1");
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  assert.ok(verdict(markdown).includes("`page-public` has no answer on base and head (`a kept public page (Age header)`)"));
+});
+
+test("equal screen captures with a non-JSON type cannot qualify a comparison", (t) => {
+  const { base, head } = builds(t);
+  const wrong = answer("screen-json").latin1Slice().replace("application/json", "text/plain");
+  for (const side of [base, head]) writeFileSync(join(side, "answers", "screen-json.http"), wrong, "latin1");
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  assert.ok(verdict(markdown).includes("`screen-json` has no answer on base and head (`expected a single Content-Type of application/json`)"));
+});
+
+test("screen counters cannot qualify a missing capture or two matching wrongly encoded captures", (t) => {
+  const { base, head } = builds(t);
+  for (const wrong of [true, false]) {
+    for (const side of [base, head]) {
+      const file = join(side, "answers", "screen-json.http");
+      if (wrong) writeFileSync(file, answer("screen-json").latin1Slice().replace("date: -", "Content-Encoding: gzip, br\r\ndate: -"), "latin1");
+      else rmSync(file);
+    }
+    const { markdown, status, holds } = compare(base, head, { description: counting });
+    assert.deepEqual([status, holds], [1, false]);
+    assert.ok(verdict(markdown).includes(`\`screen-json\` has no answer on base and head (\`${wrong ? "expected one Content-Encoding coding" : "no capture"}\`)`));
+    assert.match(markdown, /^\| `screen-json` \| [\d,]+ \| [\d,]+ \|/m);
+    assert.match(markdown, /^\| `screen-json` \| 16\.00 \| 16\.00 \|/m);
   }
 });
 
@@ -734,7 +805,7 @@ test("a case with own_http1 on that base's probe could not run is not compared, 
   assert.ok(markdown.includes("| `get-own` | none | 30,000 |  |  | none | 30000 30000 30000 (0.9 s; others 243 in 1) | not compared |"), markdown);
   assert.ok(markdown.includes("| `pipeline-own`, 16 at a time | none | 8,000 |  |  | none | 8000 8000 8000 (0.9 s; others 243 in 1) | not compared |"), markdown);
   assert.ok(markdown.includes("| `post-own` | none | 20.00 |  |  | none | 20,000 and 16,000 frees | not compared |"), markdown);
-  assert.ok(markdown.includes("| before any byte, own_http1 on | none | 36,864,000 |  |  |  | none none none | 36,864,000 (7,373) 36,864,000 (7,373) 36,864,000 (7,373) | not compared |"), markdown);
+  assert.ok(markdown.includes("| before any byte, own_http1 on | none | 36,864,000 |  |  |  | none none none | 36,864,000 (36,864,000) 36,864,000 (36,864,000) 36,864,000 (36,864,000) | not compared |"), markdown);
   // Every row of a case with the switch on, the one at a depth of 16 and the three idle readings, and no other.
   assert.equal(markdown.match(/\| not compared \|$/gm)?.length, OWNED.length + 1 + OWNED.length + 3);
   assert.ok(markdown.includes(`Both builds give the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in ${CASES - OWNED.length} cases both ran.`), markdown);
@@ -804,17 +875,26 @@ test("every switch-on row validates head's evidence the same way with or without
   const { base } = builds(t);
   const absent = builds(t).base;
   without(absent);
-  for (const state of ["valid", "missing", "malformed", "wrong case", "refused", "mixed pages", "large pages", "two samples"]) {
+  for (const state of ["valid", "missing", "malformed", "wrong case", "refused", "mixed pages", "large pages", "two samples", "resident only", "missing live"]) {
     const { head } = builds(t);
-    const samplesOnly = ["mixed pages", "large pages", "two samples"].includes(state);
+    const samplesOnly = ["mixed pages", "large pages", "two samples", "resident only", "missing live"].includes(state);
     for (const { file, expect: of } of figures) {
       const at = join(head, file);
-      if (state === "missing" || (state === "two samples" && of.kind === "idle" && file.endsWith("-2.json"))) rmSync(at);
+      if (state === "missing" || (state === "two samples" && of.kind === "idle-allocator" && file.endsWith("-2.json"))) rmSync(at);
       else if (state === "malformed") writeFileSync(at, "{");
       else if (state === "wrong case") writeFileSync(at, printed(file, of.kind === "instructions" ? [20_000, 20_000, 20_000] : of.kind === "allocations" ? [16_000, 16_000] : 10, 4_096).replace(`"case":"${of.case}"`, '"case":"other"'));
       else if (state === "refused") writeFileSync(at, `${JSON.stringify({ ...of, unsupported: WITHOUT })}\n`);
       else if (state === "two samples" && of.kind === "instructions") writeFileSync(at, printed(file, [20_000, 20_000]));
-      else if (of.kind === "idle" && (state === "large pages" || (state === "mixed pages" && file.endsWith("-2.json")))) writeFileSync(at, printed(file, 10, 65_536));
+      else if (of.kind === "idle-allocator" && (state === "large pages" || (state === "mixed pages" && file.endsWith("-2.json")))) writeFileSync(at, printed(file, 10, 65_536));
+      else if (of.kind === "idle-allocator" && file.endsWith("-2.json") && (state === "resident only" || state === "missing live")) {
+        const run = JSON.parse(readFileSync(at, "utf8"));
+        if (state === "resident only") {
+          run.kind = "idle";
+          delete run.allocator;
+          delete run.sweepNanos;
+        } else delete run.allocator.live;
+        writeFileSync(at, JSON.stringify(run));
+      }
     }
     for (const name of OWNED) {
       const at = join(head, "answers", `${name}.http`);

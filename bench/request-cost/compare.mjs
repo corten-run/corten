@@ -10,7 +10,7 @@
 //          the table and the verdict, in Markdown
 //        node compare.mjs <diagnostic directory from job.sh diagnose> --allocator
 //          only the matched observer-on diagnostic report; an unfinished collection or missing
-//          figures fail this command, never the separate observer-off RSS verdict
+//          figures fail this command; the separate collection does not replace the gate's readings
 //
 // A build's directory holds what the kit printed with `--json`, a file a run, named as
 // `--readings` names it; `answers/`, as `count.mjs --answers` wrote it; `own-http1`, the build's
@@ -31,8 +31,8 @@
 //
 // The rule: no case's instructions a request rise by more than +0.5% of base's, by the medians
 // the kit gives; no case's allocations rise, by the calls themselves; and no idle reading rises,
-// by `idleRise` (figures.mjs): the median of head's three growths of resident memory, in bytes
-// (each run's after less its before), is not above base's by more than the larger of base's
+// by `idleRise` (figures.mjs): the median of head's three growths of allocator live bytes
+// is not above base's by more than the larger of base's
 // three span and four pages, over at least as many connections as the page has bytes. The figures a
 // connection are rounded and decide nothing. A reading with no figure on either build, an idle
 // reading `idleRise` cannot decide (its six runs not of one page size, or 5,000 connections
@@ -81,13 +81,12 @@ const SIDES = /** @type {const} */ (["base", "head"]);
 /** What job.sh leaves in `unbuilt` when timeout returns an ambiguous status. */
 export const STOPPED = /^the build ended with status (124|137) after \d+ s \(limit \d+ s\)$/;
 
-/** The same idle cases and settings, but distinct files, invocation and receipt kind. @param {boolean} allocator */
-function idleReadings(allocator) {
-  const kind = allocator ? "idle-allocator" : "idle";
+/** The same observer-on readings in both commands, with distinct diagnostic files. @param {boolean} diagnostic */
+function idleReadings(diagnostic) {
   return Array.from({ length: RUNS }, (_, at) => IDLE.map(({ name, what, options, of }) => ({
-    file: `${kind}-${name}-${at + 1}.json`, script: /** @type {const} */ ("idle.mjs"),
-    options: ["--json", ...(allocator ? ["--allocator"] : []), ...options],
-    expect: { kind, ...of, connections: 5000, addresses: 1 },
+    file: `${diagnostic ? "idle-allocator" : "idle"}-${name}-${at + 1}.json`, script: /** @type {const} */ ("idle.mjs"),
+    options: ["--json", "--allocator", ...options],
+    expect: { kind: "idle-allocator", ...of, connections: 5000, addresses: 1 },
     what, run: at + 1,
   }))).flat();
 }
@@ -235,7 +234,7 @@ function taken(directory, { file, expect }, digest) {
     } catch {
       return { figure: null, why: "the receipt could not be read", refused };
     }
-    if (createHash("sha256").update(bytes).digest("hex") !== digest) {
+    if (digest !== undefined && createHash("sha256").update(bytes).digest("hex") !== digest) {
       return { figure: null, why: "the receipt does not match the collection completion record", refused };
     }
     text = bytes.toString("utf8");
@@ -245,8 +244,8 @@ function taken(directory, { file, expect }, digest) {
   const found = figure(text, expect);
   const without = found === null ? unsupported(text, expect) : null;
   if (without !== null) return { figure: null, why: without, refused, unsupported: without };
-  const why = expect.kind === "idle-allocator" ? "the run did not give a whole observer-on reading with all allocator counters and sweep times"
-    : expect.kind === "idle" && unpaged(text) ? "the run gives no page size or growth, as idle.mjs printed before them, and its growth is not guessed from its figure"
+  const why = expect.kind === "idle-allocator" && digest !== undefined ? "the run did not give a whole observer-on reading with all allocator counters and sweep times"
+    : expect.kind === "idle-allocator" && unpaged(text) ? "the run gives no page size or growth, as idle.mjs printed before them, and its growth is not guessed from its figure"
     : "the run's output is not the whole of the run asked for";
   return { figure: found, why: found === null ? why : "", refused };
 }
@@ -280,7 +279,7 @@ function captured(directory, name) {
 function unpaged(text) {
   try {
     const found = JSON.parse(text);
-    return found !== null && typeof found === "object" && found.kind === "idle" && (!("page" in found) || !("grown" in found));
+    return found !== null && typeof found === "object" && ["idle", "idle-allocator"].includes(found.kind) && (!("page" in found) || !("grown" in found));
   } catch {
     return false;
   }
@@ -345,7 +344,7 @@ export function allocatorReport(directory) {
   const markdown = [
     `## Idle allocator diagnostics: ${code(short(head))} and ${code(short(base))}`,
     missing ? "**Incomplete diagnostic match.**" : "**Every diagnostic pair is present.**",
-    "Observer on. Each run used 5,000 connections from one address. The growths in bytes below, including resident growth, do not enter the separate observer-off RSS verdict.",
+    "Observer on. Each run used 5,000 connections from one address. The gate uses its own runs, not this diagnostic collection.",
     table(["Build", "Reading", "Run", "Page size", "Resident", "Jemalloc live", "Serving-thread net", "Jemalloc active"], rows),
     ...(refused.length ? ["### Diagnostic refusals", refused.join("\n")] : []),
   ].join("\n\n");
@@ -454,13 +453,13 @@ export function compare(base, head, { description = "", names = { base: "base", 
       for (const [at, run] of found.entries()) {
         if (run === null) continue;
         const did = run.requests === 0 ? `sent nothing to the probe for ${run.case}` : `answered ${run.requests} ${run.case}`;
-        records.push(`${side}, ${what}, run ${at + 1}: ${run.bytes} bytes a connection (${run.connections} that ${did}, from ${run.addresses} address; ${run.before} before, ${run.after} after, ${run.grown} grown, in ${run.page}-byte pages)`);
+        records.push(`${side}, ${what}, run ${at + 1}: ${run.allocator.live} live bytes; resident ${run.bytes} bytes a connection (${run.connections} that ${did}, from ${run.addresses} address; ${run.before} before, ${run.after} after, ${run.grown} grown, in ${run.page}-byte pages)`);
       }
-      const shown = found.map((run) => (run === null ? "none" : `${whole(run.grown)} (${whole(run.bytes)})`)).join(" ");
+      const shown = found.map((run) => (run === null ? "none" : `${whole(run.allocator.live)} (${whole(run.grown)})`)).join(" ");
       // A median of fewer than three is not the rule's. Each figure is already of the case,
-      // connections and addresses asked for, with a growth in whole pages.
+      // connections and addresses asked for, with a whole observer-on reading.
       if (found.some((run) => run === null)) return { shown, sample: null };
-      const growths = found.map((run) => /** @type {number} */ (run.grown));
+      const growths = found.map((run) => /** @type {number} */ (run.allocator.live));
       const pages = [...new Set(found.map((run) => /** @type {number} */ (run.page)))];
       const page = /** @type {number} */ (pages[0]);
       let why = pages.length !== 1 ? mixedPages(pages) : null;
@@ -578,8 +577,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     "### Allocations a request",
     table(["Case", "Base", "Head", "Difference", "Percent", "Base's calls", "Head's calls", "Rule"], allocations),
     "### Memory idle connections hold",
-    "Allocator observer off. The separate observer-on runs are diagnostic only.",
-    `Each run's growth of resident memory in bytes over its ${whole(connections)} connections, with its rounded figure a connection after it, which decides nothing; a rise is allowed up to the larger of base's three span and ${FLOOR_WORD} pages.`,
+    `Each run's growth in allocator live bytes over its ${whole(connections)} connections, with resident growth in bytes in parentheses. Only live growth decides: a rise is allowed up to the larger of base's three span and ${FLOOR_WORD} pages.`,
     table(["Reading", "Base's median", "Head's median", "Difference", "Percent", "Allowed", "Base's runs", "Head's runs", "Rule"], idle),
     "Each run, with what decides it (as `idle.mjs` prints a run on a host, and in its place in a description):",
     ["```text", ...records, "```"].join("\n"),

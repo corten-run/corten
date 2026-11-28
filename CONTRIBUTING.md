@@ -112,6 +112,8 @@ On pull requests and pushes to `main`, its scope job starts the suites only when
 benchmark, tooling, workflow or committed source-custody inputs change. These inputs
 include `docs/`, `crates/`, and the Cargo manifests and locks for the portable suites.
 The native Linux job scopes separately to benchmark, scripts, tooling and workflow inputs.
+Changes confined to the watchlist's browser helpers in `scripts/smoke/` run the browser
+checks and portable evidence suites, but do not start the native benchmark fixtures.
 A push that reaches scope with no usable base commit runs all Evidence jobs.
 Evidence is not a publication gate; Release calls CI only.
 They need Node 24 or later, the installed pinned Playwright Chromium, current Git,
@@ -143,8 +145,9 @@ their absence cannot establish framework or host qualification.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
-The listed fleet-controller files keep the harness, Corten's root-context build and both
-JSON jobs, but do not select unrelated app builds. Benchmark Evidence selection is unchanged.
+The listed fleet-controller files and the Corten Live and Marketplace apps' `Cargo.lock` files
+keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
+app builds. Other files beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
 also select everything. An `aspnet-aot` change runs the JSON jobs.
@@ -647,11 +650,11 @@ establish a general ranking.
       the page has bytes (the default 5,000 with 4,096-byte pages; 65,536 or more with 65,536-byte
       pages, over `--addresses 3`), so four pages are at most four bytes a connection, since a reading over
       fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it), and the median of head's three growths of
-      resident memory, in bytes (`idle.mjs` prints each run's), is not above base's by more
-      than the larger of base's three span and four pages (of the size it prints, the step
-      resident memory is reported in: 16,384 bytes with 4,096-byte pages, under 3.3 bytes a
-      connection over the default 5,000); the figures a connection are rounded and do not decide
-      it. The floor was one page until 2026-11-27, when the maintainer raised it to four:
+      allocator live bytes (`idle.mjs --allocator`) is not above base's by more
+      than the larger of base's three-run span and four pages (16,384 bytes with 4,096-byte
+      pages, under 3.3 bytes a connection over the default 5,000). Report resident growth from
+      every run alongside live growth; it does not decide. Missing live bytes mean no figure,
+      never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
       [design Choice 76](docs/design.md#choice-counted-or-measured) gives the readings it rests
       on, whose cause was not established, and what it gives up, a cost under about 3.3 bytes a
       connection at the default, where 8 bytes more a connection is 40,000 bytes by arithmetic,
@@ -1119,7 +1122,10 @@ conflict, the order in the README decides. What to look for:
    gets wrong; a behavior with no test, or a test that would still pass if the behavior broke.
 - Performance at the user's end: a cost added to every request, render or page (instructions,
    allocation, bytes shipped, a round trip) with no before-and-after number, or a number taken
-   with a measurement that cannot see the change.
+   with a measurement that cannot see the change. When performance is the reason for harder-to-read
+   framework code, check what it saves over the clearer version. If the measurements show no
+   meaningful difference, ask for the clearer version that preserves the same compile-time
+   guarantees and uses the same primitives.
 - Compile-time safety and one way to do things: a mistake left to startup or to a request that
    the compiler could catch, a guarantee with no `compile_fail` doctest or `@ts-expect-error`
    line, a string at a seam (a URL, a ref, a class, a message key), or a second way to do

@@ -1,6 +1,6 @@
-// The probe bench/request-cost counts: two apps with Corten's defaults, one configuration each.
+// The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|pages>
+// Usage: <bin> <port> <api|pages|public-page|screen>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -8,6 +8,8 @@
 //   pages, an app without an API:
 //     GET /page              a page of about 12 KB
 //     GET /text              a short str out
+//   public-page, with the answer store off: GET /page renders the same document as a Public page.
+//   screen: GET /listing as a document or, with Accept: application/json, its title and data.
 // PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
 // that allocator. PROBE_OWN_HTTP1=1 turns `App::own_http1` on (`own_http1`, below).
 use corten::prelude::*;
@@ -38,6 +40,15 @@ mod url {
 #[corten::routes]
 mod pages {
     #[route("/page", get = crate::page)]
+    pub struct Page;
+
+    #[route("/text", get = crate::text)]
+    pub struct Text;
+}
+
+#[corten::routes]
+mod public_pages {
+    #[route("/page", get = crate::public_page)]
     pub struct Page;
 
     #[route("/text", get = crate::text)]
@@ -76,8 +87,16 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 }
 
 async fn page(req: Req) -> HtmlResult {
+    items(&req)
+}
+
+async fn public_page(req: Req) -> Public<HtmlResult> {
+    Public::new(std::time::Duration::from_secs(60), items(&req))
+}
+
+fn items<For>(req: &Req) -> corten::Result<corten::HtmlResponse<For>> {
     req.page(html! {
-        <Layout req={&req} title="Items">
+        <Layout req={req} title="Items">
             <h1>"Items"</h1>
             <table>
                 for n in 0..120u32 {
@@ -94,6 +113,22 @@ async fn page(req: Req) -> HtmlResult {
 
 async fn text() -> &'static str {
     "ok"
+}
+
+#[corten::routes]
+mod screens {
+    #[route("/listing", get = crate::listing, data = crate::ShownListing)]
+    pub struct Listing;
+}
+
+#[derive(ToJson)]
+pub struct ShownListing {
+    name: &'static str,
+}
+
+async fn listing(req: Req) -> HtmlResult<corten::Screen<ShownListing>> {
+    let shown = ShownListing { name: "Ashen" };
+    req.screen(&shown, html! { <Layout req={&req} title="Listing">{shown.name}</Layout> })
 }
 
 /// Refuses to start unless the allocator PROBE_ALLOCATOR names is the one in use.
@@ -139,11 +174,13 @@ fn switched(_: App) -> Result<App, Box<dyn std::error::Error>> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|pages>";
+    let usage = "usage: <port> <api|pages|public-page|screen>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let app = match args.get(2).map(String::as_str) {
         Some("api") => App::new(Routes::new()).api(url::api),
         Some("pages") => App::new(pages::router()),
+        Some("public-page") => App::new(public_pages::router()).kept_answers(0),
+        Some("screen") => App::new(screens::router()),
         _ => return Err(usage.into()),
     };
     let app = if own_http1()? { switched(app)? } else { app };

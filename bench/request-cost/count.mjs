@@ -34,7 +34,7 @@ import { parseArgs } from "node:util";
 import { allocatorCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { WithoutOwnHttp1, connect, counted, send, start } from "./probe.mjs";
-import { cases, named } from "./requests.mjs";
+import { cases, named, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -131,6 +131,7 @@ async function allocations() {
 
 async function answers(/** @type {string} */ directory) {
   mkdirSync(directory, { recursive: true });
+  // If a probe refuses or stops early, no old answer may stand in for a selected case.
   for (const name of names) {
     for (const suffix of ["http", "unsupported"]) rmSync(join(directory, `${name}.${suffix}`), { force: true });
   }
@@ -146,6 +147,11 @@ async function answers(/** @type {string} */ directory) {
     }
     try {
       const connection = await connect(name, port);
+      if (name === "screen-json") {
+        connection.write(screenDocument(port));
+        const wrong = unexpectedScreenDocument(await connection.answer());
+        if (wrong) throw new Error(`screen-json document control: ${wrong}`);
+      }
       writeFileSync(join(directory, `${name}.http`), await send(connection, name, 3));
       await connection.close();
     } finally {

@@ -56,7 +56,7 @@ export class WithoutOwnHttp1 extends Error {}
  * `hosts` or, without it, not set, and `PROBE_OWN_HTTP1=1` with `own` or, without it, not set,
  * whatever this process's environment holds. With `callgrind`, under callgrind writing its
  * profiles to `callgrind.out`, with `callgrind.options` more.
- * @param {string} binary @param {"api" | "pages"} configuration
+ * @param {string} binary @param {"api" | "pages" | "public-page" | "screen"} configuration
  * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] } }} how
  */
 export async function start(binary, configuration, { cpu, port, hosts, own, callgrind, idleMemory = false }) {

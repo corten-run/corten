@@ -11440,8 +11440,15 @@ rules something out.
     gave is the trend's of 2026-11-26, tag `evidence/trend-2026-11-26`, which sized K = 60 on
     `plain` and K = 28 on `unstaged` from pilots of 100 placements, and both A/As resolved, with
     bounds of +0.62% as recorded and +0.31% with the labels swapped on `plain` and +0.47% and
-    +0.61% on `unstaged`: one run, which does not test how often an A/A so sized fails); a
-    spread measured on one setup holds
+    +0.61% on `unstaged`. In `evidence/own-http1-cycles`, the eligible pilot for `own-http1-on`'s
+    `get` sized K = 30: 6,905 of 200,000 draws failed in the normal model and 7,995 of 200,000
+    in the smoothed model (3.45% and 4.00%). Its gated A/A read +1.01% as recorded and +0.66%
+    with the labels swapped. The gate turned the reading away as intended; no saving was
+    claimed and the part was not run again, by the [maintainer's ruling](https://github.com/corten-run/corten/pull/2133#issuecomment-7233143961).
+    The gated reports in these two tags give 12 pilot-sized workload A/As, 11 resolved and
+    one unresolved. The miss is one draw, possible under either model, not a test of the
+    failure rate. The reports do not establish how often the rule misses or whether a pilot's
+    spread holds across runs or setups); a spread measured on one setup holds
     for another kernel or toolchain with the same CPU model, allocator and preloaded libraries,
     protocol and code;
     a second never-called function of 16 to 64 bytes laid last in `.text` costs a request
@@ -11629,7 +11636,11 @@ rules something out.
     2026-11-27 (UTC), the trend's first run, read from its tag at `d4a002f34`
     (`evidence/trend-2026-11-26`) for each pilot's K and sizing counts, each gated part's K,
     and its A/A's bounds as recorded and with the labels swapped, from each part's
-    `results/report.json`.
+    `results/report.json`; 2026-11-28, the eligible `get` pilot's sizing receipt and its gated
+    report in `evidence/own-http1-cycles` at `98c1618aa`: K = 30, +1.01% as recorded and +0.66%
+    swapped, reopening this Choice. The unresolved A/A turned the reading away, with no saving
+    claimed and no repeat. Counted the 12 pilot-sized workload A/As from the gated reports in
+    that tag and `evidence/trend-2026-11-26`. Their outcomes do not establish the failure rate.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -11956,13 +11967,21 @@ rules something out.
     rise inside the budget costs under +1% is a bet too. Idle memory has a statistic of its
     own, since the kit prints one figure a run and its page records one binary at 2,641 to
     2,645 bytes a connection between runs: three runs a build, and a rise only when the median
-    of head's growths of resident memory, in bytes, is above base's by more than the larger of
-    base's three span and four pages. The required readings leave the allocator observer off.
+    of head's growths in allocator live bytes is above base's by more than the larger of
+    base's three-run span and four pages. On 2026-11-27 the maintainer was asked whether
+    allocator live bytes should decide, with resident memory reported, conditional on hosted
+    readings of one binary agreeing within the existing floor. The answer was “Option one is
+    approved” ([#2271 Decide the counted lane's idle-memory rule on the allocator's live bytes, with resident growth reported (the maintainer's ruling of 2026-11-27)](https://github.com/corten-run/corten/issues/2271)).
+    The [hosted self-comparison](https://github.com/corten-run/corten/actions/runs/46129076580/job/140930069470)
+    on 2026-11-28 gave six readings per case: live bytes spanned 0 after one request, 0 after
+    three browser requests, and 2,048 before any byte, all within 16,384. Keep that floor
+    initially to tolerate variation in the live reading, not to round it to whole pages.
+    The same run supplies the resident reading for context; it cannot stand in for missing live bytes.
     A [separate matched diagnostic](../bench/request-cost/README.md#allocator-diagnostics)
     prints each of its runs' growth in jemalloc live bytes (allocated less thread-cache bytes),
     the serving thread's net allocated bytes and jemalloc active bytes, alongside RSS from
-    that same run. The observer itself can move RSS, so none of those diagnostic figures
-    decides the rule.
+    that same run. Its optional collection does not replace any required reading.
+    Before this ruling, observer-off resident growth decided:
     Resident memory is reported a page at a time, so base's three can agree exactly and one
     page is the least step a run can show. One page was the
     least allowed, the step of the reading and not a measured bound on its accuracy, from
@@ -12240,14 +12259,16 @@ rules something out.
     handler add up to, though two requests to one probe do not take every path a counted change
     can cost on, and the release and `main` answer one of them differently, by a difference a
     run records and nobody reviews, so part of what a run reads there is the answer and not
-    the path to it; and a rise of up to four pages over base's three, 16,384 bytes and under
-    3.3 bytes a connection at the gate's settings, is where the allocator put things or a cost
-    too small to refuse a change for, and not memory a connection holds, which the
-    maintainer's ruling of 2026-11-27 takes on three sizes of reading whose cause no run
-    established; and a change to Corten's own HTTP/1.1 connection that the kit's cases with
-    the switch on run, and that is none of the listed kinds, costs a request in cycles about
-    what it costs in instructions. That is the counted way's untested premise, not a finding
-    of the maintainer's ruling or of the placement runs in [Choice 78](#choice-own-http1)); measured (the kit's
+    the path to it; the former resident-memory rule allowed four pages because a small RSS
+    rise might reflect allocator placement, though no run established the cause. The
+    live-byte rule keeps four pages as an initial tolerance, not as evidence that a live
+    allocation is only placement. For a change to Corten's own HTTP/1.1 connection that the
+    switch-on cases cover and that is none of the listed kinds, instructions stand in for
+    cycles. This is the counted way's untested premise, not a finding of the maintainer's
+    ruling or of the placement runs in [Choice 78](#choice-own-http1)); measured (one hosted
+    self-comparison on 2026-11-28: across six readings per case on one runner, live growth
+    spanned 0, 0 and 2,048 bytes, all within 16,384 bytes; this does not bound variation on
+    other runners; the kit's
     repeats as its page records them, 30 counts of one
     binary in each of 13 rows on one 16-CPU host, for which the page names no commit, five
     builds of `c9666dc96` in five directories, and, by a review of the kit's pull request, 24
@@ -12282,12 +12303,13 @@ rules something out.
     record them, whose count is the baseline, the changes before it not having been counted,
     or cannot be taken because the
     probe does not build against that tag, so nothing bounds what counted costs add up to;
+    further hosted same-binary readings across runner and allocator versions establish a
+    tighter floor for live bytes; do not use the historical resident-span model to set it;
     a change shown to hold memory a connection keeps passes the idle rule under the four
-    pages, so the floor hides a real cost; the hosted job fails a change on idle memory alone
-    at four pages, with no memory a connection keeps shown, so four pages are still under
-    what a run reads of where things were put (since the first of the required check's
-    rulings, of two binaries alone: one binary fails nothing); a run shows what the pages of
-    the readings the floor rests on are, either way;
+    pages, so the floor hides a real cost; a comparison of two binaries fails on live
+    bytes alone with no retained memory accounted for: check what the counter and workload
+    measured before changing the floor; a run explains the page-sized differences in the
+    historical resident readings, whose cause was not established;
     a change that merged counted is later read, by the trend or by any reading
     across placements, to cost a request more than +1% of its cycles, so the list misses a kind
     or the budget is too wide; the trend moves past its threshold with every change since the
@@ -12406,7 +12428,9 @@ rules something out.
     six alternating local runs of one release binary over 5,000 connections, three per mode.
     Resident growth with the observer off was 62,820,352, 62,816,256 and 62,828,544 bytes.
     With it on, it was 62,812,160, 62,812,160 and 62,816,256 bytes. That is 1 to 3 pages lower
-    (8,192 bytes by the medians), not evidence that the shift is equal across builds.
+    (8,192 bytes by the medians), not evidence that the shift is equal across builds;
+    2026-11-28, for the live-byte floor, the [hosted calibration log](https://github.com/corten-run/corten/actions/runs/46129076580/job/140930069470) at `60f95c44b`:
+    both builds had the same binary checksum and the job recorded all 18 readings.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -13060,10 +13084,18 @@ rules something out.
     connection handed to hyper holds more idle memory than hyper's own (below), and its reason is
     a win in cycles. The placement runs ([Choice 72](#choice-placement-runs)) at `2f8984ddc`
     and `0bcb3138c` are recorded under `evidence/own-http1-cycles`; they do not include the
-    later handoff change or requests with a browser's header lines. The plan was
+    revised handoff or requests with a browser's header lines. The plan was
     [declared on the pull request](https://github.com/corten-run/corten/pull/2133#issuecomment-7224166803)
-    on 2026-11-27. Its GETs send a `Host` line and no browser header lines; its POST also
-    sets `Content-Type` and sends a body.
+    on 2026-11-27. Its GETs send a `Host` line; its POST also sets `Content-Type` and sends a
+    body. By the
+    [maintainer's ruling of 2026-11-28](https://github.com/corten-run/corten/pull/2133#issuecomment-7242776630),
+    the revised handoff stands on its isolated instruction and allocation count, not a cycles
+    comparison. The `post` and `deep` rows keep their figures and are not taken again. The kit
+    compared one `GET` of the path, not the answers to the actual `POST` or 16-at-a-time pipeline.
+    The only answer check for those workloads was `wrk`'s failed-request count, zero in every
+    turn ([#2328 The placement kit compares a workload's answers with one GET, so a POST or pipelined workload's own answers are held only to wrk's failure count](https://github.com/corten-run/corten/issues/2328)).
+    That the two connections answer those requests alike rests on the crate's tests and the
+    differential gate, not those placement runs.
 
     **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
     request's head, calls the connection's service with it, writes the answer into one buffer and
@@ -13364,13 +13396,11 @@ rules something out.
     its app's answers are 20 KiB and a little, short beside the megabyte and more either
     connection wrote there before it stopped.
 
-    One thing here is the runtime's and neither connection's: Tokio takes a socket it has just
-    accepted for readable before the socket's first event, so requests that come at once with
-    their client's end behind them may all be answered, by both connections alike, where on a
-    connection the server already holds the last of them is not.
-    `answers_made_are_sent_before_the_connection_closes` fixes the second (a review found it
-    had passed by the order of tasks, and would have passed with no look at all) and takes
-    either for the first. Tests:
+    A TCP read can take the requests before it sees their client's end, even on an established
+    connection. Then both connections may answer the last request as well.
+    `answers_made_are_sent_before_the_connection_closes` holds both TCP cases to a closed
+    connection and a whole, ordered prefix of four or five answers. It holds both connections
+    to exactly four when a pipe gives them all five requests and the end together. Tests:
     `a_request_whose_client_has_closed_its_side_by_its_turn_is_not_answered`,
     `a_request_that_comes_with_its_clients_end_is_answered_by_neither`.
 
@@ -13566,9 +13596,9 @@ rules something out.
     remain unsent, which is not built or counted);
     request bodies are read on Corten's connection, or the handoff has been shown to cost a
     connection with bodies nothing in cycles and no more memory than hyper's own; a placement run
-    reads a CPU-cost win on the requests without a body and meets +1% on the others, and a cycles
-    run with a browser's header lines compares the switch on against off; a security review of the connection and
-    the gate has been made by someone who wrote neither, with nothing it found left open; the
+    reads a CPU-cost win on the requests without a body and meets +1% on the others; a security
+    review of the connection and the gate has been made by someone who wrote neither, with
+    nothing it found left open; the
     gate, or a fixed test where the gate cannot, covers what it does not send today; the gate
     has run on every change to either connection since with no new class; and cycles a request
     with a browser's header lines are read across placements, the switch on against off, under a
@@ -13618,9 +13648,9 @@ rules something out.
     holds, by `bench/request-cost` as it is on `main`, callgrind over a socket with jemalloc
     preloaded, three counts of each case that agree within 1 and three runs of each idle figure
     over 5,000 connections, for `main` at `0e1d764fb`, for this change at `568aa8d1a`, with the
-    switch off and on (on by one call added to the kit's probe); between `568aa8d1a` and the
-    commit that wrote this, no file under `crates/` differs but in its tests and in
-    documentation comments, so the counts were not taken again;
+    switch off and on (on by one call added to the kit's probe); between `568aa8d1a` and
+    `2f8984ddc`, no file under `crates/` differs but in its tests and in documentation comments,
+    so the counts were not taken again in that range;
     the figures are in the
     text above, and the ones of earlier heads it names were taken the same way against the
     `main` of their time: `f02d8511f` against `8270df196`, `7076a0c95` and `8dbd3db5f` against
@@ -13630,21 +13660,23 @@ rules something out.
     `e8734f929`; the counts with one of a round's changes taken out are of builds made for the
     count from `db425e336`, `c9b910952` and `ffb331816`, with the switch on, and are committed
     nowhere);
+    measured (isolated count of the revised handoff, accepted by the ruling above in place of
+    a cycles comparison: bodiless `GET`s after a `POST` handed the connection to hyper went
+    from 17,746 to 17,593 instructions and 16 to 15 allocations a request. `post-own` went
+    from 22,247 to 22,253 instructions with allocations unchanged. The 23 switch-off rows
+    stayed within one instruction with allocations unchanged, and all 26 answers matched with
+    `Date` and `ETag` masked);
     measured (cycles by workload across placements at `2f8984ddc` and `0bcb3138c`, the plans
-    and complete reports under `evidence/own-http1-cycles`);
-    measured (the same instruction and memory readings with the kit's own cases with the switch on, which the earlier counts
-    above, of a probe with a call added by hand, are not, and which they stay as read at their
-    commits: the kit at `8c4957bea` with this change at `2f8984ddc`, on an 8-CPU host with
-    rustc 1.100.0, each case's three counts on each of two builds of one binary, as the hosted
-    job takes them, which agreed within 1: `get` 17,095 where the call added by hand read 17,096,
-    `pipeline` 9,335 and 9,335, sixteen at a time 6,928 and 6,928, `get-browser` 23,810 and
-    23,811 against 23,811, `post` 22,811 and 22,812 against 22,815, `unstaged-any-long` 24,313
-    and 24,313, and `page-browser` 211,954 against 211,950, each with the allocations given
-    above; the idle readings with the switch on there, 6,999 to 7,354 bytes a connection after
-    one request (medians 7,340), 7,340 and 7,341 after three of a browser's and 3,684 to 3,810
-    before any byte, are that host's
-    and not comparable with the figures above, its readings with the switch off being 9,529 to
-    19,620 after one request where the earlier host's were 8,471; one run of each);
+    and complete reports under `evidence/own-http1-cycles`, before the revised handoff. By the
+    same ruling the `post` and `deep` figures stand without a rerun. The kit compared the
+    answer to one `GET` of the path. For the actual `POST` and 16-at-a-time pipeline, the
+    only answer check was `wrk`'s failed-request count, zero in every turn);
+    measured (the switch-on kit at `8c4957bea` against `2f8984ddc`: each case's three counts
+    on each of two builds of one binary agreed within one instruction. `get` read 17,095;
+    `pipeline` 9,335, or 6,928 sixteen at a time; `get-browser` 23,810 and 23,811; `post`
+    22,811 and 22,812; `unstaged-any-long` 24,313; and `page-browser` 211,954. The allocation
+    counts matched the earlier readings from a probe with the call added by hand. These
+    measurements precede the revised handoff and the allocator live-byte gate);
     measured (the gate's long run, seed 20261124, at `568aa8d1a`: 252,454 streams, 252,276
     answered alike, the app answering in 177,925 of them, 178 in the one listed class, none
     failed; one run, which the same seed repeats; before its app had a route whose body
@@ -13750,7 +13782,8 @@ rules something out.
     `2f8984ddc` and `0bcb3138c`; 2026-11-28, the shutdown test fixed on
     `8e456e75f`, read against the connection's polls and run with the switch forced on after
     the merge: five full library suites with no failures, and 200 runs of the shutdown test
-    under load with no failures.
+    under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
+    count at `06a627979` and the limits of the tagged `post` and `deep` placement rows.
 
 ## Rules
 

@@ -17,7 +17,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as compare from "./compare.mjs";
 import { counted } from "./probe.mjs";
-import { cases } from "./requests.mjs";
+import { cases, unexpected } from "./requests.mjs";
 
 const kit = dirname(fileURLToPath(import.meta.url));
 const linux = process.platform === "linux" && spawnSync("sh", ["-c", "true"]).status === 0;
@@ -136,6 +136,31 @@ async function running(script, args, asked = {}, { preload = true, capability } 
     stand.remove();
   }
 }
+
+test("reusing an answers directory cannot keep selected captures after a failed screen document control", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = ["--answers", directory, "--cases"];
+  const first = await running("count.mjs", [...options, "screen-json,text,get"]);
+  assert.equal(first.status, 0, first.stderr);
+  const file = (/** @type {string} */ name) => join(directory, `${name}.http`);
+  for (const name of ["screen-json", "text", "get"]) assert.equal(unexpected(name, readFileSync(file(name))), null);
+  const unselected = readFileSync(file("get"));
+
+  const fixed = { STAND_IN_FIXED_JSON: "1" };
+  const retry = await running("count.mjs", [...options, "screen-json,text"], fixed);
+  assert.equal(retry.status, 1, retry.stderr);
+  assert.match(retry.stderr, /screen-json document control: expected a single Content-Type of text\/html/);
+  assert.deepEqual(["screen-json", "text"].map((name) => existsSync(file(name))), [false, false]);
+  assert.deepEqual(readFileSync(file("get")), unselected);
+  // job.sh still attempts these independent readings: their requests have the JSON Accept.
+  for (const reading of compare.readings().filter(({ expect }) => expect.case === "screen-json")) {
+    const run = await running(reading.script, reading.options, fixed);
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(compare.figure(run.stdout, reading.expect));
+  }
+  assert.equal(existsSync(file("screen-json")), false);
+});
 
 test("probe startup leaves no readiness timer after READY or an early child exit", { skip }, () => {
   const stand = standIns();
@@ -393,7 +418,7 @@ test("count.mjs --allocations prints calls a request, and no figure for a dump w
 });
 
 test("idle.mjs prints a figure when the probe's open files grew by the connections, counted from after the warm ones closed", { skip }, async () => {
-  // The required invocation does not inherit the idle observer or depend on a reply.
+  // The invocation without --allocator does not inherit the idle observer or depend on a reply.
   const run = await running("idle.mjs", ["--connections", "40"], { PROBE_IDLE_MEMORY: "1", STAND_IN_SWEEP_FRAME: "missing" });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.observer, null);
@@ -446,9 +471,9 @@ test("idle.mjs prints no figure when a connection's answer is not the case's", {
   assert.doesNotMatch(run.stdout, /bytes a connection/);
 });
 
-test("each switch-on idle workload starts the allocator observer without dropping the switch", { skip }, async () => {
+test("each switch-on idle gate workload starts the allocator observer without dropping the switch", { skip }, async () => {
   for (const name of ["request-own", "browser-own", "silent-own"]) {
-    const reading = compare.readings({ allocator: true }).find(({ file }) => file === `idle-allocator-${name}-1.json`);
+    const reading = compare.readings().find(({ file }) => file === `idle-${name}-1.json`);
     assert.ok(reading);
     const args = [...reading.options, "--connections", "40"];
     const expect = { ...reading.expect, connections: 40 };
@@ -528,15 +553,15 @@ test("each kind of run compare.mjs asks for is one the kit takes, and its --json
     // The growth and the page size the gate decides by, beside the rounded figure.
     const [before, after, grown, bytes] = standInReadings(requests);
     assert.deepEqual([found.requests, found.connections, found.before, found.after, found.grown, found.page, found.bytes], [requests, 40, before, after, grown, 4096, bytes], file);
-    assert.equal(found.kind, "idle", file);
-    assert.equal(Object.hasOwn(found, "allocator") || Object.hasOwn(found, "sweepNanos"), false, file);
+    assert.equal(found.kind, "idle-allocator", file);
+    assert.deepEqual(found.allocator, { live: 4920, threadNet: -120, active: 163840 }, file);
     assert.equal(compare.figure(text, expect), null, file);
     const diagnostic = await take(file.replace("idle-", "idle-allocator-"), ["--connections", "40"], { connections: 40 });
     assert.equal(diagnostic.found.kind, "idle-allocator", file);
     assert.deepEqual(diagnostic.found.allocator, { live: 4920, threadNet: -120, active: 163840 }, file);
     assert.deepEqual(diagnostic.found.sweepNanos, [246_002, 246_003], file);
     assert.deepEqual(diagnostic.connections, connections, file);
-    assert.equal(compare.figure(diagnostic.text, { ...expect, connections: 40 }), null, file);
+    assert.deepEqual(compare.figure(diagnostic.text, { ...expect, connections: 40 }), diagnostic.found, file);
   }
   // The page size getconf gives is the one the JSON carries. Its resident memory is still the
   // stand-in's, in 4,096-byte pages: the printed JSON is read here, and the 65,536-byte rule is

@@ -316,6 +316,29 @@ async fn a_body_read_as_it_arrives_is_read_before_it_ends_and_refused_where_a_br
     server.await.unwrap().unwrap();
 }
 
+const HYPER_ENDED: &str = "ended true, length Some(0), whole false, Body(..), keeps nothing, switches false; read 0 and []";
+const OWN_ENDED: &str = "ended true, length Some(0), whole true, Body(empty), keeps nothing, switches false; read 0 and []";
+const SIZED_BODY: &str = "ended false, length Some(2), whole false, Body(..), keeps a stream, switches false; read 2 and []";
+
+async fn told(request: Request<Body>) -> String {
+    use http_body::Body as _;
+    use http_body_util::BodyExt as _;
+    let switches = request.extensions().get::<hyper::upgrade::OnUpgrade>().is_some();
+    let mut body = request.into_body();
+    let (ended, length, whole) = (body.is_end_stream(), body.size_hint().exact(), body.held().is_some());
+    // A box of a value with no size is not allocated.
+    let keeps = if body.boxed_size() == 0 { "nothing" } else { "a stream" };
+    let said = format!("ended {ended}, length {length:?}, whole {whole}, {body:?}, keeps {keeps}, switches {switches}");
+    let (mut data, mut trailers) = (0, Vec::new());
+    while let Some(frame) = body.frame().await {
+        match frame.expect("a body that arrived").into_data() {
+            Ok(bytes) => data += bytes.len(),
+            Err(frame) => trailers.extend(frame.trailers_ref().expect("trailers").keys().map(|name| name.to_string())),
+        }
+    }
+    format!("{said}; read {data} and {trailers:?}")
+}
+
 /// Over a socket, what a handler is told of its request's body, for each way an HTTP/1.1 request
 /// says it has none or may have one (#2172). A request with no body (no length, a length of zero,
 /// one with `Expect: 100-continue`, one that asks to switch protocols) has ended when the handler
@@ -328,24 +351,6 @@ async fn a_body_read_as_it_arrives_is_read_before_it_ends_and_refused_where_a_br
 #[tokio::test]
 async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunked_one_has_not() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    async fn told(request: Request<Body>) -> String {
-        use http_body::Body as _;
-        use http_body_util::BodyExt as _;
-        let switches = request.extensions().get::<hyper::upgrade::OnUpgrade>().is_some();
-        let mut body = request.into_body();
-        let (ended, length, whole) = (body.is_end_stream(), body.size_hint().exact(), body.is_whole());
-        // A box of a value with no size is not allocated.
-        let keeps = if body.boxed_size() == 0 { "nothing" } else { "a stream" };
-        let said = format!("ended {ended}, length {length:?}, whole {whole}, {body:?}, keeps {keeps}, switches {switches}");
-        let (mut data, mut trailers) = (0, Vec::new());
-        while let Some(frame) = body.frame().await {
-            match frame.expect("a body that arrived").into_data() {
-                Ok(bytes) => data += bytes.len(),
-                Err(frame) => trailers.extend(frame.trailers_ref().expect("trailers").keys().map(|name| name.to_string())),
-            }
-        }
-        format!("{said}; read {data} and {trailers:?}")
-    }
     // A `2xx` to a `CONNECT` has no body to say it in, so this one is refused.
     async fn refused(request: Request<Body>) -> (StatusCode, String) {
         (StatusCode::FORBIDDEN, told(request).await)
@@ -376,9 +381,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
         answer(format!("{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{lines}\r\n{body}"))
     };
 
-    const HYPER_ENDED: &str = "ended true, length Some(0), whole false, Body(..), keeps nothing, switches false; read 0 and []";
-    const OWN_ENDED: &str = "ended true, length Some(0), whole true, Body(empty), keeps nothing, switches false; read 0 and []";
-    let own = crate::app::Connections::default().own;
+    let own = std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref() == Some(std::ffi::OsStr::new("1"));
     let ended = |stays_on_own| if own && stays_on_own { OWN_ENDED } else { HYPER_ENDED };
     // Content-Length and Expect hand the connection to hyper, whatever their values.
     for (method, lines, stays_on_own) in [
@@ -428,7 +431,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("Some(0)"), "chunked with no data, no byte allowed: {got}");
     // With a length that is not zero, the body is still to come.
     let got = ask("POST", "/told", "content-length: 2\r\n", "hi").await;
-    let sized = "ended false, length Some(2), whole false, Body(..), keeps a stream, switches false; read 2 and []";
+    let sized = SIZED_BODY;
     assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(sized), "{got}");
     let got = ask("POST", "/told", "content-length: 2\r\nexpect: 100-continue\r\n", "hi").await;
     assert!(got.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200") && got.ends_with(sized), "{got}");
@@ -440,6 +443,42 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
 
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+/// One connection keeps hyper's body representation after handing over a request with a body,
+/// whether the next request is pipelined or sent only after the POST's whole answer arrives.
+#[tokio::test]
+async fn a_bodiless_request_before_and_after_handoff_has_its_connections_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let first = concat!(
+        "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\n",
+        "POST /told HTTP/1.1\r\nhost: localhost\r\ncontent-length: 2\r\n\r\nhi",
+    );
+    let last = "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+    let routes = Table::new().route("/told", crate::router::any(told));
+    let connect = super::h1_fuzz::serve_app(App::new(Routes::from(routes)), true, 32 * 1024);
+    let assert_answers = |got: &str, expected: &[&str]| {
+        assert_eq!(super::h1::statuses(got), vec![200; expected.len()], "{got}");
+        let bodies: Vec<_> = got.split("HTTP/1.1 ").skip(1).map(|answer| answer.split_once("\r\n\r\n").unwrap().1).collect();
+        assert_eq!(bodies, expected);
+    };
+
+    for pipelined in [true, false] {
+        let (mut client, server) = tokio::io::duplex(16 * 1024);
+        connect.send(server).unwrap();
+        let mut got = String::new();
+        if pipelined {
+            client.write_all([first, last].concat().as_bytes()).await.unwrap();
+        } else {
+            client.write_all(first.as_bytes()).await.unwrap();
+            got = super::h1::several(&mut client, 2).await;
+            assert_answers(&got, &[OWN_ENDED, SIZED_BODY]);
+            client.write_all(last.as_bytes()).await.unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got)).await.unwrap().unwrap();
+        assert_answers(&got, &[OWN_ENDED, SIZED_BODY, HYPER_ENDED]);
+    }
 }
 
 /// At a route's deadline, over a socket, a request with no body is the server's 503 though its
