@@ -32,7 +32,7 @@ Visit [corten.run](https://corten.run) for a page that demonstrates Corten.
   so a page works before its scripts load, and without them.
 - **Plain JavaScript where it is fastest.** Behavior is a function in a script next to its
   component, called from the markup by name. No WASM, no virtual DOM, no hydration.
-  A 16.6 KB (gzip) runtime.
+  A 16.7 KB (gzip) runtime.
 - **Partial updates from the same handler.** A handler can send just the elements to replace
   when a form marked `data-patch` submits with JavaScript, and the whole page without it.
 - **Live data.** `<corten-live>` fragments and keyed feeds stream numbered patches over

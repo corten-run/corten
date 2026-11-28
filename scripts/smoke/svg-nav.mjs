@@ -39,6 +39,9 @@ export async function svgNavigation(browser, report = check, bundle) {
       if (from !== origin) return route.abort();
       if (path === "/runtime.js") return route.fulfill({ contentType: "text/javascript", body: runtime });
       if (path === "/favicon.ico") return route.fulfill({ status: 204 });
+      if (path === "/adopt") return route.fulfill({ contentType: "text/html", headers: csp,
+        body: `<!doctype html>${shell}<iframe></iframe><main><a href="/adopt/after" data-no-prefetch>Next</a></main>` });
+      if (path === "/adopt/after") return route.fulfill({ contentType: "text/html", headers: { "corten-page": "1" }, body: "<h1>After adoption</h1>" });
       if (path === "/url") {
         const test = baseCases[Number(request.headers()["x-base-case"])];
         return route.fulfill({ contentType: "text/html", headers: csp, body: `<!doctype html><base href="${test.href}">${shell}<main><svg>
@@ -80,8 +83,10 @@ export async function svgNavigation(browser, report = check, bundle) {
     report("full load ranks HTML and foreignObject HTML without touching unmarked SVG", loaded.marks === "page - - page page page" && loaded.foreignHTML && !errors.length, JSON.stringify({ loaded, errors }));
 
     const swapNames = ["navigation", "whole write", "patch", "other nav address"];
-    if (!(await page.evaluate(() => "navigation" in window))) for (const name of swapNames) skip(`SVG nav after ${name}`, "no Navigation API");
-    else {
+    if (!(await page.evaluate(() => "navigation" in window))) {
+      for (const name of swapNames) skip(`SVG nav after ${name}`, "no Navigation API");
+      for (const kind of ["HTML", "SVG"]) skip(`navigation ranks an adopted ${kind} anchor`, "no Navigation API");
+    } else {
       await page.locator("#retained input").fill("retained-edit");
       await page.locator("#owned-region input").fill("owned-edit");
       const remember = () => page.evaluate(() => {
@@ -114,6 +119,24 @@ export async function svgNavigation(browser, report = check, bundle) {
       await page.locator("#alias").click();
       await drawn("/older/current");
       await after("other nav address", "nav,action,action,nav", "- page page - page -");
+
+      for (const kind of ["HTML", "SVG"]) {
+        errors.length = 0;
+        await page.goto(`${origin}/adopt`);
+        const adopted = await page.evaluate((kind) => {
+          const child = /** @type {Document} */ (document.querySelector("iframe")?.contentDocument);
+          const anchor = kind === "HTML" ? child.createElement("a") : child.createElementNS("http://www.w3.org/2000/svg", "a");
+          anchor.id = "adopted";
+          anchor.setAttribute("href", "/adopt/after");
+          anchor.setAttribute("data-nav", "");
+          document.body.prepend(document.adoptNode(anchor));
+          return anchor.ownerDocument === document && !(anchor instanceof (kind === "HTML" ? HTMLAnchorElement : SVGAElement));
+        }, kind);
+        await page.getByRole("link", { name: "Next" }).click();
+        await drawn("After adoption");
+        const current = await page.locator("#adopted").getAttribute("aria-current");
+        report(`navigation ranks an adopted ${kind} anchor`, adopted && current === "page" && !errors.length, JSON.stringify({ adopted, current, errors }));
+      }
     }
 
     for (const [i, test] of baseCases.entries()) {

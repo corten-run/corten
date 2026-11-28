@@ -2220,13 +2220,15 @@ function markCurrent(kept = []) {
   /** The comparison key of `here`, made for the first group with other addresses. @type {string | undefined} */
   let page;
   for (const link of Array.from(document.querySelectorAll(NAV))) {
-    const html = link instanceof HTMLAnchorElement;
-    if (!html && !(link instanceof SVGAElement)) continue;
+    // An anchor adopted from another document can keep its original realm's prototype.
+    const ns = link.namespaceURI;
+    const html = ns === "http://www.w3.org/1999/xhtml";
+    if (!html && ns !== "http://www.w3.org/2000/svg") continue;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
     let depth = -1;
     const href = /** @type {string} */ (link.getAttribute("href"));
-    const path = isPath(href) ? (html ? link.pathname : svgNavPath(link, href)) : "";
+    const path = isPath(href) ? (html ? /** @type {HTMLAnchorElement} */ (link).pathname : svgNavPath(link, href)) : "";
     if (path) {
       const base = path.replace(/\/+$/, "");
       if (named?.endsWith("+")) depth = alsoDepth(link, path, (page ??= keyOf(here)));
@@ -2252,7 +2254,7 @@ function markCurrent(kept = []) {
 
 /**
  * SVG exposes an animated `href`, not a URL; resolve the written attribute against its base.
- * @param {SVGAElement} link @param {string} href
+ * @param {Element} link @param {string} href
  */
 function svgNavPath(link, href) {
   try {

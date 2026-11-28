@@ -562,7 +562,8 @@ A nav link is written from one mention of its route, `<a {..req.nav(&url::News)}
 `href`, `data-nav` and `aria-current="page"` when it is the page (`req.nav_section` for a link
 that stays current on the pages under it). An SVG anchor with these nav attributes is also
 ranked: its `href` must be a path on this site and resolve against its base URL to this origin.
-Ranking does not touch SVG anchors without the nav mark; `xlink:href` alone does not enroll one.
+Ranking only considers HTML and SVG anchors with both `href` and `data-nav`; it leaves other
+namespaces (including MathML) alone, and `xlink:href` alone does not enroll an SVG link.
 HTML anchors in SVG `foreignObject` content behave like any other HTML anchor. The full load
 renders `aria-current`, and the runtime moves it after each client navigation, so the header is
 right without rendering again. It does the same after a patch that puts a nav link on the page,
