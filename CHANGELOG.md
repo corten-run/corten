@@ -9,6 +9,10 @@ Pending entries are in [changelog.d/](changelog.d/).
 
 ## 0.3.1 (2026-11-27)
 
+- A custom error page that draws a submit key while Corten polls it is sent private, without
+  a CDN caching header or ETag
+  ([#2292 Keep an error page that draws a submit key out of shared caches](https://github.com/corten-run/corten/pull/2292)).
+
 - A declared handler that draws a submit key while it runs now sends its answer private with
   no tag, even if it renders the key into JSON, text or `raw` markup. This applies to staged
   and `unstaged` handlers, including staged requests and responses rebuilt in middleware.
