@@ -699,26 +699,19 @@ macro_rules! float {
                         if !(min <= value && value <= self) {
                             return None;
                         }
-                        // A typed cap can hold even if its displayed decimal is off the grid.
-                        // Use the handler's canonical operands for both checks.
-                        // f32 Render uses Display's shortest digits. LowerExp uses the same
-                        // digits, with whole-number padding moved into the exponent.
-                        let reuse = <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS;
-                        let grid = if reuse {
-                            FloatSteps::from_decimals(minimum.unpadded(), spacing_decimal.unpadded())?
+                        if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS {
+                            // f32 Display and the handler's LowerExp name the same decimal
+                            // grid. Its last point already reads as value. Decimal-to-float
+                            // rounding is monotone: a grid point can read as the cap iff one
+                            // of the two points bracketing its shortest decimal does.
+                            let next = Decimal { digits: last + gap, exponent: scale };
+                            value == self || next.fixed()?.as_ref().parse::<Self>().ok()? == self
                         } else {
-                            FloatSteps::new(min, step)?
-                        };
-                        let holds = |v: Self| {
-                            let estimate = || (v as f64 - min as f64) / step as f64;
-                            if reuse && v == self {
-                                grid.holds_decimal(v, cap.unpadded(), estimate)
-                            } else {
-                                grid.holds(v, estimate)
-                            }
-                        };
-                        if !holds(value) { return None; }
-                        value == self || holds(self)
+                            let grid = FloatSteps::new(min, step)?;
+                            let holds = |v: Self| grid.holds(v, || (v as f64 - min as f64) / step as f64);
+                            if !holds(value) { return None; }
+                            value == self || holds(self)
+                        }
                     };
                     Some((end, alias))
                 })();
@@ -795,17 +788,6 @@ struct Decimal {
 }
 
 impl Decimal {
-    fn unpadded(mut self) -> Self {
-        if self.digits == 0 {
-            return Self { digits: 0, exponent: 0 };
-        }
-        while self.digits % 10 == 0 {
-            self.digits /= 10;
-            self.exponent += 1;
-        }
-        self
-    }
-
     fn fixed_hint(text: &str, limit: usize) -> Option<Self> {
         let w = super::number::written(text)?;
         if w.exponent != 0 || w.whole.len() + w.fraction.len() > limit {
@@ -1314,10 +1296,12 @@ mod tests {
     }
 
     #[test]
-    fn fixed_f32_render_hints_recover_the_handlers_exact_significand_and_exponent() {
+    fn fixed_f32_render_hints_name_the_same_decimal_as_the_handler() {
         let check = |v: f32| {
             let hint = Decimal::fixed_hint(&v.to_html(), 18)?;
-            assert_eq!(Some(hint.unpadded()), Decimal::of(v), "{v:?}");
+            let canonical = Decimal::of(v).unwrap();
+            let unit = hint.exponent.min(canonical.exponent);
+            assert_eq!(hint.at(unit).unwrap(), canonical.at(unit).unwrap(), "{v:?}");
             Some(())
         };
         for v in [-0.0, 0.0, 0.025, 0.12, -120.0, 2e6, 1_000_000.0 + 0.125, 16_777_216.0] {
@@ -1328,6 +1312,27 @@ mod tests {
                 let v = f32::from_bits(exp << 23 | significand);
                 let _ = (check(v), check(-v));
             }
+        }
+    }
+
+    #[test]
+    fn the_last_or_next_decimal_point_witnesses_whether_an_f32_cap_holds() {
+        for (step, last, next, lower, upper) in [
+            (0.01, "1999999.991", "2000000.001", true, true),
+            (0.08, "1999999.921", "2000000.001", false, true),
+            (0.15, "1999999.951", "2000000.101", true, false),
+            (0.75, "1999999.501", "2000000.251", false, false),
+        ] {
+            let cap = 2_000_000_f32;
+            let bounds = Bounds::new(0.001, cap).step(step);
+            assert_eq!(last.parse::<f32>().unwrap() == cap, lower);
+            assert_eq!(next.parse::<f32>().unwrap() == cap, upper);
+            assert!(bounds.read(&Entry::typed(last)).is_some());
+            assert_eq!(bounds.holds(cap), lower || upper);
+            let mut root = String::new();
+            bounds.number_field_attrs(&Entry::default()).write_attr(" data-step-end", &mut root);
+            let suffix = if lower || upper { ",max" } else { "" };
+            assert_eq!(root, format!(" data-step-end=\"0.001,2000000,{step},{last}{suffix}\""));
         }
     }
 
