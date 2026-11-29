@@ -420,7 +420,7 @@ const retainedDownloadFile = "retained-download.json";
 function retainedDownloadConflict(name) {
   if (name === "operation.lock" || name === "results.tgz.download") return false;
   const key = name.toLowerCase().replace(/[. ]+$/, "");
-  return key.endsWith(".lock") || key.startsWith("state.json.")
+  return key === "monitor-invalid.json" || key.endsWith(".lock") || key.startsWith("state.json.")
     || key === "results.tgz" || key.startsWith("results.tgz.");
 }
 
@@ -457,13 +457,14 @@ export function retainedDownloadBinding(fleet) {
     return { operations, files, journal: fileHash(join(local, "monitor-journal.jsonl"), streamLimits.journalBytes) };
   };
   const first = snapshot(), { registration } = retainedTerminalDownload(local, state), last = snapshot();
-  noConflicts();
   assert.equal(readGroup(fleet, single.group).stateSha256, stateSha256, "retained download state changed");
   assert.ok(stillSame(first.operations, last.operations) && first.journal === last.journal
     && Object.keys(first.files).every((name) => stillSame(first.files[name], last.files[name])),
   "retained download records changed");
+  const intentSha256 = readLaunchIntent(fleet).sha256;
+  noConflicts();
   const pin = ({ sha256, stamp }) => digest(JSON.stringify([sha256, stamp.map(String)]));
-  return { group: single.group, round, manifestSha256, stateSha256, intentSha256: readLaunchIntent(fleet).sha256,
+  return { group: single.group, round, manifestSha256, stateSha256, intentSha256,
     id: state.id, ip: state.ip, registration: digest(JSON.stringify(registration)), operation: pin(first.operations),
     files: Object.fromEntries(Object.entries(first.files).map(([name, value]) => [name, pin(value)])), journal: first.journal };
 }

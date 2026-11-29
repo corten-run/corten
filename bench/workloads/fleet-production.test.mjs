@@ -997,7 +997,7 @@ test("a retained terminal download only allows a different monitored group besid
   fs.writeFileSync(savePath, JSON.stringify(state));
   await assert.rejects(prepare(second), /unresolved custody/);
   const record = path.join(slot, "receipts", "retained-download.json"), binding = retainedDownloadBinding(readFleet(slot, "r21"));
-  for (const name of ["RESULTS.TGZ", "STATE.JSON.TMP", "STREAM-RECOVERY.LOCK"]) {
+  for (const name of ["RESULTS.TGZ", "STATE.JSON.TMP", "STREAM-RECOVERY.LOCK", "MONITOR-INVALID.JSON"]) {
     const conflict = path.join(local, name);
     fs.writeFileSync(conflict, "", { flag: "wx" });
     try { assert.throws(() => retainedDownloadBinding(readFleet(slot, "r21")), /conflicting launch, recovery or collection custody/, name); }
