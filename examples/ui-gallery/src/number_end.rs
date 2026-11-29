@@ -15,6 +15,8 @@ pub(super) struct Inputs {
     aligned: Entry<f64>,
     tiny: Entry<f64>,
     fine: Entry<f64>,
+    near: Entry<f64>,
+    dense: Entry<f64>,
     ordinary: Entry<f64>,
     gauge: Entry<f32>,
     portion: Entry<f32>,
@@ -36,6 +38,8 @@ const ONLY: Bounds<f64> = Bounds::new(0.0, 999_999.99).step(1_000_000.0);
 const ALIGNED: Bounds<f64> = Bounds::new(0.01, 1_000_000.01).step(1_000_000.0);
 const TINY: Bounds<f64> = Bounds::new(1.0000000000000004, 1.0000000000000009).step(3e-18);
 const FINE: Bounds<f64> = Bounds::new(0.0, 1e-9).step(2.9e-18);
+const NEAR: Bounds<f64> = Bounds::new(0.0, 1.00000000001e-20).step(1e-21);
+const DENSE: Bounds<f64> = Bounds::new(0.0, 1e-9).step(1.1e-24);
 const ORDINARY: Bounds<f64> = Bounds::new(0.0, 10.0).step(1.0);
 const GAUGE: Bounds<f32> = Bounds::new(0.025, 2_000_000.0).step(0.12);
 const PORTION: Bounds<f32> = Bounds::new(1e-12, 20.0).step(0.01);
@@ -55,6 +59,8 @@ impl Inputs {
             aligned: 1_000_000.01.into(),
             tiny: Entry::typed("1.0000000000000004"),
             fine: 9.999999994e-10.into(),
+            near: 0.0.into(),
+            dense: 9.999999999999977e-10.into(),
             ordinary: 3.0.into(),
             gauge: (1_000_000.0_f32 + 0.125).into(),
             portion: 0.3.into(),
@@ -93,6 +99,8 @@ pub(super) async fn accept(req: Req, Form(input): Form<Inputs>) -> HtmlResult {
     check!(aligned, ALIGNED);
     check!(tiny, TINY);
     check!(fine, FINE);
+    check!(near, NEAR);
+    check!(dense, DENSE);
     check!(ordinary, ORDINARY);
     check!(gauge, GAUGE);
     check!(portion, PORTION);
@@ -127,6 +135,8 @@ fn document(req: &Req, values: &Inputs, errors: &Errors) -> HtmlResult {
                     <EndForm name={f.aligned} bounds={ALIGNED} value={&values.aligned} errors={errors} />
                     <EndForm name={f.tiny} bounds={TINY} value={&values.tiny} errors={errors} />
                     <EndForm name={f.fine} bounds={FINE} value={&values.fine} errors={errors} />
+                    <EndForm name={f.near} bounds={NEAR} value={&values.near} errors={errors} />
+                    <EndForm name={f.dense} bounds={DENSE} value={&values.dense} errors={errors} />
                     <EndForm name={f.ordinary} bounds={ORDINARY} value={&values.ordinary} errors={errors} />
                     <EndForm name={f.gauge} bounds={GAUGE} value={&values.gauge} errors={errors} />
                     <EndForm name={f.portion} bounds={PORTION} value={&values.portion} errors={errors} />

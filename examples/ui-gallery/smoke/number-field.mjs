@@ -404,27 +404,38 @@ async function typedEnd(page, enabled, engine) {
       await refused.getAttribute("aria-invalid") === "true" && await page.getByText("Enter a number on an allowed step.", { exact: true }).isVisible());
     return;
   }
-  for (const [start, key, expected, atEnd] of /** @type {const} */ ([
-    ["9.999999936e-10", "End", 9.999999994e-10, true],
-    ["9.999999936e-10", "PageUp", 9.999999994e-10, true],
-    ["0", "PageUp", 2.9e-17, false],
+  for (const [name, start, key, expected, atEnd] of /** @type {const} */ ([
+    ["fine", "9.999999936e-10", "End", 9.999999994e-10, true],
+    ["fine", "9.999999936e-10", "PageUp", 9.999999994e-10, true],
+    ["fine", "0", "PageUp", 2.9e-17, false],
+    ["near", "0", "End", 1e-20, true],
+    ["near", "0", "PageUp", 1e-20, true],
+    ["dense", "9.999999999999977e-10", "End", 9.999999999999999e-10, true],
+    ["dense", "9.999999999999977e-10", "PageUp", 9.999999999999999e-10, true],
+    ["dense", "0.000000000999999999999999900", "End", 9.999999999999999e-10, true],
+    ["dense", "9.9999999999999990e-10", "End", 9.999999999999999e-10, true],
   ])) {
     await page.goto(url);
-    await ready("fine");
-    const field = page.getByLabel("fine", { exact: true });
+    await ready(name);
+    const field = page.getByLabel(name, { exact: true });
     await field.evaluate((i, start) => {
       i.value = start;
+      i.dispatchEvent(new Event("input", { bubbles: true }));
       i.dataset.edits = "";
       i.oninput = i.onchange = e => { i.dataset.edits += e.type + " "; };
     }, start);
+    const validBefore = await field.evaluate(i => i.validity.valid);
     await field.press(key);
     const once = await field.inputValue();
     if (atEnd) await field.press(key);
     const edits = await field.getAttribute("data-edits");
+    const disabled = await field.evaluate(i => i.nextElementSibling.disabled);
     const sent = await field.evaluate(i => i.form.checkValidity()) ? await submit(field) : null;
-    const posted = new URLSearchParams(sent?.post ?? "").get("fine");
-    check(key + " on the fine grid submits the reachable step", edits === "input change " && posted === once &&
-      Number(posted) === expected && sent?.status === 200, JSON.stringify({ edits, once, posted, sent }));
+    const posted = new URLSearchParams(sent?.post ?? "").get(name);
+    const unchanged = validBefore && Number(start) === expected;
+    check(key + " on " + name + " submits the reachable step", edits === (unchanged ? "" : "input change ") &&
+      (!unchanged || once === start) && disabled === atEnd &&
+      posted === once && Number(posted) === expected && sent?.status === 200, JSON.stringify({ edits, disabled, once, posted, sent }));
   }
   for (const [name, start, value, changed] of /** @type {const} */ ([
     ["last", null, "1000000.51", false],

@@ -331,6 +331,22 @@ mod tests {
         assert_eq!(bounds.read(&Entry::typed("1e-9")), None);
         let typed = Number { value: Entry::typed("0.000000000999999999400"), ..stored };
         assert!(NumberField { field: &typed }.to_html().contains(r#"value="0.000000000999999999400""#));
+        for (min, max, step, end, accepts_max) in [
+            (0.0, 1.00000000001e-20, 1e-21, "1e-20", false),
+            (0.0, 1e-9, 1.1e-24, "9.999999999999999e-10", false),
+            (-3e-20, -1.00000000001e-20, 1e-21, "-1.1e-20", false),
+            (0.0, 1e-20, 1e-21, "1e-20", true),
+        ] {
+            let bounds = Bounds::new(min, max).step(step);
+            let field = Number::new(FineGridId, Form::FIELDS.weight, bounds, "Less", "More");
+            let html = NumberField { field: &field }.to_html();
+            let hint = html.split_once(" data-step-end=\"").unwrap().1.split('"').next().unwrap();
+            let parts: Vec<_> = hint.split(',').collect();
+            assert_eq!(parts[3], end);
+            assert_eq!(parts.get(4), accepts_max.then_some(&"max"));
+            assert_eq!(bounds.read(&Entry::typed(end)), end.parse().ok());
+            assert_eq!(bounds.read(&Entry::typed(parts[1])).is_some(), accepts_max);
+        }
     }
 
     #[test]

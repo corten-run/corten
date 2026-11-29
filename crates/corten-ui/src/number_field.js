@@ -79,7 +79,8 @@ export function key(event, input, root) {
   // as in a text field, rather than go to an endpoint. The arrow keys stay the browser's:
   // they can land on a hinted end, even if the handler refuses it.
   if (input.step === "any") return;
-  if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10);
+  if (event.key === "PageUp") step(input, 10, /e/i.test(input.step) ? root.dataset.stepEnd : undefined);
+  else if (event.key === "PageDown") step(input, -10);
   else if (event.key === "Home" && input.min !== "") step(input, "min");
   else if (event.key === "End" && input.max !== "") step(input, "max", root.dataset.stepEnd);
   else return;
@@ -125,17 +126,15 @@ function step(field, by, drawn) {
   const scientificStep = /e/i.test(input.step);
   const beforeValid = (hint || scientificStep) && fits(input);
   try {
-    if (hint) {
+    if (typeof by === "number") {
+      if (by > 0) input.stepUp(by);
+      else input.stepDown(-by);
+    }
+    if (hint && (end || (input.value !== "" && Number(input.value) >= Number(hint.last)))) {
       const { last, alias } = hint;
       input.value = alias ? input.max : last;
       if (alias && !fits(input)) input.value = last;
-    } else if (typeof by === "string") {
-      input.value = input[by];
-      // For an unaligned cap, let the browser select the preceding grid point.
-      if (end && scientificStep && input.validity.stepMismatch) input.stepDown(1);
-    }
-    else if (by > 0) input.stepUp(by);
-    else input.stepDown(-by);
+    } else if (typeof by === "string") input.value = input[by];
 
     const native = fits(input);
     const legacy = !hint && !scientificStep && (!native || end || places(input.min || input.defaultValue) <= places(input.step)) && legacySpelling(input);
@@ -186,7 +185,7 @@ function places(text) {
 
 /** Compare alternative spellings of an endpoint or a native scientific step.
  * Within the fixed grid's range, two different decimals of at most 15 significant
- * digits cannot round to the same double. For a longer spelling, don't infer equality.
+ * digits cannot round to the same double. For longer spellings require the same coefficient.
  * The bound disables Increase for either zero; editing must preserve the sign the handler reads.
  * @param {string} before @param {string} end @param {boolean} signed */
 function sameEnd(before, end, signed = false) {
@@ -196,7 +195,9 @@ function sameEnd(before, end, signed = false) {
   if (signed ? !Object.is(current, number) : current !== number) return false;
   const digits = (/** @type {string} */ text) => (text.split(/[eE]/, 1)[0] ?? "").replace(/[-.]/g, "").replace(/^0+|0+$/g, "");
   const written = digits(before);
-  return number === 0 ? written === "" : written.length <= 15 && digits(end).length <= 15;
+  if (number === 0) return written === "";
+  const target = digits(end);
+  return (written.length <= 15 && target.length <= 15) || written === target;
 }
 
 /** Pad an admitted fixed spelling; don't round away native digits or change its validity.

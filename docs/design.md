@@ -7762,8 +7762,13 @@ rules something out.
     handler-checked End candidate alongside the unchanged native hints. If the handler also
     admits the cap as its declared number type, the browser can use it first; otherwise it
     only tries the last grid point. Native validation still applies to both. End leaves the
-    edit alone if neither fits or the drawn bounds changed. Precision-heavy grids keep the
-    prior behavior; this is not a general search for a native spelling.
+    edit alone if neither fits or the drawn bounds changed. A long fractional step can be
+    written in exponent notation when it remains distinguishable at both bounds in binary64.
+    On that grid, the server uses checked decimal arithmetic to count whole steps up to the
+    inclusive maximum and verifies the last point with the handler's number type. End and a
+    Page Up that reaches that point use the same drawn hint; the literal maximum stays
+    available to plain HTML. Sub-ULP steps keep the prior spelling. The widget does not
+    search for an alternative spelling when the browser cannot submit the checked candidate.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
@@ -7780,7 +7785,8 @@ rules something out.
     native range hints at full double precision, or native step validation stops admitting
     these off-grid End spellings.
 
-    Last checked: 2026-11-29, gallery POSTs after End on aligned, off-grid and single-step
+    Last checked: 2026-11-29, gallery POSTs after End and Page Up on a tolerance-only cap
+    and a fine grid where native stepping overshoots, and after End on aligned, off-grid and single-step
     ranges in Chromium, Firefox and WebKit (Playwright 1.65.1); 2026-11-18, gallery POSTs
     without JavaScript in all three engines (Playwright 1.64.1) returned 422 for ordinary
     endpoints and 200 for inward values, and a separate no-JavaScript probe confirmed the

@@ -49,8 +49,8 @@ afterward to refresh the buttons: assigning those properties does not fire an ev
 On very fine fractional grids, the field can write the step in exponent notation so native
 number inputs do not lose decimal places. For example, with a range of 0 to `1e-9` and a
 step of `2.9e-18`, End selects `9.999999994e-10`, not the off-step maximum. Page Up still
-moves at most ten steps. This uses native stepping only when adjacent steps remain
-distinguishable at both bounds. Other fields without a server hint keep their existing
+moves at most ten steps. When the browser would step past the end, the widget uses the
+server-checked last step; Increase disables there. Other fields without a server hint keep their existing
 maximum selection and step-based formatting.
 
 `NumberField` is for counts and measures, not money: a number input takes only the browser's
