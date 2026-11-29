@@ -545,7 +545,7 @@ async fn the_stream_keeps_its_permit_and_send_timeout_but_not_http_timeouts() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn every_truncation_of_the_switch_boundary_delivers_only_bytes_past_a_whole_request() {
+async fn every_split_or_truncation_delivers_only_bytes_past_a_whole_request() {
     let request = ask("/switch", "echo", "Transfer-Encoding: chunked\r\n");
     let framed = request.clone() + "1\r\nb\r\n0\r\nx-tail: done\r\n\r\n";
     let whole = framed.clone() + SENTINEL;
@@ -566,6 +566,17 @@ async fn every_truncation_of_the_switch_boundary_delivers_only_bytes_past_a_whol
         });
         let server =
             Server::start(routes(Table::new().route("/switch", route)), true, buffered.then(|| Arc::new(Flush::default())));
+        for cut in 0..=whole.len() {
+            let mut client = server.client();
+            client.write_all(&whole.as_bytes()[..cut]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            client.write_all(&whole.as_bytes()[cut..]).await.unwrap();
+            assert!(head(&mut client).await.starts_with("HTTP/1.1 101 "), "split {cut}");
+            client.shutdown().await.unwrap();
+            assert_eq!(tail(&mut client).await, SENTINEL.as_bytes(), "split {cut}");
+            assert_eq!(runs.try_recv(), Ok(()), "split {cut}: one switch");
+            assert!(runs.try_recv().is_err(), "split {cut}: a second switch");
+        }
         for cut in 0..=whole.len() {
             let mut client = server.client();
             client.write_all(&whole.as_bytes()[..cut]).await.unwrap();
