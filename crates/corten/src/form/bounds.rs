@@ -760,15 +760,27 @@ macro_rules! float {
                     // The browser may accept a near-grid cap, or overshoot the cap on a
                     // ten-step increase. Derive the endpoint from the handler's own grid.
                     let hint = (|| {
-                        let grid = FloatSteps::new(min, step)?;
-                        let cap = Decimal::of(self)?;
+                        let mut drawn = data[lo_start..].split(',').map(Decimal::from_drawn);
+                        let (base, cap, gap) = (drawn.next()??, drawn.next()??, drawn.next()??);
+                        let grid = FloatSteps::from_decimals(base, gap)?;
                         let index = grid.last_index(cap)?;
                         let end = grid.point(index)?.scientific();
                         let value = end.as_ref().parse::<Self>().ok()?;
-                        let holds = |v: Self| grid.holds(v, || (v as f64 - min as f64) / step as f64);
-                        if !(min <= value && value <= self && holds(value)) { return None; }
+                        if !(min <= value && value <= self) { return None; }
+                        let estimate = |v: Self| (v as f64 - min as f64) / step as f64;
+                        // We already parsed point(index) as value. When the handler probes
+                        // that index, this is its positive witness; don't format and parse it again.
+                        let decimal = Decimal::of(value)?;
+                        if !grid.nearest(decimal).is_some_and(|near| near.abs_diff(index) <= 1)
+                            && !grid.holds_decimal(value, decimal, || estimate(value)) { return None; }
+                        // Decimal-to-float conversion is monotone. If neither point
+                        // bracketing the cap reads as the cap, no grid point can. Keep
+                        // the handler check for the neighbor that does (including f32 aliases).
+                        let alias = value == self || index.checked_add(1).and_then(|i| grid.point(i))
+                            .is_some_and(|p| p.scientific().as_ref().parse::<Self>().ok() == Some(self))
+                            && grid.holds_decimal(self, cap, || estimate(self));
                         let page_from = grid.point((index - 10).max(0))?.scientific();
-                        Some((end, holds(self), page_from))
+                        Some((end, alias, page_from))
                     })();
                     if let Some((end, alias, page_from)) = hint {
                         data.push(',');
@@ -934,6 +946,23 @@ struct Decimal {
 }
 
 impl Decimal {
+    // The widget writes Display's shortest coefficient, including its tie choice.
+    // Compact notation only moves the point. Remove layout zeroes to recover
+    // the same coefficient and exponent as LowerExp without formatting again.
+    fn from_drawn(text: &str) -> Option<Self> {
+        let n = super::number::written(text)?;
+        let digits = n.whole.iter().chain(n.fraction);
+        let trailing = digits.clone().rev().take_while(|&&b| b == b'0').count();
+        let count = n.whole.len() + n.fraction.len() - trailing;
+        if count == 0 {
+            return Some(Self { digits: 0, exponent: 0 });
+        }
+        // A shortest binary32/64 coefficient fits in 17 significant digits.
+        let magnitude = digits.take(count).try_fold(0u64, |v, &b| v.checked_mul(10)?.checked_add(u64::from(b - b'0')))?;
+        let exponent = i32::try_from(n.exponent - n.fraction.len() as i64 + trailing as i64).ok()?;
+        Some(Self { digits: if n.negative { -i128::from(magnitude) } else { i128::from(magnitude) }, exponent })
+    }
+
     fn scientific(self) -> Buf<48> {
         use std::fmt::Write;
         let mut out = Buf { bytes: [0; 48], len: 0 };
@@ -1573,6 +1602,49 @@ mod tests {
             assert_eq!(Decimal::fixed_hint(text, 15), None);
         }
         assert_eq!(Decimal::fixed_hint("9999999999999999999", usize::MAX), None);
+    }
+
+    #[test]
+    fn compact_grid_hints_match_the_typed_handler() {
+        macro_rules! check {
+            ($t:ty) => {{
+                let mut checked = 0;
+                for step in [1e-20 as $t, 2.9e-18, 1.1e-24, 9.9e-30] {
+                    for min in [0.0, -7.0 * step, 3.0 * step] {
+                        for qty in [0.0, 1.0, 1.75, 12.5, 1e6, 1e10] {
+                            let center = min + step * qty;
+                            for cap in [center.next_down(), center, center.next_up()] {
+                                if cap < min {
+                                    continue;
+                                }
+                                let bounds = Bounds::new(min, cap).step(step);
+                                let mut hint = String::new();
+                                cap.write_number_field_end(min, step, " h", &mut hint);
+                                let grid = FloatSteps::new(min, step).unwrap();
+                                let i = grid.last_index(Decimal::of(cap).unwrap()).unwrap();
+                                let end = grid.point(i).unwrap().scientific();
+                                let valid = bounds.read(&Entry::typed(end.as_ref())).is_some();
+                                assert_eq!(!hint.is_empty(), valid, "{min}..{cap} by {step}");
+                                if !valid {
+                                    continue;
+                                }
+                                let parts: Vec<_> = hint.split('"').nth(1).unwrap().split(',').collect();
+                                for (s, value) in parts[..3].iter().zip([min, cap, step]) {
+                                    assert_eq!(Decimal::from_drawn(s), Decimal::of(value));
+                                }
+                                assert_eq!(parts[3], end.as_ref());
+                                assert_eq!(parts[4] == "max", bounds.holds(cap));
+                                assert_eq!(parts[5], grid.point((i - 10).max(0)).unwrap().scientific().as_ref());
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(checked > 100);
+            }};
+        }
+        check!(f32);
+        check!(f64);
     }
 
     #[test]
