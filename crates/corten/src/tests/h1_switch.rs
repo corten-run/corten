@@ -183,11 +183,12 @@ async fn a_switch_flushes_previous_answers_and_relays_opaque_bytes_in_both_direc
                     }
                     stream.shutdown().await.unwrap();
                 }
-                if upgrade.protocol() == "websocket" {
+                let switch = if upgrade.protocol() == "websocket" {
                     upgrade.websocket(echo)
                 } else {
                     Ok(upgrade.switch(HeaderMap::new(), echo))
-                }
+                }?;
+                Ok::<_, crate::Error>(crate::upgrade::SwitchOr::<&'static str>::from(switch))
             });
             let table = Table::new()
                 .route("/switch", switch)
@@ -430,6 +431,107 @@ async fn a_generic_switch_defaults_to_the_first_offered_protocol() {
 }
 
 #[tokio::test]
+async fn a_websocket_selection_is_not_layered_or_versioned_on_the_own_connection() {
+    for own in [true, false] {
+        for (selection, append) in [("echo", true), ("echo, websocket", false), ("websocket/13", false), ("websocket,", false)] {
+            let (started, mut runs) = mpsc::unbounded_channel();
+            let route = get(move |upgrade: Upgrade| {
+                let started = started.clone();
+                async move { upgrade.websocket(move |_, _| async move { started.send(()).unwrap() }) }
+            });
+            let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(
+                move |mut res: Response| {
+                    if append {
+                        res.headers_mut().append(header::UPGRADE, HeaderValue::from_static(selection));
+                    } else {
+                        res.headers_mut().insert(header::UPGRADE, HeaderValue::from_static(selection));
+                    }
+                    res
+                },
+            ));
+            let server = Server::start(app, own, None);
+            let mut client = server.client();
+            client.write_all(ask("/switch", "echo, websocket, websocket/13", KEY).as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            if own {
+                assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "{answer}");
+            } else {
+                // Hyper trusts the final 101. The helper's original selection was only websocket.
+                assert!(answer.starts_with("HTTP/1.1 101 "), "{answer}");
+                assert!(answer.contains(&format!("upgrade: {selection}\r\n")), "{answer}");
+                if append {
+                    assert!(answer.contains("upgrade: websocket\r\n"), "{answer}");
+                }
+            }
+            assert!(tail(&mut client).await.is_empty());
+            server.stop().await;
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), (!own).then_some(()));
+            assert_eq!(runs.recv().await, None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn both_connections_allow_other_protocol_layers() {
+    let route = || {
+        get(|upgrade: Upgrade| async move {
+            upgrade.switch(HeaderMap::new(), |_, _| async {}).header(header::UPGRADE, HeaderValue::from_static("echo/1, other"))
+        })
+    };
+    for (own, response) in switch_offers(route, "echo/1, other", "").await {
+        assert!(switching_to(&response, "echo/1, other"), "own={own}: {response}");
+    }
+}
+
+const BAD_HANDSHAKES: [(&str, u16, &str); 4] = [
+    ("Sec-WebSocket-Key: !!!!!!!!!!!!!!!!!!!!!!==\r\nSec-WebSocket-Version: 13\r\n", 400, "TvMY1AZzKhEoJkfj0PvDAHYr9TM="),
+    ("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZR==\r\nSec-WebSocket-Version: 13\r\n", 400, "Zgw8jYXtqX5qJr7MJ1Q/MqzeSRI="),
+    (
+        concat!(
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+        ),
+        400,
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+    ),
+    (
+        concat!("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n", "Sec-WebSocket-Version: 13\r\n"),
+        426,
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+    ),
+];
+
+#[tokio::test]
+async fn the_websocket_helper_rejects_malformed_or_repeated_handshake_fields() {
+    let route = || get(|upgrade: Upgrade| async move { upgrade.websocket(|_, _| async {}) });
+    for (fields, status, _) in BAD_HANDSHAKES {
+        for (own, answer) in switch_offers(route, "websocket", fields).await {
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}, {fields:?}: {answer}");
+            assert_eq!(answer.contains("sec-websocket-version: 13\r\n"), status == 426, "{answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_own_connection_validates_handshake_fields_on_a_relayed_websocket() {
+    let route = get(|upgrade: Upgrade, req: Request<Body>| async move {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::SEC_WEBSOCKET_ACCEPT, req.headers()["x-accept"].clone());
+        upgrade.switch(headers, |_, _| async {})
+    });
+    let server = Server::start(routes(Table::new().route("/switch", route)), true, None);
+    // Even an Accept computed for the first supplied key cannot validate these handshakes.
+    for (fields, _, accept) in BAD_HANDSHAKES {
+        let mut client = server.client();
+        client.write_all(ask("/switch", "websocket", &format!("{fields}x-accept: {accept}\r\n")).as_bytes()).await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 500 "), "{fields:?}: {answer}");
+        assert!(tail(&mut client).await.is_empty());
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn the_own_connection_rejects_close_in_the_final_switch_response() {
     let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
     let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(|mut res: Response| {
@@ -601,6 +703,152 @@ async fn a_switch_whose_client_closes_its_side_behind_it_is_answered_alike() {
             server.stop().await;
         }
         assert_eq!(seen[0], seen[1], "{path} {fields:?} {body:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_error_or_panic_after_registering_a_switch_stays_http_on_both_connections() {
+    let mut seen = Vec::new();
+    for own in [false, true] {
+        let (started, mut runs) = mpsc::unbounded_channel();
+        let fail = get(move |upgrade: Upgrade, req: Request<Body>| {
+            let started = started.clone();
+            async move {
+                let _switch = upgrade.switch(HeaderMap::new(), move |_, _| async move { started.send(()).unwrap() });
+                assert!(!req.headers().contains_key("x-panic"), "handler panics after registering work");
+                Err::<crate::upgrade::Switch, _>(crate::Error::corten("handler refusal").with_status(StatusCode::FORBIDDEN))
+            }
+        });
+        let server = Server::start(routes(Table::new().route("/switch", fail)), own, None);
+        for (fields, status) in [("", 403), ("x-panic: yes\r\n", 500)] {
+            let mut client = server.client();
+            client.write_all((ask("/switch", "echo", fields) + SENTINEL).as_bytes()).await.unwrap();
+            let received = tail(&mut client).await;
+            assert_eq!(super::h1_fuzz::answers(&received).iter().map(|answer| answer.status).collect::<Vec<_>>(), [status, 200]);
+            assert!(received.ends_with(b"\r\n\r\nsentinel answer"), "own={own}: {received:?}");
+            if own {
+                assert_eq!(super::h1::undated(&received), seen.remove(0));
+            } else {
+                seen.push(super::h1::undated(&received));
+            }
+        }
+        server.stop().await;
+        assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None, "own={own}: no work started");
+    }
+}
+
+#[tokio::test]
+async fn head_and_incomplete_upgrade_offers_leave_both_connections_in_http() {
+    let requests = [
+        ("HEAD /head HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n", 200),
+        ("GET /switch HTTP/1.1\r\nHost: localhost\r\nUpgrade: echo\r\n\r\n", 400),
+        ("GET /switch HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\n\r\n", 400),
+    ];
+    let mut seen = Vec::new();
+    for own in [false, true] {
+        let table = Table::new()
+            .route(
+                "/head",
+                get(|upgrade: Option<Upgrade>| async move {
+                    assert!(upgrade.is_none());
+                    "head has no body"
+                }),
+            )
+            .route("/switch", get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) }));
+        let server = Server::start(routes(table), own, None);
+        for (request, status) in requests {
+            let mut client = server.client();
+            client.write_all((request.to_owned() + SENTINEL).as_bytes()).await.unwrap();
+            let first = head(&mut client).await;
+            assert!(first.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}, {request:?}: {first}");
+            let rest = tail(&mut client).await;
+            if request.starts_with("HEAD ") {
+                assert!(rest.starts_with(b"HTTP/1.1 200 "), "a HEAD body cannot precede the next answer");
+            } else {
+                assert!(rest.windows(13).any(|bytes| bytes == b"HTTP/1.1 200 "), "own={own}, {request:?}: {rest:?}");
+            }
+            assert!(rest.ends_with(b"\r\n\r\nsentinel answer"));
+            let received = super::h1::undated(&[first.as_bytes(), &rest].concat());
+            if own {
+                assert_eq!(received, seen.remove(0), "{request:?}");
+            } else {
+                seen.push(received);
+            }
+        }
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn connect_target_forms_with_and_without_a_body() {
+    for own in [false, true] {
+        let (read, mut bodies) = mpsc::unbounded_channel();
+        let app = routes(Table::new().route(
+            "/tunnel",
+            crate::router::any(move |body: Bytes| {
+                let read = read.clone();
+                async move {
+                    read.send(body).unwrap();
+                    StatusCode::CREATED
+                }
+            }),
+        ));
+        let server = Server::start(app, own, None);
+        for (target, routed) in [("localhost:443", false), ("/tunnel", true), ("http://localhost/tunnel", true)] {
+            for (fields, body) in [("", ""), ("Content-Length: 4\r\n", "body")] {
+                let mut client = server.client();
+                let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n{body}");
+                if !routed {
+                    request.push_str(SENTINEL);
+                }
+                client.write_all(request.as_bytes()).await.unwrap();
+                let answer = head(&mut client).await;
+                let rest = tail(&mut client).await;
+                if routed {
+                    let seen = bodies.try_recv().expect("the matched route read the body");
+                    assert_eq!(seen, body.as_bytes());
+                    if own {
+                        assert!(answer.starts_with("HTTP/1.1 501 "), "{target}: {answer}");
+                        assert!(answer.contains("content-length: 0\r\n") && answer.contains("connection: close\r\n"));
+                    } else {
+                        assert!(answer.starts_with("HTTP/1.1 201 "), "{target}: {answer}");
+                        assert!(!answer.contains("content-length:") && !answer.contains("transfer-encoding:"));
+                    }
+                    assert!(rest.is_empty());
+                } else {
+                    assert!(answer.starts_with("HTTP/1.1 404 "), "own={own}, {target}: {answer}");
+                    assert!(rest.windows(13).any(|bytes| bytes == b"HTTP/1.1 200 "), "own={own}: {rest:?}");
+                    assert!(rest.ends_with(b"\r\n\r\nsentinel answer"));
+                    assert!(bodies.try_recv().is_err());
+                }
+            }
+        }
+        server.stop().await;
+    }
+}
+
+/// Until the HTTP/1.0 keep-alive handoff is removed, a later CONNECT is hyper's even with the
+/// own connection enabled. The route returns a success but does not relay to another endpoint.
+#[tokio::test]
+async fn connect_after_http10_keep_alive_is_hypers_until_the_handoff_is_removed() {
+    for own in [false, true] {
+        let tunnel = crate::router::any(|req: Request<Body>| async move {
+            assert!(req.extensions().get::<hyper::upgrade::OnUpgrade>().is_some());
+            StatusCode::CREATED
+        });
+        let server = Server::start(routes(Table::new().route("/tunnel", tunnel)), own, None);
+        let mut client = server.client();
+        client.write_all(b"GET /sentinel HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n").await.unwrap();
+        assert!(head(&mut client).await.starts_with("HTTP/1.0 200 "));
+        let mut body = [0; b"sentinel answer".len()];
+        tokio::time::timeout(WAIT, client.read_exact(&mut body)).await.unwrap().unwrap();
+        assert_eq!(&body, b"sentinel answer");
+        client.write_all(b"CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 201 "), "own={own}: {answer}");
+        assert!(!answer.contains("content-length:") && !answer.contains("transfer-encoding:"));
+        assert!(tail(&mut client).await.is_empty());
+        server.stop().await;
     }
 }
 
