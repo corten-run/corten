@@ -3485,19 +3485,7 @@ Neither mode allocates a host or produces timings.
 For Fullstack Browser, [script-disabled document journeys](../fullstack-browser/LIFECYCLE.md#script-disabled-full-document-journeys)
 are functional proof, not a timing comparison.
 
-To build the Git-capable CI image by hand, run `npm ci` at the repository root, then:
-
-```sh
-version=$(node -p 'require("@playwright/test/package.json").version') &&
-  docker build --build-arg PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v${version}-noble" \
-    -f bench/workloads/test-tools.Dockerfile -t corten-evidence-tools .
-```
-
-The [Dockerfile](test-tools.Dockerfile) has no default base. It uses the signed
-upstream Git verifier above; update both the source pin and final image version
-check together. The compiler and source stay in the build stage. The final
-partial-clone check proves that a missing blob cannot be fetched with
-`--no-lazy-fetch` but can without it, using neither a network nor a Docker socket.
+For a local replay, follow [Building the CI image locally](../../CONTRIBUTING.md#building-the-ci-image-locally).
 
 Fresh independent exact-head review cleared the provider worker-snapshot security
 repair, including the complete executable closure and pre-unlock shutdown boundary.
