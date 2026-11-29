@@ -1,0 +1,1 @@
+- Fullstack Browser's periodic observer can use the remaining one-second budget to acquire the Docker gate, but must still finish the census before that same deadline. See [kernel lifetime observations](https://github.com/corten-run/corten/blob/main/bench/workloads/isolated/CAMPAIGN.md#kernel-lifetime-observations).
