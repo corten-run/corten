@@ -756,6 +756,20 @@ establish a general ranking.
       maintainer decides otherwise on that pull request, in the maintainer's own words. The
       description shows the reading as published beside what decides the change now.
 
+      One decided miss keeps no pull request measured, whenever it was published (the
+      maintainer's decision of 2026-11-29;
+      [design Choice 76](docs/design.md#choice-counted-or-measured) has the words): an idle
+      reading that missed by resident growth, which decided before allocator live bytes did, on
+      a pull request whose head has since been counted against its base with live bytes
+      unchanged. Unchanged means every idle reading the hosted job takes was compared, and in
+      each the median of head's three growths of allocator live bytes equals base's. An idle
+      case that still has no valid comparison (not compared, or refused with no run taken in
+      its place) is not an unchanged one, and neither is a rise inside
+      the allowance: those wait for the maintainer's word on that pull request. The miss keeps
+      its verdict, stays published and is shown in the description; it is only no longer a
+      reason for the measured way. Every other reason stands: a kind of change above, a miss of
+      instructions or allocations, a declared plan.
+
       The rest of this point is the measured way's.
 
       For changes exercised by the catalog item page or item JSON, use

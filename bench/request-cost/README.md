@@ -573,7 +573,10 @@ probe differed from the unedited build when a comment was added at the top of
 `crates/corten/src/app.rs`, moving every line below it. It matched the unedited build when a
 separate edit added a different comment at the end, one build of each version. The line
 numbers a panic's location carries are a likely cause, not checked) and misses is measured,
-by item 2.1 as it stands.
+by item 2.1 as it stands. The job's verdict is of the comparison it ran and nothing earlier:
+whether an older miss still keeps a pull request measured is read in review, by
+[item 2.1](../../CONTRIBUTING.md#pull-requests), which since 2026-11-29 excepts an idle miss
+by resident growth beside unchanged live bytes.
 
 The description is the one the event carried when the run started. A line added afterwards is
 read by the next run a push or a reopening of the pull request starts, not by a rerun, and an
