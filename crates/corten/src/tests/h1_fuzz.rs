@@ -79,7 +79,7 @@ const QUIET: Duration = Duration::from_secs(2);
 const STALLED: Duration = Duration::from_secs(120);
 
 /// Listens on a channel: a connection is one end of a pipe the test made.
-struct Piped(tokio::sync::mpsc::UnboundedReceiver<DuplexStream>);
+pub(super) struct Piped(pub(super) tokio::sync::mpsc::UnboundedReceiver<DuplexStream>);
 
 impl crate::Listener for Piped {
     type Io = DuplexStream;
@@ -231,7 +231,7 @@ impl Received {
 }
 
 /// The request sent behind a stream.
-fn last_request(index: usize) -> String {
+pub(super) fn last_request(index: usize) -> String {
     format!("GET /seen?last={index} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
 }
 

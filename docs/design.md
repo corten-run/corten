@@ -13587,11 +13587,13 @@ rules something out.
     failing and a panicking body, trailers and a `101` nobody asked for, on both connections);
     a request with a body over a pipe that holds little (above); a stream longer than one of
     hyper's reads, 8,192 bytes, but for heads at the limit (one fixed test crosses it with a
-    body left unread; `h1_compare.rs` puts mixed heads at either first-read boundary and
-    pipelines at the 16-request yield); more than one change to a stream, more than two limits
-    on a head, and a target over 65,534 bytes or a header name of 64 KiB (fixed tests compose
-    edits to ordinary fields, bracket four more head limits, and send the longest accepted
-    target and name in pieces and over-limit examples in one write); a
+    body left unread; `h1_compare.rs` records each connection's first read and checks which
+    mixed heads are answered before the next write; its fairness check allows at most 16
+    dispatches before another task runs, without pinning the exact yield); more than one change
+    to a stream, more than two limits on a head, and a target over 65,534 bytes or a header name
+    of 64 KiB (fixed tests compose edits to ordinary fields, but composed edits that change
+    framing or refusal stay uncovered; fixed tests bracket four more head limits and send the
+    longest accepted target and name and one byte more in pieces); a
     client's end that comes with its request, but where a handler's wait or a body's ends as
     its client closes, and a client's end while a write waits for it (a fixed test sends
     each); an answer of megabytes that nothing waits in, to a client that leaves partway, which
@@ -13607,8 +13609,9 @@ rules something out.
     until it is flushed, which is not TLS:
     `a_connection_over_a_wrapped_io_is_handed_to_hyper_as_a_plain_one_is`); shutdown (fixed
     tests begin it while an answer streams, before a handoff, and while an answer waits for
-    its client); several connections at once (a fixed comparison verifies that a client that
-    reads nothing does not hold up a second client on the same server);
+    its client); several connections at once (a fixed comparison verifies that a client with
+    a pending write does not hold up a second client on the same server, and that both get all
+    their answers once the first client reads again);
     and anything in real time, which the tests of the timeouts cover on a socket. It is taken out again if a difference from hyper
     is found that the gate cannot be made to hold, if hyper's own connection comes within the
     counts above (its server gains a flush rule that is safe for pipelines, or stops allocating
