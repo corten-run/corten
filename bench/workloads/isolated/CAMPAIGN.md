@@ -401,8 +401,11 @@ sampled identity before and after hashing and on return. Recurrence of a retired
 participant or inode refuses proof. A refused checkpoint, or one that times out while
 waiting for acknowledgement on a connected channel, blocks qualification. The runner
 still attempts owned cleanup when it reaches its cleanup path, and the native cleanup
-receipt still requires original-ID removal and confirmed absence. Disconnect retains
-the existing watchdog and can stop the runner before that path completes.
+receipt still requires original-ID removal and confirmed absence. After runner
+cleanup the supervisor joins an outstanding checkpoint helper for up to five
+seconds. If still unconfirmed, it does not finalize host observation or advance
+the campaign. Disconnect retains the existing watchdog and can stop the runner
+before cleanup completes.
 
 After the final resource sample, a fixed local Node helper hashes only the inherited
 descriptors. Before/after descriptor identity must equal the original sampled identity,

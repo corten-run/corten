@@ -121,7 +121,7 @@ function probe(gate, mode = "-x") {
   } finally { closeSync(fd); }
 }
 
-test("official Browser checkpoint hashes off the census gate and leaves periodic samples live", { ...linux, timeout: 15000 }, async (t) => {
+async function browserSealFixture(t) {
   const { gate } = anchor(t), f = await fixture(t, [], true, undefined, 0, false, null, gate);
   const task = "browser-01234567-abc", image = "sha256:" + "b".repeat(64), pid = 5000, scope = `/system.slice/docker-${id}.scope`;
   const labels = { "agent.owner": "codex", "agent.task": task };
@@ -145,6 +145,11 @@ test("official Browser checkpoint hashes off the census gate and leaves periodic
   const sampled = f.samples().at(-1).docker.participants[0].kernel.processes[0];
   assert.ok(!f.reads.some((path) => path === `/proc/${pid}/mountinfo`), "the timed observation does not classify storage mounts");
   present = false;
+  return { gate, f, task, image, labels, sampled, tick };
+}
+
+test("official Browser checkpoint hashes off the census gate and leaves periodic samples live", { ...linux, timeout: 15000 }, async (t) => {
+  const { gate, f, task, image, labels, sampled, tick } = await browserSealFixture(t);
   t.mock.method(childProcess, "execFile", (file, args, _options, callback) => {
     assert.equal(file, "docker"); assert.deepEqual(args, ["--host", "unix:///var/run/docker.sock", "image", "inspect", image]);
     callback(null, JSON.stringify([{ Id: image, Config: { Labels: labels } }]));
@@ -175,6 +180,25 @@ test("official Browser checkpoint hashes off the census gate and leaves periodic
   assert.equal((await f.finish()).status, "verified");
   assert.ok(f.proof().executables.some((entry) => entry.ref === sampled.executableRef));
 });
+
+for (const mismatch of ["owner", "task", "id"]) {
+  test(`Browser checkpoint does not retire a pin with the wrong original image ${mismatch}`, linux, async (t) => {
+    const { f, task, image, labels, sampled, tick } = await browserSealFixture(t);
+    const info = { Id: image, Config: { Labels: { ...labels } } };
+    if (mismatch === "id") info.Id = "sha256:" + "c".repeat(64);
+    else info.Config.Labels[`agent.${mismatch}`] = "foreign";
+    t.mock.method(childProcess, "execFile", (_file, _args, _options, callback) => callback(null, JSON.stringify([info])));
+    syncBuiltinESMExports();
+    await Promise.all([
+      assert.rejects(f.seal({ task, images: [image], containers: [id] }, AbortSignal.timeout(5000)),
+        { message: "Browser executable cleanup checkpoint unconfirmed" }),
+      new Promise(setImmediate).then(tick),
+    ]);
+    // Unlinking an unretired descriptor must still fail the strict final seal.
+    f.unlinkNextExecutable();
+    await assert.rejects(f.finish(), { message: `host-executable-proof-incomplete: executable-hash-before: identity-ctime (${sampled.executableRef})` });
+  });
+}
 
 test("a Browser checkpoint refusal does not suppress owned original-image removal", async (t) => {
   const task = "browser-01234567-abc", image = "sha256:" + "b".repeat(64), owned = new OwnedDocker(task);

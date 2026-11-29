@@ -36,6 +36,8 @@ const bootstrap = fileURLToPath(new URL("./bootstrap.mjs", import.meta.url));
 // The live observer's admission is not part of the serialized command result.
 const startupOutcomes = new WeakMap();
 export const startupOutcome = (result) => startupOutcomes.get(result);
+const unsettledBrowserSeals = new WeakSet();
+export const browserSealUnsettled = (result) => unsettledBrowserSeals.has(result);
 
 /** Supervision is bounded; force/IPC uncertainty is never a clean successful exit. */
 export function supervise(invocation, { cwd, env, log, signal, onStart, onStartupRejected, browserDockerFd, onBrowserExecutableSeal }, deadlines = limits) {
@@ -45,7 +47,8 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
   return new Promise((resolve) => {
     let child, ready = false, settled = false, cancelled = false, forced = false, error = null, exited = false;
     let code = null, exitSignal = null, timer, stopTimer, killTimer, setupTimer, pendingTerminal;
-    let started = false, sealController, sealComplete = false, sealTimer;
+    let started = false, sealController, sealComplete = false, sealTimer, sealJoinTimer, sealJoinCutoff, sealTerminal;
+    let sealPending = false;
     function refuseSeal() { error ??= browserSealRefusal; }
     function stopSeal() { clearTimeout(sealTimer); sealController?.abort(); }
     function browserSeal(message) {
@@ -66,7 +69,16 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       };
       sealTimer = setTimeout(() => acknowledge(false), deadlines.readyMs);
       if (!validBrowserSeal(message.task, message.images, message.containers)) return acknowledge(false);
-      Promise.resolve().then(() => onBrowserExecutableSeal(message, sealSignal)).then(() => acknowledge(true), () => acknowledge(false));
+      sealPending = true;
+      function sealDone(ok) {
+        sealPending = false;
+        acknowledge(ok);
+        if (sealTerminal !== undefined) {
+          const late = performance.now() >= sealJoinCutoff;
+          finish(sealTerminal && !late, late);
+        }
+      }
+      Promise.resolve().then(() => onBrowserExecutableSeal(message, sealSignal)).then(() => sealDone(true), () => sealDone(false));
     }
     const startup = new AbortController();
     // Rejection stops capture immediately, but the callback remains owned until
@@ -98,7 +110,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       expireElapsedSetup();
       startup.signal.throwIfAborted();
     }
-    const finish = (terminal) => {
+    const finish = (terminal, sealJoinExpired = false) => {
       if (settled) return;
       // Child close does not transfer an outstanding observation callback to
       // nobody. Join it up to the original startup deadline, never a renewed one.
@@ -109,11 +121,22 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
         rejectStartup(); return;
       }
       rejectStartup();
-      settled = true;
       stopSeal();
       if (started && onBrowserExecutableSeal && !sealComplete) refuseSeal();
       clearTimeout(timer); clearTimeout(stopTimer); clearTimeout(killTimer); clearTimeout(setupTimer);
       signal?.removeEventListener("abort", cancel);
+      // A negative acknowledgement allows the runner to clean up, but its
+      // close does not establish closure of the helper's inherited descriptors.
+      if (sealPending && !sealJoinExpired) {
+        sealTerminal = (sealTerminal ?? true) && terminal;
+        if (sealJoinCutoff === undefined) {
+          sealJoinCutoff = performance.now() + deadlines.killMs;
+          sealJoinTimer = setTimeout(() => finish(false, true), deadlines.killMs);
+        }
+        return;
+      }
+      settled = true;
+      clearTimeout(sealJoinTimer);
       if (!terminal) {
         try {
           child?.unref(); child?.stdout?.unref?.(); child?.stderr?.unref?.();
@@ -123,6 +146,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       const result = { terminal, code, signal: exitSignal, cancelled, forced, error,
         success: terminal && code === 0 && !cancelled && !forced && error === null };
       startupOutcomes.set(result, admission);
+      if (sealJoinExpired) unsettledBrowserSeals.add(result);
       resolve(result);
     };
     const send = (message) => {

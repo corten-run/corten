@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { validateCampaign, freeze, jsonPhase, mixedPhase, offlineAuditRemainingMs, verifyOfflineAuditStart } from "./campaign-contract.mjs";
 import { verifyWorkingSources } from "./worker.mjs";
 import { copyEvidence, digest, durable, inside, phaseSnapshot, physical, publishDurable, readRegular, syncDirectory, transferEvidence, tree } from "./evidence.mjs";
-import { startupOutcome, supervise } from "./process.mjs";
+import { browserSealUnsettled, startupOutcome, supervise } from "./process.mjs";
 import { observeHost, readLiveWorkloadEnd, sampleAuditClock, terminalClockPolicy, udevSettleCandidates, udevSettleMs, verifyHostBoundary, verifySettledHostBoundary } from "./host-observation.mjs";
 import { auditSubject, imageProof, inspectPreparation, snapshotSources, validateAuditDelivery, validateTimingAudit } from "./json-staging.mjs";
 import { inspectNative } from "./native-replay.mjs";
@@ -184,7 +184,8 @@ export function createCampaign({ authorize }) {
       }
     }
     const settled = compilerTarget ? () => { compilerTarget.settled = true; } : undefined;
-    if (startupOutcome(result) === "accepted") {
+    if (browserSealUnsettled(result)) disposeObserver();
+    else if (startupOutcome(result) === "accepted") {
       const manifest = await observer.finish(result, retainTerminalClock, settled); hostManifestSha256 = manifest.sha256;
       for (const file of manifest.entries.filter((e) => e.type === "file")) c.files.push({
         path: `${directory}/command-${number}-host/${file.path}`, sha256: file.sha256 });

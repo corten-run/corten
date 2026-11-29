@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { browserSealRefusal, limits, requestBrowserExecutableSeal, startupOutcome, supervise } from "./process.mjs";
+import { browserSealRefusal, browserSealUnsettled, limits, requestBrowserExecutableSeal, startupOutcome, supervise } from "./process.mjs";
 import { fakeChild } from "./test-fixtures/process.mjs";
 
 const cwd = fileURLToPath(new URL("../../../", import.meta.url));
@@ -42,6 +42,37 @@ test("native Browser checkpoint failures never cancel cleanup and never report s
     assert.equal(result.cancelled || result.forced, false);
     assert.equal(result.success, mode === "ok");
     assert.equal(result.error, mode === "ok" ? null : browserSealRefusal);
+  });
+});
+
+test("Browser checkpoint timeout acknowledges refusal, then joins the helper after runner cleanup", { timeout: 5000 }, async (t) => {
+  for (const releaseHelper of [true, false]) await t.test(releaseHelper ? "settled" : "unconfirmed", async (t) => {
+    const { promise: helper, resolve: release } = Promise.withResolvers();
+    const { promise: cleaned, resolve: cleanup } = Promise.withResolvers();
+    const child = fakeChild(() => child.emit("message", sealRequest)), send = child.send;
+    child.send = (message, sent) => {
+      assert.notEqual(message.type, "cancel");
+      if (message.type !== "browser-executable-seal-ack") return send(message, sent);
+      assert.equal(message.ok, false); sent(null);
+      queueMicrotask(() => { child.close(0); cleanup(); });
+    };
+    t.mock.method(childProcess, "spawn", () => child);
+    let signal, result;
+    const run = supervise(plan("unused"), { cwd, env: {}, log() {}, onBrowserExecutableSeal(_message, checkpointSignal) {
+      signal = checkpointSignal;
+      return helper;
+    } }, { readyMs: 250, runMs: 5000, stopMs: 50, killMs: 100 }).then((value) => { result = value; return value; });
+    try {
+      await cleaned; assert.equal(signal.aborted, true);
+      await Promise.resolve();
+      assert.equal(result, undefined, "runner close does not settle a live checkpoint helper");
+      if (releaseHelper) release();
+      const outcome = await run;
+      assert.equal(outcome.terminal, releaseHelper);
+      assert.equal(browserSealUnsettled(outcome), !releaseHelper);
+      assert.equal(outcome.success, false);
+      assert.equal(outcome.error, browserSealRefusal);
+    } finally { release(); await run; }
   });
 });
 
