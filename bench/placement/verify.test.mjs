@@ -272,8 +272,8 @@ test("balanced gated dry run builds, verifies and turns q on the head; a failed 
   mkdirSync(join(dir, "home"));
   const env = { ...process.env, HOME: join(dir, "home"), PATH: `${bin}:${process.env.PATH}`, DRYRUN: "1", DRY_K: "5", DRY_R: "1", DRY_TURN: "1" };
   for (const k of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete env[k];
-  const run = (p, args) => {
-    const r = spawnSync(p, args, { cwd: dir, env, encoding: "utf8", timeout: 420000 });
+  const run = (p, args, timeout = 60000) => {
+    const r = spawnSync(p, args, { cwd: dir, env, encoding: "utf8", timeout });
     assert.equal(r.error, undefined, `${p}: ${r.error}\n${r.stdout ?? ""}${r.stderr ?? ""}`);
     return r;
   };
@@ -338,7 +338,8 @@ for event in $(printf '%s' "$events" | tr ',' ' '); do printf '12345,,%s,1000,%s
   const { P, Q } = JSON.parse(readFileSync(join(work, "plan", "resolved.json")));
   assert.deepEqual(readdirSync(join(work, "bin")).filter((x) => x.startsWith("head-p")).sort(), Q.map((q) => `head-p${q}`).sort());
   assert.ok(P.every((p) => !existsSync(join(work, "bin", `head-p${p}`))));
-  const r = run("sh", [join(kit, "run.sh"), work]);
+  // This includes 60 answer checks and 40 placements, each running fresh processes.
+  const r = run("sh", [join(kit, "run.sh"), work], 600000);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /RUN-ENDED incomplete: a comparison without all its placements has no bound/);
   const res = (...p) => readFileSync(join(work, "results", ...p), "utf8");
