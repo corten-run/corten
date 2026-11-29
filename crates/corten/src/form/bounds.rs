@@ -600,6 +600,7 @@ macro_rules! float {
                 use std::fmt::Write;
                 let mut text = if hints.is_none() { step.to_string() } else { String::new() };
                 let places = fraction_places(hints.map_or(text.as_str(), |[_, spacing]| spacing));
+                let mut finer_minimum = false;
                 if min != step && min.fract() != 0.0 && min <= self && self <= max && places < 14 {
                     let [lo, spacing] = match hints {
                         Some(hints) => hints,
@@ -611,6 +612,7 @@ macro_rules! float {
                     };
                     let finer = fraction_places(lo);
                     if places < finer && finer < 15 {
+                        finer_minimum = true;
                         // Short decimals well inside the float's precision have a unique
                         // shortest value. Reuse the Display spellings already in hand; keep
                         // the canonical conversion for precision-heavy and exceptional inputs.
@@ -619,8 +621,7 @@ macro_rules! float {
                         let (base, gap) = (simple(lo), simple(spacing));
                         text.clear();
                         write!(text, "{self:.finer$}").unwrap();
-                        // Check this one proposed spelling. Do not search for another point
-                        // that rounds to the same float or alter a precision-heavy grid.
+                        // Keep the ordinary fixed spelling when it is already on the grid.
                         if let Some(point) = Decimal::fixed_hint(&text, 15) {
                             if text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits())
                                 && base.or_else(|| Decimal::of(min))
@@ -635,6 +636,15 @@ macro_rules! float {
                 }
                 text.clear();
                 write!(text, "{self:.places$}").unwrap();
+                if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS
+                    && (finer_minimum || f32_may_lose_fixed_digits(self as f32, places))
+                    && min <= self && self <= max && step > 0.0
+                {
+                    if let Some(point) = stored_f32_step(self as f32, min as f32, max as f32, step as f32, hints, &text) {
+                        text.clear();
+                        text.push_str(point.as_ref());
+                    }
+                }
                 text
             }
 
@@ -714,6 +724,49 @@ float!(f32, f64);
 
 fn fraction_places(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
+}
+
+fn f32_may_lose_fixed_digits(value: f32, places: usize) -> bool {
+    const QUANTUM: [f64; 15] = [1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14];
+    // Below one decimal unit of float spacing, rounding to these places already recovers
+    // any point at this scale that reads as the stored float.
+    QUANTUM.get(places).is_some_and(|&unit| f64::from(value.abs()) * f64::from(f32::EPSILON) >= unit)
+}
+
+fn stored_f32_step(value: f32, min: f32, max: f32, step: f32, hints: Option<[&str; 2]>, legacy: &str) -> Option<Buf> {
+    let [lo, gap] = hints.map_or([None; 2], |[lo, gap]| [Some(lo), Some(gap)]);
+    let hint = |v: f32, text: Option<&str>, limit| match text {
+        Some(text) => Decimal::fixed_hint(text, limit),
+        None => Decimal::fixed_hint(&v.to_html(), limit),
+    };
+    let (base, gap) = (hint(min, lo, 15)?, hint(step, gap, 15)?);
+    if gap.digits <= 0 {
+        return None;
+    }
+    // A point reading strictly below max cannot exceed the hint. At max itself
+    // an upper grid neighbor can read as the same float, so compare the decimals.
+    let cap = if value == max { Some(hint(max, None, 18)?) } else { None };
+    let within_cap = |point: Decimal| cap.is_none_or(|cap| point.at_most(cap));
+    let reads_as_stored = |text: &str| text.parse::<f32>().is_ok_and(|v| v.to_bits() == value.to_bits());
+    if Decimal::fixed_hint(legacy, 18)
+        .is_some_and(|point| point.on_fixed_grid(base, gap) && within_cap(point) && reads_as_stored(legacy))
+    {
+        return None;
+    }
+
+    let grid = FloatSteps::from_decimals(base, gap)?;
+    let near = grid.nearest(Decimal::of(value)?)?;
+    let point = [Some(near), near.checked_sub(1), near.checked_add(1)].into_iter().flatten().find_map(|k| {
+        let point = grid.point(k)?;
+        if point.digits.unsigned_abs() >= 1_000_000_000_000_000_000 || !within_cap(point) {
+            return None;
+        }
+        let shown = point.fixed()?;
+        reads_as_stored(shown.as_ref()).then_some(shown)
+    })?;
+    // These are the native hints. A shortest-decimal tie may differ from the handler's
+    // canonical grid, so require the unchanged handler to admit the stored float too.
+    value.on_step(min, step).then_some(point)
 }
 
 /// A float as the shortest decimal that reads back as it (what `Display` writes): `digits` times
@@ -800,9 +853,19 @@ struct FloatSteps {
 
 impl FloatSteps {
     fn new(from: impl std::fmt::LowerExp, step: impl std::fmt::LowerExp) -> Option<Self> {
-        let (from, step) = (Decimal::of(from)?, Decimal::of(step)?);
+        Self::from_decimals(Decimal::of(from)?, Decimal::of(step)?)
+    }
+
+    fn from_decimals(from: Decimal, step: Decimal) -> Option<Self> {
         let exponent = from.exponent.min(step.exponent);
         Some(Self { base: from.at(exponent)?, step: step.at(exponent)?, exponent })
+    }
+
+    fn point(&self, steps: i128) -> Option<Decimal> {
+        if steps < 0 {
+            return None;
+        }
+        Some(Decimal { digits: self.base.checked_add(self.step.checked_mul(steps)?)?, exponent: self.exponent })
     }
 
     fn nearest(&self, value: Decimal) -> Option<i128> {
@@ -1141,20 +1204,66 @@ mod tests {
         assert_eq!(bounds.read(&Entry::typed("0.3")), Some(0.3));
     }
 
+    fn assert_f32_prefill(bounds: Bounds<f32>, value: f32, expected: &str) {
+        let entry = Entry::from(value);
+        let attr = bounds.input_value(&entry);
+        let html = crate::html! { <input type="number" value={attr} {..bounds}> }.to_html();
+        let drawn = html.strip_prefix(r#"<input type="number" value=""#).unwrap().split_once('"').unwrap().0;
+        assert_eq!(drawn, expected);
+        assert!(bounds.holds(value));
+        assert_eq!(bounds.read(&Entry::typed(drawn)).map(f32::to_bits), Some(value.to_bits()));
+
+        let mut widget = String::new();
+        bounds.number_field_attrs(&entry).render_attrs(&mut widget);
+        assert!(widget.starts_with(&format!(
+            r#" value="{drawn}" min="{}" max="{}" step="{}""#,
+            bounds.min(),
+            bounds.max(),
+            bounds.step_size()
+        )));
+    }
+
     #[test]
-    fn fractional_prefill_does_not_guess_another_decimal_that_rounds_to_the_same_f32() {
-        let draw = |bounds: Bounds<f32>, value| {
-            let mut out = String::new();
-            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
-            out
-        };
-        let bounds = Bounds::new(0.25, 2e6).step(1.0);
-        assert_eq!(draw(bounds, 1_234_567.25), r#" value="1234567.25""#);
-        assert_eq!(bounds.read(&Entry::typed("1234567.25")), Some(1_234_567.25));
-        // The finer fixed spelling is still off the real grid. That separate alias
-        // problem does not justify replacing the old presentation here.
-        let bounds = Bounds::new(0.025, 2e6).step(0.12);
-        assert_eq!(draw(bounds, 1_000_000.125), r#" value="1000000.12""#);
+    fn f32_prefills_use_the_drawn_decimal_grid_even_when_fixed_rounding_misses() {
+        assert_f32_prefill(Bounds::new(0.25, 2e6), 1_234_567.25, "1234567.25");
+        assert_f32_prefill(Bounds::new(0.025, 2e6).step(0.12), 1_000_000.125, "1000000.105");
+    }
+
+    #[test]
+    fn f32_prefills_recover_unrepresentable_steps_at_zero_and_fractional_minima() {
+        assert_f32_prefill(Bounds::new(0.0, 1e6).step(0.05), 335_545.10, "335545.10");
+        assert_f32_prefill(Bounds::new(0.35, 2e6), 1_234_567.35, "1234567.35");
+    }
+
+    #[test]
+    fn f32_prefills_recover_a_grid_point_with_a_finer_minimum() {
+        assert_f32_prefill(Bounds::new(1e-12, 20.0).step(0.01), 0.3, "0.300000000001");
+        // Outside the bounded fixed-decimal repair, retain the original spelling.
+        assert_f32_prefill(Bounds::new(1e-16, 10.0).step(0.1), 1.0, "1.0");
+    }
+
+    #[test]
+    fn f32_prefills_use_only_grid_points_inside_the_drawn_bounds() {
+        let bounds = Bounds::new(0.5, 10_000_000.0);
+        for (value, expected) in [(bounds.min(), "0.5"), (bounds.max() - 2.0, "9999998.5"), (bounds.max(), "9999999.5")] {
+            assert_f32_prefill(bounds, value, expected);
+        }
+        // 0.300000000001 reads as this cap but is above the native max hint.
+        assert_f32_prefill(Bounds::new(1e-12, 0.3).step(0.01), 0.3, "0.30");
+    }
+
+    #[test]
+    fn f32_prefills_keep_signed_zero_and_redisplay_submitted_text_literally() {
+        assert_f32_prefill(Bounds::new(-1.0, 1.0).step(0.5), -0.0, "-0.0");
+        let bounds = Bounds::new(0.025f32, 2e6).step(0.12);
+        let entry = Entry::typed("1000000.1800");
+        assert_eq!(bounds.read(&entry), None);
+        let attr = bounds.input_value(&entry);
+        let html = crate::html! { <input type="number" value={attr} {..bounds}> }.to_html();
+        assert!(html.starts_with(r#"<input type="number" value="1000000.1800""#));
+        let mut widget = String::new();
+        bounds.number_field_attrs(&entry).render_attrs(&mut widget);
+        assert!(widget.starts_with(r#" value="1000000.1800" min=""#));
     }
 
     #[test]
