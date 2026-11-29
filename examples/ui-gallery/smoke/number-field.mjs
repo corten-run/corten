@@ -220,8 +220,10 @@ async function fractionalMinimum(gallery) {
         await quarter.press("End");
         check("repeating End at the last step keeps Increase disabled and does not emit edits", await larger.isDisabled() && await quarter.inputValue() === "9.75" &&
           await quarter.getAttribute("data-extra-edit") === null, await quarter.inputValue());
-        const drawnMax = await quarter.evaluate(i => { const previous = i.max; i.max = "11"; i.dispatchEvent(new Event("input", { bubbles: true })); return previous; });
-        check("a new live maximum enables Increase past the old endpoint", await larger.isEnabled());
+        const drawnMax = await quarter.evaluate(i => { const previous = i.max; i.max = "11"; return previous; });
+        check("changing max alone sends no edit to refresh the buttons", await larger.isDisabled());
+        await quarter.dispatchEvent("input", { bubbles: true });
+        check("an input event refreshes Increase against the new maximum", await larger.isEnabled());
         await quarter.evaluate((i, max) => { i.max = max; i.dispatchEvent(new Event("input", { bubbles: true })); }, drawnMax);
       }
 
@@ -392,6 +394,12 @@ async function typedEnd(page, enabled, engine) {
       check("the drawn " + name + " is submittable without JavaScript", text === expected &&
         sent?.status === 200 && new URLSearchParams(sent.post).get(name) === expected, JSON.stringify({ text, sent }));
     }
+    const refused = page.getByLabel("double", { exact: true });
+    await refused.evaluate(i => { i.value = "2000000.00"; i.form.noValidate = true; });
+    const bad = await submit(refused);
+    check("a plain refusal keeps the submitted spelling and tells the user what to correct",
+      bad.status === 422 && bad.post === "double=2000000.00" && await refused.inputValue() === "2000000.00" &&
+      await refused.getAttribute("aria-invalid") === "true" && await page.getByText("Enter a number on an allowed step.", { exact: true }).isVisible());
     return;
   }
   for (const [name, start, value, changed] of /** @type {const} */ ([

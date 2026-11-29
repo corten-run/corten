@@ -41,17 +41,43 @@ const CAPACITY: Bounds<f32> = Bounds::new(0.5, 10_000_000.0).step(1.0);
 const ZERO_BASE: Bounds<f32> = Bounds::new(0.0, 1_000_000.0).step(0.05);
 const OFFSET_BASE: Bounds<f32> = Bounds::new(0.35, 2_000_000.0).step(1.0);
 
+impl Inputs {
+    fn examples() -> Self {
+        Self {
+            last: 1_000_000.51.into(),
+            single: 2_000_000.0.into(),
+            double: 0.01.into(),
+            below: 0.1.into(),
+            above: 0.1.into(),
+            only: 0.0.into(),
+            aligned: 1_000_000.01.into(),
+            tiny: Entry::typed("1.0000000000000004"),
+            ordinary: 3.0.into(),
+            gauge: 1_000_000.125.into(),
+            portion: 0.3.into(),
+            capacity: 10_000_000.0.into(),
+            inside: 9_999_998.0.into(),
+            zero_base: 335_545.10.into(),
+            offset_base: 1_234_567.375.into(),
+        }
+    }
+}
+
 pub(super) async fn page(req: Req) -> HtmlResult {
-    document(&req)
+    document(&req, &Inputs::examples(), &Errors::new())
 }
 
 pub(super) async fn accept(req: Req, Form(input): Form<Inputs>) -> HtmlResult {
     let f = Inputs::FIELDS;
     let mut errors = Errors::new();
+    let mut shown = Inputs::examples();
     macro_rules! check {
         ($name:ident, $bounds:ident) => {
-            if !input.$name.is_blank() && $bounds.read(&input.$name).is_none() {
-                errors.add(f.$name, "Enter a number on an allowed step.");
+            if !input.$name.is_blank() {
+                if $bounds.read(&input.$name).is_none() {
+                    errors.add(f.$name, "Enter a number on an allowed step.");
+                }
+                shown.$name = input.$name;
             }
         };
     }
@@ -70,10 +96,14 @@ pub(super) async fn accept(req: Req, Form(input): Form<Inputs>) -> HtmlResult {
     check!(inside, CAPACITY);
     check!(zero_base, ZERO_BASE);
     check!(offset_base, OFFSET_BASE);
-    if errors.is_empty() { document(&req) } else { req.invalid(&errors, html! {}, || async { document(&req) }).await }
+    if errors.is_empty() {
+        document(&req, &shown, &errors)
+    } else {
+        req.invalid(&errors, html! {}, || async { document(&req, &shown, &errors) }).await
+    }
 }
 
-fn document(req: &Req) -> HtmlResult {
+fn document(req: &Req, values: &Inputs, errors: &Errors) -> HtmlResult {
     let f = Inputs::FIELDS;
     req.page(html! {
         <!DOCTYPE html>
@@ -84,21 +114,21 @@ fn document(req: &Req) -> HtmlResult {
             </head>
             <body>
                 <main>
-                    <EndForm name={f.last} bounds={LAST} value={1_000_000.51.into()} />
-                    <EndForm name={f.single} bounds={SINGLE} value={2_000_000.0.into()} />
-                    <EndForm name={f.double} bounds={DOUBLE} value={0.01.into()} />
-                    <EndForm name={f.below} bounds={BELOW} value={0.1.into()} />
-                    <EndForm name={f.above} bounds={ABOVE} value={0.1.into()} />
-                    <EndForm name={f.only} bounds={ONLY} value={0.0.into()} />
-                    <EndForm name={f.aligned} bounds={ALIGNED} value={1_000_000.01.into()} />
-                    <EndForm name={f.tiny} bounds={TINY} value={Entry::typed("1.0000000000000004")} />
-                    <EndForm name={f.ordinary} bounds={ORDINARY} value={3.0.into()} />
-                    <EndForm name={f.gauge} bounds={GAUGE} value={1_000_000.125.into()} />
-                    <EndForm name={f.portion} bounds={PORTION} value={0.3.into()} />
-                    <EndForm name={f.capacity} bounds={CAPACITY} value={10_000_000.0.into()} />
-                    <EndForm name={f.inside} bounds={CAPACITY} value={9_999_998.0.into()} />
-                    <EndForm name={f.zero_base} bounds={ZERO_BASE} value={335_545.10.into()} />
-                    <EndForm name={f.offset_base} bounds={OFFSET_BASE} value={1_234_567.375.into()} />
+                    <EndForm name={f.last} bounds={LAST} value={&values.last} errors={errors} />
+                    <EndForm name={f.single} bounds={SINGLE} value={&values.single} errors={errors} />
+                    <EndForm name={f.double} bounds={DOUBLE} value={&values.double} errors={errors} />
+                    <EndForm name={f.below} bounds={BELOW} value={&values.below} errors={errors} />
+                    <EndForm name={f.above} bounds={ABOVE} value={&values.above} errors={errors} />
+                    <EndForm name={f.only} bounds={ONLY} value={&values.only} errors={errors} />
+                    <EndForm name={f.aligned} bounds={ALIGNED} value={&values.aligned} errors={errors} />
+                    <EndForm name={f.tiny} bounds={TINY} value={&values.tiny} errors={errors} />
+                    <EndForm name={f.ordinary} bounds={ORDINARY} value={&values.ordinary} errors={errors} />
+                    <EndForm name={f.gauge} bounds={GAUGE} value={&values.gauge} errors={errors} />
+                    <EndForm name={f.portion} bounds={PORTION} value={&values.portion} errors={errors} />
+                    <EndForm name={f.capacity} bounds={CAPACITY} value={&values.capacity} errors={errors} />
+                    <EndForm name={f.inside} bounds={CAPACITY} value={&values.inside} errors={errors} />
+                    <EndForm name={f.zero_base} bounds={ZERO_BASE} value={&values.zero_base} errors={errors} />
+                    <EndForm name={f.offset_base} bounds={OFFSET_BASE} value={&values.offset_base} errors={errors} />
                 </main>
             </body>
         </html>
@@ -106,18 +136,23 @@ fn document(req: &Req) -> HtmlResult {
 }
 
 #[component]
-fn EndForm<T: Numeric>(name: FieldName<Entry<T>>, bounds: Bounds<T>, value: Entry<T>) -> impl Render {
+fn EndForm<'a, T: Numeric>(name: FieldName<Entry<T>>, bounds: Bounds<T>, value: &'a Entry<T>, errors: &'a Errors) -> impl Render {
+    fn input_attrs(invalid: bool, aria: &dyn corten::view::Attrs) -> &dyn corten::view::Attrs {
+        if invalid { aria } else { &[("data-step-end", "0,10,1,2")] }
+    }
     let id = EndCase(name.as_str());
+    let e = errors.within(id);
     html! {
-        <form method="post" action={NumberEnd}>
-            <label for={&id}>{name.as_str()}</label>
+        <form id={id} method="post" action={NumberEnd}>
+            <label for={e.id(name)}>{name.as_str()}</label>
             <NumberField
                 field={&Number {
                     value: value.clone(),
-                    attrs: &[("data-step-end", "0,10,1,2")],
-                    ..Number::new(id, name, bounds, "Less", "More")
+                    attrs: input_attrs(errors.has(name), &e.aria(name)),
+                    ..Number::new(e.id(name), name, bounds, "Less", "More")
                 }}
             />
+            {e.message(name)}
             <button>"Submit"</button>
         </form>
     }
