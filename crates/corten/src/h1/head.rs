@@ -307,7 +307,7 @@ pub(crate) fn build(
     };
     // A client that expects to be told, with no body to send, is told nothing.
     if framing != Framing::None {
-        begin(feed, Said { framing, expects: expects && http11 }, limit);
+        begin(feed, Said { framing, expects: expects && http11 }, bytes.len(), limit);
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
     parts.method = method;
@@ -320,18 +320,18 @@ pub(crate) fn build(
 /// Begins the body of a request whose head frames one: the connection's end of it, in `feed`,
 /// with nothing of it read or given yet. Made where the head is read, so that a head is what it
 /// was before bodies were read, and the connection holds nothing more for a request that has no
-/// body; the request's answerer finds it there (`Conn::request`).
+/// body; the request's answerer finds it there (`Conn::request`). `head`: the head's length.
 #[cold]
 #[inline(never)]
-fn begin(feed: &mut Option<Feed>, said: Said, limit: usize) {
-    let decoder = match said.framing {
+fn begin(feed: &mut Option<Feed>, said: Said, head: usize, limit: usize) {
+    let (decoder, within) = match said.framing {
         Framing::None => return,
-        Framing::Length(length) => Decoder::length(length),
-        Framing::Chunked => Decoder::chunked(limit),
+        Framing::Length(length) => (Decoder::length(length), (head as u64).saturating_add(length) <= super::READ as u64),
+        Framing::Chunked => (Decoder::chunked(limit), false),
     };
     #[cfg(test)]
     super::BODIES.set(super::BODIES.get() + 1);
-    *feed = Some(Feed::new(decoder, said.expects));
+    *feed = Some(Feed::new(decoder, said.expects, within));
 }
 
 /// For a head that is hyper's ([`Scanned::hypers`]), whose lines [`build`] does not read: refused

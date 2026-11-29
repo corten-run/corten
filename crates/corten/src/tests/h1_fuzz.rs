@@ -1757,6 +1757,63 @@ async fn a_long_unread_body_is_cut_where_hypers_reads_end() {
     }
 }
 
+/// A request whose handler answers without reading its body (a `POST` to `/wait`, 405), sent
+/// whole in one write behind three others, by a client that closes its side behind it: the
+/// gate's stream 40809 of seed 20261124, with its `Upgrade` lines renamed. hyper had all of it
+/// in its first read, of 8,192 bytes, read the body ahead of the handler to its end, found the
+/// client's end behind it and answers the request nothing. Corten's connection reads less at
+/// once (its first read is of 2,560 bytes, and none is longer than the app's limit for a head,
+/// 700 here), so the body's first piece was cut where its read ended and the rest of it read
+/// as the body was dropped. That rest is of the piece hyper read ahead, and it ended the body
+/// ahead, so this connection answers nothing too. Where the request is longer than hyper's
+/// first read, hyper had read part of the body ahead and answers, and so does this connection;
+/// where a request before it is so long that hyper's first read ends inside it, hyper answers
+/// and this connection, which cannot tell where hyper's reads ended, does not.
+#[tokio::test(start_paused = true)]
+async fn a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_read_it() {
+    let stream = |pad: usize, length: usize| {
+        let sent = format!(
+            "POST /json HTTP/1.1\r\nx-a: {}\r\nHost: localhost\r\n\r\n\
+             DELETE /echo HTTP/1.1\r\nx-up: websocket\r\nhost: localhost\r\nuser-agent: fuzz/1\r\n\r\n\
+             GET /held HTTP/1.1\r\nx-up: echo\r\nhost: localhost\r\n\r\n\
+             POST /wait HTTP/1.1\r\nhost: localhost\r\nX-UPPER: Y\r\ncontent-length: {length}\r\n\r\n{}",
+            "p".repeat(pad),
+            payload(length)
+        );
+        Stream { index: 0, writes: vec![sent.into_bytes()], closes: true, pipe: WIDE }
+    };
+    // The app's limit for a head, how long the first request's line is and the body, and whether
+    // the request with the body is answered by hyper and by Corten's connection.
+    let cases = [
+        (700, 1, 559, false, false),
+        (32 * 1024, 1, 559, false, false),
+        // The body across Corten's first read, and across its reads held to the limit.
+        (32 * 1024, 2_000, 559, false, false),
+        (700, 1, 5_000, false, false),
+        (32 * 1024, 1, 7_800, false, false),
+        // Longer than hyper's first read.
+        (32 * 1024, 1, 9_000, true, true),
+        (32 * 1024, 1, 20_000, true, true),
+        // Pushed past it by the first request: cut there, and whole in Corten's third read.
+        (32 * 1024, 5_000, 4_000, true, false),
+        (32 * 1024, 7_700, 559, true, false),
+    ];
+    for (limit, pad, length, hypers, owns) in cases {
+        let stream = stream(pad, length);
+        let (hyper, own) = (serve(false, limit), serve(true, limit));
+        let (theirs, ours) = (exchange(&hyper, &stream).await, exchange(&own, &stream).await);
+        let statuses = |outcome: &Outcome| all(outcome).iter().map(|answer| answer.status).collect::<Vec<_>>();
+        let answered = |answers: bool| [405, 200, 200].into_iter().chain(answers.then_some(405)).collect::<Vec<_>>();
+        let what = format!("a limit of {limit}, a line of {pad} bytes before, a body of {length}");
+        assert_eq!(statuses(&theirs), answered(hypers), "hyper's, {what}");
+        assert_eq!(statuses(&ours), answered(owns), "own, {what}");
+        assert!(theirs.closed && ours.closed, "{what}");
+        let (short, long) = if hypers { (&ours, &theirs) } else { (&theirs, &ours) };
+        assert!(long.before.0.starts_with(&short.before.0), "{what}: the bytes before the cut differ");
+        assert_eq!(hypers == owns, theirs == ours, "{what}");
+    }
+}
+
 /// An answer that waits for its client to read it is cut when the client closes its side, on
 /// both connections: hyper looks for the client's end each time its task is woken while a request
 /// is being answered and nothing the client sent is unread, before it writes any more, and gives

@@ -886,13 +886,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// hyper stops reading there and notes nothing.
     ///
     /// `true` when the body ended in that piece: hyper knew the body's end before the app
-    /// dropped the body ([`Fed::EndedAhead`]).
+    /// dropped the body ([`Fed::EndedAhead`]). That piece is the one the app was given and did
+    /// not take, or took since this task last ran, or, where nothing was read ahead, the first
+    /// read here; and where a read of this connection's cut it, what followed too, read here,
+    /// if the request, head and body, is no longer than hyper's first read
+    /// ([`body::Reading::within`]). So a request that came whole in one write with what was
+    /// sent before it, within hyper's first read, has its body end ahead wherever this
+    /// connection's shorter reads (its first, or one held to the app's limit for a head) ended.
     #[cold]
     #[inline(never)]
     fn pass(&mut self, cx: &mut Context<'_>, mut pieces: u8) -> bool {
         let Some(feed) = self.feed.take() else { return false };
         let mut reading = feed.reading();
-        let ahead = pieces == 2;
+        let (ahead, within) = (pieces == 2, reading.within);
         let (mut rest, mut passed, mut quiet) = (reading.cut, 0, false);
         #[cfg(test)]
         PASSES.set((PASSES.get().0 + 1, PASSES.get().1 + usize::from(rest)));
@@ -935,7 +941,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             self.unkept = !quiet;
             return false;
         }
-        ahead && pieces == 2
+        // Nothing was taken past the piece hyper read ahead: none of it was given (two pieces
+        // to read), or the end is in what followed a piece this connection's read cut, the
+        // given one's or the first read here (`rest`), of a request hyper's first read holds.
+        pieces == 2 || (pieces == 1 && rest && within)
     }
 
     /// Behind an answer whose request's body is unfinished: the answer goes out, and the body is

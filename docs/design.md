@@ -13607,7 +13607,12 @@ rules something out.
     out to be wrong, or its client leaves, in the part one had read and the other had not,
     one says `connection: close` and the other closes without saying it. Nothing is answered
     twice or out of order by that, and the bytes before the cut are the same.
-    `a_long_unread_body_is_cut_where_hypers_reads_end` fixes both sides of it. This is the
+    `a_long_unread_body_is_cut_where_hypers_reads_end` fixes both sides of it. So does a client
+    that closes its side behind a dropped body: where the requests before it take so much of
+    hyper's first read that the read ends inside the body, hyper had not read the body's end
+    ahead and answers the request, and this connection, which measures the request alone
+    against that read, answers nothing
+    (`a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_read_it`). This is the
     difference the handoff had, drawn from the other end: hyper's reads were then counted
     from the request with the body, by a read made behind the bytes handed over.
 
@@ -13647,7 +13652,19 @@ rules something out.
     answer's body waited, and took all of the answer back; the long run at `4887f7e42` met
     that in one stream of 255,448. Where the request's body is found to have ended in the
     turn that writes the answer's beginning, what that turn wrote now goes out before the
-    client's end is looked for (`Conn::poll_waiting`).
+    client's end is looked for (`Conn::poll_waiting`). The end hyper read ahead is that also
+    where a read of this connection's cut the body's first piece. Its reads are shorter than
+    hyper's first, of 8,192 bytes: its first is of 2,560, and none is longer than the app's
+    limit for a head. So a body that came whole in one write within hyper's first read can be
+    cut here and its rest read only as the body is dropped, and that end was taken for one
+    found as the handler dropped it: the answer was written to a client that had closed its
+    side behind the body, which hyper answers nothing. The gate of the branch that switches
+    protocols met that at `65961e2e9`, in its stream 40809 of seed 20261124 (a limit of 700 and
+    a `405` to a `POST` with a body of 559 bytes). What follows such a cut, to the piece's end, is
+    now of the piece hyper read ahead where the request, head and body, is no longer than that
+    read (`Conn::pass`), and
+    `a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_read_it` holds it
+    at both limits, across each read's end, and past hyper's first read.
 
     Three things here are not hyper's, and cannot be made so by a look. Each comes from what
     hyper has read by a time and this connection has not: hyper reads a piece of a body ahead
