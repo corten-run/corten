@@ -34,14 +34,16 @@ function standIn() {
     'echo "$*" >> "$CARGO_TARGET_DIR/cargo-args"',
     '[ -z "${STAND_IN_FAILS:-}" ] || exit 101',
     'if [ "$*" = "build --release --features own-http1 --message-format=json" ]; then',
-    '  if [ "${STAND_IN_RESULT:-}" = "" ] || [ "$STAND_IN_RESULT" = plain-success ]; then',
+    '  if [ "${STAND_IN_RESULT:-}" = "" ] || [ "$STAND_IN_RESULT" = plain-success ] || [ "$STAND_IN_RESULT" = json-success ]; then',
     '    if [ "$STAND_IN_RESULT" = plain-success ]; then echo "a macro wrote to stdout"; fi',
     `    echo '{"reason":"build-finished","success":true}'`,
     '    if [ "$STAND_IN_RESULT" = plain-success ]; then echo "another plain line"; fi',
+    `    if [ "$STAND_IN_RESULT" = json-success ]; then echo '{"reason":"cache-report","value":1}'; fi`,
     '  else',
+    `    if [ "$STAND_IN_RESULT" = json-failure ]; then echo '{"reason":"cache-report","value":1}'; fi`,
     '    if [ "$STAND_IN_RESULT" = plain-failure ]; then echo "an unstructured diagnostic"; fi',
     '    if [ "$STAND_IN_RESULT" = malformed ]; then printf "{\\n"; fi',
-    `    sites=$(awk '$0 == "    Ok(app.own_http1(true))" { print NR }' src/main.rs)`,
+    `    sites=$(awk '$0 == "    Ok((app.own_http1(own), own))" { print NR }' src/main.rs)`,
     `    site=$(printf '%s\\n' "$sites" | head -n 1)`,
     `    receiver='corten::App<M>'`,
     `    wording='in the current scope'`,
@@ -50,14 +52,16 @@ function standIn() {
     `      wrong-site) site=$(printf '%s\\n' "$sites" | tail -n 1) ;;`,
     `      wrong-wording) wording='in this scope' ;;`,
     `    esac`,
-    `    printf '{"reason":"compiler-message","target":{"name":"probe","src_path":"src/main.rs"},"message":{"level":"error","code":{"code":"E0599"},"message":"no method named \`own_http1\` found for struct \`%s\` %s","spans":[{"is_primary":true,"file_name":"src/main.rs","line_start":%s,"line_end":%s,"text":[{"text":"    Ok(app.own_http1(true))","highlight_start":12,"highlight_end":21}]}]}}\\n' "$receiver" "$wording" "$site" "$site"`,
+    `    printf '{"reason":"compiler-message","target":{"name":"probe","src_path":"src/main.rs"},"message":{"level":"error","code":{"code":"E0599"},"message":"no method named \`own_http1\` found for struct \`%s\` %s","spans":[{"is_primary":true,"file_name":"src/main.rs","line_start":%s,"line_end":%s,"text":[{"text":"    Ok((app.own_http1(own), own))","highlight_start":13,"highlight_end":22}]}]}}\\n' "$receiver" "$wording" "$site" "$site"`,
     `    if [ "$STAND_IN_RESULT" = extra ]; then echo '{"reason":"compiler-message","target":{"name":"probe","src_path":"src/main.rs"},"message":{"level":"error","code":{"code":"E0308"},"message":"mismatched types","spans":[]}}'; fi`,
     `    if [ "$STAND_IN_RESULT" != incomplete ]; then echo '{"reason":"build-finished","success":false}'; fi`,
     '    if [ "$STAND_IN_RESULT" = other-status ]; then exit 2; fi',
     '    exit 101',
     '  fi',
     'elif [ "${STAND_IN_RESULT:-}" = missing-and-retry-fails ]; then exit 101; fi',
-    'echo "a probe built in $(pwd)" > "$CARGO_TARGET_DIR/release/probe"',
+    'printf "#!/bin/sh\\n# a probe built in %s\\n" "$(pwd)" > "$CARGO_TARGET_DIR/release/probe"',
+    `printf '%s\\n' '[ "$*" = "0 check-mode" ] && [ "\${STAND_IN_BAD_MODE:-}" != "\${PROBE_OWN_HTTP1:-off}" ]' >> "$CARGO_TARGET_DIR/release/probe"`,
+    'chmod +x "$CARGO_TARGET_DIR/release/probe"',
     "printf '\\n[[package]]\\nname = \"%s\"\\nversion = \"%s\"\\n' request-cost-probe 0.0.0 ${STAND_IN_ADDS:-} >> Cargo.lock",
     "",
   ].join("\n");
@@ -141,13 +145,16 @@ test("build.sh leaves the probe built against the commit's tree at bin/<commit>,
     assert.equal(built.status, 0, built.stderr);
     assert.equal(built.stdout, `built ${directory}/bin/${commit} (with own-http1)\n`);
     assert.equal(readFileSync(join(directory, "bin", `${commit}.own-http1`), "utf8"), "with\n");
-    assert.match(readFileSync(join(directory, "bin", commit), "utf8"), /^a probe built in .*\/built\/probe$/m);
+    assert.match(readFileSync(join(directory, "bin", commit), "utf8"), /^# a probe built in .*\/built\/probe$/m);
     // The commit's tree beside the probe's copy, which has the commit's lock file.
     assert.ok(existsSync(join(directory, "work", "crates", "corten", "Cargo.toml")));
     assert.ok(readFileSync(join(directory, "probe", "Cargo.lock"), "utf8").startsWith(git("show", "HEAD:Cargo.lock").stdout));
     const failed = stand.build(directory, { STAND_IN_FAILS: "1" });
     assert.equal(failed.status, 101, failed.stderr);
     assert.deepEqual([existsSync(join(directory, "bin", commit)), existsSync(join(directory, "bin", `${commit}.own-http1`))], [false, false], "the earlier build's binary or record was left");
+    const wrongMode = stand.build(directory, { STAND_IN_BAD_MODE: "1" });
+    assert.equal(wrongMode.status, 1, wrongMode.stderr);
+    assert.ok(!existsSync(join(directory, "bin", commit)) && !existsSync(join(directory, "bin", `${commit}.own-http1`)));
   } finally {
     stand.remove();
   }
@@ -168,7 +175,7 @@ test("build.sh builds the probe with its own-http1 feature for a commit whose Co
     copyFileSync(join(kit, "probe", "Cargo.toml"), join(probe, "Cargo.toml"));
     // The guarded call can move; an identical call line elsewhere still cannot cause fallback.
     const source = readFileSync(join(kit, "probe", "src", "main.rs"), "utf8");
-    writeFileSync(join(probe, "src", "main.rs"), `\n${source}\nfn other(app: App) -> Result<App, Box<dyn std::error::Error>> {\n    Ok(app.own_http1(true))\n}\n`);
+    writeFileSync(join(probe, "src", "main.rs"), `\n${source}\nfn other(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {\n    Ok((app.own_http1(own), own))\n}\n`);
     for (const file of ["Cargo.toml", "Cargo.lock", "README.md", "docs/design.md", "crates/corten/Cargo.toml"]) writeFileSync(join(repository, file), "");
     const inRepository = (/** @type {string[]} */ ...args) => spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: repository, encoding: "utf8" });
     assert.equal(inRepository("init", "-q").status, 0);
@@ -188,7 +195,7 @@ test("build.sh builds the probe with its own-http1 feature for a commit whose Co
       rmSync(attempts, { force: true });
       return spawnSync("sh", [join(repository, "bench", "request-cost", "build.sh"), at, directory], { cwd: repository, env: { ...process.env, STAND_IN_RESULT: result, PATH: `${join(stand.outside, "bin")}${delimiter}${process.env.PATH}` }, encoding: "utf8" });
     };
-    for (const [at, result, record, calls] of /** @type {const} */ ([[has, "", "with", enabled], [has, "plain-success", "with", enabled], [lacks, "missing", "without", `${enabled}build --release\n`]])) {
+    for (const [at, result, record, calls] of /** @type {const} */ ([[has, "", "with", enabled], [has, "plain-success", "with", enabled], [has, "json-success", "with", enabled], [lacks, "missing", "without", `${enabled}build --release\n`]])) {
       const built = build(at, result);
       assert.equal(built.status, 0, built.stderr);
       assert.ok(built.stdout.endsWith(`built ${directory}/bin/${at} (${record} own-http1)\n`), built.stdout);
@@ -196,7 +203,7 @@ test("build.sh builds the probe with its own-http1 feature for a commit whose Co
       assert.equal(readFileSync(join(directory, "bin", `${at}.own-http1`), "utf8"), `${record}\n`);
       assert.ok(existsSync(join(directory, "bin", at)));
     }
-    for (const result of ["extra", "incomplete", "other-status", "missing-and-retry-fails", "wrong-receiver", "wrong-site", "wrong-wording", "plain-failure", "malformed"]) {
+    for (const result of ["extra", "incomplete", "other-status", "missing-and-retry-fails", "wrong-receiver", "wrong-site", "wrong-wording", "plain-failure", "json-failure", "malformed"]) {
       const built = build(lacks, result);
       assert.equal(built.status, result === "other-status" ? 2 : 101, result);
       assert.equal(readFileSync(attempts, "utf8"), result === "missing-and-retry-fails" ? `${enabled}build --release\n` : enabled, result);

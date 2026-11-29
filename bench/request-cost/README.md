@@ -81,11 +81,14 @@ run requires `own_http1=on` on that line; a probe that omits the mode can only b
 switch-off runs.
 
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
-`App::own_http1`. Plain stdout does not invalidate a successful build. The kit tries without the
-feature only when the failed build's output is structured and Cargo's only compiler error is
+`App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate
+a successful build. The kit tries without the feature only when the failed build's output is
+structured and Cargo's only compiler error is
 that the probe's guarded call in `switched` has no such method. The diagnostic must point to
 that call in the copied source; moving it keeps the match, but changing the guard, signature
-or call requires updating the matcher. The build records `with` or `without` beside the binary.
+or call requires updating the matcher. Before saving a build with the switch, `build.sh` checks
+both modes on the compiled probe with an uncounted loopback GET: only hyper sends the test
+answer's `Trailer` header. The build records `with` or `without` beside the binary.
 The launcher accepts the probe's exact `NO own_http1:` line only with exit status 1, the
 switch requested and a `without` build record. Any other stop before `READY` fails the run.
 For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a figure, as
@@ -495,7 +498,8 @@ On one runner it does what [Running it](#running-it) says, the first three by
 
 The hosted job starts with a fresh directory. When reusing one locally, `job.sh read` clears
 known readings and case captures from both sides before looking for a probe or checking the
-cutoff. It leaves unrelated captures and the build records alone. It appends its `answers` and
+cutoff. It leaves unrelated captures and the build records alone. `compare.mjs` compares only
+validated case captures; `job.sh read` does not compare the directories. It appends its `answers` and
 `readings` times to `seconds`, so that file also holds the times from prior invocations.
 `compare.mjs` does not read it.
 

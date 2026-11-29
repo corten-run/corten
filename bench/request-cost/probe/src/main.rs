@@ -160,31 +160,57 @@ fn own_http1() -> Result<bool, Box<dyn std::error::Error>> {
 
 // build-output.mjs matches the guard, signature and call as written; update it if any changes.
 #[cfg(feature = "own-http1")]
-fn switched(app: App) -> Result<App, Box<dyn std::error::Error>> {
-    Ok(app.own_http1(true))
+fn switched(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
+    Ok((app.own_http1(own), own))
 }
 
 #[cfg(not(feature = "own-http1"))]
-fn switched(_: App) -> Result<App, Box<dyn std::error::Error>> {
+fn switched(_: App, _: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
     let word = "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1";
     eprintln!("{word}");
     Err(word.into())
 }
 
+#[corten::routes]
+mod mode_check {
+    #[route("/", get = crate::trailed, unstaged)]
+    pub struct Root;
+}
+
+async fn trailed() -> ([(&'static str, &'static str); 2], &'static str) {
+    ([("transfer-encoding", "chunked"), ("trailer", "x-probe-mode")], "ok")
+}
+
+/// Hyper announces the trailer; Corten's own connection drops the header (guide, The server).
+async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut client = tokio::net::TcpStream::connect(address).await?;
+    client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await?;
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).await?;
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_default();
+    let trailer = head.lines().any(|line| line.eq_ignore_ascii_case("trailer: x-probe-mode"));
+    if !head.starts_with("HTTP/1.1 200 ") || body != "2\r\nok\r\n0\r\n\r\n" || trailer == own {
+        return Err(std::io::Error::other(format!("connection check failed with own_http1={own}: {answer:?}")));
+    }
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|pages|public-page|screen>";
+    let usage = "usage: <port> <api|pages|public-page|screen|check-mode>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let app = match args.get(2).map(String::as_str) {
         Some("api") => App::new(Routes::new()).api(url::api),
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("screen") => App::new(screens::router()),
+        Some("check-mode") => App::new(mode_check::router()),
         _ => return Err(usage.into()),
     };
-    let own = own_http1()?;
-    let app = if own { switched(app)? } else { app };
+    let requested = own_http1()?;
+    let (app, own) = if requested { switched(app, requested)? } else { (app, false) };
     let mode = if own { "on" } else { "off" };
     check_allocator()?;
     if std::env::var_os("PROBE_IDLE_MEMORY").is_some() {
@@ -197,6 +223,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     socket.bind(([127, 0, 0, 1], port).into())?;
     let listener = socket.listen(4096)?;
     eprintln!("READY {} on {port} own_http1={mode}", args[2]);
-    corten::serve_on(vec![listener], app).await?;
+    let address = listener.local_addr()?;
+    let serve = corten::serve_on(vec![listener], app);
+    if args[2] == "check-mode" {
+        tokio::select! {
+            result = serve => { result?; return Err("probe stopped during the connection check".into()); }
+            result = tokio::time::timeout(std::time::Duration::from_secs(5), check_mode(address, requested)) => result??,
+        }
+        eprintln!("connection check passed (own_http1={mode})");
+    } else {
+        serve.await?;
+    }
     Ok(())
 }
