@@ -81,8 +81,8 @@ these proposed fields has been invented as passing native evidence in this slice
 
 #### Historical API Proposal Pending Agreement
 
-Read-only inspection of an earlier private author tree confirmed the three-key API and fixed
-entry above. Its verifier is still synchronous, has only three native adapters,
+Read-only inspection of an earlier private author tree confirmed the three-key API and
+[fixed campaign entry](CLOUD.md#reservation-and-ownership). Its verifier is still synchronous, has only three native adapters,
 and returns blocked/failed/invalid, never verified. The worker already awaits an
 async return without changing those input keys or passing host/approval context.
 The planned native `inspectSaved(binding, folder)` adapters belong behind that

@@ -551,6 +551,11 @@ before merging. Check the combined result, not just each branch: after the first
 lands, merge the updated base into the second branch and let its pull-request checks pass
 on that merge. Two passing checks against the old base do not check the combined file.
 
+If an oversized blob has already landed on `main`, splitting the guide fixes its tree,
+not the historical range. Record the offending commit, path and blob on the issue.
+Do not present a later base as verified merely because a pull request against it passes;
+the [CI recovery procedure](#checks) requires evidence for the history up to that base.
+
 The base is the commit the change merges into: `--base <revision>`, else `CORTEN_BENCH_SIZE_BASE`,
 else the merge base with `origin/main`, also when the checked commit is a merge commit: a topic
 that has merged `main` keeps its own earlier commits behind its first parent, and they are part of
