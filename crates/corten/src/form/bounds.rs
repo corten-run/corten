@@ -408,7 +408,7 @@ impl<T: Numeric> Spacing<T> for T {
         });
         // Compute the grid in the original decimal spellings first. Compact its HTML
         // representation, not the binary float: rounding a decimal again can change its step.
-        if compact_bounds(out, min, max, step) {
+        if long_fraction(out, &step) && compact_bounds(out, [min, max, step], [bounds.min, bounds.max, bounds.step]) {
             if let Some((_, value)) = &mut prefill {
                 compact_fraction(value, 0..value.len());
             }
@@ -456,20 +456,19 @@ fn compact_fraction(out: &mut String, range: std::ops::Range<usize>) {
     }
 }
 
+#[inline]
+fn long_fraction(out: &str, step: &std::ops::Range<usize>) -> bool {
+    step.len() > 19 && out[step.clone()].starts_with("0.")
+}
+
 // With a sub-ULP step at a bound, native stepping cannot distinguish every
 // point. Keep the ordinary field's existing spelling rather than substituting
 // a native step that may not move. Only called for long fractional steps.
-fn compact_bounds(
-    out: &mut String,
-    min: std::ops::Range<usize>,
-    max: std::ops::Range<usize>,
-    step: std::ops::Range<usize>,
-) -> bool {
-    if step.len() <= 19 || !out[step.clone()].starts_with("0.") {
-        return false;
-    }
-    let (Ok(lo), Ok(hi), Ok(gap)) =
-        (out[min.clone()].parse::<f64>(), out[max.clone()].parse::<f64>(), out[step.clone()].parse::<f64>())
+#[cold]
+#[inline(never)]
+fn compact_bounds<T: Numeric>(out: &mut String, [min, max, step]: [std::ops::Range<usize>; 3], [lo, hi, gap]: [T; 3]) -> bool {
+    let (Some(lo), Some(hi), Some(gap)) =
+        (lo.input_double(&out[min.clone()]), hi.input_double(&out[max.clone()]), gap.input_double(&out[step.clone()]))
     else {
         return false;
     };
@@ -563,7 +562,20 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
 }
 
 mod sealed {
-    pub trait Sealed {}
+    pub trait Sealed {
+        fn input_double(&self, drawn: &str) -> Option<f64> {
+            drawn.parse().ok()
+        }
+    }
+}
+
+impl sealed::Sealed for f32 {}
+impl sealed::Sealed for f64 {
+    // The shortest f64 spelling round-trips. A shortest f32 spelling only
+    // round-trips to f32; its browser double is not necessarily f64::from(value).
+    fn input_double(&self, _: &str) -> Option<f64> {
+        Some(*self)
+    }
 }
 
 macro_rules! whole {
@@ -609,7 +621,6 @@ whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usiz
 
 macro_rules! float {
     ($($t:ty),*) => {$(
-        impl sealed::Sealed for $t {}
         impl Float for $t {
             fn write_value(self, out: &mut String) {
                 // Written out unless that would take more than 18 digits. Measured on 6,222 numbers,
@@ -756,7 +767,8 @@ macro_rules! float {
                 let b = data.len();
                 data.push(',');
                 step.write_widget_bound(data);
-                if compact_bounds(data, lo_start..a, a + 1..b, b + 1..data.len()) {
+                let spacing = b + 1..data.len();
+                if long_fraction(data, &spacing) && compact_bounds(data, [lo_start..a, a + 1..b, spacing], [min, self, step]) {
                     // The browser may accept a near-grid cap, or overshoot the cap on a
                     // ten-step increase. Derive the endpoint from the handler's own grid.
                     let hint = (|| {
@@ -1602,6 +1614,31 @@ mod tests {
             assert_eq!(Decimal::fixed_hint(text, 15), None);
         }
         assert_eq!(Decimal::fixed_hint("9999999999999999999", usize::MAX), None);
+    }
+
+    #[test]
+    fn compact_steps_use_the_browser_double_not_a_widened_single() {
+        fn attrs<T: Numeric>(bounds: Bounds<T>) -> (String, String) {
+            let entry = Entry::default();
+            let field = bounds.number_field_attrs(&entry);
+            let (mut input, mut hint) = (String::new(), String::new());
+            field.render_attrs(&mut input);
+            field.write_attr(" data-step-end", &mut hint);
+            (input, hint)
+        }
+        let cap = 2.0_f32.powi(-28);
+        let exact = f64::from(cap);
+        let drawn = cap.to_string().parse::<f64>().unwrap();
+        let step = 6e-25;
+        // Display puts the single just above the power of two. The browser's
+        // downward ULP is twice the one at the exact power of two.
+        assert!(exact - exact.next_down() <= step && step < drawn - drawn.next_down());
+        let (input, hint) = attrs(Bounds::new(0_f32, cap).step(step as f32));
+        assert!(input.contains(&format!(" step=\"{}\"", step as f32)));
+        assert!(hint.is_empty());
+        let (input, hint) = attrs(Bounds::new(0_f64, exact).step(step));
+        assert!(input.contains(" step=\"6e-25\""));
+        assert!(hint.contains(",6e-25,"));
     }
 
     #[test]
