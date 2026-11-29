@@ -639,8 +639,9 @@ current app membership beside one indexed result. The original must be
 verified, with confirmed deletion, and its exact indexed archive and extracted
 tree must pass strict replay at its measured commit. Admission replays this
 archive only when selecting Catalog. Approval binds the original host ID,
-state, archive and tree; dispatch rechecks them, and the complete same-account
-census must not list that ID even if its name or tags have changed. Other peer
+state, archive and tree; dispatch rechecks them. The complete same-account
+census must fit one response and must not list that ID even if its name or tags
+have changed. Other peer
 and census checks are unchanged, including those for a retained download.
 Do not change the index or the original files. The report keeps the original
 and current attempts separate and shows the original result until a current

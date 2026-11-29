@@ -254,7 +254,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
           assert.ok(row.outcome === "verified" && snapshot.stateSha256 === stateSha256 && snapshot.archiveSha256 === archives[group],
             "historical Catalog result or archive pin changed during replay");
           const { accountId } = manifest.provider;
-          indexedRecord.catalogResult = { round, accountId, id: state.id, ...snapshot };
+          indexedRecord.catalogResult = { round, accountId, id: state.id, nameSha256: digest(state.name), tagSha256: digest(state.tag), ...snapshot };
           needsCensus.add(accountId);
         } catch (error) { refuseAdmission("custody-replay", error); }
       }

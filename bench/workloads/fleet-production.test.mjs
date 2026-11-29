@@ -454,7 +454,7 @@ function interruptDownload(slot, group, round) {
   return { local, savePath, state, download, lock };
 }
 
-for (const scenario of ["current roster", "missing peer", "renamed old host", "archive changed at dispatch"]) test(`indexed Catalog roster change: ${scenario}`, { timeout: 90000 }, async (t) => {
+for (const scenario of ["current roster", "missing peer", "renamed old host", "unstable census", "archive changed at dispatch"]) test(`indexed Catalog roster change: ${scenario}`, { timeout: 90000 }, async (t) => {
   const catalog = "catalog-page", peer = "recoverable-live", withPeer = ["current roster", "missing peer"].includes(scenario);
   const p = fixture(t, "success", undefined, scenario === "archive changed at dispatch" ? {
     path: ["..", "retained", catalog, "groups-r20", "results.tgz"], group: catalog, changeArchive: true,
@@ -473,6 +473,7 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "a
   const reportCatalog = (value) => value.groups.find(({ group }) => group === catalog);
   const initial = await report();
   assert.equal(reportCatalog(initial).result.round, "r20");
+  assert.equal(reportCatalog(initial).result.selection.apps.length, 7);
   assert.ok(initial.eligibleToRun.includes(catalog));
   const peerSlot = path.join(p.h.base, peer);
   let peerTree;
@@ -492,8 +493,10 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "a
     await assert.rejects(prepare(catalog, "r21", ["--offline-handoff"]), /offline|monitored/);
   }
   assert.equal(await prepare(catalog), 3);
+  const current = path.join(p.h.base, catalog), manifest = readFleet(current, "r21");
   const { subject, approvalSha256 } = await preview(catalog);
   assert.ok(subject.fleet.selection.groups[0].apps.includes("proa"));
+  assert.equal(subject.fleet.selection.groups[0].apps.length, 8);
   const { indexedCustody: [{ catalogResult }], peers } = subject.continuation;
   assert.equal(catalogResult.id, "900");
   assert.equal(catalogResult.archiveSha256, fileHash(oldArchive));
@@ -505,14 +508,15 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "a
   if (scenario === "renamed old host")
     fs.writeFileSync(p.hosts, JSON.stringify([{ id: 900, name: "renamed-catalog", tags: [], size_slug: "c-8",
       region: { slug: "sfo3" }, networks: { v4: [{ type: "public", ip_address: "192.0.2.200" }] } }]));
+  if (scenario === "unstable census")
+    fs.writeFileSync(p.hosts + ".census-next", JSON.stringify({ id: 800, name: "not-the-historical-host", tags: [] }));
   const result = await launch(catalog, approvalSha256);
   const trace = p.events().slice(before), state = p.saved(path.join(catalog, catalog));
   if (scenario === "current roster") {
     assert.equal(result, 3, JSON.stringify(p.output.at(-1)));
     assert.deepEqual(trace.filter(({ method }) => method === "POST").map(({ group }) => group), [catalog]);
     assert.equal(trace.some(({ method }) => method === "DELETE"), false);
-    const current = path.join(p.h.base, catalog);
-    collected(current, readFleet(current, "r21").manifest, catalog, state, new Date().toISOString());
+    collected(current, manifest.manifest, catalog, state, new Date().toISOString());
     const after = await report(), row = reportCatalog(after);
     assert.equal(row.result.round, "r21");
     assert.deepEqual(row.attempts.map(({ round, outcome, matchesCurrentContract }) => [round, outcome, matchesCurrentContract]),
@@ -524,8 +528,10 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "a
     assert.equal(trace.some(({ method }) => method === "POST" || method === "DELETE"), false);
     assert.equal(state.createIntentAt, undefined);
     const refusal = { "missing peer": /owned droplet missing/, "renamed old host": /deleted historical Catalog host is listed/,
-      "archive changed at dispatch": /local custody or cancellation refused create before dispatch/ }[scenario];
+      "unstable census": /pre-create census incomplete/, "archive changed at dispatch": /local custody or cancellation refused create before dispatch/ }[scenario];
     assert.match(p.refusals().flat().join("\n"), refusal);
+    if (scenario === "unstable census")
+      assert.equal(trace.filter(({ path }) => path?.startsWith("/v2/droplets?")).length, 1, "do not retake the census");
     if (scenario === "archive changed at dispatch") {
       assert.ok(!fs.readFileSync(oldArchive).equals(oldBytes), "fault happened only after create intent");
       fs.writeFileSync(oldArchive, oldBytes);
@@ -533,6 +539,7 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "a
   }
   assert.equal(trace.some(({ group }) => group === peer), false);
   if (withPeer) assert.equal(treeHash(peerSlot), peerTree);
+  assert.deepEqual(fs.readFileSync(manifest.path), manifest.bytes);
   assert.deepEqual(fs.readFileSync(index), indexBytes);
   assert.equal(treeHash(retained), oldTree);
 });

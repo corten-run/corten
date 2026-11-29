@@ -516,9 +516,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       "an earlier historical host is listed; preserve reservation");
     historicalHostsAbsent = complete && !listed;
   } : undefined;
-  // The worker returns at most one compact witness. Keep quarantine targets
-  // ahead of external failures, which are all checked against the complete census.
-  const censusTargets = quarantined.length ? quarantined : externalFailures.slice(0, 1);
+  // Use the single-response census for the deleted Catalog ID too: an offset
+  // page or retake cannot prove absence. Keep existing witness targets first.
+  const censusTargets = quarantined.length ? quarantined : externalFailures.length ? externalFailures.slice(0, 1)
+    : indexedCatalog ? [indexedCatalog] : [];
   stage = "controller-construction";
   const task = controller({ ...options, stateDir: plan.subject.stateRoot }, { run: authorizedRun, repo, inspect, captureReplay, sleep, interrupted,
     mergedHead: remoteHead, settle: () => providerRun.close(), authorizeAudit: authorizeLocked, approvedFleetSha256: plan.subject.fleetSha256, remainingAdmission,

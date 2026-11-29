@@ -847,15 +847,17 @@ export function recheckIndexedLaunchCustody(root, indexSha256, custody) {
     assert.equal(intent("launch-intent.json", readLaunchIntent), launch, "historical launch intent changed");
     assert.equal(intent("remaining-intent.json", readRemainingIntent), remaining, "historical remaining intent changed");
     if (catalogResult) {
-      const { round, accountId, id, ...snapshot } = catalogResult;
+      const { round, accountId, id, nameSha256, tagSha256, ...snapshot } = catalogResult;
       assert.ok(round === entry.round && snapshot.group === "catalog-page"
         && differsCatalogRoster(fleet.manifest.selection.groups.find(({ group }) => group === snapshot.group))
         && Object.hasOwn(entry.archives, snapshot.group) && snapshot.archiveSha256 === entry.archives[snapshot.group]
         && accountId === fleet.manifest.provider.accountId, "historical Catalog pin changed");
-      const { state } = readGroup(fleet, snapshot.group);
-      assert.ok(state?.id === id && state.status === "collected" && state.collectedAt && state.validation?.status === "verified"
-        && state.deletionIntentAt && state.destroyedAt, "historical Catalog deletion or result changed");
       recheckCollectedGroup(fleet, snapshot);
+      const { state, stateSha256, outcome } = readGroup(fleet, snapshot.group);
+      assert.ok(outcome === "available" && stateSha256 === snapshot.stateSha256
+        && state.id === id && state.status === "collected" && state.collectedAt && state.validation?.status === "verified"
+        && state.deletionIntentAt && state.destroyedAt && nameSha256 === digest(state.name) && tagSha256 === digest(state.tag)
+        && !present(join(saved, snapshot.group, ".groups-launch.lock")), "historical Catalog deletion or result changed");
     }
   }
 }
