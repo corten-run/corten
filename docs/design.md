@@ -11729,7 +11729,13 @@ rules something out.
     2026-11-28, checked the plan, placement records, counters and answer headers of the four
     ordinary pilots of `9fb04bdfa` against the original SHA-256 lists and recomputed the phase diagnostic,
     retrospectively regrouped block medians and model counts with the placement kit, from
-    `evidence/placement-balanced-phase-2337`. No fresh balanced-phase pilot ran.
+    `evidence/placement-balanced-phase-2337`. No fresh balanced-phase pilot ran;
+    2026-11-29, reopened by the change to [Choice 76](#choice-counted-or-measured) that stops
+    an idle miss by resident growth, beside unchanged live bytes, from keeping a pull request
+    measured, and read against item 2 and the placement kit's page at `17076865b`: fewer pull
+    requests owe a placement reading, and how one is declared, sized, run and read is as it
+    was, as is a decided miss of a placement run, which nothing clears. This Choice stands,
+    with no run made for it.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -12292,7 +12298,34 @@ rules something out.
     the change, and no longer keeps its pull request from being counted. A decided miss keeps
     its pull request measured: item 2 says a placement run declared after such a miss does not
     clear it, and a count must not clear what that cannot. The maintainer may decide otherwise
-    on one pull request, in the maintainer's own words, as for any reading. Where the required
+    on one pull request, in the maintainer's own words, as for any reading. One kind of
+    decided miss no longer keeps a pull request measured at all, whenever it was published: an
+    idle reading that missed by resident growth, on a pull request whose head has since been
+    counted against its base with its live bytes unchanged. On 2026-11-29 the maintainer
+    answered "Approved for all recommendations" to recommendations that included this one, as
+    it was put: "a miss under the old resident-memory rule does not hold any pull request to
+    the measured lane when its live-bytes reading is unchanged"
+    ([the decision as recorded on #2233 Take the header names a browser usually sends by their bytes on Corten's own HTTP/1.1 connection](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178),
+    the pull request it was first applied to). That pull request's two misses by resident
+    growth were at earlier heads, which were not read again. Its live bytes were read later,
+    by the [hosted job](https://github.com/corten-run/corten/actions/runs/46238816375/job/141270746227)
+    that counted its head of 2026-11-29 against `371e7aea5`: in all six idle readings, three
+    with `App::own_http1` off and three with it on, the median of head's three growths equalled
+    base's (the medians, not every run). The decision removes that miss as a reason for the
+    measured lane and nothing else: the miss keeps its verdict and stays published and shown,
+    and every other reason for the lane stands, a kind of change item 2.1 lists, a miss of
+    instructions or allocations, a declared plan. The reason offered with the recommendation is
+    not tested: resident growth stopped deciding because it read a rise between two builds of
+    one binary (The idle floor, above), so such a miss beside live medians that did not move
+    is a reading of what the rule no longer trusts. Equal live medians do not show that a
+    change costs nothing in resident memory or in cycles, which no run of such a change has
+    read. "Unchanged" is taken narrowly, as the word was: every idle reading the hosted job
+    takes was compared, and in each the median of head's three growths of allocator live bytes
+    equals base's. An idle case that still has no valid comparison is not an unchanged one
+    (not compared, or refused with no run taken in its place: an attempt the kit refused and
+    took again counts by the run that stood), and a
+    rise inside the allowance is not one either; those wait for the maintainer's word on that
+    pull request. Where the required
     check is red, that decision shows as a bypass of the ruleset with the maintainer's reason
     written on the pull request, so the check keeps meaning one thing (the fourth ruling below).
 
@@ -12393,7 +12426,10 @@ rules something out.
     twice the four pages, so the floor still sees a field a connection keeps, which is
     arithmetic no run has read, resident memory moving by the allocator's size classes and
     not by a field's bytes; and a count attributes a cost to one pull request where a reading of `main` against
-    a release cannot, so the count gates and the trend reports); value (Fast, and proven
+    a release cannot, so the count gates and the trend reports);
+    bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
+    request whose only decided miss is an idle reading by resident growth, and whose live-byte
+    medians are unchanged, would not miss the margin of a placement run); value (Fast, and proven
     fast: a claim has the number that can see it behind it, instructions where a count sees
     the change and cycles where only cycles do, README Values).
 
@@ -12454,7 +12490,9 @@ rules something out.
     across placements comes to cost what a count does, so cycles can be asked of every change;
     or `App::own_http1` becomes the default, so the kit's cases without `-own` no longer count
     the connection an app has unless it asks, or the kit's cases with the switch on are taken
-    out, so a change to that connection is of the fifth kind again.
+    out, so a change to that connection is of the fifth kind again; or a pull request counted
+    under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
+    is a decided miss of the margin.
 
     Last checked: 2026-11-28, the measured-way rules at `d3630d9d9` compared with the affected
     refusal and ordinary control evidence reported in
@@ -12534,7 +12572,15 @@ rules something out.
     With it on, it was 62,812,160, 62,812,160 and 62,816,256 bytes. That is 1 to 3 pages lower
     (8,192 bytes by the medians), not evidence that the shift is equal across builds;
     2026-11-28, for the live-byte floor, the [hosted calibration log](https://github.com/corten-run/corten/actions/runs/46129076580/job/140930069470) at `60f95c44b`:
-    both builds had the same binary checksum and the job recorded all 18 readings.
+    both builds had the same binary checksum and the job recorded all 18 readings;
+    2026-11-29, for misses by resident growth, the maintainer's decision as recorded on #2233
+    and that pull request's readings. The two historical misses, each named with its head in
+    that record and both before any byte: 278,528 bytes of resident growth over base's against
+    86,016 allowed with the switch off, and 49,152 against 40,960 with it on, under the rule
+    then in force. And, apart from those, the
+    [hosted count](https://github.com/corten-run/corten/actions/runs/46238816375/job/141270746227)
+    of its later head against `371e7aea5`, whose six idle readings each had equal medians of
+    allocator live growth on the two sides.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -13210,20 +13256,22 @@ rules something out.
     `get-own` 16,766, `post-own` 20,428), the same allocations, each switch-off median within one
     of base's and every idle live-byte median equal to base's.
 
-    The early count also found a cost for a request with a head longer than the first read:
-    whose head is longer than this connection's first read of 2,560 bytes, where hyper's first
-    read is of 8,192. A request whose `Host` is a name of 4,096 bytes costs 22,503 on hyper's
-    connection and 24,400 on this one, 8.4% more (the kit's `unstaged-any-long`, a case `main`
-    gained while this change was in review; `unstaged-any-encoded` reads 1,898 more, 24,545
-    against 22,647). The read buffer grows for such a head, which by the code is a second
-    read, a copy of what the first brought and a second look through the head; which of those
-    the 1,897 are was not read from a profile. A first read of hyper's size would take the difference
-    away and would have a waiting connection keep a read buffer of 8,192 bytes where it keeps
-    2,560, which is more than the idle memory this connection saves; it was not built or
-    counted. A connection that waits for a request holds 7,423 bytes against
-    8,471 after one short request, 7,559 against 12,562 after three with a browser's header
-    lines, and 2,281 against 2,698 before its client has sent a byte (each taken once at
-    `a5496b2f8`). When this Choice was first written, against an earlier `main`, the
+    The kit's `unstaged-any-long` sends a `Host` of 4,096 bytes, longer than this connection's
+    first read of 2,560 bytes and shorter than hyper's 8,192. In the earlier reading without
+    bodies here it cost 24,313 instructions with the switch on against 22,503 off (8.0% more),
+    and `unstaged-any-encoded` read the same 1,810 more. With bodies here the early count at
+    `a5496b2f8` read 24,400 against 22,503 and 24,545 against 22,647 respectively. These counts
+    do not establish why. On a different revision, `314630a42`, the
+    [warmed profile of the whole long head](https://github.com/corten-run/corten/issues/2333)
+    showed no incomplete-head search; checking the long header value's bytes cost 2,462
+    instructions in that run. Increasing the first read to 8,192 was not built or counted:
+    it would give a waiting connection a larger read buffer without a demonstrated saving.
+    Without bodies read here, a connection waiting for a request held 7,424 bytes against
+    8,471 after one short request, 7,558 against 12,562 after three with a browser's header
+    lines, and 2,279 against 2,698 before its client sent a byte (three readings each, medians).
+    With bodies read here at `a5496b2f8`, one reading each gave 7,423 against 8,471, 7,559
+    against 12,562 and 2,281 against 2,698. When this Choice was first written, against an
+    earlier `main`, the
     switch saved more: 15.0% on the shortest request (8,984 against 10,564), 8.6% on the `GET`,
     3.3% on the page, 1.6% on the `GET` with a browser's lines. A request sent alone has since
     gained 285 to 287 instructions for a look at the socket for its client's end, which hyper
@@ -13265,9 +13313,10 @@ rules something out.
     with, given the settings hyper's server gives it and made into the same `http` types by the
     same constructors (but for the names a browser usually sends, taken as the value those
     constructors make of them; below), so what it refuses is what hyper refuses at the same
-    byte. An unfinished
-    head is looked through again when its end may have come, as hyper looks, and once more
-    without its end where the bytes came with no wait between them, as far as hyper's first read
+    byte. For an unfinished head, the connection searches for line feeds in the new bytes
+    and the last three it already had, so a line ending split across reads is seen. It parses
+    the head again when its end may have come, as hyper does, and once more without its end
+    where the bytes came with no wait between them, as far as hyper's first read
     of 8,192 bytes would have reached: a line that is wrong in a head that came at once is
     refused at once by both, though Corten's first read is of 2,560 bytes (found by a review: it
     was refused by hyper and waited for here). A header name of 64 KiB or more, which only an
@@ -14023,9 +14072,18 @@ rules something out.
     shown the gate what it lacked.) A difference of any other
     class fails the run, so the list grows
     only by a change to this Choice. The suite runs 3,000 streams made at random behind the fixed
-    ones on every `cargo test`, and a run of 250,000, with the same seed, is an ignored test the
-    pull request that changes the connection reports. What the gate does not send is listed
-    under what would make the connection the default, below.
+    ones on every `cargo test`. The required `rust` check uses `rust-release` to run the ignored
+    test with the fixed streams and 250,000 made at random. In that canonical run the test
+    checks the seed, generated stream count and listed-difference total against its recorded
+    expectations. A pull request that changes either connection reports the seed and counts from
+    its CI log and updates a changed expected total in the same change.
+
+    Hosted coverage starts at the merge that adds the long run to required CI. The required
+    run tests the pull request's candidate merge as it stood when checked, and runs again on
+    tested `main` tips. An older `rust` result does not cover the long run. If the base advances
+    after a pull request's check without another run, CI can catch a difference on the tested
+    `main` tip after landing; it does not prevent that merge.
+    What the gate does not send is listed under what would make the connection the default, below.
 
     **What the gate met in hyper.** Over the pipes that hold little, two streams of the first
     run differed for a reason that is hyper 1.12.0's own, on both servers, since a request with
@@ -14263,21 +14321,36 @@ rules something out.
     hyper's one; it would take keeping the count of requests across a wait while answers
     remain unsent, which is not built or counted);
     request bodies are read on Corten's connection, which they now are (A request's body,
-    above: this condition was "or the handoff has been shown to cost a connection with bodies
-    nothing in cycles and no more memory than hyper's own", and the handoff of a body is
-    gone), with the reading itself still to pass the review and the gate's conditions
-    below; a placement run, with bodies read here, reads a CPU-cost win on the requests
-    without a body and meets +1% on the others; a security review of the connection and
-    the gate has been made by someone who wrote neither, with nothing it found left open; the
-    gate, or a fixed test where the gate cannot, covers what it does not send today; the gate
-    has run on every change to either connection since with no new class; and cycles a request
-    with a browser's header lines are read across placements, the switch on against off, under a
-    plan declared before the run ([Choice 72](#choice-placement-runs)). The maintainer made that
-    last a condition on 2026-11-27 ([Choice 76](#choice-counted-or-measured)). No such reading
-    exists: the plan posted on
+    above: this condition also allowed a handoff shown to cost a connection with bodies
+    nothing in cycles and no more memory than hyper's own, but that handoff is gone);
+    a placement run, with bodies read here, reads a CPU-cost win on the requests without a
+    body and meets +1% on the others; a security review of the connection and the gate has
+    been made by someone who wrote neither, with nothing it found left open; the gate, or a
+    fixed test where the gate cannot, covers what it does not send today; the tree that makes
+    the connection the default passes the long run as described below, with no new class; and
+    cycles a request with a browser's header lines are read across placements, the switch on
+    against off, under a plan declared before the run ([Choice 72](#choice-placement-runs)).
+    The maintainer made that last a condition on 2026-11-27
+    ([Choice 76](#choice-counted-or-measured)). No such reading exists: the plan posted on
     [#2133 Answer an HTTP/1.1 connection's requests without a body on Corten's own connection when an app asks (App::own_http1, off unless set)](https://github.com/corten-run/corten/pull/2133)
     for this change's cycles sends no browser header lines (as described above). Until such a
-    reading is made a saving on a browser's request is claimed in instructions alone. What the gate does not
+    reading is made a saving on a browser's request is claimed in instructions alone.
+
+    The long run tests both connections on the tree as it stands, so a pass is evidence about
+    that tree and not about each change in it: a difference one change brings and a later one
+    removes before a tip is tested is never seen. This condition used to ask that the gate had
+    run on every change to either connection. The repository's branch rules stay as they are
+    (the maintainer's decision, 2026-11-29: no requirement that a branch be up to date and no
+    merge queue), and under them a candidate's run can be on an older base, so a run of every
+    change as it lands cannot be promised. The condition is therefore restated on trees, which
+    is narrower in that one respect and is what an app is given. A tip
+    the gate did not run on is not covered. The pull request that makes the connection the
+    default must pass the long run on its candidate merge before it merges, and the long
+    run on `main` must pass at that exact merge commit. If that run fails, turn the default
+    back off before releasing anything from `main`. No release is cut from a `main` tip
+    without a passing long run on that exact tip.
+
+    What the gate does not
     send today, each named by a review: an answer whose body fails, has trailers, or is cut by
     its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests on both
     connections cover a failing and a panicking body, an error between the two flush thresholds,
@@ -14343,13 +14416,14 @@ rules something out.
     over 5,000 connections, for `main` at `0e1d764fb`, for this change at `568aa8d1a`, with the
     switch off and on (on by one call added to the kit's probe); between `568aa8d1a` and
     `2f8984ddc`, no file under `crates/` differs but in its tests and in documentation comments,
-    so the counts were not taken again in that range; the figures with bodies read
-    here at `a5496b2f8` against `2f8984ddc`, the switch off and on, each case counted once
-    (three requests, whose median is given, agreeing within 1) and each idle figure read once,
+    so the counts were not taken again in that range; the warmed `unstaged-any-long-own`
+    profile on `314630a42` showed no incomplete-head search. The figures with bodies read
+    here at `a5496b2f8` against `2f8984ddc`, the switch off and on, were taken once per case
+    (three requests, whose median is given, agreeing within 1) and once per idle figure,
     with a chunked `post` and a body of 2,000 one-byte chunks added to a copy of the kit's
-    requests and committed nowhere; and the shortest request's profile with line tables at
-    both, built for it and committed nowhere; these were earlier builds, before the head copy
-    was removed and before the browser header-name change was merged. The figures are in the
+    requests and committed nowhere; the shortest request's profile with line tables was
+    built at both for that reading and committed nowhere. These were earlier builds, before
+    the head copy was removed and before the browser header-name change was merged. The figures are in the
     text above, and the ones of earlier heads it names were taken the same way against the
     `main` of their time: `f02d8511f` against `8270df196`, `7076a0c95` and `8dbd3db5f` against
     `aa526350f`, with the same files under `crates/`, `2764ce975` and `553b27040` against
@@ -14382,7 +14456,9 @@ rules something out.
     failed; the long release run sent 252,454, with 252,272 alike, the app answering in
     178,556, with 182 in the one listed class and none failed; one run each. The extra random
     draws for browser lines change the corpus at the same seed: the earlier run without those
-    draws had 178 listed, and the old parser with the new generator also had 182);
+    draws had 178 listed, and the old parser with the new generator also had 182. The long
+    run's test expects 182 since `a304ff139`, the merge that brought that generator and the
+    expected total together, where one release run read the same figures);
     platform (the names Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2 send over HTTP/1.1
     on requests without a body, each in its case, as `scripts/request-heads.mjs` reads them
     through Playwright 1.65.1, one capture; that a browser on HTTP/2 or HTTP/3 sends names in
@@ -14435,14 +14511,18 @@ rules something out.
     252,272 answered alike, the app answering in 178,556 of them, 182 in the one listed class,
     none failed; the same figures on `2f8984ddc` with that gate. At `53c46ce23`, with the lines
     that list had, 252,260 answered alike, 178,547 reached the app and 194 were listed on both);
-    measured (the gate's long run, seed 20261124, at `568aa8d1a`, before bodies: 252,454 streams, 252,276
-    answered alike, the app answering in 177,925 of them, 178 in the one listed class, none
-    failed; one run, which the same seed repeats; before its app had a route whose body
+    measured (the gate's historical local long run, seed 20261124, at `568aa8d1a`, before
+    bodies were read here: 252,454 streams, 252,276 answered alike, the app answering in
+    177,925 of them, 178 in the one listed class, none failed; one run, which the same seed
+    repeats; before its app had a route whose body
     waits, at `553b27040`, 252,282 were answered alike and 172 listed, none failed, the same
     figures as at `36e5eb4db`, before the class was counted to the refused head's end; with
     that route and before the look it asked for, at `506c25c8c`, 45 failed; and at
     `7076a0c95` and `423722c21`, which looked for a client's end less often, 24 and 8 streams
     failed, as told above);
+    measured (one [hosted rehearsal of the long gate](https://github.com/corten-run/corten/actions/runs/46214777453/job/141196255139)
+    on the candidate merge for pull request head `a6c49bda4`: the same seed and counts, before the start of
+    required hosted coverage on `main`);
     measured (peak memory under the HttpArena harness's attacks, each in a fresh 4 GiB container
     on CPUs of its own, under an app for that harness that is not in this
     repository, with jemalloc as the starter image preloads it but a 64 KiB thread cache: the
@@ -14547,45 +14627,28 @@ rules something out.
     where the gate met it, which lets the gate send bodies over pipes that hold
     little.
 
-    Last checked: 2026-11-29, both test defaults, the standard gate and the long gate at
-    `d2b44049d` (none failed, above), and the `bench/request-cost` comparison of `d2b44049d`
-    against `86c6203cd`; 2026-11-29, the merged parser's name matching and body framing read together
-    and tested against hyper with both test defaults at `c39d881dd`, and the standard and long
-    gate on that merged corpus (four failures in the long run, above); 2026-11-29, the
-    `bench/request-cost` comparison of `9fadbc1c8` against `86c6203cd` after the cold body-start
-    change and the header-name merge;
+    Last checked: 2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
+    2026-11-26, the counts and idle figures with `bench/request-cost` on `0e1d764fb` and on
+    `568aa8d1a` with the switch off and on; 2026-11-26, the gate's long run and the suite on
+    both connections at `568aa8d1a`; 2026-11-26, the pipelining flood with
+    `MDA2AV/HttpArena@3388e45` on `568aa8d1a`, nine runs each way, and three more with the
+    probe on `553b27040`; 2026-11-26, hyper 1.12.0, httparse 1.10.1 and httpdate 1.0.3 as
+    `Cargo.lock` has them, hyper's server parse, encoder, read strategy, write queue and its
+    look for a client's end read against `crates/corten/src/h1.rs` and
+    `crates/corten/src/h1/head.rs` at `68f3437a0`;
     2026-11-27, with bodies read here: the counts, idle figures and the shortest
     request's profile with `bench/request-cost` on `a5496b2f8` against `2f8984ddc`, the gate's
     long run on `a5496b2f8`, the nine attacks that send a body with
     `MDA2AV/HttpArena@3388e45` on `a5496b2f8`, and what a connection holds in the middle of a
     body of one-byte chunks there; 2026-11-27, hyper 1.12.0's framing of a request's body
     (`proto/h1/role.rs`, `decode.rs` and `headers.rs`) read against RFC 9112 sections 6 and 7
-    and `crates/corten/src/h1/head.rs` and `body.rs` at `a5496b2f8`; 2026-11-26, the counts
-    and idle figures with `bench/request-cost`, on
-    `0e1d764fb` and on `568aa8d1a` with the switch off and on; 2026-11-27, the kit's cases with
-    the switch on, the kit at `8c4957bea` against this change at `2f8984ddc`, and that no
-    reading of a browser's request in cycles exists, the plan posted on the change's pull
-    request read for its requests; 2026-11-26, the
-    gate's long run and the suite on both connections at `568aa8d1a`; 2026-11-27, the handlers
-    that run for a client that reads nothing, by the two fixed tests on `93247e58b`, with the
-    connection's tests, the gate's 3,000 streams and the server's on both connections there;
-    2026-11-26, the pipelining
-    flood with `MDA2AV/HttpArena@3388e45` on `568aa8d1a`, nine runs each way, and three more
-    with the probe on `553b27040`, and 2026-11-25, the rest of that
-    attack list on `f02d8511f`; 2026-11-26, hyper 1.12.0, httparse 1.10.1 and
-    httpdate 1.0.3
-    as `Cargo.lock` has them, hyper's server parse, encoder, read strategy, write queue and its
-    look for a client's end read against `crates/corten/src/h1.rs` and
-    `crates/corten/src/h1/head.rs` at `68f3437a0`; 2026-11-27, cycles across placements at
-    `2f8984ddc` and `0bcb3138c`; 2026-11-28, the shutdown test fixed on
-    `8e456e75f`, read against the connection's polls and run with the switch forced on after
-    the merge: five full library suites with no failures, and 200 runs of the shutdown test
-    under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
-    count at `06a627979` and the limits of the tagged `post` and `deep` placement rows;
-    2026-11-28, the fixed, tagged comparisons in `crates/corten/src/tests/h1_compare.rs` on
-    both connections and the first read and dispatch loop in the locked hyper 1.12.0 source;
-    2026-11-28, the fixed response outcomes on both connections at `ae643d990`
-    (`tests::h1_outcomes`);
+    and `crates/corten/src/h1/head.rs` and `body.rs` at `a5496b2f8`; 2026-11-27, the kit's
+    cases with the switch on, the kit at `8c4957bea` against this change at `2f8984ddc`, and
+    that no reading of a browser's request in cycles exists, the plan posted on the change's
+    pull request read for its requests; 2026-11-27, the handlers that run for a client that
+    reads nothing, by the two fixed tests on `93247e58b`, with the connection's tests, the
+    gate's 3,000 streams and the server's on both connections there; 2026-11-27, cycles across
+    placements at `2f8984ddc` and `0bcb3138c`;
     2026-11-27, the names' counts and idle figures with `bench/request-cost` on `7fd1cd46a`
     against `2f8984ddc`, with the switch off and on, the hosted job's idle readings at
     `309a2a1dc`, and the gate's long run on both;
@@ -14599,10 +14662,31 @@ rules something out.
     lines checked against the test arrays at `131137f1e` (the second reviewer reran the capture
     and found that its lines matched the same four arrays);
     2026-11-27, http 1.5.0's `HeaderName` as `Cargo.lock` has it read against `field_name`;
+    2026-11-28, the shutdown test fixed on `8e456e75f`, read against the connection's polls
+    and run with the switch forced on after the merge: five full library suites with no failures,
+    and 200 runs of the shutdown test under load with no failures; 2026-11-28, the maintainer's
+    rulings on the isolated handoff count at `06a627979` and the limits of the tagged `post`
+    and `deep` placement rows; 2026-11-28, one release run of the long gate at `04e7ee02a`,
+    seed 20261124, with 252,454 streams, 252,276 answered alike, 178 in the one listed class and
+    none failed; 2026-11-28, the fixed, tagged comparisons in `crates/corten/src/tests/h1_compare.rs`
+    on both connections and the first read and dispatch loop in the locked hyper 1.12.0 source;
+    2026-11-28, the fixed response outcomes on both connections at `ae643d990`
+    (`tests::h1_outcomes`);
+    2026-11-29, the warmed whole-head profile and its base revision `314630a42` in the
+    [fragmented-head investigation](https://github.com/corten-run/corten/issues/2333);
     2026-11-29, the committed request-cost kit, with switch-off and switch-on cases, answers
     and allocator live-byte idle readings on `dfc2ea497` and `a68bf1b5c`, and the standard
     and long differential gate runs at `a68bf1b5c`; 2026-11-29, the maintainer's lane ruling
-    linked above and the socket matrix at `55241de26`, run with both test defaults.
+    linked above and the socket matrix at `55241de26`, run with both test defaults;
+    2026-11-29, one release run of the long gate at `a304ff139`, seed 20261124, with 252,454
+    streams, 252,272 answered alike, 182 in the one listed class and none failed;
+    2026-11-29, the `bench/request-cost` comparison of `9fadbc1c8` against `86c6203cd` after
+    the cold body-start change and the header-name merge; 2026-11-29, the merged parser's name
+    matching and body framing read together and tested against hyper with both test defaults
+    at `c39d881dd`, and the standard and long gate on that merged corpus (four failures in the
+    long run, above); 2026-11-29, both test defaults, the standard gate and the long gate at
+    `d2b44049d` (none failed, above), and the `bench/request-cost` comparison of `d2b44049d`
+    against `86c6203cd`.
 
 ## Rules
 

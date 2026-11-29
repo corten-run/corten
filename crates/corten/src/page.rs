@@ -5029,7 +5029,7 @@ pub(crate) fn html_response(status: StatusCode, body: String, kind: Option<Heade
     // and the default error page 12. 13 makes 24 slots, which hold a header of the app's own too.
     // Measured when each held one more, the `Content-Length` the server now writes: fewer
     // instructions than 12 in every case, the ranges apart.
-    headers.reserve(13);
+    *headers = HeaderMap::with_capacity(13);
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     headers.insert(header::VARY, vary);
     if let Some(kind) = kind {

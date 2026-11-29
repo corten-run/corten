@@ -253,7 +253,9 @@ differently (item 5 below).
 
 The [request-cost kit](../../bench/request-cost/README.md#the-cases) has switch-on cases to
 help evaluate the connection. Its `post-own` row is a request with a body, and `get-handed-own`
-the requests without one behind such a request, each read on Corten's connection.
+the requests without one behind such a request, each read on Corten's connection. The
+`unstaged-any-long-split-own` row counts a 4 KiB host name sent in four pieces;
+`unstaged-any-long-own` sends the same request whole.
 
 The app is given the same requests, and its clients are answered in correct HTTP with the head
 hyper writes: the same lines in the same order. This is not a promise of hyper's bytes for every

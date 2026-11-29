@@ -1308,8 +1308,8 @@ struct Found {
     /// Streams both connections answered the same, of which those with an answer of the app's.
     same: usize,
     answered: usize,
-    /// Streams the last request was sent on, and those where it found the connection closed.
-    asked: usize,
+    /// Streams with a nonempty reply after the last request on Corten's connection.
+    last_replied: usize,
     /// Streams whose outcomes differ by a class on the list, those of them by the second class
     /// and by the third, and the first of each class.
     listed: usize,
@@ -1345,7 +1345,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             _ => None,
         };
         found.streams += 1;
-        found.asked += usize::from(!ours.after.0.is_empty());
+        found.last_replied += usize::from(!ours.after.0.is_empty());
         let mut sent = stream.bytes();
         if !(theirs.after.0.is_empty() && ours.after.0.is_empty()) {
             sent.extend_from_slice(last_request(index).as_bytes());
@@ -1428,7 +1428,7 @@ where
         all.streams += found.streams;
         all.same += found.same;
         all.answered += found.answered;
-        all.asked += found.asked;
+        all.last_replied += found.last_replied;
         all.listed += found.listed;
         all.bare_lfs += found.bare_lfs;
         all.both_framings += found.both_framings;
@@ -1445,7 +1445,7 @@ fn report(seed: u64, found: &Found) {
         streams,
         same,
         answered,
-        asked,
+        last_replied,
         listed,
         bare_lfs,
         both_framings,
@@ -1454,8 +1454,9 @@ fn report(seed: u64, found: &Found) {
         first_both,
         failures,
     } = found;
+    let limit_or_grammar = listed - bare_lfs - both_framings;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}) failed={} last_request_sent={asked}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}) failed={} last_request_replied={last_replied}",
         failures.len()
     );
     for first in [first_listed, first_bare_lf, first_both].into_iter().flatten() {
@@ -1482,7 +1483,12 @@ fn own_and_hyper_answer_every_stream_alike() {
     bounded(&found);
     // The run is of streams that reach the app, and that reach the end of what was sent.
     assert!(found.answered * 2 > found.streams, "the app answered in {} of {} streams", found.answered, found.streams);
-    assert!(found.asked * 4 > found.streams, "the last request was sent on {} of {} streams", found.asked, found.streams);
+    assert!(
+        found.last_replied * 4 > found.streams,
+        "the last request got a reply on {} of {} streams",
+        found.last_replied,
+        found.streams
+    );
 }
 
 /// The gate over [`both_bases`]: a head with a length and chunks, cut in two writes and ended at
@@ -1501,12 +1507,11 @@ fn a_head_with_a_length_and_chunks_differs_by_its_class_alone_wherever_it_is_cut
     assert_eq!((found.both_framings, found.listed, found.same), (whole, whole, head), "of {} streams", found.streams);
 }
 
-/// The gate at the size a pull request reports: `H1_FUZZ_STREAMS` streams made at random (250,000
-/// unless set) with the seed `H1_FUZZ_SEED` (this file's unless set), on as many threads as the
-/// machine has. `cargo test --release -p corten-run --lib -- --ignored --nocapture
-/// tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike`. With `H1_FUZZ_ONLY`
-/// (stream numbers, comma separated) only those streams are sent, on one thread: a stream a run
-/// names is sent again alone that way.
+/// The long gate run by `rust-release`. Locally, `cargo test --release -p corten-run --lib --
+/// tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike --exact --ignored --nocapture`.
+/// `H1_FUZZ_SEED` and `H1_FUZZ_STREAMS` override the seed and number of generated streams;
+/// `H1_FUZZ_ONLY` (comma-separated stream numbers) replays just those streams. The exact
+/// canonical totals are checked only without overrides.
 #[test]
 #[ignore]
 fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
@@ -1520,20 +1525,29 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         assert!(found.failures.is_empty(), "{} of {} streams fail the gate", found.failures.len(), found.streams);
         return;
     }
-    let streams = fixed(&bases()) + number("H1_FUZZ_STREAMS").unwrap_or(250_000) as usize;
+    let fixed_streams = fixed(&bases());
+    let streams = fixed_streams + number("H1_FUZZ_STREAMS").unwrap_or(250_000) as usize;
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
     let all = watched(seed, bases, (0..threads).map(|thread| (thread..streams).step_by(threads)).collect(), STALLED);
     report(seed, &all);
     assert_eq!(all.streams, streams, "every stream was sent");
     assert!(all.failures.is_empty(), "{} of {} streams fail the gate", all.failures.len(), all.streams);
     bounded(&all);
+    assert!(all.listed * 100 < all.streams, "{} of {} streams differ by a listed class", all.listed, all.streams);
+
+    if ["H1_FUZZ_SEED", "H1_FUZZ_STREAMS", "H1_FUZZ_ONLY"].iter().all(|name| std::env::var_os(name).is_none()) {
+        const EXPECTED_SEED: u64 = 20_261_124;
+        const EXPECTED_GENERATED: usize = 250_000;
+        const EXPECTED_LISTED: usize = 182;
+        assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
+        assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
+        assert_eq!(all.listed, EXPECTED_LISTED, "the canonical long run's listed-difference total");
+    }
 }
 
 /// The list lets through a few streams of a run made at random, not the run, and a few of each
 /// class: the first class (a refusal of a long head) in fewer than one stream of 200, and each of
-/// the stricter two in fewer than one of 2,000. With the browser-name generator and body reader
-/// together, the suite's seeded run of 8,174 streams lists 2, 0 and 0. The long run lists
-/// 209, 6 and 53 of 255,174, with four failures outside the list (`docs/design.md#choice-own-http1`).
+/// the stricter two in fewer than one of 2,000 (`docs/design.md#choice-own-http1`).
 fn bounded(found: &Found) {
     let first = found.listed - found.bare_lfs - found.both_framings;
     let classes = [(LIMIT_OR_GRAMMAR, first, 200), (BARE_LF, found.bare_lfs, 2_000), (BOTH_FRAMINGS, found.both_framings, 2_000)];
