@@ -593,8 +593,11 @@ fn before_answer(sent: &[u8], index: usize) -> Option<&[u8]> {
 /// where the stream's bytes describe it ([`class_by_bytes`]) and Corten's own count of the
 /// rule's refusals says it refused by it: either alone lists nothing.
 fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<(&'static str, usize)>) -> Verdict {
+    // The connection closed behind its refusal, the last answer it sent: behind the stream, or,
+    // where the head it refused was ended by the request sent behind the stream, behind that.
+    let closed = if answers(&own.after.0).is_empty() { own.closed } else { own.closed_after };
     match (differs(hyper, own, reaches_limit), stricter) {
-        (Verdict::Unlisted(_), Some((class, index))) if own.closed => {
+        (Verdict::Unlisted(_), Some((class, index))) if closed => {
             let wire = |outcome: &Outcome| [&outcome.before.0[..], &outcome.after.0[..]].concat();
             let (theirs, ours) = (wire(hyper), wire(own));
             match (before_answer(&theirs, index), before_answer(&ours, index)) {
@@ -1632,6 +1635,18 @@ fn the_judge_names_each_kind_of_difference() {
             assert!(matches!(stricter(&hyper, &own, class), Verdict::Unlisted(_)), "{hyper:?} against {own:?}");
         }
     }
+    // The third, where the head Corten's connection refused was ended by the request sent behind
+    // the stream (stream 251628 of the seed, at `722b6ac8f`): the refusal and the close are behind
+    // it, and are judged there. Not where the connection stayed open behind its refusal there, nor
+    // where hyper's answer before it differs.
+    let theirs = outcome(&one, false, &app(400, "Bad request."));
+    let refused = outcome(&one, false, &refusal);
+    let both = Some((BOTH_FRAMINGS, 1));
+    assert_eq!(stricter(&theirs, &refused, both), Verdict::Listed(BOTH_FRAMINGS));
+    let kept = Outcome { before: one.as_str().into(), closed: false, after: refusal.as_str().into(), closed_after: false };
+    assert!(matches!(stricter(&theirs, &kept, both), Verdict::Unlisted(_)), "{kept:?}");
+    let other = outcome(&app(200, "ho"), false, &app(400, "Bad request."));
+    assert!(matches!(stricter(&other, &refused, both), Verdict::Unlisted(_)));
     // A bare-LF refusal without a final answer must still match every answer before it. An
     // interim response belongs to the request being answered, not the preceding one.
     let go_on = "HTTP/1.1 100 Continue\r\n\r\n";
