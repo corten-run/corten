@@ -278,18 +278,40 @@ test("a delayed diagnostic cannot hold the native abort or watchdog settlement",
   assert.equal((await f.lastFault()).reason, "pinned watchdog reported a fault");
 });
 
+test("an exact terminal drain proof can arrive after the first ten seconds", async (t) => {
+  let probes = 0;
+  const f = await fixture(t, { probe() {
+    return ++probes <= 120 ? { status: 3 } : { status: 0, stdout: JSON.stringify(f.drain()) };
+  } });
+  await f.supervisor.seal();
+  const proof = await f.supervisor.finish({ id: registration.id, nativeTerminal: true });
+  assert.equal(probes, 121);
+  assert.equal(verifyStreamDrain(binding, registration, proof).remoteDrained, true);
+  assert.equal(f.abort.signal.aborted, false);
+});
+
+test("an exact terminal drain proof returned at the deadline is refused", async (t) => {
+  const f = await fixture(t, { probe() {
+    f.tick(30000000000n);
+    return { status: 0, stdout: JSON.stringify(f.drain()) };
+  } });
+  await f.supervisor.seal();
+  await assert.rejects(f.supervisor.finish({ id: registration.id, nativeTerminal: true }), /campaign drain deadline/);
+  assert.equal((await f.lastFault()).reason, "campaign drain deadline");
+});
+
 test("local EOF and expired drain deadline cannot replace an actual terminal apparatus probe", async (t) => {
   const f = await fixture(t, { survivor: true }); await f.supervisor.seal();
   const changed = f.drain(); changed.identitiesAbsent = false;
   assert.throws(() => verifyStreamDrain(binding, registration, changed));
   await assert.rejects(f.supervisor.finish({ id: registration.id, nativeTerminal: true }));
-  assert.equal(f.probes(), 100);
+  assert.equal(f.probes(), 300);
   assert.equal(f.abort.signal.aborted, true);
   assert.equal((await f.lastFault()).reason, "campaign drain deadline");
 });
 
 test("post-terminal drain logs only the failed check, never raw probe output", async (t) => {
-  for (const [fault, reason] of [["invalid", "control invalid"], ["final-wait-abort", "control invalid"],
+  for (const [fault, reason] of [["invalid", "control invalid"], ["invalid-during-success", "control invalid"], ["final-wait-abort", "control invalid"],
     ["throw", "probe start"], ["spawn", "probe start"], ["timeout", "probe deadline"], ["buffer", "probe output limit"],
     ["signal", "probe exit"], ["refused", "probe exit"], ["other-exit", "probe exit"],
     ["malformed", "invalid proof"], ["wrong-identity", "invalid proof"]]) await t.test(fault, async (t) => {
@@ -298,8 +320,11 @@ test("post-terminal drain logs only the failed check, never raw probe output", a
     const f = await fixture(t, { probe() {
       calls++;
       if (fault === "invalid") { f.put("stream-invalid.json", ""); return { status: 3 }; }
+      if (fault === "invalid-during-success") {
+        f.put("stream-invalid.json", ""); return { status: 0, stdout: JSON.stringify(f.drain()) };
+      }
       if (fault === "final-wait-abort") {
-        f.tick(9900000000n); queueMicrotask(() => f.abort.abort()); return { status: 3 };
+        f.tick(29900000000n); queueMicrotask(() => f.abort.abort()); return { status: 3 };
       }
       if (fault === "throw") throw new Error(raw);
       const errorCode = { spawn: "ENOENT", timeout: "ETIMEDOUT", buffer: "ENOBUFS" }[fault];

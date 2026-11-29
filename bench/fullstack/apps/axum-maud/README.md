@@ -11,6 +11,11 @@ replace the default/matched deployment middleware: the existing matched outer
 timeout can still return an empty 503 before the route's JSON error. It is not a
 claim of identical production error behavior or enterprise group admission.
 
+With the API source, the native record JSON routes open a fresh connection per read and
+disable Reqwest retries. The fresh connection also rules out Hyper's separate
+canceled-request retry on a pooled connection. Page and form reads keep their
+existing upstream pools.
+
 Run the native checks from this directory:
 
 ```sh
@@ -20,5 +25,6 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The focused HTTP tests cover complete fixture/API records, native methods/errors,
-redirect refusal, stalled body reads, cancellation and healthy recovery. They are
-functional checks, not independent source-audit receipts or load measurements.
+redirect refusal, fresh upstream connections, stalled body reads, cancellation
+and healthy recovery. They are functional checks, not independent source-audit
+receipts or load measurements.

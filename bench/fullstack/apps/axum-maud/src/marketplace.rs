@@ -244,7 +244,7 @@ pub mod source {
     };
     pub enum Source {
         Fixture(HashMap<String, Arc<Record>>),
-        Api { client: reqwest::Client, base: reqwest::Url },
+        Api { clients: crate::record_http::Clients, base: reqwest::Url },
     }
     static SOURCE: OnceLock<Source> = OnceLock::new();
     pub fn init() {
@@ -258,18 +258,21 @@ pub mod source {
                 return Source::Fixture(serde_json::from_str(&text).expect("marketplace numeric fixture"));
             }
             let base = std::env::var("API_BASE").unwrap_or_else(|_| "http://localhost:8080".into());
-            Source::Api { client: crate::record_http::client(), base: base.parse().expect("API_BASE is a URL") }
+            Source::Api { clients: crate::record_http::clients(), base: base.parse().expect("API_BASE is a URL") }
         })
     }
     /// No memoization, pass-through JSON, or response cache.
     pub async fn get(id: &str) -> Result<Option<Arc<Record>>, String> {
-        source().get(id).await
+        source().fetch(id, false).await
+    }
+    pub async fn get_native_json(id: &str) -> Result<Option<Arc<Record>>, String> {
+        source().fetch(id, true).await
     }
     impl Source {
-        pub async fn get(&self, id: &str) -> Result<Option<Arc<Record>>, String> {
+        pub(super) async fn fetch(&self, id: &str, native_json: bool) -> Result<Option<Arc<Record>>, String> {
             let (client, base) = match self {
                 Self::Fixture(records) => return Ok(records.get(id).cloned()),
-                Self::Api { client, base } => (client, base),
+                Self::Api { clients, base } => (clients.for_record(native_json), base),
             };
             let mut url = base.clone();
             url.path_segments_mut().map_err(|()| "API_BASE cannot be a base URL")?.pop_if_empty().extend([
@@ -329,13 +332,13 @@ mod tests {
             paths
         });
         let source =
-            source::Source::Api { client: reqwest::Client::new(), base: format!("http://{addr}/root/").parse().unwrap() };
+            source::Source::Api { clients: crate::record_http::clients(), base: format!("http://{addr}/root/").parse().unwrap() };
         for index in 0..2 {
-            assert_eq!(source.get("id /?").await.unwrap().unwrap().title, format!("Fresh {index}"));
+            assert_eq!(source.fetch("id /?", false).await.unwrap().unwrap().title, format!("Fresh {index}"));
         }
-        assert!(source.get("missing").await.unwrap().is_none());
-        assert!(source.get("failure").await.is_err());
-        assert!(source.get("bad-json").await.is_err());
+        assert!(source.fetch("missing", false).await.unwrap().is_none());
+        assert!(source.fetch("failure", false).await.is_err());
+        assert!(source.fetch("bad-json", false).await.is_err());
         let paths = thread.join().unwrap();
         assert_eq!(paths.len(), 5);
         assert_eq!(paths[0], "GET /root/marketplace/records/id%20%2F%3F HTTP/1.1");

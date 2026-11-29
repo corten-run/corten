@@ -14,16 +14,31 @@ use std::time::Duration;
 /// Node's 1 s buffer. A request written to a
 /// pooled connection as the fixture closes it fails in the send (reqwest keeps an idle connection
 /// for 90 s unless told otherwise), so the pool drops a connection a second before the shortest
-/// time the fixtures advertise. It is not a retry: each record is still one upstream GET.
+/// time the fixtures advertise.
 pub const UPSTREAM_IDLE: Duration = Duration::from_secs(4);
 
-pub fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .pool_idle_timeout(UPSTREAM_IDLE)
-        .build()
-        .expect("record HTTP client")
+pub struct Clients {
+    page: reqwest::Client,
+    native_json: reqwest::Client,
+}
+
+impl Clients {
+    pub fn for_record(&self, native_json: bool) -> &reqwest::Client {
+        if native_json { &self.native_json } else { &self.page }
+    }
+}
+
+pub fn clients() -> Clients {
+    let builder = || reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10));
+    Clients {
+        page: builder().pool_idle_timeout(UPSTREAM_IDLE).build().expect("pooled record HTTP client"),
+        // Reqwest's retry policy does not control Hyper's retry on canceled pooled requests.
+        native_json: builder()
+            .pool_max_idle_per_host(0)
+            .retry(reqwest::retry::never())
+            .build()
+            .expect("native JSON record HTTP client"),
+    }
 }
 
 pub fn problem(status: StatusCode) -> Response {
