@@ -60,6 +60,8 @@ use std::{
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 
+use super::body::{Decoder, Feed};
+
 /// The most headers a request may have, as hyper's (`DEFAULT_MAX_HEADERS`).
 const MAX_HEADERS: usize = 100;
 /// The longest request target, as hyper's (`MAX_URI_LEN`): what `http::Uri` can hold.
@@ -120,11 +122,6 @@ pub(crate) struct Said {
     /// The client waits to be told to send the body (`Expect: 100-continue`, on HTTP/1.1: an
     /// HTTP/1.0 client is told nothing before its answer, as with hyper).
     pub expects: bool,
-}
-
-impl Said {
-    /// What a head that frames no body says.
-    pub(crate) const NOTHING: Said = Said { framing: Framing::None, expects: false };
 }
 
 /// Where a header's name and value are in the head's bytes.
@@ -229,13 +226,15 @@ fn keeps(name: &[u8], value: &[u8]) -> bool {
 
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`], which found
 /// no line that makes it hyper's. `cached` is a header map to fill, emptied by the answer before.
-/// `said`: written only where the head frames a body.
+/// `feed`: given the body's reader only where the head frames a body ([`begin`]), with `limit` on
+/// a chunked body's trailers.
 pub(crate) fn build(
     bytes: &Bytes,
     scanned: Scanned,
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
-    said: &mut Said,
+    feed: &mut Option<Feed>,
+    limit: usize,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let uri = http::Uri::from_maybe_shared(bytes.slice(target.0..target.1)).map_err(|_| Refusal::Bad)?;
@@ -308,7 +307,7 @@ pub(crate) fn build(
     };
     // A client that expects to be told, with no body to send, is told nothing.
     if framing != Framing::None {
-        *said = Said { framing, expects: expects && http11 };
+        begin(feed, Said { framing, expects: expects && http11 }, limit);
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
     parts.method = method;
@@ -316,6 +315,23 @@ pub(crate) fn build(
     parts.version = if http11 { Version::HTTP_11 } else { Version::HTTP_10 };
     parts.headers = headers;
     Ok(Head { parts, keep_alive })
+}
+
+/// Begins the body of a request whose head frames one: the connection's end of it, in `feed`,
+/// with nothing of it read or given yet. Made where the head is read, so that a head is what it
+/// was before bodies were read, and the connection holds nothing more for a request that has no
+/// body; the request's answerer finds it there (`Conn::request`).
+#[cold]
+#[inline(never)]
+fn begin(feed: &mut Option<Feed>, said: Said, limit: usize) {
+    let decoder = match said.framing {
+        Framing::None => return,
+        Framing::Length(length) => Decoder::length(length),
+        Framing::Chunked => Decoder::chunked(limit),
+    };
+    #[cfg(test)]
+    super::BODIES.set(super::BODIES.get() + 1);
+    *feed = Some(Feed::new(decoder, said.expects));
 }
 
 /// For a head that is hyper's ([`Scanned::hypers`]), whose lines [`build`] does not read: refused
@@ -806,10 +822,18 @@ mod tests {
             let head = Bytes::from(format!("POST / HTTP/1.1\r\n{lines}\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
-            let mut said = Said::NOTHING;
-            build(&head, scanned, &indices, &mut None, &mut said).map(|head| {
+            let mut feed = None;
+            build(&head, scanned, &indices, &mut None, &mut feed, 1 << 16).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
-                (said.framing, head.keep_alive, said.expects, lengths)
+                let (framing, expects) = feed.as_ref().map_or((Framing::None, false), |feed| {
+                    let reading = feed.reading();
+                    let framing = match reading.decoder {
+                        Decoder::Length(length) => Framing::Length(length),
+                        Decoder::Chunked { .. } => Framing::Chunked,
+                    };
+                    (framing, reading.expects)
+                });
+                (framing, head.keep_alive, expects, lengths)
             })
         };
         assert_eq!(read("").unwrap(), (Framing::None, true, false, 0));

@@ -141,9 +141,9 @@ use bytes::{Buf, Bytes, BytesMut};
 use http::{HeaderMap, Method, Version};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use body::{Asks, Broken, Decoder, Feed, Step};
+use body::{Asks, Broken, Feed, Step};
 pub(crate) use handoff::{Apart, Handed, Rewound};
-use head::{Asked, Coding, Framing, Head, Known, Refusal, Said};
+use head::{Asked, Coding, Head, Known, Refusal};
 
 use crate::{body::Body, watch::Answered};
 
@@ -589,14 +589,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             return Err(Instead::Hypers);
         }
         let bytes = self.inbox.take(scanned.len);
-        let mut said = Said::NOTHING;
-        let head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut said)?;
         // The body's reader is made here, where the head is read, and found by the request's
         // answerer in `feed`: a head is then moved as it was before bodies were read.
-        if said.framing != Framing::None {
-            self.body(said);
-        }
-        Ok(Some(head))
+        Ok(Some(head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut self.feed, self.limit)?))
     }
 
     /// Writes everything written so far to the IO and flushes it. Pending: the IO has no room,
@@ -754,24 +749,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         Ok(())
     }
 
-    /// Begins the body of a request whose head frames one: the connection's end of it (`feed`),
-    /// with nothing of it read or given yet. Made where the head is read, so that a head is
-    /// what it was before bodies were read, and the connection holds nothing more for a
-    /// request that has no body; the request's answerer finds it there ([`Conn::request`]).
-    #[cold]
-    #[inline(never)]
-    fn body(&mut self, said: Said) {
-        let decoder = match said.framing {
-            Framing::None => return,
-            Framing::Length(length) => Decoder::length(length),
-            Framing::Chunked => Decoder::chunked(self.limit),
-        };
-        #[cfg(test)]
-        BODIES.set(BODIES.get() + 1);
-        self.feed = Some(Feed::new(decoder, said.expects));
-    }
-
-    /// The request whose head is `parts`, with the body [`Conn::body`] began, as the app is
+    /// The request whose head is `parts`, with the body [`head::build`] began, as the app is
     /// given it: what hyper's `Incoming` is on its connection, wrapped as that is so that a read
     /// of it that waits for the client is marked for the deadline
     /// ([`crate::extract::Arriving`]). What has been read of it already (it came with the head)
