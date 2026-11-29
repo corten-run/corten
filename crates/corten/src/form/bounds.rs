@@ -819,7 +819,7 @@ fn stored_f32_step(value: f32, min: f32, max: f32, step: f32, hints: Option<[&st
     })?;
     // On the same grid the candidate just passed the handler's nearest-or-neighbor
     // check (even its bits match). A different origin, step or scale needs its own check.
-    let canonical = FloatSteps::new(min, step)?;
+    let canonical = FloatSteps::from_decimals(base.canonical_f32(min)?, gap.canonical_f32(step)?)?;
     (canonical == grid || canonical.holds_decimal(value, decimal, || (f64::from(value) - f64::from(min)) / f64::from(step)))
         .then_some(point)
 }
@@ -833,6 +833,23 @@ struct Decimal {
 }
 
 impl Decimal {
+    fn canonical_f32(self, value: f32) -> Option<Self> {
+        // Distinct decimals of at most six significant digits in this range
+        // are farther apart than a binary32 rounding interval. Without trailing
+        // zeroes, a spelling that reads as value is therefore its shortest one.
+        // Both operands of the division are exact integers in binary32.
+        const UNITS: [f32; 7] = [1.0, 10.0, 100.0, 1000.0, 10_000.0, 100_000.0, 1_000_000.0];
+        if (-6..=0).contains(&self.exponent)
+            && self.digits.unsigned_abs() < 1_000_000
+            && self.digits % 10 != 0
+            && self.digits as f32 / UNITS[(-self.exponent) as usize] == value
+        {
+            Some(self)
+        } else {
+            Self::of(value)
+        }
+    }
+
     fn fixed_hint(text: &str, limit: usize) -> Option<Self> {
         let w = super::number::written(text)?;
         if w.exponent != 0 || w.whole.len() + w.fraction.len() > limit {
@@ -1400,6 +1417,21 @@ mod tests {
                         let expected =
                             if places == 0 { digits.to_string() } else { format!("{sign}{}.{:0places$}", n / unit, n % unit) };
                         assert_eq!(point.fixed().unwrap().as_ref(), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_grid_operand_is_reused_only_as_the_typed_floats_canonical_decimal() {
+        for exponent in -8..=1 {
+            for d in [0_i128, 1, 9, 10, 11, 25, 99_999, 100_000, 999_999, 1_000_000, 1_000_001, 16_777_217] {
+                for digits in [d, -d] {
+                    let candidate = Decimal { digits, exponent };
+                    let read: f32 = format!("{digits}e{exponent}").parse().unwrap();
+                    for typed in [read, read.next_up(), read.next_down(), -read] {
+                        assert_eq!(candidate.canonical_f32(typed), Decimal::of(typed), "{candidate:?}, {typed:?}");
                     }
                 }
             }
