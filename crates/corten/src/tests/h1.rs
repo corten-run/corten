@@ -685,25 +685,12 @@ async fn answers_to_a_pipeline_nobody_reads_are_not_made_without_bound() {
     }
 }
 
-/// How many handlers run for a client that sends requests and reads nothing is bounded by the
-/// bytes of their answers, and by a count of requests only while no handler waits. The
-/// connection asks for no further request once 16 KiB of answers ([`crate::h1::FLUSH_AT`]) are
-/// written and not taken. Its stop at sixteen requests is another task's turn: an answer whose
-/// head is written after the task has waited begins that count again, so it bounds the handlers
-/// only where every request was read already and none of their handlers waited.
-///
-/// Seen with every request of a long pipeline given in the first reads and an IO that takes a
-/// few bytes of answers or none: a handler that answers at once runs 16 times, and one that
-/// waits a millisecond runs once for every answer it takes to have 16 KiB unsent. That is 219
-/// times for an answer of 75 bytes (the shortest there is: no body, and no header of the
-/// app's), 213 for one of 77 and 25 for one of 677.
-///
-/// The bound is kept in two places: behind each answer, and before a piece of a body is
-/// written behind 16 KiB unsent. The answer with no body meets only the first, and without it
-/// its handler runs for every request sent; the others then run one handler more where the
-/// last answer's head still fit.
+/// A client that sends a long pipeline and reads nothing is held to a batch of sixteen
+/// answers, or a buffer's worth if that is reached first. A handler's wait, partial write,
+/// or pending flush does not release the batch. A writable IO still takes a batch of small
+/// answers in one write.
 #[tokio::test(start_paused = true)]
-async fn handlers_run_for_a_client_that_reads_nothing_until_16_kib_of_answers_wait() {
+async fn a_pipeline_is_bounded_by_answers_and_bytes() {
     use crate::h1::FLUSH_AT;
     use std::task::{Context, Poll};
     const REQUESTS: usize = 2_000;
@@ -713,7 +700,8 @@ async fn handlers_run_for_a_client_that_reads_nothing_until_16_kib_of_answers_wa
         sent: Vec<u8>,
         read: usize,
         takes: usize,
-        took: Arc<AtomicUsize>,
+        flushes: bool,
+        written: Arc<std::sync::Mutex<Vec<usize>>>,
     }
     impl tokio::io::AsyncRead for Stuck {
         fn poll_read(
@@ -739,11 +727,15 @@ async fn handlers_run_for_a_client_that_reads_nothing_until_16_kib_of_answers_wa
             }
             let wrote = this.takes.min(buf.len());
             this.takes -= wrote;
-            this.took.fetch_add(wrote, SeqCst);
+            this.written.lock().unwrap().push(wrote);
             Poll::Ready(Ok(wrote))
         }
         fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
+            if self.flushes {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Pending
+            }
         }
         fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             Poll::Ready(Ok(()))
@@ -778,32 +770,33 @@ async fn handlers_run_for_a_client_that_reads_nothing_until_16_kib_of_answers_wa
             crate::watch::Answer { inner, watch: None, connect: false }
         }
     }
-    /// How many handlers ran and how many bytes the IO took, for `requests` requests given at
-    /// once, by the time the connection waits and nothing more can wake it.
-    async fn count(requests: usize, takes: usize, waits: bool, long: usize) -> (usize, usize) {
-        let (ran, took) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let io = Stuck { sent: GET.repeat(requests).into_bytes(), read: 0, takes, took: took.clone() };
+    /// How many handlers ran and the size of each write, by the time nothing can wake the
+    /// connection except the timeout.
+    async fn count(requests: usize, takes: usize, flushes: bool, waits: bool, long: usize) -> (usize, Vec<usize>) {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let io = Stuck { sent: GET.repeat(requests).into_bytes(), read: 0, takes, flushes, written: written.clone() };
         let ending = AtomicBool::new(false);
         let serving = crate::h1::serve(io, Slow { ran: ran.clone(), waits, long }, 32 * 1024, &ending);
         assert!(tokio::time::timeout(Duration::from_secs(30), serving).await.is_err(), "the connection waits");
-        (ran.load(SeqCst), took.load(SeqCst))
+        let writes = std::mem::take(&mut *written.lock().unwrap());
+        (ran.load(SeqCst), writes)
     }
-    for (long, each, most) in [(0, 75, 219), (2, 77, 213), (600, 677, 25)] {
-        assert_eq!(FLUSH_AT.div_ceil(each), most, "how many answers of {each} bytes make 16 KiB");
+    for (long, each) in [(0, 75), (2, 77), (600, 677), (1_200, 1_278)] {
         for waits in [false, true] {
-            // One request, to an IO that takes every byte: how long an answer is.
-            assert_eq!(count(1, usize::MAX, waits, long).await, (1, each), "a body of {long} bytes, waits: {waits}");
+            assert_eq!(count(1, usize::MAX, true, waits, long).await, (1, vec![each]), "body: {long}, waits: {waits}");
             for takes in [0, 64] {
-                let (ran, took) = count(REQUESTS, takes, waits, long).await;
+                let (ran, writes) = count(REQUESTS, takes, true, waits, long).await;
                 let name = format!("a body of {long} bytes, waits: {waits}, an IO that takes {takes} bytes");
-                assert_eq!(took, takes, "{name}");
-                // Every handler but the last began with less than 16 KiB of answers unsent.
-                let bound = (FLUSH_AT + takes).div_ceil(each);
-                assert!(ran <= bound, "{name}: {ran} handlers ran, and {bound} answers make 16 KiB");
-                assert_eq!(ran, if waits { bound } else { 16 }, "{name}");
+                assert_eq!(writes.iter().sum::<usize>(), takes, "{name}");
+                let bound = 16.min((FLUSH_AT + takes).div_ceil(each));
+                assert_eq!(ran, bound, "{name}");
             }
         }
     }
+    let (ran, writes) = count(REQUESTS, usize::MAX, false, true, 0).await;
+    assert_eq!((ran, writes.iter().sum::<usize>()), (16, 16 * 75), "a flush that waits does not release the batch");
+    assert_eq!(count(32, usize::MAX, true, false, 0).await, (32, vec![16 * 75; 2]), "one write per batch");
 }
 
 /// An answer its client has not taken stays with the connection while it waits for the next
@@ -1807,6 +1800,7 @@ async fn the_future_a_connection_is_served_in_is_small() {
     let got = own.closed(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
     assert_eq!(statuses(&got), [200]);
     let size = crate::h1::SERVE.get();
+    eprintln!("own HTTP/1.1 connection future: {size} bytes");
     assert!((1..=1_024).contains(&size), "{size} bytes");
     own.stop().await;
 }
@@ -1839,21 +1833,29 @@ async fn turns() {
 /// The buffer of answers holds what is unsent and no more, however long its client keeps some of
 /// it unsent. A client leaves six kilobytes of answers unread, less than makes the connection
 /// wait for it, and from then on takes one answer and sends one request, thousands of times: the
-/// buffer is never empty, and it never holds more than a write's worth that has gone in front of
-/// a write's worth that has not, with the answer being written. (Before, it was emptied only
-/// once all of it had gone, so it held every byte sent since: 144 MB in a review's run of this
-/// client.)
+/// buffer stays partly unsent over successive writes within a batch, and it never holds more
+/// than a write's worth that has gone in front of a write's worth that has not, with the answer
+/// being written. Use answers long enough to exercise compaction before the count cap drains
+/// the batch.
 #[tokio::test]
 async fn the_buffer_of_answers_holds_what_is_unsent_and_no_more() {
     use crate::h1::{FLUSH_AT, OUT};
     const ROUNDS: usize = 3_000;
+    static PAGE: [u8; 3_000] = [b'p'; 3_000];
     let (mut client, server) = tokio::io::duplex(512);
     let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
-    let serving = crate::h1::serve(server, Hi(handled.clone()), 32 * 1024, &ending);
+    let service = {
+        let handled = handled.clone();
+        Does(move |_| {
+            handled.fetch_add(1, SeqCst);
+            Response::new(Body::from(Bytes::from_static(&PAGE)))
+        })
+    };
+    let serving = crate::h1::serve(server, service, 32 * 1024, &ending);
     let asking = async move {
         client.write_all(GET.as_bytes()).await.unwrap();
         let (mut first, mut buf) = (Vec::new(), [0u8; 256]);
-        while !first.ends_with(b"\r\n\r\nhi") {
+        while !first.ends_with(&PAGE) {
             let read = client.read(&mut buf).await.unwrap();
             assert!(read > 0, "closed after {:?}", String::from_utf8_lossy(&first));
             first.extend_from_slice(&buf[..read]);
@@ -1870,10 +1872,7 @@ async fn the_buffer_of_answers_holds_what_is_unsent_and_no_more() {
         let mut answer = vec![0u8; each];
         for _ in 0..ROUNDS {
             client.read_exact(&mut answer).await.unwrap();
-            assert!(
-                answer.starts_with(b"HTTP/1.1 200 OK\r\n") && answer.ends_with(b"\r\n\r\nhi"),
-                "an answer, whole and in its place"
-            );
+            assert!(answer.starts_with(b"HTTP/1.1 200 OK\r\n") && answer.ends_with(&PAGE), "an answer, whole and in its place");
             client.write_all(GET.as_bytes()).await.unwrap();
             turns().await;
         }

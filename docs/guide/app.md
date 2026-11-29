@@ -231,21 +231,13 @@ does with hyper: the header and send timeouts, the size of a head and its 100 he
 connections, the deadline, and shutdown's grace. The host check answers these requests as it
 answers any other ([below](#host-names)). What differs:
 
-1. The answers to requests that arrived together (a pipeline) leave in one write, where hyper
-   writes each as it is made. No answer waits for a request that has not come: what is written is
-   sent before the connection waits for anything. For a handler this means it may run sooner
-   than hyper would run it. hyper begins a request only when the answers before it have been
-   taken by the socket, so for a client that sends requests and reads no answer it runs one
-   handler beyond what the socket takes. Here handlers run for the requests a client has sent
-   until 16 KiB of their answers are written and not taken, whatever the client reads. That
-   bound is in bytes of answers, not in requests. The connection does stop after 16 requests
-   to let other tasks run, but that holds the handlers to 16 only where all of them had been
-   read already and none of their handlers waited: a handler that waits, as any that does work
-   does, begins the count again. So how many run on one connection is 16 KiB over the length
-   of an answer. Measured for a client that reads nothing: 24 handlers for an answer of 697
-   bytes (two bytes of text with the headers an app sends unless it says otherwise; 23 where
-   every feature of the crate is on, which makes that answer 720 bytes) where hyper ran 1, and
-   213 and 219 for answers of 77 and 75 bytes, the shortest there are.
+1. Small answers to requests that arrived together (a pipeline) can share one write, where hyper
+   writes each as it is made. No answer waits for a request that has not come: the connection
+   tries to send what is written before it waits. Here, up to 16 answers can finish before the
+   connection must drain and flush them to the transport before it begins another request. The
+   count holds when handlers wait or writes are partial. The 16 KiB buffer threshold can make
+   the connection flush sooner, and the separate yield still lets other tasks run after 16 ready
+   requests. A successful flush means the transport took the bytes, not that the client read them.
    So a handler can run for a request whose answer is never sent, where hyper would not have
    begun it: the client left or stopped reading, or the connection closed on an answer before
    its own. A handler that changes something has changed it then. Only a client that pipelines
