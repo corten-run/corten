@@ -1646,7 +1646,9 @@ where
         }
         let next = match conn.switch {
             Some(SwitchRequest::Upgrade(offer)) => Next::Switch(offer),
-            Some(SwitchRequest::Connect) => unreachable!("a CONNECT never hands over the socket"),
+            // Answered 501 or as HTTP, a CONNECT never ends the loop here; were one to, the
+            // connection closes rather than the task panicking.
+            Some(SwitchRequest::Connect) => return None,
             None => Next::Hyper(service),
         };
         Some((conn.io, conn.inbox.rest(), next))
