@@ -13161,8 +13161,8 @@ rules something out.
     new count to 16 against hyper's one over that pipe, for ready and waiting handlers and
     for requests arriving together or spaced apart. A successful flush says what the transport
     took, not what the peer read. That distinction is why the count meets the handler bound
-    but does not lower the flood's peak: the kernel keeps taking full batches from
-    a connection whose peer reads nothing, up to one segment (measured, below).
+    but does not lower the flood's peak: on the sockets traced the kernel kept taking full
+    batches from a connection whose peer read nothing (below).
 
     A
     handler can run for a request whose answer is never sent, where hyper would not have begun
@@ -13603,7 +13603,9 @@ rules something out.
     which queue, on the sockets listed, and the calls on the sockets traced (about 16 a run), on
     one host's kernel. One segment is what a socket usually holds unsent and is not a limit on
     it: of the sockets with unsent answers nearly all held exactly 32,768 bytes on either side,
-    but in the seven lists each way 0 to 133 of the 32,768 sockets held more with the switch on
+    but in seven lists each way (the six above and one more each way, from a first attempt at
+    the trace that caught almost nothing and whose list is whole) 0 to 133 of the 32,768
+    sockets held more with the switch on
     (53,504 bytes on most of them, 119,168 at most) and 1 to 10 with it off (one in every list
     held about 300,000, 324,544 at most), which was not explained. The first reports of these
     runs, and the decision below as it was put to the maintainer, called one segment a bound on
@@ -13653,14 +13655,18 @@ rules something out.
     what its runs vary by (the flood's part was restated by the maintainer on 2026-11-29, in
     the decision linked above: it used to ask that the flood's peak with the switch on be no
     higher than with it off, which the answer count does not meet and which, by the kernel's
-    rule as it was read, a rule on the size of this connection's writes would not. As restated
-    it is met for the build and the kernel that were read, `11c2397fa`, since when no line of
-    this connection outside its tests has changed: 30 to 41 MiB less in the process, measured;
-    the kernel's share for one connection under the same rule and the same limits on both, the
-    most one socket held unsent being 119,168 bytes with the switch on against 324,544 with it
-    off (the decision was put with one 32,768-byte segment as the bound on both, which the
-    lists do not bear out for either; that correction is beside the decision on the issue); and
-    about 5% more at the peak, recorded above. It was not read again at a later head);
+    rule as it was read, a rule on the size of this connection's writes would not. Of the three
+    parts as restated, two are met for the build and the kernel that were read, `11c2397fa`,
+    since when no line of this connection outside its tests has changed, and not read again at
+    a later head: the process held 30 to 41 MiB less, measured, and the difference at the
+    peak, about 5%, is recorded above. The middle part is not established and stays open. The
+    decision was put with one 32,768-byte segment as the bound on both, which the lists do not
+    bear out for either (the correction is beside the decision on the issue). What is known is
+    that the kernel's rule and its limits on a socket are the same for both and that the most
+    one socket held unsent was 119,168 bytes with the switch on against 324,544 with it off;
+    those maxima neither show nor rule out a common bound under the two ways of writing. It is
+    met when a shared bound is shown, or when the maintainer, having seen the correction, says
+    the same kernel rule and limits are enough);
     the handlers that run ahead of a client that does not read are held to a count that
     stands when handlers wait, and not by bytes of answers alone (met by the 16-answer limit
     between completed drains and flushes, above);
@@ -13881,8 +13887,9 @@ rules something out.
     2026-11-28, the answer-count prototype on `29bfe8256`, the two fixed tests and the long
     differential gate in a debug build (no new flood or cycles reading); 2026-11-29, the
     pipelining flood with `MDA2AV/HttpArena@3388e45` on `11c2397fa` on a host with nothing
-    beside the runs, nine runs each way, and every socket's memory in six more each way, with
-    the maintainer's decision of that day on the flood's condition.
+    beside the runs, nine runs each way, and every socket's memory in six more each way (seven
+    for the most a socket held), with the maintainer's decision of that day on the flood's
+    condition, one part of which the lists leave open.
 
 ## Rules
 
