@@ -633,9 +633,26 @@ report replays each original attempt, checks the successful archives, the
 extracted trees against the pinned archive bytes and confirmed deletion, and
 verifies each group against its original contract and roster. It does not use a
 cached report as evidence. A changed current contract does not invalidate the
-original result or make it eligible to rerun in this root. The report shows the
-measured contract and roster, with `matchesCurrentContract: false` when they
-differ from today's matchup. The measured
+original result. A contract hash change or app reorder alone does not permit
+another host. Only Catalog can launch a higher monitored round for a different
+current app membership beside one indexed result. The original must be
+verified, with confirmed deletion, and its exact indexed archive and extracted
+tree must pass strict replay at its measured commit. Admission replays this
+archive only when selecting Catalog. Approval binds the original host ID,
+state, archive and tree. Before handing off the create, dispatch rechecks
+their hashes, then checks the archive and tree identities, indexed locks and
+intent bytes again without rereading payloads. The complete same-account
+census must fit one response and must not list that ID even if its name or tags
+have changed. Other peer and census checks are unchanged, including those for
+a retained download.
+Do not change the index or the original files. The report keeps the original
+and replacement attempts separate and shows the original result until the
+replacement is verified. The replacement's saved launch approval must bind
+the exact indexed result. A later roster change marks the replacement stale;
+it does not invalidate the pair, block unrelated admission, or permit a
+third launch beside it.
+Each report attempt shows its measured contract and roster, with
+`matchesCurrentContract: false` when they differ from today's matchup. The measured
 commits must be ancestors of the report checkout, but groups need not have the
 same commit, date, framework versions or host. Preserve target failures (including
 comparison-ineligibility) in verified group results; a failed or incomplete
