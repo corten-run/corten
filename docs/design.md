@@ -13701,20 +13701,24 @@ rules something out.
     for this change's cycles sends no browser header lines (as described above). Until such a
     reading is made a saving on a browser's request is claimed in instructions alone. What the gate does not
     send today, each named by a review: an answer whose body fails, has trailers, or is cut by
-    its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests cover a
-    failing and a panicking body, trailers and a `101` nobody asked for, on both connections);
+    its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests on both
+    connections cover a failing and a panicking body, an error between the two flush thresholds,
+    short and overlong bodies, trailers, a `101` nobody asked for, and a head with invalid framing);
     a request with a body over a pipe that holds little (above); a stream longer than one of
     hyper's reads, 8,192 bytes, but for heads at the limit (one fixed test crosses it, with a
     body left unread); more than one change to a stream, more than two limits on a head, and a
     target over 65,534 bytes or a header name of 64 KiB (a fixed test sends the name); a
     client's end that comes with its request, but where a handler's wait or a body's ends as
     its client closes, and a client's end while a write waits for it (a fixed test sends
-    each); an answer of megabytes that nothing waits in, to a client that leaves partway, which
-    the two cut at different points (above; no test holds it, there being nothing to hold them
-    to); which handlers ran, since it compares what is sent and not what the app was asked,
-    and here a pipeline's handlers run before the answers ahead of them have gone (above; a
-    fixed test counts them on both connections for a client that reads nothing); a
-    write that fails; TLS, which no test in the crate has with the switch on or off, since the crate
+    each); an answer of megabytes that nothing waits in, to a client that leaves partway (a
+    fixed test checks each connection's reply is a prefix of the complete answer and that it
+    closes, without comparing the cut points; it also holds the last piece until the client
+    half-closes and checks that the reply stays incomplete); which handlers ran, since it compares
+    what is sent and not what the app was asked, and here a pipeline's handlers run before the answers
+    ahead of them have gone (above; fixed tests check this for a client that reads nothing and
+    record dispatch order and count for fixed response outcomes); a write or flush that fails
+    (a fixed test injects each on both connections); TLS, which no test in the crate has with
+    the switch on or off, since the crate
     has no TLS library among its dependencies or its tests' (one fixed test hands a connection
     over through the tests' stand-in for a TLS stream, an IO that holds what it is written
     until it is flushed, which is not TLS:
@@ -13875,7 +13879,9 @@ rules something out.
     `8e456e75f`, read against the connection's polls and run with the switch forced on after
     the merge: five full library suites with no failures, and 200 runs of the shutdown test
     under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
-    count at `06a627979` and the limits of the tagged `post` and `deep` placement rows.
+    count at `06a627979` and the limits of the tagged `post` and `deep` placement rows;
+    2026-11-28, the fixed response outcomes on both connections at `ae643d990`
+    (`tests::h1_outcomes`).
 
 ## Rules
 
