@@ -2868,7 +2868,16 @@ not acquire proof from later observations: failed historical r21 stays invalid.
 Collection hashes the remote archive, reserves a download destination, preserves
 interrupted bytes and verifies SHA256 before extraction. A separate synced copy is
 kept as `results.tgz`. The original download remains retained too. A retry never
-replaces an unexplained download/archive. Extraction destinations are fresh private
+replaces an unexplained download/archive. For an ordinary collect of a terminal
+unit with a closed monitor, the controller retains the original boot-bound hash
+observation in `results.tgz.expected.sha256` before reserving the download. An
+existing observation must match the fresh remote hash before the first download.
+This file is not a verified local archive, a transport acknowledgement or an
+authorization to collect again. If the download is unacknowledged, retain the
+original lock, ledger and download without retrying or repacking. Verify the
+original process tree under the retained-lock custody step before any operator
+action. Older attempts without this file do not gain the missing original digest
+from a later hash read. Extraction destinations are fresh private
 directories recorded before writing. Failed partial directories remain retained;
 a retry uses a new one. No evidence is imported into the measured repository.
 

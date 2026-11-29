@@ -2052,6 +2052,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
 test -f /bench/results.tgz && test ! -L /bench/results.tgz && test "$(stat -c '%s' -- /bench/results.tgz)" -le ${archiveLimit}
 else ${pack}; fi` : pack, 11 * 60000);
           const { hash } = await remoteHash(sealed && unitState === "terminal" && !options.r21MeasuredCheckout), download = `${archive}.download`;
+          if (state.control?.monitor?.phase === "closed" && unitState === "terminal" && !options.r21MeasuredCheckout) {
+            // Keep the original remote digest even if SFTP never acknowledges.
+            const expected = `${archive}.expected.sha256`, bytes = Buffer.from(`${hash}  results.tgz\n`);
+            if (lstatSync(expected, { throwIfNoEntry: false }))
+              assert.ok(regular(expected, bytes.length).equals(bytes), "original archive hash observation differs; preserve host");
+            else durableNew(expected, bytes);
+          }
           // Reserve the destination before SCP, so a crash cannot make it look retryable.
           durable(download, ""); await scp(`root@${state.ip}:/bench/results.tgz`, download);
           // Re-write through a synced exclusive file; never replace unexplained evidence.

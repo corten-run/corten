@@ -351,9 +351,12 @@ test("closed monitor cannot delete running work or duplicate a host; terminal ev
   closed.closedAtMs = Date.now() - 30001; closed.recoverAfterMs = closed.closedAtMs + 30000;
   writeFileSync(path, JSON.stringify(closed));
   assert.equal(await h.task().collect(), 3); assert.equal(h.deletes, 0);
+  const expected = join(h.local, "results.tgz.expected.sha256");
+  assert.ok(!existsSync(expected), "an active unit has no terminal archive observation");
   h.flags.active = false;
   assert.equal(await h.task().collect(), 1); assert.equal(h.deletes, 1);
   assert.ok(h.saved().archiveSha256 && h.saved().evidenceSha256 && h.saved().destroyedAt);
+  assert.equal(readFileSync(expected, "utf8"), `${h.saved().archiveSha256}  results.tgz\n`);
   assert.equal(h.saved().fullGroupQualified, false);
   assert.equal(await h.task().collect(), 1); assert.equal(h.deletes, 1);
 });
@@ -394,12 +397,19 @@ test("an unacknowledged terminal archive download retains custody and refuses a 
   const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
   closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
   const download = join(h.local, "results.tgz.download"), lock = join(h.local, "operation.lock");
-  const reads = []; let transfers = 0;
+  const expected = join(h.local, "results.tgz.expected.sha256");
+  const reads = []; let transfers = 0, observed;
   await assert.rejects(h.task({ run(binary, args, ...rest) {
-    if (binary === "ssh") reads.push(args.at(-1));
+    if (binary === "ssh") {
+      reads.push(args.at(-1));
+      const result = h.run(binary, args, ...rest);
+      if (args.at(-1).includes("sha256sum <&3")) observed = `${result.stdout.slice(0, 64)}  results.tgz\n`;
+      return result;
+    }
     if (binary !== "scp") return h.run(binary, args, ...rest);
     assert.equal(args.at(-1), download); transfers++;
     assert.equal(readFileSync(download).length, 0);
+    assert.equal(readFileSync(expected, "utf8"), observed);
     throw Object.assign(new Error("archive download acknowledgement lost"), { controlTreeUncertain: true });
   } }).collect(), /archive download acknowledgement lost/);
   const s = h.saved(), rows = s.control.ledger.filter(({ request }) => request.epoch === "collection");
@@ -412,7 +422,36 @@ test("an unacknowledged terminal archive download retains custody and refuses a 
   const saved = readFileSync(h.statePath), held = readFileSync(lock), calls = h.calls.length;
   await assert.rejects(h.task().collect(), { code: "EEXIST" });
   assert.deepEqual(readFileSync(h.statePath), saved); assert.deepEqual(readFileSync(lock), held);
+  assert.equal(readFileSync(expected, "utf8"), observed);
   assert.equal(readFileSync(download).length, 0); assert.equal(h.calls.length, calls); assert.equal(h.deletes, 0);
+});
+
+test("a saved terminal archive observation must agree before any download is reserved", async t => {
+  for (const agrees of [true, false]) {
+    const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+    const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+    closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+    const expected = join(h.local, "results.tgz.expected.sha256");
+    let record;
+    const task = h.task({ run(...args) {
+      const result = h.run(...args);
+      if (!record && args[0] === "ssh" && args[1].at(-1).includes("sha256sum <&3")) {
+        const hash = result.stdout.slice(0, 64);
+        const other = (hash[0] === "0" ? "1" : "0") + hash.slice(1);
+        record = `${agrees ? hash : other}  results.tgz\n`;
+        writeFileSync(expected, record, { flag: "wx" });
+      }
+      return result;
+    } });
+    if (agrees) {
+      assert.equal(await task.collect(), 1); assert.equal(h.deletes, 1);
+    } else {
+      await assert.rejects(task.collect(), /original archive hash observation differs/);
+      assert.ok(!existsSync(join(h.local, "results.tgz.download")));
+      assert.equal(h.saved().archiveSha256, undefined); assert.equal(h.deletes, 0);
+    }
+    assert.equal(readFileSync(expected, "utf8"), record);
+  }
 });
 
 test("ordinary collection can reconstruct an absent archive only with retained exit history", async t => {
