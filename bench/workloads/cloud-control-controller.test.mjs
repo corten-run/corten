@@ -544,6 +544,57 @@ test("two links left by interrupted archive hash publication remain untouched", 
   for (const path of [expected, stage]) assert.equal(readFileSync(path, "utf8"), observed);
 });
 
+test("production SFTP refuses before transfer when its pending row was removed", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(path, JSON.stringify(closed));
+  let removed, transfers = 0;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) { if (args[0] === "scp") transfers++; return h.run(...args); }, interrupted() {
+      const state = h.saved();
+      if (!removed && state.control.ledger.at(-1).request.invocation.channel === "sftp") {
+        state.control.ledger.pop(); removed = Buffer.from(JSON.stringify(state)); writeFileSync(h.statePath, removed);
+      }
+      return false;
+    } });
+  await assert.rejects(h.task({ run }).collect(), /archive transfer state changed/);
+  assert.ok(removed && readFileSync(h.statePath).equals(removed));
+  assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.equal(readFileSync(join(h.local, "results.tgz.download")).length, 0);
+});
+
+test("SFTP acknowledgement never publishes a substituted staged receipt", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(path, JSON.stringify(closed));
+  const opened = new Map(); let replace, pending;
+  const open = fs.openSync, sync = fs.fsyncSync;
+  t.mock.method(fs, "openSync", (file, flags, ...rest) => {
+    const fd = open(file, flags, ...rest);
+    if (typeof file === "string" && /^state\.json(?:\..*)?\.tmp$/.test(basename(file)) && flags === "wx") opened.set(fd, file);
+    return fd;
+  });
+  t.mock.method(fs, "fsyncSync", fd => {
+    sync(fd); const stage = opened.get(fd); opened.delete(fd);
+    if (!pending || !stage || replace) return;
+    const forged = JSON.parse(readFileSync(stage)), row = forged.control.ledger.at(-1);
+    if (!row.localTerminal || row.request.invocation.channel !== "sftp") return;
+    renameSync(stage, `${stage}.original`); row.code = 91;
+    replace = Buffer.from(JSON.stringify(forged)); writeFileSync(stage, replace, { flag: "wx" });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { fs.openSync.mock?.restore(); fs.fsyncSync.mock?.restore(); syncBuiltinESMExports(); });
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) { if (args[0] === "scp") pending = readFileSync(h.statePath); return h.run(...args); },
+    interrupted: () => Boolean(replace) });
+  const error = await h.task({ run }).collect().then(() => null, cause => cause);
+  assert.ok(replace && pending);
+  assert.ok(readFileSync(h.statePath).equals(pending), "substituted stage became the saved acknowledgement");
+  assert.match(error?.message ?? "", /archive transfer receipt stage changed/);
+  assert.ok(existsSync(join(h.local, "operation.lock")));
+  assert.ok(!existsSync(join(h.local, "results.tgz"))); assert.equal(h.deletes, 0);
+});
+
 for (const [target, expired] of [["lock", false], ["download", false], ["archive", false], ["lock", true], ["download", true]])
 test(`archive publication refuses a changed ${target} after the production SFTP transfer${expired ? " with expired unit history" : ""}`, async t => {
   const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;

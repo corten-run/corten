@@ -2886,9 +2886,11 @@ accounted for or a download was already reserved.
 The supervised transfer checks its lock and reserved download file even without
 a saved observation. It also checks any saved observation. These checks run
 before SFTP, before saving its acknowledgement and before archive publication;
-the acknowledgement can only replace the controller's own pending state. Ordinary collection
-publishes the verified synced copy by hard link and never replaces an existing
-`results.tgz`; it needs hard-link support in the state directory. An unexplained
+the transfer requires its exact pending state at dispatch. The acknowledgement
+replaces that state only through the controller's own synced receipt stage.
+Ordinary collection publishes the verified synced copy by hard link and never
+replaces an existing `results.tgz`; it needs hard-link support in the state
+directory. An unexplained
 final archive or interrupted `.synced` copy stays for custody inspection, not
 automatic adoption. Supervised collection still checks its lock before DELETE.
 This file is not a verified local archive, a transport acknowledgement or an

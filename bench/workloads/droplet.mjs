@@ -146,7 +146,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     heldLock.own();
     assert.ok(regular(statePath, 1024 * 1024).equals(sealedStateBytes), "sealed reservation changed; preserve custody");
   };
-  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined) => {
+  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt) => {
     controllerState(value, options.round);
     // An interrupted ordinary save can leave its exclusive staging file behind.
     // Never consume it or let it prevent a failure-only write under retained custody.
@@ -154,9 +154,18 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     const bytes = stateBytes(value);
     if (!pinnedRetirement) {
       requireSealedState();
-      durable(staging, bytes);
-      requireSealedState();
-      replace(staging, statePath); syncDirectory(local);
+      const publish = () => { replace(staging, statePath); syncDirectory(local); };
+      if (beforeArchiveReceipt) {
+        const fd = openSync(staging, "wx", 0o600);
+        try {
+          writeFileSync(fd, bytes); fsyncSync(fd); syncDirectory(local);
+          beforeArchiveReceipt(); requireSealedState();
+          const staged = handoffStateSnapshot(staging);
+          assert.ok(sameStateVersion(staged.stat, fstatSync(fd, { bigint: true })) && staged.bytes.equals(Buffer.from(bytes)),
+            "archive transfer receipt stage changed; preserve custody");
+          publish();
+        } finally { closeSync(fd); }
+      } else { durable(staging, bytes); requireSealedState(); publish(); }
       if (sealedStateBytes) sealedStateBytes = Buffer.from(bytes);
       return;
     }
@@ -305,7 +314,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           const beforeReceipt = registration.beforeReceipt;
           beforeReceipt?.();
           row.localTerminal = true; row.code = r.status;
-          writeState(state, beforeReceipt && ((stage, path) => { beforeReceipt(); renameSync(stage, path); }));
+          writeState(state, renameSync, beforeReceipt ? "archive-receipt" : undefined, beforeReceipt);
         } catch (error) { preserveOperationLock = true; throw error; }
         await controlCheckpoint(interrupted);
       }
@@ -657,10 +666,11 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         registration = controlRegistration(intent);
         if (checkTransfer) {
           const pending = Buffer.from(stateBytes(state));
-          registration = { ...registration, beforeTransfer: () => checkTransfer(true), beforeReceipt() {
-            checkTransfer();
+          const checkPending = (empty) => {
+            checkTransfer(empty);
             assert.ok(regular(statePath, 1024 * 1024).equals(pending), "archive transfer state changed; preserve custody");
-          } };
+          };
+          registration = { ...registration, beforeTransfer: () => checkPending(true), beforeReceipt: checkPending };
         }
       }
       startedAtMs = Date.now();
