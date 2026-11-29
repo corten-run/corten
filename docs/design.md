@@ -14148,7 +14148,8 @@ rules something out.
     minutes (time on a run's thread is paused, and a server that never stops working would keep
     it from passing). The list has five classes. The fourth and fifth are the exact cut and
     tunnel refusal above; the bodies branch's later rules bind them where they are true of
-    them (the close taken in the snapshot of the refusal's end, a complete CRLF head), and a
+    them (the close taken in the snapshot of the refusal's end, a complete CRLF head, nothing
+    behind the final answer, which their exact comparisons already require), and a
     cut is held by its replay instead of the first class's rule of complete refusals. The
     second and third are the two rules a
     request is read by more strictly here: a stream in which Corten's connection refused a

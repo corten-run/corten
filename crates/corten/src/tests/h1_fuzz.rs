@@ -2045,6 +2045,13 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     // Hyper's tunnel head must be a complete head with CRLF line ends.
     let bare = outcome(&format!("{prior}{}", tunnel.replace("\r\n", "\n")));
     assert_eq!(switch_difference(stream.as_bytes(), &bare, &refused), None, "a tunnel head with bare LF line ends");
+    // Nothing may be behind either final answer: a tunnel head frames no body, and own's
+    // refusal frames an empty one.
+    let tunnel_behind = outcome(&format!("{prior}{tunnel}x"));
+    assert_eq!(switch_difference(stream.as_bytes(), &tunnel_behind, &refused), None, "a byte behind the tunnel head");
+    let refused_behind =
+        outcome(&format!("{prior}HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\nx"));
+    assert_eq!(switch_difference(offer.as_bytes(), &short, &refused_behind), None, "a byte behind own's refusal");
     assert_eq!(
         switch_difference(
             stream.as_bytes(),
