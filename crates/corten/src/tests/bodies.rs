@@ -347,7 +347,7 @@ async fn told(request: Request<Body>) -> String {
 /// read, with data, with none, or with trailers alone, which the handler still reads. The body of
 /// a request without one holds nothing: hyper's box holds a value of no size, and Corten's own
 /// connection gives `Body::empty()`. Neither allocates. A request with a body holds its stream.
-/// An HTTP/1.0 request with a length, a protocol switch and a `CONNECT` go to hyper.
+/// A protocol switch and a `CONNECT` go to hyper.
 #[tokio::test]
 async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunked_one_has_not() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -383,11 +383,11 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
 
     let own = std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref() == Some(std::ffi::OsStr::new("1"));
     let ended = |stays_on_own| if own && stays_on_own { OWN_ENDED } else { HYPER_ENDED };
-    // Content-Length and Expect hand the connection to hyper, whatever their values.
+    // A length of zero, with `Expect` or without, frames no body, and stays on Corten's own.
     for (method, lines, stays_on_own) in [
         ("GET", "", true),
-        ("POST", "content-length: 0\r\n", false),
-        ("POST", "content-length: 0\r\nexpect: 100-continue\r\n", false),
+        ("POST", "content-length: 0\r\n", true),
+        ("POST", "content-length: 0\r\nexpect: 100-continue\r\n", true),
         ("DELETE", "", true),
     ] {
         let got = ask(method, "/told", lines, "").await;
@@ -445,16 +445,18 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     server.await.unwrap().unwrap();
 }
 
-/// One connection keeps hyper's body representation after handing over a request with a body,
-/// whether the next request is pipelined or sent only after the POST's whole answer arrives.
+/// One connection keeps hyper's body representation after handing over a request that asks to
+/// switch protocols and is not switched (a request with a body is no longer handed over),
+/// whether the next request is pipelined or sent only after that request's whole answer arrives.
 #[tokio::test]
 async fn a_bodiless_request_before_and_after_handoff_has_its_connections_body() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let first = concat!(
         "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\n",
-        "POST /told HTTP/1.1\r\nhost: localhost\r\ncontent-length: 2\r\n\r\nhi",
+        "GET /told HTTP/1.1\r\nhost: localhost\r\nupgrade: x\r\n\r\n",
     );
+    let switching = HYPER_ENDED.replace("switches false", "switches true");
     let last = "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
     let routes = Table::new().route("/told", crate::router::any(told));
     let connect = super::h1_fuzz::serve_app(App::new(Routes::from(routes)), true, 32 * 1024);
@@ -473,11 +475,11 @@ async fn a_bodiless_request_before_and_after_handoff_has_its_connections_body() 
         } else {
             client.write_all(first.as_bytes()).await.unwrap();
             got = super::h1::several(&mut client, 2).await;
-            assert_answers(&got, &[OWN_ENDED, SIZED_BODY]);
+            assert_answers(&got, &[OWN_ENDED, switching.as_str()]);
             client.write_all(last.as_bytes()).await.unwrap();
         }
         tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got)).await.unwrap().unwrap();
-        assert_answers(&got, &[OWN_ENDED, SIZED_BODY, HYPER_ENDED]);
+        assert_answers(&got, &[OWN_ENDED, switching.as_str(), HYPER_ENDED]);
     }
 }
 
