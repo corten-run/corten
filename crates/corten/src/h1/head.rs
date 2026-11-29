@@ -40,11 +40,10 @@
 //! `Expect: 100-continue`, the whole value in any case, on the last such line, says the client
 //! waits to be told to send its body ([`Said::expects`]).
 //!
-//! A `CONNECT`, a request with an `Upgrade` line, whatever the line says, and an HTTP/1.0 request
-//! that asks to keep its connection ([`keeps`]) are not this connection's to answer
-//! ([`Scanned::hypers`]): the connection is hyper's from that request on ([`super::handoff`]),
-//! with its body if it has one. So an HTTP/1.0 request answered here is always its connection's
-//! last.
+//! Only an HTTP/1.0 request that asks to keep its connection ([`keeps`]) is handed to hyper,
+//! with the rest of the connection ([`super::handoff`]). This connection answers `Upgrade` and
+//! `CONNECT` requests itself: a valid switch takes the IO after its 101 is flushed; a successful
+//! `CONNECT` is replaced with a 501 rather than opening a tunnel.
 //!
 //! The answer's head is written as hyper 1.12 writes it (`proto/h1/role.rs`, `Server::encode`,
 //! and `proto/h1/conn.rs`, `enforce_version`): names in lower case in the order the map gives
