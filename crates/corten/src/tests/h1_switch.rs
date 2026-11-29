@@ -300,7 +300,7 @@ async fn only_a_valid_selection_is_written_and_it_has_no_http_body_or_framing() 
             res
         }));
         let server = Server::start(app, true, buffered.then(|| Arc::new(Flush::default())));
-        for protocol in ["echo/two", "echo/ONE", "echo//one", "not-offered"] {
+        for protocol in ["echo/two", "echo/ONE", "not-offered"] {
             let mut client = server.client();
             client.write_all(ask("/switch", protocol, "").as_bytes()).await.unwrap();
             assert!(head(&mut client).await.starts_with("HTTP/1.1 500 "), "{protocol}");
@@ -317,6 +317,130 @@ async fn only_a_valid_selection_is_written_and_it_has_no_http_body_or_framing() 
         server.stop().await;
         assert_eq!(runs.recv().await, Some(()));
         assert_eq!(runs.recv().await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_request_close_option_does_not_stop_the_switch() {
+    let table = || {
+        Table::new().route(
+            "/switch",
+            get(|upgrade: Upgrade| async move {
+                upgrade.switch(HeaderMap::new(), |mut stream, _| async move {
+                    stream.write_all(b"switched").await.unwrap();
+                    stream.shutdown().await.unwrap();
+                })
+            }),
+        )
+    };
+    for own in [false, true] {
+        let server = Server::start(routes(table()), own, None);
+        let mut client = server.client();
+        client
+            .write_all(b"GET /switch HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade, close\r\nUpgrade: echo\r\n\r\n")
+            .await
+            .unwrap();
+        let switched = head(&mut client).await;
+        assert!(switched.starts_with("HTTP/1.1 101 "), "own={own}: {switched}");
+        assert_eq!(switched.contains("connection: upgrade, close\r\n"), !own, "{switched}");
+        assert_eq!(tail(&mut client).await, b"switched");
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_upgrade_offer_is_a_client_error_on_both_connections() {
+    for own in [false, true] {
+        let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
+        let server = Server::start(routes(Table::new().route("/switch", route)), own, None);
+        for offer in ["", ", ,", "bad//version"] {
+            let mut client = server.client();
+            client.write_all(ask("/switch", offer, "").as_bytes()).await.unwrap();
+            let response = head(&mut client).await;
+            assert!(response.starts_with("HTTP/1.1 400 "), "own={own}, offer={offer:?}: {response}");
+        }
+        // Empty list members do not erase a valid protocol supplied on a later line.
+        let mut client = server.client();
+        client.write_all(ask("/switch", "", "Upgrade: echo\r\n").as_bytes()).await.unwrap();
+        let switched = head(&mut client).await;
+        assert!(switched.starts_with("HTTP/1.1 101 ") && switched.contains("upgrade: echo\r\n"), "own={own}: {switched}");
+        assert!(tail(&mut client).await.is_empty());
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn the_own_connection_rejects_close_in_the_final_switch_response() {
+    let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
+    let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(|mut res: Response| {
+        res.headers_mut().append(header::CONNECTION, HeaderValue::from_static("close"));
+        res
+    }));
+    let server = Server::start(app, true, None);
+    let mut client = server.client();
+    client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
+    let refused = head(&mut client).await;
+    assert!(refused.starts_with("HTTP/1.1 500 "), "{refused}");
+    assert!(tail(&mut client).await.is_empty());
+    server.stop().await;
+}
+
+async fn refuse_websocket_accept(values: &'static [&'static str]) {
+    let route = get(|upgrade: Upgrade| async move { upgrade.websocket(|_, _| async {}) });
+    let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
+        res.headers_mut().remove(header::SEC_WEBSOCKET_ACCEPT);
+        for value in values {
+            res.headers_mut().append(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::from_static(value));
+        }
+        res
+    }));
+    let server = Server::start(app, true, None);
+    let mut client = server.client();
+    client.write_all(ask("/switch", "websocket", KEY).as_bytes()).await.unwrap();
+    let refused = head(&mut client).await;
+    assert!(refused.starts_with("HTTP/1.1 500 "), "{refused}");
+    assert!(tail(&mut client).await.is_empty());
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_own_connection_rejects_a_wrong_websocket_accept() {
+    refuse_websocket_accept(&["wrong"]).await;
+}
+
+#[tokio::test]
+async fn the_own_connection_rejects_a_missing_websocket_accept() {
+    refuse_websocket_accept(&[]).await;
+}
+
+#[tokio::test]
+async fn the_own_connection_rejects_a_duplicate_websocket_accept() {
+    const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+    refuse_websocket_accept(&[ACCEPT, ACCEPT]).await;
+}
+
+#[tokio::test]
+async fn a_bodiless_switch_needs_no_continue_on_either_connection() {
+    for own in [false, true] {
+        let route = get(|upgrade: Upgrade| async move {
+            if upgrade.protocol() == "websocket" {
+                upgrade.websocket(|_, _| async {})
+            } else {
+                Ok(upgrade.switch(HeaderMap::new(), |_, _| async {}))
+            }
+        });
+        let server = Server::start(routes(Table::new().route("/switch", route)), own, None);
+        for (protocol, fields) in [("echo", ""), ("websocket", KEY)] {
+            for framing in ["", "Content-Length: 0\r\n"] {
+                let mut client = server.client();
+                let request = ask("/switch", protocol, &format!("{fields}{framing}Expect: 100-continue\r\n"));
+                client.write_all(request.as_bytes()).await.unwrap();
+                let switched = head(&mut client).await;
+                assert!(switched.starts_with("HTTP/1.1 101 "), "own={own}, protocol={protocol}: {switched}");
+                assert!(tail(&mut client).await.is_empty());
+            }
+        }
+        server.stop().await;
     }
 }
 
@@ -343,7 +467,6 @@ async fn switching_needs_a_complete_body_and_a_continue_if_expected() {
             ("Content-Length: 4\r\n", "bo"),
             ("Transfer-Encoding: chunked\r\n", "4\r\nbody\r\n0\r\n"),
             ("Content-Length: 4\r\nExpect: 100-continue\r\n", "body"),
-            ("Content-Length: 0\r\nExpect: 100-continue\r\n", ""),
         ] {
             let mut client = server.client();
             client.write_all((ask("/ignore", "echo", fields) + body).as_bytes()).await.unwrap();
@@ -412,6 +535,48 @@ async fn successful_connect_becomes_501_and_a_refusal_stays_http() {
     }
 }
 
+#[cfg(feature = "log")]
+#[tokio::test]
+async fn access_logging_counts_the_final_status_once() {
+    let lines = Lines(Arc::new(Mutex::new(Vec::new())));
+    let _logging = log_to(&lines);
+    let good = || get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
+    let bad = get(|upgrade: Upgrade| async move {
+        upgrade.switch(HeaderMap::new(), |_, _| async {}).header(header::UPGRADE, HeaderValue::from_static("not-offered"))
+    });
+    let table = Table::new()
+        .route("/unfinished", good())
+        .route("/continued", good())
+        .route("/committed", good())
+        .route("/invalid", bad)
+        .route("/tunnel", crate::router::any(|| async { StatusCode::CREATED }));
+    let server = Server::start(routes(table).access_log(true), true, None);
+    let requests = [
+        ("/unfinished", ask("/unfinished", "echo", "Content-Length: 4\r\n"), 400),
+        ("/continued", ask("/continued", "echo", "Content-Length: 4\r\nExpect: 100-continue\r\n"), 400),
+        ("/invalid", ask("/invalid", "echo", ""), 500),
+        ("/tunnel", "CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 501),
+        ("/committed", ask("/committed", "echo", ""), 101),
+    ];
+    for (_, request, status) in &requests {
+        let mut client = server.client();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
+        assert!(tail(&mut client).await.is_empty());
+    }
+    server.stop().await;
+    let lines = lines.0.lock().unwrap();
+    let log = String::from_utf8_lossy(&lines);
+    assert_eq!(log.lines().filter(|line| line.contains("corten::access:")).count(), requests.len(), "{log}");
+    assert!(!log.contains("wire_status="), "the access event already recorded the replacement: {log}");
+    for (path, _, status) in requests {
+        let field = format!("path=\"{path}\"");
+        let line = log.lines().find(|line| line.contains(&field)).unwrap_or_else(|| panic!("no {field} in {log}"));
+        assert!(line.contains(&format!("status={status} bytes=0")), "{line}");
+    }
+}
+
 #[tokio::test]
 async fn a_switch_starts_only_after_a_successful_flush() {
     for send in [false, true] {
@@ -465,36 +630,6 @@ async fn a_stalled_switch_flush_times_out_without_starting_work() {
     assert!(tail(&mut client).await.is_empty());
     server.stop().await;
     assert_eq!(runs.recv().await, None);
-}
-
-#[tokio::test]
-async fn shutdown_signals_switched_work_without_waiting_for_it() {
-    for buffered in [false, true] {
-        let (work, mut notices) = mpsc::unbounded_channel();
-        let release = Arc::new(Notify::new());
-        let route = get({
-            let release = release.clone();
-            move |upgrade: Upgrade| {
-                let (work, release) = (work.clone(), release.clone());
-                async move {
-                    upgrade.switch(HeaderMap::new(), move |stream, signal| async move {
-                        work.send(signal.aborted().await).unwrap();
-                        release.notified().await;
-                        drop(stream);
-                    })
-                }
-            }
-        });
-        let server =
-            Server::start(routes(Table::new().route("/switch", route)), true, buffered.then(|| Arc::new(Flush::default())));
-        let mut client = server.client();
-        client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
-        assert!(head(&mut client).await.starts_with("HTTP/1.1 101 "));
-        server.stop().await;
-        assert_eq!(tokio::time::timeout(WAIT, notices.recv()).await.unwrap(), Some(crate::Abort::Shutdown));
-        release.notify_one();
-        assert!(tail(&mut client).await.is_empty());
-    }
 }
 
 #[tokio::test]

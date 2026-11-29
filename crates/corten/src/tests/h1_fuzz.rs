@@ -69,7 +69,8 @@
 //!    with the same conditions as the second.
 //! 4. Behind an unused `Upgrade` or a refused `CONNECT`, either of which leaves hyper an upgrade
 //!    ready, hyper can close with only a prefix of a parser refusal, before the last request or
-//!    in the answer to it. Own sends the whole refusal, with the same bytes before it.
+//!    in the answer to it. The prefix must include the status code. Own sends the whole
+//!    refusal, with the same bytes before it.
 //! 5. Own replaces a successful `CONNECT` with an empty, unshared 501 and closes. Hyper sends
 //!    its successful tunnel head; the earlier answers are unchanged.
 //!
@@ -194,8 +195,25 @@ fn app() -> App {
         .route("/first", crate::router::any(first))
         .route("/held", crate::router::any(held))
         .route("/echo", crate::router::any(echo))
-        .route("/seen", crate::router::any(seen));
+        .route("/seen", crate::router::any(seen))
+        .route("/switch", get(switch));
     App::new(Routes::from(table))
+}
+
+const SWITCH_BYTES: usize = 16;
+
+async fn switch(upgrade: crate::upgrade::Upgrade) -> crate::Result<crate::upgrade::Switch> {
+    async fn exchange(mut stream: crate::upgrade::Stream, _: crate::Signal) {
+        let mut opaque = [0; SWITCH_BYTES];
+        stream.read_exact(&mut opaque).await.unwrap();
+        stream.write_all(&opaque).await.unwrap();
+        stream.shutdown().await.unwrap();
+    }
+    if upgrade.protocol() == "websocket" {
+        upgrade.websocket(exchange)
+    } else {
+        Ok(upgrade.switch(::http::HeaderMap::new(), exchange))
+    }
 }
 
 /// Whether the body's first frame came, and nothing of its length (the two connections cut a
@@ -647,6 +665,7 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<&'st
         && [b"HTTP/1.1 400 Bad Request".as_slice(), b"HTTP/1.1 414 URI Too Long", b"HTTP/1.1 431 Request Header Fields Too Large"]
             .into_iter()
             .any(parser_refusal)
+        && prefix.len() >= b"HTTP/1.1 400".len()
         && prefix.len() < last.len()
         && last.starts_with(prefix)
     {
@@ -1300,6 +1319,26 @@ fn stream(seed: u64, index: usize, bases: &[Vec<u8>]) -> Stream {
     Stream { index, writes, closes, pipe }
 }
 
+/// A separate family of committed switches, so existing grammar streams keep their indices.
+/// The opaque payload cannot look like a Date field, the only bytes `exchange` normalizes.
+fn committed_stream(seed: u64, index: usize) -> (Stream, String) {
+    let mut dice = Dice(seed ^ index as u64);
+    let prior = if chance(&mut dice, 50) { "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n" } else { "" };
+    let (protocol, fields) = if chance(&mut dice, 50) {
+        ("websocket", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n")
+    } else {
+        ("echo", "")
+    };
+    let opaque = format!("{:016x}", dice.next());
+    let sent = format!(
+        "{prior}GET /switch HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: {protocol}\r\n{fields}\r\n{opaque}"
+    );
+    let cut = dice.below(sent.len());
+    let pipe = [64, 512, 4096, WIDE][dice.below(4)];
+    let (first, rest) = sent.as_bytes().split_at(cut);
+    (Stream { index, writes: vec![first.to_vec(), rest.to_vec()], closes: false, pipe }, opaque)
+}
+
 /// How many streams of a run are fixed.
 fn fixed(bases: &[Vec<u8>]) -> usize {
     bases.iter().map(|base| 2 * base.len()).sum()
@@ -1331,6 +1370,8 @@ struct Found {
     answered: usize,
     /// Streams the last request was sent on, and those where it found the connection closed.
     asked: usize,
+    /// Additional streams that both connections switched with identical 101s and opaque bytes.
+    switched: usize,
     /// Streams whose outcomes differ by a class on the list, those of them by the second class,
     /// the third, the fourth and the fifth, and the first of each class.
     listed: usize,
@@ -1357,9 +1398,28 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
     let servers = limits.map(|limit| (serve(false, limit), serve(true, limit)));
     let mut found = Found::default();
     let panics = PANICS.get();
+    let fixed = fixed(&bases);
     for index in which {
         let stream = stream(seed, index, &bases);
         let (hyper, own) = &servers[index % 2];
+        if index >= fixed && (index - fixed).is_multiple_of(257) {
+            let (committed, opaque) = committed_stream(seed, index);
+            let (theirs, ours) = (exchange(hyper, &committed).await, exchange(own, &committed).await);
+            if theirs == ours
+                && ours.closed
+                && ours.after.0.is_empty()
+                && final_head(&ours.before.0).is_some_and(|(_, last)| {
+                    last.starts_with(b"HTTP/1.1 101 ")
+                        && find(last, b"\r\n\r\n").is_some_and(|end| last[end + 4..] == *opaque.as_bytes())
+                })
+            {
+                found.switched += 1;
+            } else {
+                found.failures.push(format!(
+                    "committed switch {index} (seed {seed}): hyper {theirs:?}, own {ours:?}, expected 101 and {opaque:?}"
+                ));
+            }
+        }
         // Both servers are on this thread, and only Corten's connection counts here.
         let counts = || (crate::h1::body::BARE_LFS.get(), crate::h1::head::BOTH_FRAMINGS.get());
         let (bare_lfs, both) = counts();
@@ -1468,6 +1528,7 @@ where
         all.same += found.same;
         all.answered += found.answered;
         all.asked += found.asked;
+        all.switched += found.switched;
         all.listed += found.listed;
         all.bare_lfs += found.bare_lfs;
         all.both_framings += found.both_framings;
@@ -1489,6 +1550,7 @@ fn report(seed: u64, found: &Found) {
         same,
         answered,
         asked,
+        switched,
         listed,
         bare_lfs,
         both_framings,
@@ -1502,7 +1564,7 @@ fn report(seed: u64, found: &Found) {
         failures,
     } = found;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_sent={asked}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_sent={asked} committed_switches_alike={switched}",
         failures.len()
     );
     for first in [first_listed, first_bare_lf, first_both, first_unused_upgrade, first_connect].into_iter().flatten() {
@@ -1527,6 +1589,7 @@ fn own_and_hyper_answer_every_stream_alike() {
         found.failures[0]
     );
     bounded(&found);
+    assert_eq!(found.switched, IN_SUITE.div_ceil(257), "every additional switch committed");
     // The run is of streams that reach the app, and that reach the end of what was sent.
     assert!(found.answered * 2 > found.streams, "the app answered in {} of {} streams", found.answered, found.streams);
     assert!(found.asked * 4 > found.streams, "the last request was sent on {} of {} streams", found.asked, found.streams);
@@ -1567,12 +1630,14 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         assert!(found.failures.is_empty(), "{} of {} streams fail the gate", found.failures.len(), found.streams);
         return;
     }
-    let streams = fixed(&bases()) + number("H1_FUZZ_STREAMS").unwrap_or(250_000) as usize;
+    let random = number("H1_FUZZ_STREAMS").unwrap_or(250_000) as usize;
+    let streams = fixed(&bases()) + random;
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
     let all = watched(seed, bases, (0..threads).map(|thread| (thread..streams).step_by(threads)).collect(), STALLED);
     report(seed, &all);
     assert_eq!(all.streams, streams, "every stream was sent");
     assert!(all.failures.is_empty(), "{} of {} streams fail the gate", all.failures.len(), all.streams);
+    assert_eq!(all.switched, random.div_ceil(257), "every additional switch committed");
     bounded(&all);
 }
 
@@ -1599,6 +1664,9 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     let short = outcome(&format!("{prior}HTTP/1.1 400 Bad Request\r\nconnection: clo"));
     let whole = outcome(&format!("{prior}{refused}"));
     assert_eq!(switch_difference(offer.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
+    for cut in ["", "HTTP/1.1 ", "HTTP/1.1 40"] {
+        assert_eq!(switch_difference(offer.as_bytes(), &outcome(&format!("{prior}{cut}")), &whole), None);
+    }
     assert_eq!(switch_difference(get.as_bytes(), &short, &whole), None);
     assert_eq!(switch_difference(offer.as_bytes(), &whole, &short), None);
     // A refused `CONNECT` leaves hyper an upgrade ready as well.

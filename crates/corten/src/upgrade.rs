@@ -31,7 +31,8 @@ use crate::{Abort, Error, Signal};
 /// It is a route like any other, so it takes `Caller<T>` and is in a routes module, an area or an
 /// API, and a browser's switch from another site is refused (403) as a cross-site write is. A
 /// request that does not ask to switch is answered 400, and a route that does not take
-/// `Upgrade` never switches. A URL that is both a page (or a relayed answer) and a socket takes
+/// `Upgrade` never switches. An offer with no protocol or an invalid protocol name or version
+/// also gets a 400. A URL that is both a page (or a relayed answer) and a socket takes
 /// `Option<Upgrade>`, which is `None` for a request that does not ask, and answers
 /// [`SwitchOr`].
 ///
@@ -169,7 +170,26 @@ impl Upgrade {
             )
             .with_status(StatusCode::BAD_REQUEST));
         };
-        let protocol = parts.headers.get(header::UPGRADE).cloned().unwrap_or_else(|| HeaderValue::from_static(""));
+        let mut offered = None;
+        for value in parts.headers.get_all(header::UPGRADE) {
+            let valid = value.to_str().is_ok_and(|list| {
+                let mut present = false;
+                for item in protocols(list) {
+                    if protocol(item).is_none() {
+                        return false;
+                    }
+                    present = true;
+                }
+                if present {
+                    offered.get_or_insert(value);
+                }
+                true
+            });
+            if !valid {
+                return Err(invalid_offer());
+            }
+        }
+        let protocol = offered.cloned().ok_or_else(invalid_offer)?;
         let key = parts.headers.get(header::SEC_WEBSOCKET_KEY).cloned();
         let version = parts.headers.get(header::SEC_WEBSOCKET_VERSION).cloned();
         Ok(Upgrade { on, protocol, key, version })
@@ -226,14 +246,14 @@ impl Upgrade {
             On::Hyper(on) => {
                 tokio::spawn(async move {
                     let Ok(upgraded) = on.await else { return };
-                    work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run, crate::draining()).await;
+                    work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run).await;
                 });
             }
             On::Native(native) => {
                 let mut pending = native.0.pending.lock().expect("never poisoned");
                 if matches!(*pending, Pending::Open) {
-                    *pending = Pending::Work(Box::new(|stream, draining| {
-                        tokio::spawn(work(stream, run, draining));
+                    *pending = Pending::Work(Box::new(|stream| {
+                        tokio::spawn(work(stream, run));
                     }));
                     res.extensions_mut().insert(Commit(native.clone()));
                 }
@@ -243,14 +263,14 @@ impl Upgrade {
     }
 }
 
-async fn work<F, Fut>(stream: Stream, run: F, draining: impl Future<Output = ()>)
+async fn work<F, Fut>(stream: Stream, run: F)
 where
     F: FnOnce(Stream, Signal) -> Fut,
     Fut: Future<Output = ()>,
 {
     let signal = Signal::default();
     let mut work = pin!(run(stream, signal.clone()));
-    let draining = pin!(draining);
+    let draining = pin!(crate::draining());
     if let futures_util::future::Either::Right(((), work)) = futures_util::future::select(work.as_mut(), draining).await {
         signal.abort(Abort::Shutdown);
         work.await;
@@ -263,7 +283,7 @@ enum On {
 }
 
 #[derive(Clone)]
-struct Native(Arc<Offer>);
+pub(crate) struct Native(Arc<Offer>);
 
 /// Present only on the response that registered the work, not on any other 101.
 #[derive(Clone)]
@@ -271,15 +291,13 @@ struct Commit(Native);
 
 struct Offer {
     expects: bool,
-    keeps: bool,
     protocols: Vec<HeaderValue>,
     key: Option<HeaderValue>,
     version: Option<HeaderValue>,
     pending: Mutex<Pending>,
 }
 
-type Drain = Pin<Box<dyn Future<Output = ()> + Send>>;
-type Start = Box<dyn FnOnce(Stream, Drain) + Send>;
+type Start = Box<dyn FnOnce(Stream) + Send>;
 
 enum Pending {
     Open,
@@ -295,18 +313,12 @@ pub(crate) struct Offered {
 
 impl Offered {
     #[cold]
-    pub(crate) fn from_upgrade(
-        headers: &HeaderMap,
-        extensions: &mut http::Extensions,
-        keeps: bool,
-        expects: bool,
-    ) -> Option<Self> {
+    pub(crate) fn from_upgrade(headers: &HeaderMap, extensions: &mut http::Extensions, expects: bool) -> Option<Self> {
         if !connection_upgrades(headers) {
             return None;
         }
         let native = Native(Arc::new(Offer {
             expects,
-            keeps,
             protocols: headers.get_all(header::UPGRADE).iter().cloned().collect(),
             key: headers.get(header::SEC_WEBSOCKET_KEY).cloned(),
             version: headers.get(header::SEC_WEBSOCKET_VERSION).cloned(),
@@ -321,8 +333,7 @@ impl Offered {
     }
 
     pub(crate) fn selects(&self, res: &http::Response<crate::watch::Answered>) -> bool {
-        if !self.native.0.keeps
-            || !res.extensions().get::<Commit>().is_some_and(|commit| Arc::ptr_eq(&self.native.0, &commit.0 .0))
+        if !res.extensions().get::<Commit>().is_some_and(|commit| Arc::ptr_eq(&self.native.0, &commit.0 .0))
             || !matches!(res.version(), Version::HTTP_11 | Version::HTTP_2)
         {
             return false;
@@ -338,14 +349,14 @@ impl Offered {
         let mut selected = false;
         for value in headers.get_all(header::UPGRADE) {
             let Ok(value) = value.to_str() else { return false };
-            for name in value.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+            for name in protocols(value) {
                 let Some((name, version)) = protocol(name) else { return false };
                 if !offer
                     .protocols
                     .iter()
                     .filter_map(|v| v.to_str().ok())
-                    .flat_map(|v| v.split(','))
-                    .any(|offered| protocol(offered.trim()).is_some_and(|(n, v)| n.eq_ignore_ascii_case(name) && v == version))
+                    .flat_map(protocols)
+                    .any(|offered| protocol(offered).is_some_and(|(n, v)| n.eq_ignore_ascii_case(name) && v == version))
                 {
                     return false;
                 }
@@ -362,12 +373,12 @@ impl Offered {
         std::mem::replace(&mut *self.native.0.pending.lock().expect("never poisoned"), Pending::Closed)
     }
 
-    pub(crate) fn start<I>(self, io: I, prefix: bytes::Bytes, draining: impl Future<Output = ()> + Send + 'static)
+    pub(crate) fn start<I>(self, io: I, prefix: bytes::Bytes)
     where
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         if let Pending::Work(start) = self.close() {
-            start(Stream(StreamIo::Native(Box::new(Switched { io, prefix }))), Box::pin(draining));
+            start(Stream(StreamIo::Native(Box::new(Switched { io, prefix }))));
         }
     }
 }
@@ -390,6 +401,15 @@ impl Offer {
                     && values.next().is_none()
             })
     }
+}
+
+fn invalid_offer() -> Error {
+    Error::corten("Upgrade must offer at least one protocol, each with a valid name and optional version")
+        .with_status(StatusCode::BAD_REQUEST)
+}
+
+fn protocols(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').map(str::trim).filter(|name| !name.is_empty())
 }
 
 /// RFC 9110 7.8: a protocol name and optional version, each an HTTP token.

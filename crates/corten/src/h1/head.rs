@@ -307,7 +307,9 @@ pub(crate) fn build(
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
     if upgrade && http11 && method == Method::GET {
-        *offered = crate::upgrade::Offered::from_upgrade(&headers, &mut parts.extensions, keep_alive, expects);
+        *offered = crate::upgrade::Offered::from_upgrade(&headers, &mut parts.extensions, expects && framing != Framing::None);
+    } else if method == Method::CONNECT {
+        parts.extensions.insert(crate::access::NativeConnect);
     }
     parts.method = method;
     parts.uri = uri;
@@ -628,8 +630,8 @@ pub(crate) fn write(
     Ok((coding, last))
 }
 
-/// Whether an answer may have a body (hyper's `can_chunked`, without its `CONNECT`, which is
-/// never this connection's to answer).
+/// Whether an answer may have a body (hyper's `can_chunked`). The connection replaces a
+/// successful CONNECT before framing; a non-successful CONNECT can carry a body.
 fn can_chunk(status: StatusCode, asked: Asked) -> bool {
     !(asked.head || status.is_informational()) && !matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
 }

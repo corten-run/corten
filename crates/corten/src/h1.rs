@@ -1053,7 +1053,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         &mut self,
         cx: &mut Context<'_>,
         mut answering: Pin<&mut Option<F>>,
-        asked: Asked,
+        mut asked: Asked,
         closing: &AtomicBool,
         turn: &mut u32,
     ) -> Poll<io::Result<Written>>
@@ -1068,7 +1068,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         loop {
             if let Poll::Ready(Ok(mut answer)) = answering.as_mut().as_pin_mut().expect("the handler is still running").poll(cx) {
                 if self.offered.is_some() || self.connect || answer.status() == StatusCode::SWITCHING_PROTOCOLS {
-                    self.final_switch(cx, &mut answer);
+                    self.final_switch(cx, &mut answer, &mut asked);
                 }
                 answering.set(None);
                 return Poll::Ready(Ok(self.write_head(answer, asked, closing, turn)));
@@ -1138,21 +1138,17 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// At the final response, after middleware. A transition is possible only at a proved
     /// request boundary; discard a dropped body by the ordinary bounded, non-waiting rule.
     #[cold]
-    fn final_switch(&mut self, cx: &mut Context<'_>, answer: &mut http::Response<Answered>) {
+    fn final_switch(&mut self, cx: &mut Context<'_>, answer: &mut http::Response<Answered>, asked: &mut Asked) {
         let status = answer.status();
         let switching = status == StatusCode::SWITCHING_PROTOCOLS;
         if !(switching || self.connect && status.is_success()) {
             self.offered = None;
             return;
         }
+        let access = answer.extensions_mut().remove::<crate::access::Deferred>();
         answer.body_mut().discard();
-        use crate::response::IntoResponse;
-        let refuse = |status: StatusCode| {
-            crate::cache::unshared((status, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response())
-        };
-        let failure = if self.connect {
-            tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = 501, "CONNECT tunnels are not supported by Corten's own connection");
-            refuse(StatusCode::NOT_IMPLEMENTED)
+        let (wire, warning) = if self.connect {
+            (StatusCode::NOT_IMPLEMENTED, Some("CONNECT tunnels are not supported by Corten's own connection"))
         } else {
             let headers = answer.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
@@ -1162,10 +1158,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 return;
             };
             if offer.expects() && !self.continued {
-                refuse(StatusCode::BAD_REQUEST)
+                (StatusCode::BAD_REQUEST, None)
             } else if !offer.selects(answer) {
-                tracing::warn!(target: "corten::h1", "a 101 did not select an offered protocol for its current request");
-                refuse(StatusCode::INTERNAL_SERVER_ERROR)
+                (StatusCode::INTERNAL_SERVER_ERROR, Some("a 101 did not carry a valid switch for its current request"))
             } else {
                 if let Some(feed) = &self.feed {
                     if let Asks::Dropped { ready, took } = feed.looks(cx) {
@@ -1173,21 +1168,33 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                     }
                 }
                 if self.feed.is_none() && !self.ends {
-                    // Only a committed switch keeps its offer past the final response.
+                    // Only a committed switch keeps its offer past the final response. It ends
+                    // HTTP without closing the transport, so do not add a `close` response option.
+                    asked.keep_alive = true;
+                    if let Some(access) = access {
+                        access.write(answer);
+                    }
                     return;
                 }
-                refuse(StatusCode::BAD_REQUEST)
+                (StatusCode::BAD_REQUEST, None)
             }
         };
         self.offered = None;
         self.feed = None;
         self.ends = true;
         self.unkept = true;
-        let (parts, _) = failure.into_parts();
+        use crate::response::IntoResponse;
+        let failure = (wire, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response();
+        let (parts, _) = crate::cache::unshared(failure).into_parts();
         *answer.headers_mut() = parts.headers;
         *answer.extensions_mut() = parts.extensions;
         *answer.status_mut() = parts.status;
         *answer.version_mut() = parts.version;
+        if let Some(access) = access {
+            access.write(answer);
+        } else if let Some(warning) = warning {
+            tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = wire.as_u16(), "{warning}");
+        }
     }
 
     /// A piece of an answer's body, with what follows it on the wire.

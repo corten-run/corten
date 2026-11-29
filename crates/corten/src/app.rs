@@ -2334,9 +2334,7 @@ impl OwnConnection {
                 // which every connection's task would otherwise have room for.
                 Box::pin(handed_over::<_, D>(&http, io, service, &mut stop, bound.as_deref(), &alive)).await;
             }
-            Some((io, read, crate::h1::Next::Switch(offer))) => offer.start(io, read, async move {
-                let _ = stop.wait_for(Option::is_some).await;
-            }),
+            Some((io, read, crate::h1::Next::Switch(offer))) => offer.start(io, read),
             None => {}
         }
     }
