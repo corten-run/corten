@@ -448,6 +448,23 @@ holds the field module's response, verifies that the control is not inserted whi
 then checks the first change and that the document stayed the same. Its five-second output
 bound is unchanged.
 
+### Building the CI image locally
+
+When you need a local replay with the Git-capable CI image, run `npm ci` at the repository
+root, then:
+
+```sh
+version=$(node -p 'require("@playwright/test/package.json").version') &&
+  docker build --build-arg PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v${version}-noble" \
+    -f bench/workloads/test-tools.Dockerfile -t corten-evidence-tools .
+```
+
+The [Dockerfile](bench/workloads/test-tools.Dockerfile) has no default base. It uses the
+signed upstream Git verifier; update both the source pin and final image version check
+together. The compiler and source stay in the build stage. The final partial-clone check
+proves that a missing blob cannot be fetched with `--no-lazy-fetch` but can without it,
+using neither a network nor a Docker socket.
+
 ## Cluster integration tests
 
 `corten-cluster`'s tests run against real Postgres and NATS JetStream when two variables are
