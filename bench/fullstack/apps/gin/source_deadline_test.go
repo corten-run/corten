@@ -52,7 +52,7 @@ func TestNativePageDeadlineAndAlertAbort(t *testing.T) {
 					close(canceled)
 				}))
 				defer upstream.Close()
-				router, source := nativeSourceRouter(t, "marketplace", "api", upstream.URL, nil)
+				router, source, _ := nativeSourceRouter(t, "marketplace", "api", upstream.URL, nil)
 				source.Timeout = 500 * time.Millisecond
 				if mode == "abort-POST" {
 					// Cancellation must beat the source deadline, not be caused by it.

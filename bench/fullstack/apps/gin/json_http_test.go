@@ -27,7 +27,7 @@ var nativeRecords = []struct {
 	{"marketplace", "item_1", "/marketplace/fr-FR/item_1", func() any { return sampleMarketplace() }},
 }
 
-func nativeSourceRouter(t *testing.T, name, source, base string, record any) (*gin.Engine, *http.Client) {
+func nativeSourceRouter(t *testing.T, name, source, base string, record any) (*gin.Engine, *http.Client, *http.Client) {
 	t.Helper()
 	prefix := strings.ToUpper(name)
 	t.Setenv(prefix+"_SOURCE", source)
@@ -45,26 +45,27 @@ func nativeSourceRouter(t *testing.T, name, source, base string, record any) (*g
 	}
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	var client *http.Client
+	var client, jsonClient *http.Client
 	if name == "catalog" {
 		s, err := newCatalogSource()
 		if err != nil {
 			t.Fatal(err)
 		}
 		s.routes(router)
-		client = s.client
+		client, jsonClient = s.client, s.jsonClient
 	} else {
 		s, err := newMarketplaceSource()
 		if err != nil {
 			t.Fatal(err)
 		}
 		s.routes(router)
-		client = s.client
+		client, jsonClient = s.client, s.jsonClient
 	}
 	if client != nil {
 		t.Cleanup(client.CloseIdleConnections)
+		t.Cleanup(jsonClient.CloseIdleConnections)
 	}
-	return router, client
+	return router, client, jsonClient
 }
 
 func nativeRecordID(name string) string {
@@ -159,7 +160,7 @@ func TestNativeJSONHTTP(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(tc.record())
 				}))
 				t.Cleanup(upstream.Close)
-				router, _ := nativeSourceRouter(t, tc.name, mode, upstream.URL, tc.record())
+				router, _, _ := nativeSourceRouter(t, tc.name, mode, upstream.URL, tc.record())
 				app := httptest.NewServer(router)
 				t.Cleanup(app.Close)
 				client := &http.Client{Timeout: 2 * time.Second}
@@ -215,6 +216,69 @@ func TestNativeJSONHTTP(t *testing.T) {
 	}
 }
 
+func TestNativeJSONRefusesIncompleteUpstream(t *testing.T) {
+	for _, tc := range nativeRecords {
+		for _, fault := range []string{"short-body", "trailing-document"} {
+			t.Run(tc.name+"/"+fault, func(t *testing.T) {
+				payload, err := json.Marshal(tc.record())
+				if err != nil {
+					t.Fatal(err)
+				}
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if fault == "short-body" {
+						w.Header().Set("Content-Length", fmt.Sprint(len(payload)+1))
+					}
+					_, _ = w.Write(payload)
+					if fault == "trailing-document" {
+						_, _ = io.WriteString(w, " {}")
+					}
+				}))
+				t.Cleanup(upstream.Close)
+				router, _, _ := nativeSourceRouter(t, tc.name, "api", upstream.URL, nil)
+				res := httptest.NewRecorder()
+				router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/"+tc.name+"/"+tc.id, nil))
+				if res.Code != http.StatusBadGateway {
+					t.Errorf("incomplete upstream response: status=%d want=%d", res.Code, http.StatusBadGateway)
+				}
+			})
+		}
+	}
+}
+
+func TestNativeJSONDoesNotRetryLostUpstreamResponse(t *testing.T) {
+	for _, tc := range nativeRecords {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) == 2 {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
+				_ = json.NewEncoder(w).Encode(tc.record())
+			}))
+			t.Cleanup(upstream.Close)
+			router, _, _ := nativeSourceRouter(t, tc.name, "api", upstream.URL, nil)
+			request := func() int {
+				res := httptest.NewRecorder()
+				router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/"+tc.name+"/"+tc.id, nil))
+				return res.Code
+			}
+			if code := request(); code != http.StatusOK {
+				t.Fatalf("first upstream request: status=%d", code)
+			}
+			if code := request(); code != http.StatusBadGateway || calls.Load() != 2 {
+				t.Errorf("lost upstream response: status=%d requests=%d; want 502 and 2", code, calls.Load())
+			}
+		})
+	}
+}
+
 func awaitNative(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
 	select {
@@ -260,7 +324,7 @@ func TestNativeSourceDeadlineAndCallerAbort(t *testing.T) {
 					}
 					upstream.Start()
 					t.Cleanup(upstream.Close)
-					router, sourceClient := nativeSourceRouter(t, tc.name, "api", upstream.URL, nil)
+					router, _, sourceClient := nativeSourceRouter(t, tc.name, "api", upstream.URL, nil)
 					app := httptest.NewServer(router)
 					t.Cleanup(app.Close)
 					path := "/api/" + tc.name + "/" + tc.id
