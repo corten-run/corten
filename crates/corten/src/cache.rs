@@ -566,7 +566,11 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         if let header::Entry::Occupied(mut entry) = headers.entry(header::CACHE_CONTROL) {
             let first = entry.get();
             let browser = match first.to_str() {
-                Ok(text) => private(&field_value(first, entry.iter().skip(1)), text.len()),
+                Ok(text) => {
+                    let mut rest = entry.iter().skip(1).peekable();
+                    let field = field_value(first, &mut rest);
+                    private(&field, text.len(), rest)
+                }
                 // As before, do not carry a lifetime from an opaque line.
                 Err(_) if no_transform(entry.iter()) => HeaderValue::from_static("private, no-transform"),
                 Err(_) => HeaderValue::from_static("private"),
@@ -1083,20 +1087,29 @@ fn directives(line: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// `line` split at each `at` outside a quoted string, a backslash escaping the byte after it
 /// inside one (RFC 9110 5.6.4): a list's elements at `,`, an element's parameters at `;`.
 pub(crate) fn split_unquoted(line: &[u8], at: u8) -> impl Iterator<Item = &[u8]> {
-    let mut quoted = false;
-    let mut escaped = false;
-    line.split(move |&b| {
-        if escaped {
-            escaped = false;
-        } else if quoted && b == b'\\' {
-            escaped = true;
+    let mut quotes = Quotes::default();
+    line.split(move |&b| quotes.separator(b, at))
+}
+
+#[derive(Default)]
+struct Quotes {
+    open: bool,
+    escaped: bool,
+}
+
+impl Quotes {
+    fn separator(&mut self, b: u8, at: u8) -> bool {
+        if self.escaped {
+            self.escaped = false;
+        } else if self.open && b == b'\\' {
+            self.escaped = true;
         } else if b == b'"' {
-            quoted = !quoted;
-        } else if b == at && !quoted {
+            self.open = !self.open;
+        } else if b == at && !self.open {
             return true;
         }
         false
-    })
+    }
 }
 
 fn directive_name(directive: &[u8]) -> &[u8] {
@@ -1125,11 +1138,25 @@ fn restrict(headers: &mut HeaderMap, (ordinary, opted_out): (HeaderValue, Header
 }
 
 /// RFC 9110 section 5.2: multiple lines have the semantics of their comma-joined value,
-/// even when the boundary is inside a quoted extension. A single line stays borrowed.
-fn field_value<'a>(first: &'a HeaderValue, mut rest: impl Iterator<Item = &'a HeaderValue>) -> Cow<'a, [u8]> {
-    let Some(next) = rest.next() else { return Cow::Borrowed(first.as_bytes()) };
-    let mut value = first.as_bytes().to_vec();
-    for line in std::iter::once(next).chain(rest) {
+/// even when the boundary is inside a quoted extension. Borrow the first line and leave
+/// the rest to the caller unless an open quote requires joining across the boundary.
+fn field_value<'a>(
+    first: &'a HeaderValue,
+    rest: &mut std::iter::Peekable<impl Iterator<Item = &'a HeaderValue>>,
+) -> Cow<'a, [u8]> {
+    let bytes = first.as_bytes();
+    if rest.peek().is_none() || !bytes.contains(&b'"') {
+        return Cow::Borrowed(bytes);
+    }
+    let mut quotes = Quotes::default();
+    for &b in bytes {
+        quotes.separator(b, b',');
+    }
+    if !quotes.open {
+        return Cow::Borrowed(bytes);
+    }
+    let mut value = bytes.to_vec();
+    for line in rest {
         value.extend_from_slice(b", ");
         value.extend_from_slice(line.as_bytes());
     }
@@ -1141,7 +1168,8 @@ fn forbids_transform(member: &[u8]) -> bool {
     member.trim_ascii().eq_ignore_ascii_case(b"no-transform")
 }
 
-pub(crate) fn no_transform<'a>(mut lines: impl Iterator<Item = &'a HeaderValue>) -> bool {
+pub(crate) fn no_transform<'a>(lines: impl Iterator<Item = &'a HeaderValue>) -> bool {
+    let mut lines = lines.peekable();
     let opted_out = |value: &[u8]| directives(value).any(forbids_transform);
     while let Some(line) = lines.next() {
         // A line without either spelling of the f in no-transform or a quote can neither
@@ -1149,10 +1177,7 @@ pub(crate) fn no_transform<'a>(mut lines: impl Iterator<Item = &'a HeaderValue>)
         if *line == PRIVATE || memchr::memchr3(b'f', b'F', b'"', line.as_bytes()).is_none() {
             continue;
         }
-        if line.as_bytes().contains(&b'"') {
-            return opted_out(&field_value(line, lines));
-        }
-        if opted_out(line.as_bytes()) {
+        if opted_out(&field_value(line, &mut lines)) {
             return true;
         }
     }
@@ -1161,7 +1186,7 @@ pub(crate) fn no_transform<'a>(mut lines: impl Iterator<Item = &'a HeaderValue>)
 
 /// Keep directives starting on the first line for the browser alone. Of directives starting
 /// later only a compression opt-out survives; quoted continuations are not new directives.
-fn private(field: &[u8], first_len: usize) -> HeaderValue {
+fn private<'a>(field: &[u8], first_len: usize, rest: impl Iterator<Item = &'a HeaderValue>) -> HeaderValue {
     let mut out = b"private".to_vec();
     let mut start = 0;
     let mut kept_opt_out = false;
@@ -1178,6 +1203,9 @@ fn private(field: &[u8], first_len: usize) -> HeaderValue {
             out.extend_from_slice(b", no-transform");
             kept_opt_out = true;
         }
+    }
+    if !kept_opt_out && no_transform(rest) {
+        out.extend_from_slice(b", no-transform");
     }
     HeaderValue::try_from(out).unwrap_or(PRIVATE)
 }
