@@ -67,8 +67,9 @@
 //!    behind the answer (`crate::h1::head` says why Corten's does not follow it). The class is of
 //!    a stream in which Corten's connection refused a head for that, by its own count of them,
 //!    with the same conditions as the second.
-//! 4. Behind an unused `Upgrade`, hyper can close with only a prefix of a parser refusal. Own
-//!    sends the whole refusal, with the same bytes before it.
+//! 4. Behind an unused `Upgrade` or a refused `CONNECT`, either of which leaves hyper an upgrade
+//!    ready, hyper can close with only a prefix of a parser refusal, before the last request or
+//!    in the answer to it. Own sends the whole refusal, with the same bytes before it.
 //! 5. Own replaces a successful `CONNECT` with an empty, unshared 501 and closes. Hyper sends
 //!    its successful tunnel head; the earlier answers are unchanged.
 //!
@@ -531,7 +532,7 @@ fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<&
     }
 }
 
-const UNUSED_UPGRADE: &str = "after an unused Upgrade, hyper cuts a parser refusal that own flushes";
+const UNUSED_UPGRADE: &str = "after an unused Upgrade or a refused CONNECT, hyper cuts a parser refusal that own flushes";
 const CONNECT_REFUSED: &str = "own refuses a CONNECT tunnel that hyper opens";
 
 /// The final response to a generated stream. No generated app body contains a status line.
@@ -548,16 +549,28 @@ fn before_partial_date(sent: &[u8]) -> &[u8] {
     }
 }
 
+/// The fourth and fifth listed classes, judged on all each connection sent: before the last
+/// request and to it, since either cut can come in the answer to the last request too. Both
+/// closed at the same point; where they differ before the last request, neither sent anything
+/// to it.
 fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<&'static str> {
-    if !hyper.closed || !own.closed || !hyper.after.0.is_empty() || !own.after.0.is_empty() {
+    if hyper.closed != own.closed || !hyper.closed_after || !own.closed_after {
         return None;
     }
-    let (prior, last) = final_head(&own.before.0)?;
+    if hyper.before != own.before && !(hyper.after.0.is_empty() && own.after.0.is_empty()) {
+        return None;
+    }
+    let all = |outcome: &Outcome| [&outcome.before.0[..], &outcome.after.0[..]].concat();
+    let (hyper_sent, own_sent) = (all(hyper), all(own));
+    let (prior, last) = final_head(&own_sent)?;
+    // hyper keeps an upgrade ready from a `CONNECT` of any version, or an HTTP/1.1 request with
+    // an `Upgrade` line whatever it says (`role.rs`, `Server::parse`), until one is taken.
     let mut offered = false;
     let rest = after_requests(sent, answers(prior).len(), |req| {
-        offered |= req.version == Some(1) && req.headers.iter().any(|line| line.name.eq_ignore_ascii_case("upgrade"));
+        offered |= req.method == Some("CONNECT")
+            || (req.version == Some(1) && req.headers.iter().any(|line| line.name.eq_ignore_ascii_case("upgrade")));
     })?;
-    let theirs = hyper.before.0.strip_prefix(prior)?;
+    let theirs = hyper_sent.strip_prefix(prior)?;
     let parser_refusal = |status: &[u8]| {
         last.strip_prefix(status) == Some(b"\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n".as_slice())
     };
@@ -1508,6 +1521,16 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert_eq!(switch_difference(offer.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
     assert_eq!(switch_difference(get.as_bytes(), &short, &whole), None);
     assert_eq!(switch_difference(offer.as_bytes(), &whole, &short), None);
+    // A refused `CONNECT` leaves hyper an upgrade ready as well.
+    assert_eq!(switch_difference(connect.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
+    // The cut can come in the answer to the last request, behind the same answers.
+    let to_last =
+        |after: &str, closed: bool| Outcome { before: prior.into(), closed: false, after: after.into(), closed_after: closed };
+    let (cut_last, whole_last) = (to_last("HTTP/1.1 400 Bad Request\r\nconnection: clo", true), to_last(refused, true));
+    assert_eq!(switch_difference(offer.as_bytes(), &cut_last, &whole_last), Some(UNUSED_UPGRADE));
+    assert_eq!(switch_difference(get.as_bytes(), &cut_last, &whole_last), None);
+    assert_eq!(switch_difference(offer.as_bytes(), &cut_last, &to_last(refused, false)), None);
+    assert_eq!(switch_difference(offer.as_bytes(), &short, &whole_last), None);
     let tunnel = "HTTP/1.1 200 OK\r\ndate: -\r\n\r\n";
     let refusal = "HTTP/1.1 501 Not Implemented\r\ncache-control: private, no-store\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
     let stream = format!("{get}{connect}");
@@ -1518,6 +1541,10 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert_eq!(switch_difference(stream.as_bytes(), &tunnel_sent, &body), None);
     let changed = outcome(&format!("{}{tunnel}", prior.replace("hi", "no")));
     assert_eq!(switch_difference(stream.as_bytes(), &changed, &refused), None);
+    // A `CONNECT` the last request completes is answered behind nothing.
+    let last = |after: &str| Outcome { before: Sent::default(), closed: false, after: after.into(), closed_after: true };
+    assert_eq!(switch_difference(connect.as_bytes(), &last(tunnel), &last(refusal)), Some(CONNECT_REFUSED));
+    assert_eq!(switch_difference(get.as_bytes(), &last(tunnel), &last(refusal)), None);
 }
 
 /// The judge fails what the gate says it fails: a difference is never taken for none, and a

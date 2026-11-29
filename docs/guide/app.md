@@ -367,9 +367,10 @@ answers any other ([below](#host-names)). What differs:
 12. Where an answer is cut for a client that has left, over a socket that takes little. An
     answer made from its request's body that waits behind another answer: hyper may have sent
     part of its head when it finds the client gone, and Corten's connection sends none of it.
-    After a request with an unused `Upgrade`, hyper can cut its refusal of the next head short
-    under backpressure. The own connection never transfers the socket for that unused offer,
-    so it flushes the refusal as it does for an ordinary request.
+    After a request with an unused `Upgrade`, or a `CONNECT` it did not tunnel, hyper can cut
+    its refusal of the next head short under backpressure. The own connection never transfers
+    the socket for that unused offer, so it flushes the refusal as it does for an ordinary
+    request.
 13. A head with both a `Content-Length` and a `Transfer-Encoding` line. Corten's connection
     refuses it with 400 and closes the connection, reading nothing behind the head. hyper reads
     the body by its chunks, takes the `Content-Length` out of the headers the handler is given

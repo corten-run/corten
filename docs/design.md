@@ -13012,10 +13012,11 @@ rules something out.
     body a request in one write no longer than hyper's first read, and over a pipe that holds
     little it sends a body only to a handler that reads all of it before it answers.
 
-    A fourth is a cut hyper makes after an unused `Upgrade` line. It retains a pending
-    upgrade, so it can give up its connection when it ends without flushing what it has
-    written (`Dispatcher::poll_inner`). The own connection does not transfer the socket for
-    an unused offer and flushes the later refusal in full, subject to the usual send timeout.
+    A fourth is a cut hyper makes after an unused `Upgrade` line or a `CONNECT` it did not
+    tunnel: either leaves it a pending upgrade (`Server::parse` in `role.rs`), so it can give
+    up its connection when it ends without flushing what it has written
+    (`Dispatcher::poll_inner`). The own connection does not transfer the socket for an unused
+    offer and flushes the later refusal in full, subject to the usual send timeout.
     `a_refusal_after_an_unused_upgrade_is_whole_on_the_own_connection` holds both sides over
     pipes of different sizes. The long run at `4887f7e42` met the old handoff's version of the
     cut in one stream.
@@ -13089,8 +13090,9 @@ rules something out.
     Closing does not try to read another HTTP request from a client that sent tunnel bytes.
     The replacement 400, 500 and 501 responses discard the app's headers and say
     `Cache-Control: private, no-store`. The differential gate allows only the exact CONNECT
-    replacement or a whole parser refusal after an unused Upgrade where hyper sent a strict
-    prefix of the refusal. In both cases the bytes before it must agree.
+    replacement or a whole parser refusal after an unused Upgrade or a refused `CONNECT` where
+    hyper sent a strict prefix of the refusal, before the last request of a stream or in the
+    answer to it. In both cases the bytes before it must agree.
 
     **Where a connection becomes hyper's.** Only an HTTP/1.0 request whose `Connection` asks
     to keep the connection is handed over. Nothing is taken from the read buffer before that
