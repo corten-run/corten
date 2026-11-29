@@ -300,6 +300,26 @@ supported Rust floor. `request-cost`, the one job of the `Request Cost` workflow
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
+The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
+after the release suite, with no path filter. It requires one passing test and its report of
+fixed and 250,000 seeded streams. A pull request that changes either connection reports the seed,
+stream counts and listed-difference totals from its candidate's CI log.
+
+Hosted coverage starts when the change adding this step merges. The required `rust` check runs
+the gate on each pull request's candidate merge as of the run and again on tested `main` tips.
+A `rust` result from before the step existed does not cover the long run. If the base advances
+without another PR run, CI can catch a difference after landing when it checks the `main` tip;
+it cannot prevent that merge. A local run does not replace the hosted check.
+
+The long run tests both connections on the tree as it stands. A pass on `main` is evidence about
+the tested tip's tree, not about each change in it: a difference one change brings and a later
+one removes before a tip is tested is never seen. It does not
+cover an untested tip. The pull request making Corten's connection the default must pass the
+long run on its candidate before merging, and the long run on `main` must pass at that exact
+merge commit. If it fails there, turn the default back off before releasing anything from `main`.
+Do not cut a release from `main` without a passing long run on that exact tip
+([Prepare the candidate](RELEASING.md#prepare-the-candidate)).
+
 The three example groups use the pinned Playwright image directly. Two more groups run the
 benchmark checks beside them: `benchmark-checks` runs the `npm-check` part, and
 `benchmark-apparatus` runs the marketplace browser oracle and the native workload group
@@ -755,6 +775,20 @@ establish a general ranking.
       request from being counted. A decided miss keeps its pull request measured, unless the
       maintainer decides otherwise on that pull request, in the maintainer's own words. The
       description shows the reading as published beside what decides the change now.
+
+      One decided miss keeps no pull request measured, whenever it was published (the
+      maintainer's decision of 2026-11-29;
+      [design Choice 76](docs/design.md#choice-counted-or-measured) has the words): an idle
+      reading that missed by resident growth, which decided before allocator live bytes did, on
+      a pull request whose head has since been counted against its base with live bytes
+      unchanged. Unchanged means every idle reading the hosted job takes was compared, and in
+      each the median of head's three growths of allocator live bytes equals base's. An idle
+      case that still has no valid comparison (not compared, or refused with no run taken in
+      its place) is not an unchanged one, and neither is a rise inside
+      the allowance: those wait for the maintainer's word on that pull request. The miss keeps
+      its verdict, stays published and is shown in the description; it is only no longer a
+      reason for the measured way. Every other reason stands: a kind of change above, a miss of
+      instructions or allocations, a declared plan.
 
       The rest of this point is the measured way's.
 

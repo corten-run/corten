@@ -62,7 +62,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
-          sudo apt-get update && sudo apt-get install -y valgrind libjemalloc2 pkg-config libzstd-dev
+          sudo apt-get update && sudo apt-get install -y iproute2 valgrind libjemalloc2 pkg-config libzstd-dev
       # The checkout is the pull request's merge with its base. The kit, and so the probe's source
       # and job.sh, is the checkout's for both builds. The builds' directory is outside the
       # checkout and any git repository, as build.sh requires, and one for both: where a crate is

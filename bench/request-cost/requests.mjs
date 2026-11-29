@@ -50,7 +50,7 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
  * the probe answers to its own, `localhost` and IP addresses. `own` starts the probe with
  * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); without it the switch is off, as an app has it.
  * `before` names a request sent once and checked on the same connection before the case's requests.
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen", hosts?: "*", own?: true, before?: "post", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen", hosts?: "*", own?: true, before?: "post", split?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -92,13 +92,15 @@ const off = {
   "screen-json": { configuration: "screen", request: get("/listing", ["Accept: application/json"]), type: "application/json", body: '{"title":"Listing","data":{"name":"Ashen"}}' },
 };
 
+off["unstaged-any-long-split"] = { .../** @type {Case} */ (off["unstaged-any-long"]), split: true };
+
 /**
  * The cases also sent with `App::own_http1` on, each as `<case>-own`, with the same request and
  * answer: those Corten's own connection changes most, the bare `get`, `unstaged` and `pipeline`
  * and the two with a browser's lines, the head longer than its first read of 2,560 bytes, and
  * `post`, whose body sends its connection to hyper.
  */
-export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long"];
+export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split"];
 
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
 export const cases = {
@@ -106,6 +108,15 @@ export const cases = {
   ...Object.fromEntries(OWN.map((name) => [`${name}-own`, { .../** @type {Case} */ (off[name]), own: /** @type {const} */ (true) }])),
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
 };
+
+/** At pipeline depth, keep the ordinary defaults but reject an explicitly named split case before counting anything.
+ * @param {string | undefined} list @param {number} depth */
+export function countCases(list, depth) {
+  const names = list === undefined ? Object.keys(cases).filter((name) => depth === 1 || !cases[name]?.split) : named(list);
+  const incompatible = depth !== 1 && names.find((name) => cases[name]?.split);
+  if (incompatible) throw new Error(`${incompatible} sends one split head at a time`);
+  return names;
+}
 
 /** The cases a list names, or an error naming the one that is not a case. @param {string} list */
 export function named(list) {
