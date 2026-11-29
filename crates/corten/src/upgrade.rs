@@ -70,6 +70,7 @@ use crate::{Abort, Error, Signal};
 pub struct Upgrade {
     on: On,
     protocol: HeaderValue,
+    websocket: bool,
     key: Option<HeaderValue>,
     version: Option<HeaderValue>,
 }
@@ -170,48 +171,49 @@ impl Upgrade {
             )
             .with_status(StatusCode::BAD_REQUEST));
         };
-        let mut offered = None;
+        let mut first = None;
+        let mut websocket = false;
         for value in parts.headers.get_all(header::UPGRADE) {
-            let valid = value.to_str().is_ok_and(|list| {
-                let mut present = false;
-                for item in protocols(list) {
-                    if protocol(item).is_none() {
-                        return false;
-                    }
-                    present = true;
-                }
-                if present {
-                    offered.get_or_insert(value);
-                }
-                true
-            });
-            if !valid {
-                return Err(invalid_offer());
+            for item in protocols(value.to_str().map_err(|_| invalid_offer())?) {
+                let Some((name, version)) = protocol(item) else { return Err(invalid_offer()) };
+                first.get_or_insert((item, value));
+                websocket |= version.is_none() && name.eq_ignore_ascii_case("websocket");
             }
         }
-        let protocol = offered.cloned().ok_or_else(invalid_offer)?;
+        let (item, value) = first.ok_or_else(invalid_offer)?;
+        let protocol = if item.as_bytes() == value.as_bytes() {
+            value.clone()
+        } else {
+            HeaderValue::from_str(item).expect("a validated protocol is a header value")
+        };
         let key = parts.headers.get(header::SEC_WEBSOCKET_KEY).cloned();
         let version = parts.headers.get(header::SEC_WEBSOCKET_VERSION).cloned();
-        Ok(Upgrade { on, protocol, key, version })
+        Ok(Upgrade { on, protocol, websocket, key, version })
     }
 
-    /// The protocol asked for (the `Upgrade` header): `websocket`, or another a tunnel relays.
+    /// The client's first offered protocol, with its original case and optional version. Empty
+    /// items are ignored and all `Upgrade` lines are read in order. RFC 9110 7.8 puts the client's
+    /// preference first, so this is the single protocol [`Self::switch`] selects by default.
     pub fn protocol(&self) -> &str {
         self.protocol.to_str().unwrap_or("")
     }
 
     /// Accepts a WebSocket handshake (RFC 6455): a 101 with its `Sec-WebSocket-Accept`, and
-    /// `run` on the connection once it has switched. A handshake that is not a WebSocket's is a
-    /// 400; one not version 13, or with no version, is a 426 with `Sec-WebSocket-Version: 13`,
-    /// `Upgrade: websocket` and `Connection: upgrade`, including on the app's error page. Given
-    /// a 400 with [`Error::with_status`], it keeps only `Sec-WebSocket-Version: 13`; any other
-    /// status (a 404 that hides the socket) carries none of them.
+    /// `run` on the connection once it has switched. `websocket` can be anywhere in the offer,
+    /// matched without regard to case (RFC 6455 4.2.1). The 101 names only `websocket`, the
+    /// protocol selected, rather than echoing the client's list (RFC 9110 7.8).
+    ///
+    /// A handshake that is not a WebSocket's is a 400; one not version 13, or with no version,
+    /// is a 426 with `Sec-WebSocket-Version: 13`, `Upgrade: websocket` and `Connection: upgrade`,
+    /// including on the app's error page. Given a 400 with [`Error::with_status`], it keeps only
+    /// `Sec-WebSocket-Version: 13`; any other status (a 404 that hides the socket) carries none of
+    /// them.
     pub fn websocket<F, Fut>(self, run: F) -> crate::Result<Switch>
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        if !self.protocol().eq_ignore_ascii_case("websocket") {
+        if !self.websocket {
             return Err(Error::corten(format!("the request asks to switch to {:?}, not websocket", self.protocol()))
                 .with_status(StatusCode::BAD_REQUEST));
         }
@@ -227,12 +229,15 @@ impl Upgrade {
         };
         let mut headers = HeaderMap::with_capacity(3);
         headers.insert(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::try_from(accept(key)).expect("base64 is a header value"));
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
         Ok(self.switch(headers, run))
     }
 
     /// Switches with `headers` (an upstream's 101, relayed) and runs `run` on the connection
     /// once it has: for a tunnel that passes bytes both ways, or a protocol of the app's own.
-    /// `Connection` and `Upgrade` are set from the request when `headers` has none.
+    /// If omitted from `headers`, `Connection` defaults to `upgrade` and `Upgrade` to the first
+    /// offered protocol (see [`Self::protocol`]). Supply `Upgrade` to select a different offer
+    /// or list the protocol layers the upstream actually switched to.
     pub fn switch<F, Fut>(self, mut headers: HeaderMap, run: F) -> Switch
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,

@@ -13858,6 +13858,12 @@ rules something out.
     **Protocol switches.** The own connection offers a switch only when the request meets the
     `Upgrade` extractor's predicate. On both connections the extractor still checks the origin,
     and refuses an empty offer or malformed protocol token or version with 400 (RFC 9110 7.8).
+    It ignores empty items and reads all `Upgrade` lines in order (RFC 9110 5.6.1.2). Instead of
+    giving apps the first line verbatim, `protocol()` returns the first protocol in that order:
+    the client's first preference and the default selection for `switch`. `websocket()` selects
+    the unversioned `websocket` item wherever it occurs, matched without regard to case (RFC 6455
+    4.2.1). Its 101 sends only `Upgrade: websocket`, since RFC 9110 7.8 names the actual selection
+    in a 101, not the offered list. A relay can supply its upstream's selection instead.
     The own connection commits only a final 101 carrying this request's `Switch`, after middleware.
     That response needs an offered protocol and `Connection: upgrade` (RFC 9110 7.8), no response
     `close` option (RFC 9112 9.6 requires closure after a response that sends it), and for WebSocket
@@ -13890,7 +13896,7 @@ rules something out.
     for it ([Limit 13](#limit-protocol-switch)).
 
     **CONNECT.** No tunnel helper is added. A route's non-switching refusal remains an ordinary
-    answer. A final `2xx` (or 101) becomes an empty `501 Not Implemented` with connection close;
+    answer. A final `2xx` (or 101) becomes an empty `501 Not Implemented` and closes the connection.
     The access event records the wire status for CONNECT and switch replacements
     ([Choice 61](#choice-access-logs)). When no access event is in use, an unsupported tunnel
     or invalid 101 logs a transport warning with both statuses. RFC 9110 9.3.6 makes any `2xx`

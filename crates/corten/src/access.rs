@@ -71,8 +71,11 @@ pub(crate) fn answer(
         });
     }
     let access = Access::start(&req);
-    let native_connect = req.method() == Method::CONNECT && req.extensions().get::<NativeConnect>().is_some();
-    let native_offer = req.method() == Method::GET && req.extensions().get::<crate::upgrade::Native>().is_some();
+    let (native_offer, native_connect) = if req.method() == Method::GET {
+        (req.extensions().get::<crate::upgrade::Native>().is_some(), false)
+    } else {
+        (false, req.method() == Method::CONNECT && req.extensions().get::<NativeConnect>().is_some())
+    };
     let matched = matched(&req);
     let route = shared.then(|| {
         let route = Shared::default();
@@ -86,9 +89,9 @@ pub(crate) fn answer(
             Some(route) => route.take(),
             None => matched,
         };
-        let status = res.status();
-        let switching = status == http::StatusCode::SWITCHING_PROTOCOLS;
-        if (native_offer && switching) || (native_connect && (switching || status.is_success())) {
+        if (native_offer || native_connect)
+            && (res.status() == http::StatusCode::SWITCHING_PROTOCOLS || native_connect && res.status().is_success())
+        {
             res.extensions_mut().insert(Deferred(access, matched));
         } else {
             access.write(&res, matched);

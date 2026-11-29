@@ -3,7 +3,7 @@
 use super::{h1_fuzz::Piped, *};
 use crate::response::IntoResponse;
 use crate::upgrade::{Stream, Upgrade};
-use ::http::{HeaderMap, HeaderValue};
+use ::http::{HeaderMap, HeaderName, HeaderValue};
 use bytes::Bytes;
 use std::{
     io,
@@ -367,6 +367,66 @@ async fn an_invalid_upgrade_offer_is_a_client_error_on_both_connections() {
         assert!(tail(&mut client).await.is_empty());
         server.stop().await;
     }
+}
+
+async fn switch_offers(route: impl Fn() -> crate::router::MethodSet, protocol: &str, fields: &str) -> [(bool, String); 2] {
+    let mut responses = [(false, String::new()), (true, String::new())];
+    for (own, response) in &mut responses {
+        let server = Server::start(routes(Table::new().route("/switch", route())), *own, None);
+        let mut client = server.client();
+        client.write_all(ask("/switch", protocol, fields).as_bytes()).await.unwrap();
+        *response = head(&mut client).await;
+        drop(client);
+        server.stop().await;
+    }
+    responses
+}
+
+fn switching_to(response: &str, protocol: &str) -> bool {
+    response.starts_with("HTTP/1.1 101 ") && response.lines().filter_map(|line| line.strip_prefix("upgrade: ")).eq([protocol])
+}
+
+async fn websocket_offer(protocol: &str, fields: &str) {
+    let route = || get(|upgrade: Upgrade| async move { upgrade.websocket(|_, _| async {}) });
+    let responses = switch_offers(route, protocol, &format!("{fields}{KEY}")).await;
+    assert!(responses.iter().all(|(_, response)| switching_to(response, "websocket")), "{responses:#?}");
+}
+
+#[tokio::test]
+async fn websocket_offer_ignores_a_trailing_empty_item() {
+    websocket_offer("websocket, ", "").await;
+}
+
+#[tokio::test]
+async fn websocket_offer_ignores_a_leading_empty_item() {
+    websocket_offer(", websocket", "").await;
+}
+
+#[tokio::test]
+async fn websocket_offer_can_be_the_second_item() {
+    websocket_offer("echo/1, WebSocket", "").await;
+}
+
+#[tokio::test]
+async fn websocket_offer_can_be_on_the_second_line() {
+    websocket_offer("echo/1", "Upgrade: WebSocket\r\n").await;
+}
+
+#[tokio::test]
+async fn a_generic_switch_defaults_to_the_first_offered_protocol() {
+    let route = || {
+        get(|upgrade: Upgrade| async move {
+            let first = HeaderValue::from_str(upgrade.protocol()).unwrap();
+            upgrade.switch(HeaderMap::new(), |_, _| async {}).header(HeaderName::from_static("x-first"), first)
+        })
+    };
+    let responses = switch_offers(route, ", Echo/1, next", "Upgrade: last\r\n").await;
+    assert!(
+        responses
+            .iter()
+            .all(|(_, response)| switching_to(response, "Echo/1") && response.lines().any(|line| line == "x-first: Echo/1")),
+        "{responses:#?}"
+    );
 }
 
 #[tokio::test]

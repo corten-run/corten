@@ -2796,8 +2796,16 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
 2. A request that does not ask to switch gets a 400: the extractor serves tunnels too, so it
    cannot name a required protocol in the `Upgrade` header a 426 must carry. An HTTP/1.0
    request does not ask, whatever its headers say, since HTTP/1.0 cannot switch. On either
-   connection, an offer with no protocol or an invalid protocol name or version gets a 400
-   (RFC 9110, 7.8). A WebSocket handshake with a version other than 13 gets a 426 with
+   connection, an offer with no protocol or an invalid protocol name or version gets a 400.
+   Corten ignores empty list items and reads all `Upgrade` lines in order (RFC 9110, 5.6.1.2).
+   `upgrade.protocol()` returns the first protocol, with its original case and optional version:
+   that is the client's first preference and the default for `upgrade.switch`. An app relaying
+   an upstream's 101 can instead supply the protocols the upstream actually selected. A WebSocket
+   handler calling `upgrade.websocket` accepts an unversioned `websocket` item anywhere in the
+   offer, case-insensitively (RFC 6455, 4.2.1). Its 101 sends only `Upgrade: websocket`: a 101
+   names the selected protocol, not the offer (RFC 9110, 7.8).
+
+   A WebSocket handshake with a version other than 13 gets a 426 with
    `Sec-WebSocket-Version: 13`, `Upgrade: websocket` and `Connection: upgrade`, kept on the
    error page and JSON failures; one with no version is taken as one of another version, which
    tells the client which to send. A handler that gives that error a 400 (`with_status`) keeps
