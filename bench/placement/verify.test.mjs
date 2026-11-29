@@ -554,7 +554,8 @@ const s = require("node:http").createServer((q, r) => { fs.appendFileSync(at("pr
 s.listen(0, "127.0.0.1", () => fs.writeFileSync(at("proxy-port"), String(s.address().port)));`;
 async function proxy(dir) {
   spawn(process.execPath, ["-e", PROXY, dir], { stdio: "ignore" });
-  for (let i = 0; i < 200; i++) { try { return Number(readFileSync(join(dir, "proxy-port"), "utf8")); } catch { await sleep(25); } }
+  // The file is there, empty, for a moment before the port is written to it: that reads as 0.
+  for (let i = 0; i < 200; i++) { let port = 0; try { port = Number(readFileSync(join(dir, "proxy-port"), "utf8")); } catch {} if (port) return port; await sleep(25); }
   throw new Error("the stand-in proxy never listened");
 }
 
