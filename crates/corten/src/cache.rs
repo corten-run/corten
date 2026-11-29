@@ -658,12 +658,7 @@ pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
 #[cold]
 #[inline(never)]
 fn keyed_private(headers: &mut HeaderMap) {
-    let policy = if headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes())) {
-        PRIVATE_NEVER
-    } else {
-        REVALIDATE
-    };
-    restrict(headers, policy);
+    restrict_private(headers, false);
 }
 
 /// The mark of an answer that is no handler's own: every failure or refusal Corten makes itself,
@@ -757,8 +752,7 @@ fn settle_unshared(res: &mut Response, drew_key: bool) {
     } else {
         drop_cdn_caching(headers);
     }
-    let no_store = kept_out || headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
-    restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
+    restrict_private(headers, kept_out);
 }
 
 /// Marks and settles a refused write's answer, which goes out without [`settle`], as `settle` does
@@ -1131,6 +1125,12 @@ const NEVER: (HeaderValue, HeaderValue) = (NO_STORE, HeaderValue::from_static("n
 /// Enforce `no-store` without changing this representation's compression opt-out.
 pub(crate) fn enforce_no_store(headers: &mut HeaderMap) {
     restrict(headers, NEVER);
+}
+
+/// Make an answer private without dropping its storage or compression opt-out.
+pub(crate) fn restrict_private(headers: &mut HeaderMap, kept_out: bool) {
+    let no_store = kept_out || headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
+    restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
 }
 
 fn restrict(headers: &mut HeaderMap, (ordinary, opted_out): (HeaderValue, HeaderValue)) {

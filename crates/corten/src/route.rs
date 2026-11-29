@@ -4681,9 +4681,7 @@ fn unstaged_headers(mut res: crate::response::Response) -> crate::response::Resp
 /// reads first.
 fn unshared(headers: &mut http::HeaderMap, no_store: bool) {
     use http::header;
-    let no_store =
-        no_store || headers.get_all(header::CACHE_CONTROL).iter().any(|line| crate::cache::mentions_no_store(line.as_bytes()));
-    headers.insert(header::CACHE_CONTROL, if no_store { crate::cache::PRIVATE_NO_STORE } else { crate::cache::PRIVATE });
+    crate::cache::restrict_private(headers, no_store);
     // A CDN reads its own before `Cache-Control`: any `*cache-control`, as a [`crate::Public`]
     // answer may not set, and the others Corten names ([`crate::cache::CDN_CACHING`]).
     let cdn: Vec<header::HeaderName> = headers
