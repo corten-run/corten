@@ -562,9 +562,10 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
             headers.insert(header::CACHE_CONTROL, PRIVATE_NO_STORE);
             return;
         }
-        // The first line's lifetime, in place of every line, through one lookup.
+        // Use only the first line's lifetime, but honor a compression opt-out on any line.
         if let header::Entry::Occupied(mut entry) = headers.entry(header::CACHE_CONTROL) {
-            let browser = private(entry.get().to_str().unwrap_or(""));
+            let later_opt_out = lines > 1 && entry.iter().skip(1).any(no_transform);
+            let browser = private(entry.get().to_str().unwrap_or(""), later_opt_out);
             entry.insert(browser);
         }
     }
@@ -1095,15 +1096,30 @@ pub(crate) fn split_unquoted(line: &[u8], at: u8) -> impl Iterator<Item = &[u8]>
     })
 }
 
-/// The same lifetime for the browser alone: `public` and `s-maxage` become `private`.
-fn private(text: &str) -> HeaderValue {
+fn directive_name(directive: &[u8]) -> &[u8] {
+    directive.split(|&b| b == b'=').next().unwrap_or(directive).trim_ascii()
+}
+
+/// Whether a field line forbids compression. Most pages carry the default line.
+pub(crate) fn no_transform(line: &HeaderValue) -> bool {
+    *line != PRIVATE && directives(line.as_bytes()).any(|d| directive_name(d).eq_ignore_ascii_case(b"no-transform"))
+}
+
+/// The first line's lifetime for the browser alone. Nothing else on a later line is copied.
+fn private(text: &str, mut later_opt_out: bool) -> HeaderValue {
     let mut out = b"private".to_vec();
     for directive in directives(text.as_bytes()).map(<[u8]>::trim_ascii).filter(|d| !d.is_empty()) {
-        let name = directive.split(|&b| b == b'=').next().unwrap_or(directive).trim_ascii();
+        let name = directive_name(directive);
         if !name.eq_ignore_ascii_case(b"public") && !name.eq_ignore_ascii_case(b"s-maxage") {
             out.extend_from_slice(b", ");
             out.extend_from_slice(directive);
+            if later_opt_out && name.eq_ignore_ascii_case(b"no-transform") {
+                later_opt_out = false;
+            }
         }
+    }
+    if later_opt_out {
+        out.extend_from_slice(b", no-transform");
     }
     HeaderValue::try_from(out).unwrap_or(PRIVATE)
 }

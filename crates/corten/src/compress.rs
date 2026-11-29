@@ -45,7 +45,7 @@ use bytes::Bytes;
 use http::{header, HeaderMap, HeaderValue, StatusCode};
 use http_body::Body as HttpBody;
 
-use crate::{body::Body, response::Response};
+use crate::{body::Body, cache::no_transform, response::Response};
 
 /// Bodies smaller than this are sent as they are: compression would not save a packet.
 pub(crate) const MIN_SIZE: u64 = 1024;
@@ -548,17 +548,6 @@ pub(crate) fn varies(content_type: &str, headers: &HeaderMap) -> bool {
 /// [`varies`], for a media type already read from its `Content-Type`.
 fn varies_as(essence: &str, headers: &HeaderMap) -> bool {
     compressible(essence) && !headers.get_all(header::CACHE_CONTROL).iter().any(no_transform)
-}
-
-/// Whether a `Cache-Control` line says `no-transform`. The line the stages give an answer that
-/// says nothing of caching is compared first: most answers carry it. A comma inside a quoted
-/// extension value does not start a directive (RFC 9111 section 5.2).
-fn no_transform(line: &HeaderValue) -> bool {
-    *line != crate::cache::PRIVATE
-        && crate::cache::split_unquoted(line.as_bytes(), b',').any(|directive| {
-            let name = directive.split(|&b| b == b'=').next().unwrap_or(directive);
-            name.trim_ascii().eq_ignore_ascii_case(b"no-transform")
-        })
 }
 
 /// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. A page's own line
