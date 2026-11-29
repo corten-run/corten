@@ -154,6 +154,11 @@ Use `pilot.mjs` and `--sized-from` for blocks: the older `size.mjs <comparison>`
 individual placements and cannot size a balanced-phase run. A balanced gated run requires
 `--sized-from` even when the plan gives a number for K.
 
+The [first predeclared balanced-phase pilot](https://github.com/corten-run/corten/tree/evidence/placement-balanced-phase-2337-pilot/placement-balanced-phase-evidence#the-predeclared-balanced-phase-pilot)
+read 100 complete blocks of `gzbr` on a Xeon Platinum 8168 at R = 8 and sized K = 16 blocks
+for that setup. It was an A/A, not a gated run. [Choice 72](../../docs/design.md#choice-placement-runs)
+records what the pilot showed and what remains untested.
+
 ## The commands, in order
 
 Run the kit from a checkout of the repository that has both of the plan's commits (`git fetch`

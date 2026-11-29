@@ -10423,6 +10423,23 @@ rules something out.
     from the look-back alone. These blocks were not declared or run together: the look-back
     sizes nothing, records no spread, and clears no refusal.
 
+    The [first predeclared balanced-phase pilot](https://github.com/corten-run/corten/issues/2337#issuecomment-7252636698)
+    read `gzbr` on a Xeon Platinum 8168 at R = 8, with 3 s turns, base `9fb04bdfa` against
+    itself. [The posted reading](https://github.com/corten-run/corten/issues/2337#issuecomment-7259647953)
+    is saved under `evidence/placement-balanced-phase-2337-pilot`: run
+    `4e471be2-f639-4787-b6e0-5eac02299275`, plan SHA-256
+    `3dbaf79d6725b5111f08a5043b9739c76f8be000d4748997bb336076ec763472`, inputs list SHA-256
+    `60981131ca4fc7fa4b221ebaca4d01c3cc85d53cbe22adeef812993ec8e2cc57`.
+    All 100 blocks were complete and the pilot was eligible. Averaging each side's four phases
+    suppressed enough phase dependence to size this workload on this setup: the block-median
+    cycles-per-request SD was 0.75%, against 4.64% across placement medians in the qualifying
+    ordinary pilot. Both models were kept and sized K = 16 blocks (64 placement pairs), with
+    4,759 normal and 5,948 smoothed failures of 200,000 draws each. This is one A/A on one
+    workload, CPU model and R. K is a model estimate, not a promise that a gated run's own A/A
+    will resolve. No gated run under the balanced-phase protocol has been read. The pilot reads
+    neither the candidate's cost nor the cost of one shipped binary, records no single-placement
+    spread, and clears no earlier gated reading or binding single-build miss.
+
     K = 5 to 254 means 20 to 1,016 placement pairs per comparison. At the archived Brotli pilots'
     measured median of 77 seconds per placement pair, 100 blocks take about 8.6 host-hours, and
     254 about 21.7 for a pilot, or 43.5 for a gated part and its A/A, estimated before links and
@@ -11433,7 +11450,9 @@ rules something out.
     rule asks, tag `evidence/placement-aligned-code-4`: layouts alone, with no cycle counted
     under that check or with a second pad; the four ordinary pilots above, with 100 placements
     of eight pairs each, and the retrospective block estimates from the same records, tag
-    `evidence/placement-balanced-phase-2337`, not a run under the balanced-phase protocol);
+    `evidence/placement-balanced-phase-2337`, not a run under the balanced-phase protocol; and
+    the first predeclared balanced-phase pilot above, which sized K after averaging the four
+    phases, tag `evidence/placement-balanced-phase-2337-pilot`);
     platform (LLD
     places the sections of the symbols an ordering file names
     first in their output section and the rest in their default order, rustc 1.100.0 puts each
@@ -11493,11 +11512,12 @@ rules something out.
     [design Choice 76](#choice-counted-or-measured)'s to stand on, with its bets, and takes no
     reason from this Choice, whose reading is as it was for every change it still reads);
     bet
-    (the blocks suppress enough of the phase effect out of sample for an eligible pilot to size
-    K; the remaining block medians behave sufficiently like independent draws with a common
-    median for the nominal bound and the existing models to be useful. Rotations, page offsets,
-    unrelated layout effects or change-by-phase interactions can still move the reading, and no
-    fresh balanced-phase pilot has tested that bet; moving the whole of the code by declared offsets varies placement about as much as real
+    (blocks suppress enough of the phase effect for an eligible pilot to size K on other
+    phase-sensitive workloads or setups, as they did on the one `gzbr` A/A above; the remaining
+    block medians behave sufficiently like independent draws with a common median for the nominal
+    bound and the existing models to be useful in gated runs. Rotations, page offsets, unrelated
+    layout effects or change-by-phase interactions can still move the reading; moving the whole
+    of the code by declared offsets varies placement about as much as real
     changes do, though a real change moves only the code after it and by sizes no plan chose, so
     two functions' distance apart, which a pad keeps, can change too; an A/A that resolves under
     pads may understate a spread that comes from that; whatever a pad itself takes from a
@@ -11559,12 +11579,11 @@ rules something out.
     assumed: the run's own A/A says whether it can resolve +1%, and a run that cannot does not
     pass, README Values).
 
-    Revisit when: the first predeclared balanced-phase pilot is read, whether it sizes K or not;
-    a balanced-phase pilot shows dependence, drift or no eligible size, a gated A/A at a sized K
-    fails to resolve, or a same-phase cost at or above +1% recurs in independent declared runs
-    whose block verdict passes, reopening whether the equal-weight average represents the costs
-    that ship; a run's A/A on a workload does not resolve +1% at a K sized by the rule above
-    (`size.mjs`, tag `evidence/placement-sizing-1999`), or, for a run planned before that rule,
+    Revisit when: a balanced-phase pilot shows dependence, drift or no eligible size, a gated
+    A/A at a sized K fails to resolve, or a same-phase cost at or above +1% recurs in independent
+    declared runs whose block verdict passes, reopening whether the equal-weight average
+    represents the costs that ship; a run's A/A on a workload does not resolve +1% at a K sized
+    by the rule above (`size.mjs`, tag `evidence/placement-sizing-1999`), or, for a run planned before that rule,
     at one for which `resolve-sim.mjs` (tag `evidence/c448780e`) gives under 5% of draws at the
     standard deviation an earlier A/A on its setup and workload measured, which asks for another
     reading (this
@@ -11729,13 +11748,17 @@ rules something out.
     2026-11-28, checked the plan, placement records, counters and answer headers of the four
     ordinary pilots of `9fb04bdfa` against the original SHA-256 lists and recomputed the phase diagnostic,
     retrospectively regrouped block medians and model counts with the placement kit, from
-    `evidence/placement-balanced-phase-2337`. No fresh balanced-phase pilot ran;
+    `evidence/placement-balanced-phase-2337`;
     2026-11-29, reopened by the change to [Choice 76](#choice-counted-or-measured) that stops
     an idle miss by resident growth, beside unchanged live bytes, from keeping a pull request
     measured, and read against item 2 and the placement kit's page at `17076865b`: fewer pull
     requests owe a placement reading, and how one is declared, sized, run and read is as it
     was, as is a decided miss of a placement run, which nothing clears. This Choice stands,
-    with no run made for it.
+    with no run made for that reopening;
+    2026-11-29, reopened after reading the first predeclared balanced-phase pilot. Replayed its
+    eligibility, 0.75% block-median SD and K = 16 from `evidence/placement-balanced-phase-2337-pilot`
+    with the kit at `ac9317bcf3cca735e83aeb8eb9e206ed31b20a46`, re-verifying admission against the
+    qualifying ordinary pilot. The rule stands.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
