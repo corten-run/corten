@@ -611,6 +611,8 @@ mod tests {
             "5 5\r\nhello\r\n0\r\n\r\n",
             // One that does not fit 64 bits, where one that just does is a chunk that has not come.
             "10000000000000000\r\nhello\r\n0\r\n\r\n",
+            // And one that, cut to 64 bits, is the size of the chunk behind it.
+            "10000000000000005\r\nhello\r\n0\r\n\r\n",
             // A line end that is not CRLF: behind a size, an extension, a chunk and the last chunk.
             "5\nhello\r\n0\r\n\r\n",
             "5\rhello\r\n0\r\n\r\n",
