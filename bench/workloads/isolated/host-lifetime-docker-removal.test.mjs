@@ -170,6 +170,52 @@ test("Browser checkpoint waits for image inspect close after its abort callback"
   assert.equal(result?.message, "image inspect aborted");
 });
 
+for (const mode of ["EMFILE", "ENFILE", "pending input"]) {
+  test(`Browser hash helper joins close after ${mode}`, { ...linux, timeout: 15000 }, async (t) => {
+    const { f, task, image, labels, tick } = await browserSealFixture(t);
+    const controller = new AbortController(), child = imageInspectionChild();
+    t.mock.method(childProcess, "execFile", (_file, _args, _options, callback) => {
+      const inspect = imageInspectionChild();
+      queueMicrotask(() => { callback(null, JSON.stringify([{ Id: image, Config: { Labels: labels } }])); inspect.emit("close", 0, null); });
+      return inspect;
+    });
+    const { promise: started, resolve: startedRead } = Promise.withResolvers();
+    const hasPipes = mode === "pending input";
+    let kills = 0, closed = false, failure;
+    child.pid = hasPipes ? 5001 : undefined;
+    child.stdin = child.stdout = null;
+    child.kill = (signal) => { assert.equal(signal, "SIGKILL"); kills++; return true; };
+    if (hasPipes) {
+      child.stdin = new PassThrough(); child.stdout = new PassThrough();
+      child.stdin.unref = child.stdout.unref = () => {};
+      child.stdin.end = () => { startedRead(); }; // The input write has not drained.
+    }
+    t.mock.method(childProcess, "spawn", () => {
+      if (!hasPipes) queueMicrotask(() => {
+        // Capture the missing handler as a test failure rather than an uncaught
+        // asynchronous error terminating the whole test file.
+        if (child.listenerCount("error")) child.emit("error", Object.assign(new Error("spawn refused"), { code: mode }));
+        startedRead();
+      });
+      return child;
+    });
+    syncBuiltinESMExports();
+    const finished = f.seal({ task, images: [image], containers: [id] }, controller.signal)
+      .then(() => { closed = true; }, (error) => { closed = true; failure = error; });
+    try {
+      await new Promise(setImmediate); await tick(); await started;
+      if (hasPipes) {
+        controller.abort();
+        assert.equal(kills, 1);
+        assert.equal(child.stdin.destroyed, true);
+      } else assert.ok(child.listenerCount("error"), "spawn failure must have an error listener even with no pipes");
+      await Promise.resolve(); assert.equal(closed, false);
+    } finally { child.emit("close", 1, null); await finished; }
+    assert.equal(failure?.operation, "executable-hash-helper");
+    if (!hasPipes) assert.equal(failure.code, mode);
+  });
+}
+
 test("official Browser checkpoint hashes off the census gate and leaves periodic samples live", { ...linux, timeout: 15000 }, async (t) => {
   const { gate, f, task, image, labels, sampled, tick } = await browserSealFixture(t);
   t.mock.method(childProcess, "execFile", (file, args, _options, callback) => {

@@ -117,28 +117,42 @@ function sealWhileSampling(values, descriptors, signal) {
     const child = spawn(process.execPath, [helper, "--hash-open-executables"], {
       stdio: ["pipe", "pipe", "ignore", ...descriptors], windowsHide: true, env: helperEnv,
     });
-    const chunks = []; let length = 0, problem;
-    function stop(error) { problem ??= error; child.kill("SIGKILL"); }
+    const { stdin, stdout } = child;
+    const chunks = []; let length = 0, problem, stopping = false;
+    function stop(error) {
+      problem ??= error;
+      if (stopping) return;
+      stopping = true;
+      // unref does not cancel an outstanding write request.
+      stdin?.destroy();
+      stdout?.destroy();
+      if (child.pid) {
+        try { child.kill("SIGKILL"); } catch { /* Only close establishes settlement. */ }
+      }
+    }
     const abort = () => stop(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    child.stdout.on("data", (bytes) => {
+    // An asynchronous spawn failure can report no stdio handles.
+    child.on("error", (error) => { problem ??= error; });
+    child.once("close", (status, signalName) => {
+      signal.removeEventListener("abort", abort);
+      const output = Buffer.concat(chunks).toString("utf8");
+      if (problem || !stdin || !stdout || status !== 0 || signalName)
+        reject(helperFailure(values, problem ?? { status, signal: signalName, stdout: output }));
+      else resolve(output);
+    });
+    stdout?.on("data", (bytes) => {
       if (problem) return;
       length += bytes.length;
       if (length > helperOutputLimit) stop({ code: "ENOBUFS" }); else chunks.push(bytes);
     });
-    child.stdout.on("error", stop);
-    child.stdin.on("error", (error) => { problem ??= error; });
-    child.on("error", (error) => { problem ??= error; });
-    child.once("close", (status, signalName) => {
-      signal.removeEventListener("abort", abort);
-      const stdout = Buffer.concat(chunks).toString("utf8");
-      if (problem || status !== 0 || signalName) reject(helperFailure(values, problem ?? { status, signal: signalName, stdout }));
-      else resolve(stdout);
-    });
+    stdout?.on("error", stop);
+    stdin?.on("error", stop);
     // Close is still required; the supervisor's timers, not the helper's
     // process or pipes, keep the bounded checkpoint alive.
-    child.unref(); child.stdin.unref(); child.stdout.unref();
-    child.stdin.end(serial(values));
+    child.unref(); stdin?.unref(); stdout?.unref();
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    else if (stdin && stdout) stdin.end(serial(values));
   });
 }
 
