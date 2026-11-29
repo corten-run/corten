@@ -1136,8 +1136,13 @@ fn field_value<'a>(first: &'a HeaderValue, mut rest: impl Iterator<Item = &'a He
     Cow::Owned(value)
 }
 
+// RFC 9111 section 5.2.2.6 defines no argument for this directive.
+fn forbids_transform(member: &[u8]) -> bool {
+    member.trim_ascii().eq_ignore_ascii_case(b"no-transform")
+}
+
 pub(crate) fn no_transform<'a>(mut lines: impl Iterator<Item = &'a HeaderValue>) -> bool {
-    let opted_out = |value: &[u8]| directives(value).any(|d| directive_name(d).eq_ignore_ascii_case(b"no-transform"));
+    let opted_out = |value: &[u8]| directives(value).any(forbids_transform);
     while let Some(line) = lines.next() {
         // A line without either spelling of the f in no-transform or a quote can neither
         // name the directive nor open a quoted continuation on the next line.
@@ -1168,8 +1173,8 @@ fn private(field: &[u8], first_len: usize) -> HeaderValue {
         if first && !directive.is_empty() && !name.eq_ignore_ascii_case(b"public") && !name.eq_ignore_ascii_case(b"s-maxage") {
             out.extend_from_slice(b", ");
             out.extend_from_slice(directive);
-            kept_opt_out |= name.eq_ignore_ascii_case(b"no-transform");
-        } else if !first && !kept_opt_out && name.eq_ignore_ascii_case(b"no-transform") {
+            kept_opt_out |= forbids_transform(directive);
+        } else if !first && !kept_opt_out && forbids_transform(directive) {
             out.extend_from_slice(b", no-transform");
             kept_opt_out = true;
         }

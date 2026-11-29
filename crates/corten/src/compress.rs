@@ -1133,6 +1133,8 @@ mod tests {
     async fn compression_and_conditional_responses_follow_the_no_transform_directive() {
         for (lines, compress) in [
             (vec!["NO-TRANSFORM"], false),
+            (vec!["no-transform=off"], true),
+            (vec!["no-transform=off", "NO-TRANSFORM"], false),
             (vec!["private, no-cache", "No-Transform"], false),
             (vec![r#"note="a"#, r#"b", NO-TRANSFORM"#], false),
             (vec![r#"note="a, b", NO-TRANSFORM"#], false),
