@@ -362,6 +362,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     "create quarantine permits only other groups or its exact replacement in the saved account");
   const exitOneRetirements = continuation?.exitOneRetirements ?? [];
   const setupRetirements = continuation?.setupRetirements ?? [];
+  const retainedDownload = continuation?.peers?.some((row) => row.kind === "retained-download");
   const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...posted.map(({ accountId, dropletId }) => ({ accountId, id: dropletId }))].map(({ accountId, id }) => {
     assert.equal(accountId, manifest.provider.accountId, "historical custody requires the same provider account");
     return full(id, /[1-9]\d*/, "historical custody requires a bound host ID");
@@ -437,12 +438,12 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       return currentPeers;
     }
   });
-  if (exitOneRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length) {
+  if (exitOneRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload) {
     checkHistoricalDispatch = () => {
       try { return checkFleetAdmission("dispatch"); } catch (error) {
         // A quarantined successor must not strand another creating state on a
         // local admission refusal before any request reaches the provider.
-        if (quarantined.length && error instanceof Error) createDispatchRefusals.add(error);
+        if ((quarantined.length || retainedDownload) && error instanceof Error) createDispatchRefusals.add(error);
         throw error;
       }
     };
