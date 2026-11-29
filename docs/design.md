@@ -13639,7 +13639,8 @@ rules something out.
     `a_bare_lf_among_the_trailers_fails_the_body_where_hyper_reads_on` sends four such bodies
     with a `GET` behind each and holds both sides of it: this connection's refusal, and that
     hyper answers one of the two requests at the most and gives the app `a=b` as the body's
-    one trailer. It is the gate's second listed class (below). What hyper does there it does
+    one trailer. `a_bare_lf_fails_the_trailer_without_waiting_for_more` holds the decoder to
+    refusing as soon as it reads the LF. It is the gate's second listed class (below). What hyper does there it does
     on every connection of an app that has not asked for the switch, and on one handed to
     hyper; it is recorded here and has not been reported to hyper.
 

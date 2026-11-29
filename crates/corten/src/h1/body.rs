@@ -646,13 +646,11 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_lf_fails_the_trailer_without_reading_further() {
-        let rest = "x-next: value\r\n\r\nrest";
-        for trailer in ["", "x-first: value"] {
-            let sent = format!("0\r\n{trailer}\n{rest}");
-            let mut inbox = Inbox::holding(sent.as_bytes());
-            assert!(matches!(Decoder::chunked(LIMIT).step(&mut inbox), Step::Wrong), "{sent:?}");
-            assert_eq!(inbox.len(), rest.len(), "{sent:?}");
+    fn a_bare_lf_fails_the_trailer_without_waiting_for_more() {
+        for prefix in [b"0\r\n".as_slice(), b"0\r\nx-first: value"] {
+            let mut decoder = Decoder::chunked(LIMIT);
+            assert!(matches!(decoder.step(&mut Inbox::holding(prefix)), Step::More), "{prefix:?}");
+            assert!(matches!(decoder.step(&mut Inbox::holding(b"\n")), Step::Wrong), "{prefix:?}");
         }
     }
 
