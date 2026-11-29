@@ -86,8 +86,8 @@ inspected with its original kit, but this kit will not report it as qualified an
 The new check does not establish that an earlier POST or pipeline run answered the measured
 request as intended.
 
-The pad lists are not in the plan: `pads.mjs` gives the two lists for a K, and `plan.mjs` refuses a
-K whose lists miss the fourth point's phase rules.
+The pad lists are not in the plan: `pads.mjs` gives the two lists for a K in the declared mode,
+and `plan.mjs` refuses lists that miss that mode's phase rules.
 
 The bodies line took its SHA-256s, and a difference in the headers alone its `bodies same` line, in
 [#2152 A plan's expected difference holds a placement to its bodies' lengths, not to the bodies](https://github.com/corten-run/corten/issues/2152).
@@ -194,8 +194,9 @@ a bare pass for a K the kit did not check. Showing that such a K meets the sizin
 author's. `node size.mjs <results dir>/<comparison>` prints the chance that an A/A fails at each K
 under each model, for an A/A of this kit or of an earlier one.
 
-`DRYRUN=1 node plan.mjs ...` makes the work directory a dry run: 6 placements, 2 pairs and 1 s
-turns (`DRY_K`, `DRY_R`, `DRY_TURN`), every check live, the report headed as read for nothing. Use
+`DRYRUN=1 node plan.mjs ...` makes the work directory a dry run: 6 placements (6 blocks for a
+balanced-phase workload), 2 pairs per placement and 1 s turns (`DRY_K`, `DRY_R`, `DRY_TURN`),
+every check live, the report headed as read for nothing. Use
 it to find a plan's mistakes before the run that counts. Its turns are still turns on padded
 placements of the plan's commits: where the Choice ties a pull request's next plan to any further
 such turn, stop after `build.sh`, which starts nothing.
@@ -522,11 +523,10 @@ package names. `get.lua` and the generated request script are `wrk`'s Lua.
 
 ## Carried files
 
-`pads.mjs` and `link-capture.mjs` are the placement sizing kit's files byte for byte (tag
-`evidence/placement-sizing-1999`), `get.lua` is the one under the tag `evidence/deadline-timer-2`,
-and `model.mjs` and `size.mjs` are the sizing kit's files but for one comment line each, so that
-`git diff` against that tag shows the pad generator, the models and the reader that the Choice's
-figures came from are the ones this kit runs. That is why they keep
+`link-capture.mjs` is the placement sizing kit's file byte for byte (tag
+`evidence/placement-sizing-1999`) and `get.lua` is the one under the tag `evidence/deadline-timer-2`.
+The ordinary pad lists and the models still match the sizing kit's; `pads.mjs` now also generates
+balanced lists and `size.mjs` refuses to treat a block run as individual placements. These files keep
 what this kit does not use: `pads.mjs --check` and its header speak of that kit's `plan.env`, and
 `size.mjs --reproduce` needs that tag's `prior/` files. `stats.mjs` and `pilot.mjs` began as the
 files of those names under the tag `evidence/deadline-timer-2`; about a fifth of each is carried.
