@@ -240,6 +240,13 @@ mod tests {
         let html = NumberField { field: &field }.to_html();
         assert!(html.contains(r#"min="0.01" max="2000000" step="1000000""#));
         assert!(html.split_once('>').unwrap().0.contains(r#" data-step-end="0.01,2000000,1000000,1000000.01""#));
+        // Two shortest decimals read as this cap. Use the native input's
+        // spelling on the root too: 312985.12 would select a different last step.
+        let tied = Bounds::new(0.025_f32, 312_985.0 + 0.125).step(0.02);
+        let field = Number::new(EndId, f.single, tied, "Less", "More");
+        let html = NumberField { field: &field }.to_html();
+        assert!(html.contains(r#"min="0.025" max="312985.13" step="0.02""#));
+        assert!(html.split_once('>').unwrap().0.contains(r#" data-step-end="0.025,312985.13,0.02,312985.125,max""#));
     }
 
     #[test]
