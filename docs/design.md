@@ -11729,7 +11729,13 @@ rules something out.
     2026-11-28, checked the plan, placement records, counters and answer headers of the four
     ordinary pilots of `9fb04bdfa` against the original SHA-256 lists and recomputed the phase diagnostic,
     retrospectively regrouped block medians and model counts with the placement kit, from
-    `evidence/placement-balanced-phase-2337`. No fresh balanced-phase pilot ran.
+    `evidence/placement-balanced-phase-2337`. No fresh balanced-phase pilot ran;
+    2026-11-29, reopened by the change to [Choice 76](#choice-counted-or-measured) that stops
+    an idle miss by resident growth, beside unchanged live bytes, from keeping a pull request
+    measured, and read against item 2 and the placement kit's page at `17076865b`: fewer pull
+    requests owe a placement reading, and how one is declared, sized, run and read is as it
+    was, as is a decided miss of a placement run, which nothing clears. This Choice stands,
+    with no run made for it.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -12293,22 +12299,31 @@ rules something out.
     its pull request measured: item 2 says a placement run declared after such a miss does not
     clear it, and a count must not clear what that cannot. The maintainer may decide otherwise
     on one pull request, in the maintainer's own words, as for any reading. One kind of
-    decided miss no longer keeps a pull request measured at all: an idle reading that missed by
-    resident growth, where the head's growths of allocator live bytes are unchanged from
-    base's (equal medians of three, in every reading). On 2026-11-29 the maintainer answered
-    "Approved for all recommendations" to recommendations that included this one, as it was
-    put: "a miss under the old resident-memory rule does not hold any pull request to the
-    measured lane when its live-bytes reading is unchanged"
+    decided miss no longer keeps a pull request measured at all, whenever it was published: an
+    idle reading that missed by resident growth, on a pull request whose head has since been
+    counted against its base with its live bytes unchanged. On 2026-11-29 the maintainer
+    answered "Approved for all recommendations" to recommendations that included this one, as
+    it was put: "a miss under the old resident-memory rule does not hold any pull request to
+    the measured lane when its live-bytes reading is unchanged"
     ([the decision as recorded on #2233 Take the header names a browser usually sends by their bytes on Corten's own HTTP/1.1 connection](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178),
-    the pull request it was first applied to, whose two misses by resident growth were at
-    heads whose live bytes, read since, are the same on both sides). Resident growth stopped
-    deciding because it read a rise between two builds of one binary (The idle floor, above),
-    so such a miss with live bytes that did not move is a reading of what the rule no longer
-    trusts, and holding its pull request to a cycles run asks for cycles on no evidence of a
-    cost. The reading stays published and shown. This is taken narrowly, as the words were: a
-    miss by resident growth whose live bytes moved, even inside the allowance, stays a decided
-    miss until the maintainer says otherwise on that pull request, and so does every miss of
-    instructions or allocations. Where the required
+    the pull request it was first applied to). That pull request's two misses by resident
+    growth were at earlier heads, which were not read again. Its live bytes were read later,
+    by the [hosted job](https://github.com/corten-run/corten/actions/runs/46238816375/job/141270746227)
+    that counted its head of 2026-11-29 against `371e7aea5`: in all six idle readings, three
+    with `App::own_http1` off and three with it on, the median of head's three growths equalled
+    base's (the medians, not every run). The decision removes that miss as a reason for the
+    measured lane and nothing else: the miss keeps its verdict and stays published and shown,
+    and every other reason for the lane stands, a kind of change item 2.1 lists, a miss of
+    instructions or allocations, a declared plan. The reason offered with the recommendation is
+    not tested: resident growth stopped deciding because it read a rise between two builds of
+    one binary (The idle floor, above), so such a miss beside live medians that did not move
+    is a reading of what the rule no longer trusts. Equal live medians do not show that a
+    change costs nothing in resident memory or in cycles, which no run of such a change has
+    read. "Unchanged" is taken narrowly, as the word was: every idle reading the hosted job
+    takes was compared, and in each the median of head's three growths of allocator live bytes
+    equals base's. A reading that was refused or not compared is not an unchanged one, and a
+    rise inside the allowance is not one either; those wait for the maintainer's word on that
+    pull request. Where the required
     check is red, that decision shows as a bypass of the ruleset with the maintainer's reason
     written on the pull request, so the check keeps meaning one thing (the fourth ruling below).
 
@@ -12410,9 +12425,9 @@ rules something out.
     arithmetic no run has read, resident memory moving by the allocator's size classes and
     not by a field's bytes; and a count attributes a cost to one pull request where a reading of `main` against
     a release cannot, so the count gates and the trend reports);
-    bet (the maintainer's decision of 2026-11-29: a pull request whose only decided miss is an
-    idle reading by resident growth, and whose live bytes are unchanged, costs a connection
-    nothing a cycles run would find, which no run has read); value (Fast, and proven
+    bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
+    request whose only decided miss is an idle reading by resident growth, and whose live-byte
+    medians are unchanged, would not miss the margin of a placement run); value (Fast, and proven
     fast: a claim has the number that can see it behind it, instructions where a count sees
     the change and cycles where only cycles do, README Values).
 
@@ -12475,7 +12490,7 @@ rules something out.
     the connection an app has unless it asks, or the kit's cases with the switch on are taken
     out, so a change to that connection is of the fifth kind again; or a pull request counted
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
-    costs a request more than the margin.
+    is a decided miss of the margin.
 
     Last checked: 2026-11-28, the measured-way rules at `d3630d9d9` compared with the affected
     refusal and ordinary control evidence reported in
@@ -12557,10 +12572,13 @@ rules something out.
     2026-11-28, for the live-byte floor, the [hosted calibration log](https://github.com/corten-run/corten/actions/runs/46129076580/job/140930069470) at `60f95c44b`:
     both builds had the same binary checksum and the job recorded all 18 readings;
     2026-11-29, for misses by resident growth, the maintainer's decision as recorded on #2233
-    and that pull request's readings, each named with its head in that record: 278,528 bytes
-    of resident growth against 86,016 allowed and 49,152 against 40,960 at two earlier heads,
-    under the rule then in force, and the hosted count of its later head against `371e7aea5`,
-    whose three idle readings grew by the same allocator live bytes on both sides.
+    and that pull request's readings. The two historical misses, each named with its head in
+    that record and both before any byte: 278,528 bytes of resident growth over base's against
+    86,016 allowed with the switch off, and 49,152 against 40,960 with it on, under the rule
+    then in force. And, apart from those, the
+    [hosted count](https://github.com/corten-run/corten/actions/runs/46238816375/job/141270746227)
+    of its later head against `371e7aea5`, whose six idle readings each had equal medians of
+    allocator live growth on the two sides.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
