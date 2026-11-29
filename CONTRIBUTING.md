@@ -105,6 +105,14 @@ Revisit `deny` when the Rust floor reaches 1.100.
 
 ## Checks
 
+Reproduce a bug locally when feasible and run the focused checks that exercise the change.
+Before merge, cover every applicable check below. A successful hosted run for the current PR
+head (or its test merge) counts for the commands it actually ran: link the run rather than
+repeating those commands locally. Run applicable checks that CI does not cover separately and
+report their results. A skipped step, a scoped no-op, or a run for another head is not evidence
+for that check. Local results do not replace required GitHub checks. This changes neither the
+review nor the release checks.
+
 Grouped benchmark replay and observer controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:core`,
 `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
@@ -671,6 +679,23 @@ establish a general ranking.
       not one of them). A count that sends a change here stays in the
       description. A pull request that declares a plan once this paragraph is on `main` is
       measured and stays so: it does not go from measured to counted.
+
+      **Accepting a correctness cost.** A maintainer may accept the cost of fixing incorrect
+      behavior or a privacy failure confined to an exceptional request path without a dedicated
+      cycle study. Keep `Request path: measured`. Show a regression test that fails on base and
+      passes on head; measure both the affected case and an ordinary unaffected request on both
+      revisions. Give the tool, runs, costs, and what they do not measure. The ordinary path
+      must stay inside the counted budgets above. Keep all readings, including any miss.
+      An independent reviewer checks the fix, its scope and the evidence. Before merge, record
+      the maintainer's decision on the PR for the exact head: what cost is accepted, on which
+      path, why it is necessary, and what remains unmeasured. Without that decision the usual
+      measured rules apply. This is not a pass against a cycle margin or evidence of a speedup.
+
+      Do not use this exception for a shared hot-path change, a change to synchronization,
+      scheduling, I/O, data layout, allocator, toolchain or build profile, a material ordinary-path
+      regression, or a performance claim. Reading an existing request-local flag on the
+      exceptional path is not a change to synchronization if its writers, ordering and
+      coordination are unchanged. Required checks, release evidence and the trend are unchanged.
 
       **Trend.** `main` is to be read across placements against the last release, weekly and
       before each release, so that costs that each passed do not add up unseen
