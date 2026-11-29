@@ -135,6 +135,9 @@ function sealWhileSampling(values, descriptors, signal) {
       if (problem || status !== 0 || signalName) reject(helperFailure(values, problem ?? { status, signal: signalName, stdout }));
       else resolve(stdout);
     });
+    // Close is still required; the supervisor's timers, not the helper's
+    // process or pipes, keep the bounded checkpoint alive.
+    child.unref(); child.stdin.unref(); child.stdout.unref();
     child.stdin.end(serial(values));
   });
 }

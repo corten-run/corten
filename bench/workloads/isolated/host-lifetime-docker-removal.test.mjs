@@ -148,20 +148,51 @@ async function browserSealFixture(t) {
   return { gate, f, task, image, labels, sampled, tick };
 }
 
+function imageInspectionChild() {
+  return Object.assign(new EventEmitter(), { unref() {} });
+}
+
+test("Browser checkpoint waits for image inspect close after its abort callback", { ...linux, timeout: 15000 }, async (t) => {
+  const { f, task, image } = await browserSealFixture(t), child = imageInspectionChild();
+  const controller = new AbortController();
+  let result;
+  t.mock.method(childProcess, "execFile", (_file, _args, options, callback) => {
+    options.signal.addEventListener("abort", () => callback(new Error("image inspect aborted")), { once: true });
+    return child;
+  });
+  syncBuiltinESMExports();
+  const running = f.seal({ task, images: [image], containers: [id] }, controller.signal).catch((error) => { result = error; });
+  try {
+    controller.abort();
+    await new Promise(setImmediate);
+    assert.equal(result, undefined, "callback rejection is not child closure");
+  } finally { child.emit("close", null, "SIGKILL"); await running; }
+  assert.equal(result?.message, "image inspect aborted");
+});
+
 test("official Browser checkpoint hashes off the census gate and leaves periodic samples live", { ...linux, timeout: 15000 }, async (t) => {
   const { gate, f, task, image, labels, sampled, tick } = await browserSealFixture(t);
   t.mock.method(childProcess, "execFile", (file, args, _options, callback) => {
     assert.equal(file, "docker"); assert.deepEqual(args, ["--host", "unix:///var/run/docker.sock", "image", "inspect", image]);
-    callback(null, JSON.stringify([{ Id: image, Config: { Labels: labels } }]));
+    const child = imageInspectionChild();
+    queueMicrotask(() => { callback(null, JSON.stringify([{ Id: image, Config: { Labels: labels } }])); child.emit("close", 0, null); });
+    return child;
   });
   const spawn = childProcess.spawn;
   const { promise: helperDone, resolve: entered } = Promise.withResolvers(), { promise: release, resolve: letReturn } = Promise.withResolvers();
+  const unreferenced = new Set();
   t.mock.method(childProcess, "spawn", (...args) => {
     const child = spawn(...args), emit = child.emit;
-    if (args[1]?.[1] === "--hash-open-executables") child.emit = function (event, ...values) {
-      if (event !== "close") return emit.call(this, event, ...values);
-      entered(); release.then(() => emit.call(this, event, ...values)); return true;
-    };
+    if (args[1]?.[1] === "--hash-open-executables") {
+      for (const [name, handle] of Object.entries({ process: child, stdin: child.stdin, stdout: child.stdout })) {
+        const unref = handle.unref;
+        handle.unref = function () { unreferenced.add(name); return unref.call(this); };
+      }
+      child.emit = function (event, ...values) {
+        if (event !== "close") return emit.call(this, event, ...values);
+        entered(); release.then(() => emit.call(this, event, ...values)); return true;
+      };
+    }
     return child;
   });
   syncBuiltinESMExports();
@@ -172,6 +203,7 @@ test("official Browser checkpoint hashes off the census gate and leaves periodic
     assert.equal(acknowledged, false, "must wait for a fresh ordinary sample");
     await tick(); await Promise.race([helperDone, seal]);
     assert.equal(acknowledged, false); assert.equal(probe(gate), 0);
+    assert.deepEqual(unreferenced, new Set(["process", "stdin", "stdout"]));
     const before = f.samples().length;
     for (let i = 0; i < 12; i++) await tick();
     assert.equal(f.samples().length - before, 12); assert.equal(acknowledged, false);
@@ -187,7 +219,11 @@ for (const mismatch of ["owner", "task", "id"]) {
     const info = { Id: image, Config: { Labels: { ...labels } } };
     if (mismatch === "id") info.Id = "sha256:" + "c".repeat(64);
     else info.Config.Labels[`agent.${mismatch}`] = "foreign";
-    t.mock.method(childProcess, "execFile", (_file, _args, _options, callback) => callback(null, JSON.stringify([info])));
+    t.mock.method(childProcess, "execFile", (_file, _args, _options, callback) => {
+      const child = imageInspectionChild();
+      queueMicrotask(() => { callback(null, JSON.stringify([info])); child.emit("close", 0, null); });
+      return child;
+    });
     syncBuiltinESMExports();
     await Promise.all([
       assert.rejects(f.seal({ task, images: [image], containers: [id] }, AbortSignal.timeout(5000)),

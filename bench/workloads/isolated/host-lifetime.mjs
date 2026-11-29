@@ -764,10 +764,22 @@ export function browserExecutableOrigins() {
 
 async function checkBrowserOriginalImages(task, images, signal) {
   if (!images.length) return;
-  const stdout = await new Promise((resolve, reject) => execFile("docker", ["--host", "unix:///var/run/docker.sock", "image", "inspect", ...images], {
-    encoding: "utf8", signal, killSignal: "SIGKILL", maxBuffer: 16 * 2 ** 20, windowsHide: true,
-    env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" },
-  }, (error, output) => error ? reject(error) : resolve(output)));
+  const stdout = await new Promise((resolve, reject) => {
+    let result, failure;
+    const child = execFile("docker", ["--host", "unix:///var/run/docker.sock", "image", "inspect", ...images], {
+      encoding: "utf8", signal, killSignal: "SIGKILL", maxBuffer: 16 * 2 ** 20, windowsHide: true,
+      env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" },
+    }, (error, output) => { failure = error; result = output; });
+    // execFile can call back on abort before this exact child and its pipes close.
+    child.once("close", (status, reason) => {
+      if (failure) reject(failure);
+      else if (status !== 0 || reason || typeof result !== "string") reject(new Error(browserSealRefusal));
+      else resolve(result);
+    });
+    // The supervisor's checkpoint/join timers own this wait, not the child pipes.
+    child.unref();
+    for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe?.unref?.();
+  });
   const infos = JSON.parse(stdout);
   assert.ok(Array.isArray(infos) && infos.length === images.length, browserSealRefusal);
   const expected = new Set(images);
