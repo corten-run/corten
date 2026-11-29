@@ -396,7 +396,7 @@ impl<T: Numeric> Spacing<T> for T {
                 out.extend_from_within(range);
                 out.push(',');
             }
-            out.push_str(&end);
+            out.push_str(end.as_ref());
             if alias {
                 out.push_str(",max");
             }
@@ -490,8 +490,8 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
         self.shown(step)
     }
     #[doc(hidden)]
-    fn number_field_end(self, _min: Self, _step: Self, _hints: [&str; 3]) -> Option<(String, bool)> {
-        None
+    fn number_field_end(self, _min: Self, _step: Self, _hints: [&str; 3]) -> Option<(impl AsRef<str> + use<Self>, bool)> {
+        None::<(&'static str, bool)>
     }
 }
 
@@ -640,7 +640,7 @@ macro_rules! float {
                 text
             }
 
-            fn number_field_end(self, min: Self, step: Self, [lo, hi, spacing]: [&str; 3]) -> Option<(String, bool)> {
+            fn number_field_end(self, min: Self, step: Self, [lo, hi, spacing]: [&str; 3]) -> Option<(impl AsRef<str> + use<>, bool)> {
                 let places = fraction_places(spacing);
                 let finer_min = fraction_places(lo) > places;
                 if places >= 15 || (!finer_min && fraction_places(hi) <= places) || !(min <= self && step > 0.0) {
@@ -665,7 +665,7 @@ macro_rules! float {
                     return None;
                 }
                 let last = cap_units - (cap_units - base) % gap;
-                let end = Decimal { digits: last, exponent: scale }.fixed();
+                let end = Decimal { digits: last, exponent: scale }.fixed()?;
                 // At the finest scale, keep a spare digit of round-trip precision even for
                 // the neighboring step. Distinct integer units then read as distinct floats:
                 // the last step holds, and the cap holds only if it is exactly that step.
@@ -673,7 +673,7 @@ macro_rules! float {
                 if [base, gap, cap_units].iter().all(|v| v.unsigned_abs() < limit) {
                     return Some((end, cap_units == last && cap.digits % subdivisions == 0));
                 }
-                let value = <Self as Numeric>::read(&end)?;
+                let value = <Self as Numeric>::read(end.as_ref())?;
                 if !(min <= value && value <= self) {
                     return None;
                 }
@@ -715,17 +715,16 @@ impl Decimal {
         Some(Self { digits: if w.negative { -digits } else { digits }, exponent: -(w.fraction.len() as i32) })
     }
 
-    fn fixed(self) -> String {
+    fn fixed(self) -> Option<Buf> {
+        use std::fmt::Write;
+        let mut out = Buf { bytes: [0; 32], len: 0 };
         let places = (-self.exponent) as usize;
         let parts = 10_u128.pow(places as u32);
         let digits = self.digits.unsigned_abs();
         let whole = digits / parts;
         let sign = if self.digits < 0 { "-" } else { "" };
-        if places == 0 {
-            format!("{sign}{whole}")
-        } else {
-            format!("{sign}{whole}.{:0places$}", digits % parts)
-        }
+        if places == 0 { write!(out, "{sign}{whole}") } else { write!(out, "{sign}{whole}.{:0places$}", digits % parts) }.ok()?;
+        Some(out)
     }
 
     fn on_fixed_grid(self, min: Self, step: Self) -> bool {
@@ -830,6 +829,12 @@ impl FloatSteps {
 struct Buf<const N: usize = 32> {
     bytes: [u8; N],
     len: usize,
+}
+
+impl<const N: usize> AsRef<str> for Buf<N> {
+    fn as_ref(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).expect("fmt::Write appends complete strings")
+    }
 }
 
 impl<const N: usize> std::fmt::Write for Buf<N> {
