@@ -372,8 +372,10 @@ Oracle checks are outside individual primary HTTP latency observations, never a 
 real responses.
 
 Defaults are three passes, a 15-second native warmup, a 30-second calibration and 120-second
-steady admission window, with at most 16 complete cycles and 120 seconds to drain the last
-cycle. `--passes`, `--duration`, `--warmup`, `--calibration`, `--tail-seconds` and `--max-cycles`
+steady admission window, with at most 64 complete cycles and 120 seconds to drain the last
+cycle. The fixture-backed windows in r128 hit the former 16-cycle cap after 40 to 46 seconds
+([#2381 Mixed Production r128 fixture windows exhaust 16 cycles before the two-minute target](https://github.com/corten-run/corten/issues/2381)).
+`--passes`, `--duration`, `--warmup`, `--calibration`, `--tail-seconds` and `--max-cycles`
 are explicitly bounded. A cycle budget exhausted before the window ends is a failure, not an
 invented offered rate. All attempted operations and draining work remain in raw evidence.
 Rates count actual complete-cycle operations over actual elapsed time including drain, so the

@@ -17,7 +17,7 @@ import { executionMountArgs, prepareExecutionInputs, finalizeExecutionInputs } f
 
 export function parseArgs(args) {
   const options = { round: args[0], apps: null, images: null, readbacks: null, nativeAudits: null, build: false, buildRef: null, seed: 42, clients: 2, repetitions: 1,
-    measure: false, profile: "defaults", passes: 3, duration: 120, warmup: 15, calibration: 30, tailSeconds: 120, maxCycles: 16,
+    measure: false, profile: "defaults", passes: 3, duration: 120, warmup: 15, calibration: 30, tailSeconds: 120, maxCycles: 64,
     requestTimeoutMs: 60000, completeDelayMs: 100, slowDelayMs: slowMs, cancelAfterMs: 50, cleanupMs: 500, startupTimeoutMs: 120000 };
   assert.match(options.round ?? "", /^w[1-9]\d*$/, "use a fresh local development identity wN");
   const names = { "request-timeout-ms": "requestTimeoutMs", "complete-delay-ms": "completeDelayMs", "slow-delay-ms": "slowDelayMs",
