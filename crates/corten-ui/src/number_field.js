@@ -107,8 +107,8 @@ export function sync(decrease, input, increase, root) {
 
 /** @param {HTMLInputElement} input @param {string} hint */
 function endpoint(input, hint) {
-  const [min, max, spacing, last, alias] = hint.split(",");
-  return min === input.min && max === input.max && spacing === input.step && last ? { last, alias } : undefined;
+  const [min, max, spacing, last, alias, pageFrom] = hint.split(",");
+  return min === input.min && max === input.max && spacing === input.step && last ? { last, alias, pageFrom } : undefined;
 }
 
 /**
@@ -122,19 +122,17 @@ function step(field, by, drawn) {
   const input = !before && field.validity.badInput ? /** @type {HTMLInputElement} */ (field.cloneNode()) : field;
   const end = by === "max";
   const hint = drawn && endpoint(input, drawn);
-  if (drawn && !hint) return false;
+  if (end && drawn && !hint) return false;
   const scientificStep = /e/i.test(input.step);
   const beforeValid = (hint || scientificStep) && fits(input);
   try {
-    if (typeof by === "number") {
-      if (by > 0) input.stepUp(by);
-      else input.stepDown(-by);
-    }
-    if (hint && (end || (input.value !== "" && Number(input.value) >= Number(hint.last)))) {
+    if (hint && (end || (by === 10 && before !== "" && Number(before) >= Number(hint.pageFrom) && Number(before) <= Number(input.max)))) {
       const { last, alias } = hint;
       input.value = alias ? input.max : last;
       if (alias && !fits(input)) input.value = last;
     } else if (typeof by === "string") input.value = input[by];
+    else if (by > 0) input.stepUp(by);
+    else input.stepDown(-by);
 
     const native = fits(input);
     const legacy = !hint && !scientificStep && (!native || end || places(input.min || input.defaultValue) <= places(input.step)) && legacySpelling(input);

@@ -343,7 +343,8 @@ mod tests {
             let hint = html.split_once(" data-step-end=\"").unwrap().1.split('"').next().unwrap();
             let parts: Vec<_> = hint.split(',').collect();
             assert_eq!(parts[3], end);
-            assert_eq!(parts.get(4), accepts_max.then_some(&"max"));
+            assert_eq!(parts[4], if accepts_max { "max" } else { "" });
+            assert!(bounds.read(&Entry::typed(parts[5])).is_some());
             assert_eq!(bounds.read(&Entry::typed(end)), end.parse().ok());
             assert_eq!(bounds.read(&Entry::typed(parts[1])).is_some(), accepts_max);
         }

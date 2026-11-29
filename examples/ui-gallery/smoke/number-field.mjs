@@ -408,12 +408,15 @@ async function typedEnd(page, enabled, engine) {
     ["fine", "9.999999936e-10", "End", 9.999999994e-10, true],
     ["fine", "9.999999936e-10", "PageUp", 9.999999994e-10, true],
     ["fine", "0", "PageUp", 2.9e-17, false],
+    ["fine", "9.999999675e-10", "PageUp", 9.999999965e-10, false],
+    ["fine", "9.999999704e-10", "PageUp", 9.999999994e-10, true],
     ["near", "0", "End", 1e-20, true],
     ["near", "0", "PageUp", 1e-20, true],
     ["dense", "9.999999999999977e-10", "End", 9.999999999999999e-10, true],
     ["dense", "9.999999999999977e-10", "PageUp", 9.999999999999999e-10, true],
     ["dense", "0.000000000999999999999999900", "End", 9.999999999999999e-10, true],
     ["dense", "9.9999999999999990e-10", "End", 9.999999999999999e-10, true],
+    ["undershoot", "1.000000000000001e-11", "PageUp", 1.000000000000012e-11, true],
   ])) {
     await page.goto(url);
     await ready(name);
@@ -437,6 +440,20 @@ async function typedEnd(page, enabled, engine) {
       (!unchanged || once === start) && disabled === atEnd &&
       posted === once && Number(posted) === expected && sent?.status === 200, JSON.stringify({ edits, disabled, once, posted, sent }));
   }
+  await page.goto(url);
+  await ready("fine");
+  const resized = page.getByLabel("fine", { exact: true });
+  await resized.evaluate(i => {
+    i.max = "2e-9";
+    i.value = "0";
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await resized.press("PageUp");
+  const intermediate = await resized.inputValue();
+  await resized.press("End");
+  const resizedPost = await resized.evaluate(i => i.validity.valid) ? await submit(resized) : null;
+  check("changing the maximum keeps native Page Up but refuses the stale End", Number(intermediate) === 2.9e-17 &&
+    resizedPost?.status === 200 && new URLSearchParams(resizedPost.post).get("fine") === intermediate, JSON.stringify(resizedPost));
   for (const [name, start, value, changed] of /** @type {const} */ ([
     ["last", null, "1000000.51", false],
     ["last", "100000051e-2", "100000051e-2", false],

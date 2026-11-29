@@ -408,17 +408,9 @@ impl<T: Numeric> Spacing<T> for T {
         });
         // Compute the grid in the original decimal spellings first. Compact its HTML
         // representation, not the binary float: rounding a decimal again can change its step.
-        if let Some(spacing) = fine_spacing(&out[min.clone()], &out[max.clone()], &out[step.clone()]) {
-            out.replace_range(step, &spacing);
-            for range in [max, min] {
-                if let Some(short) = compact_fraction(&out[range.clone()]) {
-                    out.replace_range(range, &short);
-                }
-            }
+        if compact_bounds(out, min, max, step) {
             if let Some((_, value)) = &mut prefill {
-                if let Some(short) = compact_fraction(value) {
-                    *value = short;
-                }
+                compact_fraction(value, 0..value.len());
             }
         }
         if let Some((slot, text)) = prefill {
@@ -438,33 +430,56 @@ impl<T: Numeric> Spacing<T> for T {
 
 // The HTML number parser in Chromium and WebKit can lose digits in long
 // fixed fractions (see Float::write_value). Keep the exact coefficient.
-fn compact_fraction(text: &str) -> Option<String> {
-    if text.len() <= 19 {
-        return None; // 18 digits and the decimal point
-    }
-    let (sign, magnitude) = text.strip_prefix('-').map_or(("", text), |n| ("-", n));
+fn compact_fraction(out: &mut String, range: std::ops::Range<usize>) {
+    use std::fmt::Write;
+    let text = &out[range.clone()];
+    let magnitude = text.strip_prefix('-').unwrap_or(text);
     if magnitude.len() <= 19 {
-        return None;
+        return; // 18 digits and the decimal point
     }
-    let fraction = magnitude.strip_prefix("0.")?;
+    let Some(fraction) = magnitude.strip_prefix("0.") else { return };
     let significant = fraction.trim_start_matches('0');
+    let width = significant.trim_end_matches('0').len();
+    if width == 0 {
+        return;
+    }
     let exponent = fraction.len() - significant.len() + 1;
-    (!significant.is_empty()).then(|| scientific(sign, significant, -(exponent as i32)))
-}
-
-fn scientific(sign: &str, coefficient: &str, exponent: i32) -> String {
-    let (first, rest) = coefficient.trim_end_matches('0').split_at(1);
-    let point = if rest.is_empty() { "" } else { "." };
-    format!("{sign}{first}{point}{rest}e{exponent}")
+    let start = range.start + text.len() - magnitude.len();
+    let mut suffix = Buf { bytes: [0; 32], len: 0 };
+    write!(suffix, "e-{exponent}").unwrap();
+    // Remove the leading zeroes before inserting, so their storage is reusable.
+    let prefix = exponent + 1;
+    out.replace_range(start..start + prefix, "");
+    out.replace_range(start + width..range.end - prefix, suffix.as_ref());
+    if width > 1 {
+        out.insert(start + 1, '.');
+    }
 }
 
 // With a sub-ULP step at a bound, native stepping cannot distinguish every
 // point. Keep the ordinary field's existing spelling rather than substituting
 // a native step that may not move. Only called for long fractional steps.
-fn fine_spacing(min: &str, max: &str, step: &str) -> Option<String> {
-    let short = compact_fraction(step)?;
-    let (min, max, step) = (min.parse::<f64>().ok()?, max.parse::<f64>().ok()?, step.parse::<f64>().ok()?);
-    (step >= min.next_up() - min && step >= max - max.next_down()).then_some(short)
+fn compact_bounds(
+    out: &mut String,
+    min: std::ops::Range<usize>,
+    max: std::ops::Range<usize>,
+    step: std::ops::Range<usize>,
+) -> bool {
+    if step.len() <= 19 || !out[step.clone()].starts_with("0.") {
+        return false;
+    }
+    let (Ok(lo), Ok(hi), Ok(gap)) =
+        (out[min.clone()].parse::<f64>(), out[max.clone()].parse::<f64>(), out[step.clone()].parse::<f64>())
+    else {
+        return false;
+    };
+    if !(gap >= lo.next_up() - lo && gap >= hi - hi.next_down()) {
+        return false;
+    }
+    for range in [step, max, min] {
+        compact_fraction(out, range);
+    }
+    true
 }
 
 /// HTML's `step="any"`: any float from `min` to `max`, off an exclusive end.
@@ -723,7 +738,13 @@ macro_rules! float {
             }
 
             fn write_number_field_end(self, min: Self, step: Self, name: &str, data: &mut String) {
-                if self.fract() == 0.0 && (min.fract() == 0.0 || min == step) && step >= 0.1 { return; }
+                if self.fract() == 0.0 && (min.fract() == 0.0 || min == step) {
+                    // A step representable with at most 17 fractional digits never needs
+                    // compact notation. Prove that without formatting even the step.
+                    let s = step as f64;
+                    if s >= 0.1 || (s * 1e17).round() / 1e17 == s
+                        || (<$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && s >= 1e-9) { return; }
+                }
                 let start = data.len();
                 data.push_str(name);
                 data.push_str("=\"");
@@ -735,31 +756,32 @@ macro_rules! float {
                 let b = data.len();
                 data.push(',');
                 step.write_widget_bound(data);
-                let (lo, hi, spacing) = (&data[lo_start..a], &data[a + 1..b], &data[b + 1..]);
-                if let Some(spacing) = fine_spacing(lo, hi, spacing) {
+                if compact_bounds(data, lo_start..a, a + 1..b, b + 1..data.len()) {
                     // The browser may accept a near-grid cap, or overshoot the cap on a
                     // ten-step increase. Derive the endpoint from the handler's own grid.
                     let hint = (|| {
                         let grid = FloatSteps::new(min, step)?;
                         let cap = Decimal::of(self)?;
-                        let point = grid.last_at(cap)?;
-                        let end = point.scientific();
-                        let value = end.parse::<Self>().ok()?;
+                        let index = grid.last_index(cap)?;
+                        let end = grid.point(index)?.scientific();
+                        let value = end.as_ref().parse::<Self>().ok()?;
                         let holds = |v: Self| grid.holds(v, || (v as f64 - min as f64) / step as f64);
                         if !(min <= value && value <= self && holds(value)) { return None; }
-                        let alias = if holds(self) { ",max" } else { "" };
-                        let (low, high) = (compact_fraction(lo), compact_fraction(hi));
-                        Some(format!("{},{},{spacing},{end}{alias}", low.as_deref().unwrap_or(lo), high.as_deref().unwrap_or(hi)))
+                        let page_from = grid.point((index - 10).max(0))?.scientific();
+                        Some((end, holds(self), page_from))
                     })();
-                    if let Some(hint) = hint {
-                        data.truncate(lo_start);
-                        data.push_str(&hint);
+                    if let Some((end, alias, page_from)) = hint {
+                        data.push(',');
+                        data.push_str(end.as_ref());
+                        data.push_str(if alias { ",max," } else { ",," });
+                        data.push_str(page_from.as_ref());
                         data.push('"');
                     } else {
                         data.truncate(start);
                     }
                     return;
                 }
+                let (lo, hi, spacing) = (&data[lo_start..a], &data[a + 1..b], &data[b + 1..]);
                 let endpoint = (|| {
                     let places = fraction_places(spacing);
                     let finer_min = fraction_places(lo) > places;
@@ -912,14 +934,22 @@ struct Decimal {
 }
 
 impl Decimal {
-    fn scientific(self) -> String {
+    fn scientific(self) -> Buf<48> {
+        use std::fmt::Write;
+        let mut out = Buf { bytes: [0; 48], len: 0 };
         if self.digits == 0 {
-            return "0".into();
+            out.write_str("0").unwrap();
+            return out;
         }
-        let digits = self.digits.unsigned_abs().to_string();
+        let mut coefficient = Buf { bytes: [0; 40], len: 0 };
+        write!(coefficient, "{}", self.digits.unsigned_abs()).unwrap();
+        let digits = coefficient.as_ref();
         let exponent = self.exponent + digits.len() as i32 - 1;
+        let (first, rest) = digits.trim_end_matches('0').split_at(1);
+        let dot = if rest.is_empty() { "" } else { "." };
         let sign = if self.digits < 0 { "-" } else { "" };
-        scientific(sign, &digits, exponent)
+        write!(out, "{sign}{first}{dot}{rest}e{exponent}").unwrap();
+        out
     }
 
     fn canonical_f32(self, value: f32) -> Option<Self> {
@@ -1026,13 +1056,13 @@ struct FloatSteps {
 }
 
 impl FloatSteps {
-    fn last_at(&self, cap: Decimal) -> Option<Decimal> {
+    fn last_index(&self, cap: Decimal) -> Option<i128> {
         let units = if cap.exponent < self.exponent {
             cap.digits.div_euclid(10_i128.checked_pow((self.exponent - cap.exponent) as u32)?)
         } else {
             cap.at(self.exponent)?
         };
-        self.point(units.checked_sub(self.base)?.checked_div_euclid(self.step)?)
+        units.checked_sub(self.base)?.checked_div_euclid(self.step)
     }
 
     fn new(from: impl std::fmt::LowerExp, step: impl std::fmt::LowerExp) -> Option<Self> {

@@ -7766,7 +7766,9 @@ rules something out.
     written in exponent notation when it remains distinguishable at both bounds in binary64.
     On that grid, the server uses checked decimal arithmetic to count whole steps up to the
     inclusive maximum and verifies the last point with the handler's number type. End and a
-    Page Up that reaches that point use the same drawn hint; the literal maximum stays
+    Page Up starting within ten steps of that point use the same drawn hint (the server
+    computes that threshold on the same grid); elsewhere Page Up stays native. A stale
+    hint cannot select the endpoint and does not disable native Page Up. The literal maximum stays
     available to plain HTML. Sub-ULP steps keep the prior spelling. The widget does not
     search for an alternative spelling when the browser cannot submit the checked candidate.
 
