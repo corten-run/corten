@@ -573,19 +573,25 @@ macro_rules! float {
                 let mut text = step.to_string();
                 let places = fraction_places(&text);
                 if min != step && min.fract() != 0.0 && min <= self && self <= max && places < 14 {
-                    text.clear();
+                    let split = text.len();
                     write!(text, "{min}").unwrap();
-                    let finer = fraction_places(&text);
+                    let finer = fraction_places(&text[split..]);
                     if places < finer && finer < 15 {
+                        // Short decimals well inside the float's precision have a unique
+                        // shortest value. Reuse the Display spellings already in hand; keep
+                        // the canonical conversion for precision-heavy and exceptional inputs.
+                        let simple = |s: &str| Decimal::fixed_hint(s, 15)
+                            .filter(|d| d.digits.unsigned_abs() < 10u128.pow(<$t>::DIGITS - 1));
+                        let (base, gap) = (simple(&text[split..]), simple(&text[..split]));
                         text.clear();
                         write!(text, "{self:.finer$}").unwrap();
                         // Check this one proposed spelling. Do not search for another point
                         // that rounds to the same float or alter a precision-heavy grid.
                         if let Some(point) = Decimal::fixed_hint(&text, 15) {
                             if text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits())
-                                && Decimal::of(min).zip(Decimal::of(step)).is_some_and(|(min, step)| {
-                                    point.on_fixed_grid(min, step)
-                                })
+                                && base.or_else(|| Decimal::of(min))
+                                    .zip(gap.or_else(|| Decimal::of(step)))
+                                    .is_some_and(|(min, step)| point.on_fixed_grid(min, step))
                                 && (self < max || Decimal::of(max).is_some_and(|max| point.at_most(max)))
                             {
                                 return text;
