@@ -14016,7 +14016,10 @@ rules something out.
     precede `Switch::header` and middleware; moving the guards to the shared answer future would
     require carrying the hyper request's offer and commit identity through the router without
     changing raw hyper upgrades. The switch-off connection keeps hyper's `OnUpgrade`; a raw hyper
-    upgrade handle is not present on the own connection.
+    upgrade handle is not present on the own connection. Hyper can fulfill a pending upgrade on a
+    later ordinary close, so the helper waits to register with hyper until `Switch` is converted to
+    a response. Dropping the typed answer, returning an error, or panicking before that conversion
+    cannot run the work. A middleware's replacement after conversion is still bound only by hyper.
 
     A request with `Connection: upgrade, close` can switch on either connection. RFC 9112 9.6
     requires no more HTTP requests and closure after the final response, not the interim 101;

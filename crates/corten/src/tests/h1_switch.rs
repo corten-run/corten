@@ -183,11 +183,12 @@ async fn a_switch_flushes_previous_answers_and_relays_opaque_bytes_in_both_direc
                     }
                     stream.shutdown().await.unwrap();
                 }
-                if upgrade.protocol() == "websocket" {
+                let switch = if upgrade.protocol() == "websocket" {
                     upgrade.websocket(echo)
                 } else {
                     Ok(upgrade.switch(HeaderMap::new(), echo))
-                }
+                }?;
+                Ok::<_, crate::Error>(crate::upgrade::SwitchOr::<&'static str>::from(switch))
             });
             let table = Table::new()
                 .route("/switch", switch)

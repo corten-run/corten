@@ -244,13 +244,13 @@ impl Upgrade {
         headers.entry(header::UPGRADE).or_insert(self.protocol);
         let mut res = StatusCode::SWITCHING_PROTOCOLS.into_response();
         *res.headers_mut() = headers;
-        match self.on {
-            On::Hyper(on) => {
+        let start_hyper: Option<Box<dyn FnOnce() + Send>> = match self.on {
+            On::Hyper(on) => Some(Box::new(|| {
                 tokio::spawn(async move {
                     let Ok(upgraded) = on.await else { return };
                     work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run).await;
                 });
-            }
+            })),
             On::Native(native) => {
                 let mut pending = native.0.pending.lock().expect("never poisoned");
                 if matches!(*pending, Pending::Open) {
@@ -259,9 +259,10 @@ impl Upgrade {
                     }));
                     res.extensions_mut().insert(Commit(native.clone()));
                 }
+                None
             }
-        }
-        Switch(res)
+        };
+        Switch { res, start_hyper }
     }
 }
 
@@ -495,12 +496,17 @@ fn sha1(data: &[u8]) -> [u8; 20] {
 
 /// The answer that switches the connection: a 101, from [`Upgrade::websocket`] or
 /// [`Upgrade::switch`]. Its work starts once the 101 is sent.
-pub struct Switch(Response);
+pub struct Switch {
+    res: Response,
+    // Hyper can fulfill an unused OnUpgrade on a later ordinary close. Do not wait on it if
+    // the handler dropped this Switch, returned an error, or panicked instead of answering it.
+    start_hyper: Option<Box<dyn FnOnce() + Send>>,
+}
 
 impl Switch {
     /// The answer with one more header, such as the `Sec-WebSocket-Protocol` the route chose.
     pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        self.0.headers_mut().insert(name, value);
+        self.res.headers_mut().insert(name, value);
         self
     }
 }
@@ -512,7 +518,10 @@ impl IntoResponse for Switch {
     }
 
     fn into_response(self) -> Response {
-        self.0
+        if let Some(start) = self.start_hyper {
+            start();
+        }
+        self.res
     }
 }
 
@@ -562,7 +571,7 @@ impl<A: IntoResponse> IntoResponse for SwitchOr<A> {
 
     fn into_response(self) -> Response {
         match self {
-            SwitchOr::Switch(switch) => switch.0,
+            SwitchOr::Switch(switch) => switch.into_response(),
             SwitchOr::Answer(answer) => answer.into_response(),
         }
     }
