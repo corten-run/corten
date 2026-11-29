@@ -562,24 +562,28 @@ fn no_transform(line: &HeaderValue) -> bool {
 /// (`page::VARY`, `page::VARY_LANGUAGE`) does not name it, and every page has one: a line is
 /// compared with those before it is split, and a test holds the two to what splitting them finds.
 pub(crate) fn vary(headers: &mut HeaderMap) {
-    let page = |line: &&HeaderValue| {
-        let line = line.as_bytes();
-        line == crate::page::VARY.as_bytes() || line == crate::page::VARY_LANGUAGE.as_bytes()
-    };
-    let values = headers.get_all(header::VARY);
-    let mut lines = values.iter();
-    // An unnamed public JSON answer varies on the cookie before compression. Keep both
-    // names in one static value instead of allocating storage for a second header value.
-    if lines.next().is_some_and(|line| line.as_bytes() == b"cookie" && !line.is_sensitive()) && lines.next().is_none() {
-        headers.insert(header::VARY, HeaderValue::from_static("cookie, accept-encoding"));
-        return;
+    let mut cookie_only = false;
+    for (index, line) in headers.get_all(header::VARY).iter().enumerate() {
+        cookie_only = false;
+        let bytes = line.as_bytes();
+        if bytes == crate::page::VARY.as_bytes() || bytes == crate::page::VARY_LANGUAGE.as_bytes() {
+            continue;
+        }
+        if bytes == b"cookie" {
+            cookie_only = index == 0 && !line.is_sensitive();
+            continue;
+        }
+        if line
+            .to_str()
+            .is_ok_and(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"))
+        {
+            return;
+        }
     }
-    let already = values
-        .iter()
-        .filter(|line| !page(line))
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"));
-    if !already {
+    // A public JSON answer with only the cookie field need not allocate a second field value.
+    if cookie_only {
+        headers.insert(header::VARY, HeaderValue::from_static("cookie, accept-encoding"));
+    } else {
         headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
     }
 }
