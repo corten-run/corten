@@ -11,7 +11,7 @@ import { full } from "./cloud-options.mjs";
 import { createContradiction, createErroredCustody, createErroredReceipt, createRecheckLock, failedSetupRetirementFile, verifyCreateErrored,
   exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifyFailedNativeRetirement, verifyHistoricalFailedNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
-import { continuationIndex, continuationIndexSha256, continuationPeer, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, outside, present, readCreateQuarantine, readFleet, readGroup,
+import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, outside, present, readCreateQuarantine, readFleet, readGroup,
   postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
   replacementQuarantine, retainedDownloadPeer, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
@@ -418,6 +418,18 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       const replacesRetained = retained && earlier === retained && retained.replacementRound === round
         && !fleet.manifest.single.offlineHandoff;
       assert.ok(!retained || replacesRetained, "retained download permits only its named replacement round");
+      if (replacesRetained) {
+        const { proof } = peers.find(({ fleet }) => fleet.root === retained.attemptRoot);
+        const approved = () => {
+          if (!present(join(slot, "launch-intent.json"))) return;
+          const intent = readLaunchIntent(fleet);
+          const old = intent.subject.continuation?.peers?.filter(({ root }) => root === proof.root);
+          assert.deepEqual(old, [proof], "named replacement launch did not approve this retained receipt");
+          return intent.sha256;
+        };
+        const launch = approved();
+        retainedLocks.push(() => assert.equal(approved(), launch, "named replacement launch intent changed"));
+      }
       const replacesLatest = replacement && replacement.root === previous?.root
         && ["quarantined-create", "quarantined-create-witnessed"].includes(earlier?.outcome);
       assert.ok(previous && Number(previous.manifest.round.slice(1)) < Number(round.slice(1))
@@ -431,6 +443,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     if (row.outcome === "missing") row.outcome = present(join(slot, "launch-intent.json")) ? "attempt-consumed" : "prepared";
     if (row.outcome === "prepared" && manifestOnly(fleet, entries)) unlaunched.set(slot, fleet);
   }
+  assertContinuationPeerGroups(peers.map(({ fleet, proof }) => ({ group: fleet.manifest.single.group, proof })));
   const rows = names.map((group) => {
     const history = attempts.get(group), verified = history.filter((row) => row.outcome === (admittedGroup ? "known-result" : "verified"));
     assert.ok(verified.length < 2, `duplicate verified group: ${group}`);

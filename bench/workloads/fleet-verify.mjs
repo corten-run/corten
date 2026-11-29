@@ -502,11 +502,26 @@ export function retainedDownloadPeer(fleet) {
     ...(replacement ? { replacement } : {}) }, state };
 }
 
+export function assertContinuationPeerGroups(peers, selected) {
+  const groups = new Map(selected ? [[selected.group, selected.round]] : []), abandonedGroups = new Map();
+  for (const { group, proof } of peers) {
+    if (proof.replacement) {
+      assert.ok(!abandonedGroups.has(group), "duplicate retained download abandonment");
+      abandonedGroups.set(group, proof.replacement.round);
+    } else {
+      assert.ok(!groups.has(group), "duplicate continuation group");
+      groups.set(group, proof.round);
+    }
+  }
+  for (const [group, successor] of abandonedGroups)
+    assert.ok(!groups.has(group) || groups.get(group) === successor, "retained download permits only its named replacement round");
+}
+
 export function recheckContinuationPeers(root, indexSha256, provider, group, peers = [], round) {
   // The selected group cannot have an ordinary peer, but each group can
   // contribute one abandoned allocation in addition to its ordinary host.
   assert.ok(Array.isArray(peers) && peers.length < 2 * selection().groups.length, "too many continuation peers");
-  const groups = new Map([[group, round]]), abandonedGroups = new Map(), ids = new Set(), ips = new Set();
+  const bound = [], ids = new Set(), ips = new Set();
   const states = peers.map((proof) => {
     assert.equal(dirname(proof.root), root, "peer belongs to another continuation");
     const fleet = readFleet(proof.root, proof.round, { priorSelection: true });
@@ -515,20 +530,13 @@ export function recheckContinuationPeers(root, indexSha256, provider, group, pee
     assert.equal(fleet.manifest.provider.accountId, provider.accountId, "peer belongs to another provider account");
     const peer = proof.kind === "retained-download" ? retainedDownloadPeer(fleet) : continuationPeer(fleet);
     assert.deepEqual(peer?.proof, proof, "approved peer changed");
-    if (peer.proof.replacement) {
-      assert.ok(!abandonedGroups.has(single.group), "duplicate retained download abandonment");
-      abandonedGroups.set(single.group, peer.proof.replacement.round);
-    } else {
-      assert.ok(!groups.has(single.group), "duplicate continuation group");
-      groups.set(single.group, proof.round);
-    }
+    bound.push({ group: single.group, proof });
     assert.ok(!ids.has(proof.id) && !ips.has(proof.ip), "duplicate continuation peer host");
     ids.add(proof.id); ips.add(proof.ip);
     return single.group === group && peer.proof.replacement
       ? { ...peer.state, [retainedDownloadReplacement]: peer.proof.replacement.round } : peer.state;
   });
-  for (const [name, successor] of abandonedGroups)
-    assert.ok(!groups.has(name) || groups.get(name) === successor, "retained download permits only its named replacement round");
+  assertContinuationPeerGroups(bound, { group, round });
   return states;
 }
 
