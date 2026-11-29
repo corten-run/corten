@@ -314,6 +314,26 @@ mod tests {
     }
 
     #[test]
+    fn a_distinguishable_fine_grid_keeps_its_exact_decimal_in_native_hints_and_prefills() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            weight: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct FineGridId;
+        let bounds = Bounds::new(0.0, 1e-9).step(2.9e-18);
+        let field = Number::new(FineGridId, Form::FIELDS.weight, bounds, "Less", "More");
+        let stored = Number { value: 9.999999994e-10.into(), ..field };
+        let html = NumberField { field: &stored }.to_html();
+        assert!(html.contains(r#"value="9.999999994e-10" min="0" max="0.000000001" step="2.9e-18""#), "{html}");
+        assert_eq!(bounds.read(&Entry::typed("9.999999994e-10")), Some(9.999999994e-10));
+        assert_eq!(bounds.read(&Entry::typed("1e-9")), None);
+        let typed = Number { value: Entry::typed("0.000000000999999999400"), ..stored };
+        assert!(NumberField { field: &typed }.to_html().contains(r#"value="0.000000000999999999400""#));
+    }
+
+    #[test]
     fn a_field_with_any_step_shows_its_number_as_it_is_with_both_buttons_disabled() {
         #[derive(Fields)]
         #[allow(dead_code)]

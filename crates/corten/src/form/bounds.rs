@@ -401,10 +401,28 @@ impl<T: Numeric> Spacing<T> for T {
             })
         };
         let min = hint(" min", bounds.min, out);
-        hint(" max", bounds.max, out);
+        let max = hint(" max", bounds.max, out);
         let step = hint(" step", bounds.step, out);
-        let prefill =
-            prefill.map(|(slot, v)| (slot, v.shown_from(bounds.min, bounds.max, bounds.step, Some([&out[min], &out[step]]))));
+        let mut prefill = prefill.map(|(slot, v)| {
+            (slot, v.shown_from(bounds.min, bounds.max, bounds.step, Some([&out[min.clone()], &out[step.clone()]])))
+        });
+        // Compute the grid in the original decimal spellings first. Compact its HTML
+        // representation, not the binary float: rounding a decimal again can change its step.
+        if let Some(spacing) = compact_fraction(&out[step.clone()])
+            .filter(|_| native_step_distinguishable(&out[min.clone()], &out[max.clone()], &out[step.clone()]))
+        {
+            out.replace_range(step, &spacing);
+            for range in [max, min] {
+                if let Some(short) = compact_fraction(&out[range.clone()]) {
+                    out.replace_range(range, &short);
+                }
+            }
+            if let Some((_, value)) = &mut prefill {
+                if let Some(short) = compact_fraction(value) {
+                    *value = short;
+                }
+            }
+        }
         if let Some((slot, text)) = prefill {
             // A typed number consists only of numeric text. Submitted text was escaped above.
             out.insert_str(slot, &text);
@@ -418,6 +436,33 @@ impl<T: Numeric> Spacing<T> for T {
     fn write_value_attr_from(self, bounds: &Bounds<T>, name: &str, value: T, out: &mut String) {
         quoted(name, &value.shown_from(bounds.min, bounds.max, self, None), out);
     }
+}
+
+// The HTML number parser in Chromium and WebKit can lose digits in long
+// fixed fractions (see Float::write_value). Keep the exact coefficient.
+fn compact_fraction(text: &str) -> Option<String> {
+    if text.len() <= 19 {
+        return None; // 18 digits and the decimal point
+    }
+    let (sign, magnitude) = text.strip_prefix('-').map_or(("", text), |n| ("-", n));
+    if magnitude.len() <= 19 {
+        return None;
+    }
+    let fraction = magnitude.strip_prefix("0.")?;
+    let significant = fraction.trim_start_matches('0');
+    let exponent = fraction.len() - significant.len() + 1;
+    let digits = significant.trim_end_matches('0');
+    let (first, rest) = digits.split_at_checked(1)?;
+    let point = if rest.is_empty() { "" } else { "." };
+    Some(format!("{sign}{first}{point}{rest}e-{exponent}"))
+}
+
+// With a sub-ULP step at a bound, native stepping cannot distinguish every
+// point. Keep the ordinary field's existing spelling rather than substituting
+// a native step that may not move. Only called for long fractional steps.
+fn native_step_distinguishable(min: &str, max: &str, step: &str) -> bool {
+    let (Ok(min), Ok(max), Ok(step)) = (min.parse::<f64>(), max.parse::<f64>(), step.parse::<f64>()) else { return false };
+    step >= min.next_up() - min && step >= max - max.next_down()
 }
 
 /// HTML's `step="any"`: any float from `min` to `max`, off an exclusive end.

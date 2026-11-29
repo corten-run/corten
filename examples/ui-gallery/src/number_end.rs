@@ -14,6 +14,7 @@ pub(super) struct Inputs {
     only: Entry<f64>,
     aligned: Entry<f64>,
     tiny: Entry<f64>,
+    fine: Entry<f64>,
     ordinary: Entry<f64>,
     gauge: Entry<f32>,
     portion: Entry<f32>,
@@ -34,6 +35,7 @@ const ABOVE: Bounds<f64> = Bounds::new(0.0, 0.30000000000000004).step(0.1);
 const ONLY: Bounds<f64> = Bounds::new(0.0, 999_999.99).step(1_000_000.0);
 const ALIGNED: Bounds<f64> = Bounds::new(0.01, 1_000_000.01).step(1_000_000.0);
 const TINY: Bounds<f64> = Bounds::new(1.0000000000000004, 1.0000000000000009).step(3e-18);
+const FINE: Bounds<f64> = Bounds::new(0.0, 1e-9).step(2.9e-18);
 const ORDINARY: Bounds<f64> = Bounds::new(0.0, 10.0).step(1.0);
 const GAUGE: Bounds<f32> = Bounds::new(0.025, 2_000_000.0).step(0.12);
 const PORTION: Bounds<f32> = Bounds::new(1e-12, 20.0).step(0.01);
@@ -52,6 +54,7 @@ impl Inputs {
             only: 0.0.into(),
             aligned: 1_000_000.01.into(),
             tiny: Entry::typed("1.0000000000000004"),
+            fine: 9.999999994e-10.into(),
             ordinary: 3.0.into(),
             gauge: (1_000_000.0_f32 + 0.125).into(),
             portion: 0.3.into(),
@@ -89,6 +92,7 @@ pub(super) async fn accept(req: Req, Form(input): Form<Inputs>) -> HtmlResult {
     check!(only, ONLY);
     check!(aligned, ALIGNED);
     check!(tiny, TINY);
+    check!(fine, FINE);
     check!(ordinary, ORDINARY);
     check!(gauge, GAUGE);
     check!(portion, PORTION);
@@ -122,6 +126,7 @@ fn document(req: &Req, values: &Inputs, errors: &Errors) -> HtmlResult {
                     <EndForm name={f.only} bounds={ONLY} value={&values.only} errors={errors} />
                     <EndForm name={f.aligned} bounds={ALIGNED} value={&values.aligned} errors={errors} />
                     <EndForm name={f.tiny} bounds={TINY} value={&values.tiny} errors={errors} />
+                    <EndForm name={f.fine} bounds={FINE} value={&values.fine} errors={errors} />
                     <EndForm name={f.ordinary} bounds={ORDINARY} value={&values.ordinary} errors={errors} />
                     <EndForm name={f.gauge} bounds={GAUGE} value={&values.gauge} errors={errors} />
                     <EndForm name={f.portion} bounds={PORTION} value={&values.portion} errors={errors} />

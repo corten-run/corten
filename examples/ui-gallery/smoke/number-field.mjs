@@ -388,6 +388,7 @@ async function typedEnd(page, enabled, engine) {
     for (const [name, expected] of [
       ["gauge", "1000000.105"], ["portion", "0.300000000001"], ["capacity", "9999999.5"],
       ["inside", "9999998.5"], ["zero_base", "335545.10"], ["offset_base", "1234567.35"],
+      ["fine", "9.999999994e-10"],
     ]) {
       const input = page.getByLabel(name, { exact: true });
       const text = await input.inputValue();
@@ -402,6 +403,28 @@ async function typedEnd(page, enabled, engine) {
       bad.status === 422 && bad.post === "double=2000000.00" && await refused.inputValue() === "2000000.00" &&
       await refused.getAttribute("aria-invalid") === "true" && await page.getByText("Enter a number on an allowed step.", { exact: true }).isVisible());
     return;
+  }
+  for (const [start, key, expected, atEnd] of /** @type {const} */ ([
+    ["9.999999936e-10", "End", 9.999999994e-10, true],
+    ["9.999999936e-10", "PageUp", 9.999999994e-10, true],
+    ["0", "PageUp", 2.9e-17, false],
+  ])) {
+    await page.goto(url);
+    await ready("fine");
+    const field = page.getByLabel("fine", { exact: true });
+    await field.evaluate((i, start) => {
+      i.value = start;
+      i.dataset.edits = "";
+      i.oninput = i.onchange = e => { i.dataset.edits += e.type + " "; };
+    }, start);
+    await field.press(key);
+    const once = await field.inputValue();
+    if (atEnd) await field.press(key);
+    const edits = await field.getAttribute("data-edits");
+    const sent = await field.evaluate(i => i.form.checkValidity()) ? await submit(field) : null;
+    const posted = new URLSearchParams(sent?.post ?? "").get("fine");
+    check(key + " on the fine grid submits the reachable step", edits === "input change " && posted === once &&
+      Number(posted) === expected && sent?.status === 200, JSON.stringify({ edits, once, posted, sent }));
   }
   for (const [name, start, value, changed] of /** @type {const} */ ([
     ["last", null, "1000000.51", false],
