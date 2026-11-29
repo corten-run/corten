@@ -834,9 +834,10 @@ struct Decimal {
 
 impl Decimal {
     fn canonical_f32(self, value: f32) -> Option<Self> {
-        // Distinct decimals of at most six significant digits in this range
-        // are farther apart than a binary32 rounding interval. Without trailing
-        // zeroes, a spelling that reads as value is therefore its shortest one.
+        // Adjacent decimals of at most six significant digits are at least one
+        // part per million apart, even across a power of ten. A normal binary32
+        // rounding interval is under 0.12 parts per million wide. With no
+        // trailing zeroes, a candidate that rounds to value is its shortest decimal.
         // Both operands of the division are exact integers in binary32.
         const UNITS: [f32; 7] = [1.0, 10.0, 100.0, 1000.0, 10_000.0, 100_000.0, 1_000_000.0];
         if (-6..=0).contains(&self.exponent)
