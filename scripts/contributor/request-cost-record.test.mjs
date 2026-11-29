@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { record } from "./request-cost-record.mjs";
+import { record } from "../request-cost-record.mjs";
 
 const head = { sha: "a".repeat(40) };
 const base = { ref: "main", sha: "b".repeat(40) };
