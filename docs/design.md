@@ -2321,7 +2321,8 @@ rules something out.
     `tests::the_server_writes_an_answer_s_length_from_its_body` passed on hyper's connection and
     on Corten's own, at `596a8a353`; 2026-11-29, the examples and starter at `dfc2ea497` and
     the [pilot's trace implementation](https://github.com/chase-sets/chase-sets/blob/df07713193ddf8c6bc54d3933e892ccd07111ed3/deployables/corten-pilot/platform/src/telemetry.rs#L218-L291)
-    and [app that installs it](https://github.com/chase-sets/chase-sets/blob/df07713193ddf8c6bc54d3933e892ccd07111ed3/deployables/corten-pilot/marketplace/src/app.rs#L1998-L2003).
+    and [app that installs it](https://github.com/chase-sets/chase-sets/blob/df07713193ddf8c6bc54d3933e892ccd07111ed3/deployables/corten-pilot/marketplace/src/app.rs#L1998-L2003)
+    at `chase-sets/chase-sets@df0771319`.
 
 26. <a id="choice-derived-deserialize"></a>**`#[derive(Fields)]`, `#[derive(UrlValue)]` and `#[derive(FromJson)]`
     write serde's `Deserialize` themselves, as serde's derive writes it.** Each already reads a
