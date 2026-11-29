@@ -22,6 +22,7 @@ import { ExecutionLedger, participantSnapshot, participantLimitsMatch, collectDo
 import { readRegular } from "../workloads/isolated/evidence.mjs";
 import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, lockBrowserDocker,
   requireBrowserCommandCpuSet, requireBrowserContainerCpuSet } from "../workloads/isolated/host-lifetime.mjs";
+import { browserSealRefusal, requestBrowserExecutableSeal } from "../workloads/isolated/process.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -162,7 +163,7 @@ export class OwnedDocker {
     this.containers.delete(id); await this.inventories("all");
     if (observationError) throw observationError;
   }
-  async cleanup() {
+  async cleanup(seal) {
     const errors = [];
     for (const id of [...this.containers]) try { await this.remove(id); } catch (e) { errors.push(e.message); }
     if (this.network) try {
@@ -171,6 +172,10 @@ export class OwnedDocker {
       await docker(["network", "rm", this.network]);
       this.record({ event: "remove", kind: "network", id: this.network, code: 0 }); this.network = null;
     } catch (e) { errors.push(e.message); }
+    if (seal) try {
+      assert.equal(this.containers.size, 0);
+      await seal(this.task, [...new Set(this.imageIds.values())], [...this.participants.keys()]);
+    } catch { errors.push(browserSealRefusal); }
     for (const tag of this.images) try {
       const originalId = this.imageIds.get(tag);
       if (originalId) {
@@ -417,11 +422,13 @@ export async function run(args) {
     summary.complete = true;
   } catch (e) { summary.failures.push(e.message); }
   finally {
+    let browserClosed = !browser;
     if (browser) try {
       native.browserTerminal = { closeStartedAt: Date.now(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null), disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
       await browser.close(); native.browserTerminal.closeCompletedAt = Date.now(); native.browserTerminal.connectedAfter = browser.isConnected();
+      browserClosed = native.browserTerminal.connectedAfter === false;
     } catch (e) { summary.cleanupFailures.push(e.message); }
-    summary.cleanupFailures.push(...await owned.cleanup());
+    summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); })));
     let qualificationReports;
     try {
       const exported = exportBrowserCaptures(summary, records, readCell), captureDir = join(folder, "captures"); mkdirSync(captureDir);
