@@ -168,15 +168,20 @@ const synthetic = (${syntheticDependencies.toString()})({
       source = source.replace(entry, "async function syntheticProductionMain(") + `
 export async function productionMain(...args) {
   const dispatch = ${JSON.stringify(dispatch ? { path: path.join(h.base, ...dispatch.path), cancel: dispatch.cancel,
-    quarantine: dispatch.quarantine, rewriteIntent: dispatch.rewriteIntent } : undefined)};
-  if (dispatch) {
+    quarantine: dispatch.quarantine, rewriteIntent: dispatch.rewriteIntent, retainedReceipt: dispatch.retainedReceipt,
+    group: dispatch.group } : undefined)};
+  if (dispatch && (!dispatch.group || dispatch.group === syntheticGroup)) {
     const previous = args[1].interrupted;
     let afterIntent = 0;
     args[1].interrupted = () => {
       const target = syntheticPath.join(syntheticArgs[syntheticArgs.indexOf('--state-dir') + 1], 'groups-r21', 'state.json');
       if (syntheticFs.existsSync(target) && JSON.parse(syntheticFs.readFileSync(target, 'utf8')).createIntentAt
           && ++afterIntent >= (dispatch.cancel || 1)) {
-        if (dispatch.rewriteIntent && afterIntent === 1) {
+        if (dispatch.retainedReceipt && afterIntent === 1) {
+          const record = JSON.parse(syntheticFs.readFileSync(dispatch.path, 'utf8'));
+          record.operatorProofSha256 = '0'.repeat(64);
+          syntheticFs.writeFileSync(dispatch.path, JSON.stringify(record));
+        } else if (dispatch.rewriteIntent && afterIntent === 1) {
           const intent = JSON.parse(syntheticFs.readFileSync(dispatch.path, 'utf8'));
           intent.approvalSha256 = '0'.repeat(64);
           syntheticFs.writeFileSync(dispatch.path, JSON.stringify(intent));
@@ -950,7 +955,8 @@ test("continuation child refuses a historical staged lock acquired after parent 
 });
 
 test("a retained terminal download only allows a different monitored group beside the exact owned host", { timeout: 90000 }, async (t) => {
-  const p = fixture(t), first = "json-api", second = "localized-marketplace", denied = "hardening";
+  const first = "json-api", second = "localized-marketplace", denied = "hardening", changed = "live-delivery",
+    p = fixture(t, "success", undefined, { path: [first, "receipts", "retained-download.json"], retainedReceipt: true, group: changed });
   fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
   p.deps.inspect = () => assert.fail("no result to inspect");
   const args = (group, round = "r21") => [round, "--continuation-root", p.h.base, "--group", group];
@@ -977,6 +983,12 @@ test("a retained terminal download only allows a different monitored group besid
   fs.writeFileSync(savePath, JSON.stringify(state));
   await assert.rejects(prepare(second), /unresolved custody/);
   const record = path.join(slot, "receipts", "retained-download.json"), binding = retainedDownloadBinding(readFleet(slot, "r21"));
+  for (const name of ["RESULTS.TGZ", "STATE.JSON.TMP", "STREAM-RECOVERY.LOCK"]) {
+    const conflict = path.join(local, name);
+    fs.writeFileSync(conflict, "", { flag: "wx" });
+    try { assert.throws(() => retainedDownloadBinding(readFleet(slot, "r21")), /conflicting launch, recovery or collection custody/, name); }
+    finally { fs.unlinkSync(conflict); }
+  }
   fs.writeFileSync(record, JSON.stringify({ schema: "benchmark-retained-download/v1", binding, operatorProofSha256: "e".repeat(64) }), { flag: "wx" });
   const original = p.events().filter((row) => row.group === first);
   const protectedFiles = [savePath, lock, download, record], before = protectedFiles.map((file) => fs.readFileSync(file));
@@ -984,6 +996,7 @@ test("a retained terminal download only allows a different monitored group besid
   await assert.rejects(prepare(second, undefined, ["--offline-handoff"]), /offline handoff/);
   assert.equal(await prepare(second), 3);
   assert.equal(await prepare(denied), 3);
+  assert.equal(await prepare(changed), 3);
   const reject = await approve(denied), report = await inspectContinuation(p.h.base, p.deps);
   assert.equal(report.report.status, "incomplete");
   const prior = report.report.groups.find((row) => row.group === first);
@@ -997,6 +1010,15 @@ test("a retained terminal download only allows a different monitored group besid
     assert.ok(p.refusals().some((messages) => messages.some((message) => /tag/.test(message))));
     assert.equal(p.events().filter((row) => row.method === "POST").length, 1);
   } finally { fs.writeFileSync(p.hosts, inventory); }
+  try {
+    assert.equal(await fleetMain(await approve(changed), p.deps), 2);
+    assert.equal(JSON.parse(fs.readFileSync(record)).operatorProofSha256, "0".repeat(64), "fixture changed custody after intent");
+    const refused = p.saved(path.join(changed, changed));
+    assert.equal(refused.status, "reserved"); assert.equal(refused.createIntentAt, undefined);
+    assert.equal(refused.id, undefined);
+    assert.equal(p.events().filter((row) => row.method === "POST").length, 1);
+    assert.ok(protectedFiles.slice(0, -1).every((file, i) => fs.readFileSync(file).equals(before[i])), "original collector files unchanged");
+  } finally { fs.writeFileSync(record, before.at(-1)); }
   assert.equal(await fleetMain(await approve(second), p.deps), 3);
   assert.deepEqual(p.events().filter((row) => row.method === "POST").map(({ group }) => group), [first, second]);
   assert.deepEqual(p.events().filter((row) => row.group === first), original);

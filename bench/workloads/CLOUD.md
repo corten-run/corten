@@ -699,8 +699,10 @@ roots and bind its SHA-256 as `operatorProofSha256`. Put exactly
 the old slot's exclusive `receipts/retained-download.json`. Obtain `binding`
 read-only from `retainedDownloadBinding(readFleet(slot, round, { priorSelection: true }))`.
 
-The binding requires the exact closed monitor and terminal journal, the absent
-collector PID, the retained lock and original zero-byte destination, and only
+The binding checks the whole closed monitor journal: the saved registration,
+progress and lease records, and the terminal frame for this round. An audit
+journal is not eligible. It also requires the absent collector PID, the
+retained lock and original zero-byte destination, and only
 the original download outstanding. A PID check does not establish process-tree
 closure. The other group's normal preview and launch approval bind this
 receipt. Its complete provider census must still contain the exact original

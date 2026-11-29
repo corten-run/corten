@@ -417,6 +417,13 @@ export function continuationPeer(fleet) {
 
 const retainedDownloadFile = "retained-download.json";
 
+function retainedDownloadConflict(name) {
+  if (name === "operation.lock" || name === "results.tgz.download") return false;
+  const key = name.toLowerCase().replace(/[. ]+$/, "");
+  return key.endsWith(".lock") || key.startsWith("state.json.")
+    || key === "results.tgz" || key.startsWith("results.tgz.");
+}
+
 // This binds local records only. The successor must independently see the
 // exact owned allocation in its complete provider census.
 export function retainedDownloadBinding(fleet) {
@@ -430,8 +437,7 @@ export function retainedDownloadBinding(fleet) {
   const noConflicts = () => {
     assert.ok(!present(join(root, ".fleet-operation.lock")) && !present(join(stateRoot, ".groups-launch.lock"))
       && ![externalFailedHostFile, createQuarantineFile, quarantineWitnessFile].some((name) => present(join(root, "receipts", name)))
-      && !readdirSync(local).some((name) => name !== "operation.lock" && (name.endsWith(".lock") || name.startsWith("state.json.")
-        || name === "results.tgz" || name.startsWith("results.tgz.") && name !== "results.tgz.download")),
+      && !readdirSync(local).some(retainedDownloadConflict),
     "retained download has conflicting launch, recovery or collection custody");
   };
   noConflicts();
