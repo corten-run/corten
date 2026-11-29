@@ -1270,12 +1270,11 @@ impl<M: Middleware> App<M> {
 
     /// Whether [`serve`] reads and answers HTTP/1.1 requests with Corten's own connection code
     /// in the place of hyper's: off unless set. With it on, a connection's requests are read
-    /// and answered by Corten, their bodies too (a `Content-Length` or chunks, with
-    /// `Expect: 100-continue`), up to the first whose head has an `Upgrade` header, whatever
-    /// the header says, or that is a `CONNECT`, or an HTTP/1.0 request that asks to keep its
-    /// connection. The answers before that request are sent, and it and everything after it on
-    /// the connection are hyper's, as every request is with this off: a WebSocket's handshake
-    /// and a tunnel are read by hyper either way.
+    /// and answered by Corten, including request bodies, WebSocket handshakes and relayed
+    /// protocol switches. Corten does not open `CONNECT` tunnels on its own connection: it
+    /// answers an app's `2xx` with `501 Not Implemented` and closes. At the first HTTP/1.0
+    /// request that asks to keep its connection, the preceding answers are sent and hyper
+    /// serves the rest of the connection, as it serves every request with this off.
     ///
     /// The app is given the same requests, with bodies that say the same of their length and
     /// end, give the same bytes and trailers, and fail on the same framing with the same error,
@@ -2291,7 +2290,7 @@ impl OwnConnection {
         let ending = std::sync::atomic::AtomicBool::new(false);
         // The IO as a type of this connection's own (`Apart` says why), watched as hyper's is.
         let io = crate::watch::Watched { io: crate::h1::Apart(io), watch, _open: permit };
-        // What the connection gave back, if it stopped at a request that is hyper's.
+        // What the connection gave back for an HTTP handoff or a protocol switch.
         let handed = 'own: {
             let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, &ending));
             let closing = match until_stopped(conn.as_mut(), &mut stop).await {
@@ -2319,11 +2318,17 @@ impl OwnConnection {
                 }
             }
         };
-        if let Some((io, read, service)) = handed {
-            let io = crate::h1::Rewound::new(io, read);
-            // In an allocation of its own, made here: hyper's connection is about a kilobyte,
-            // which every connection's task would otherwise have room for.
-            Box::pin(handed_over::<_, D>(&http, io, service, &mut stop, bound.as_deref(), &alive)).await;
+        match handed {
+            Some((io, read, crate::h1::Next::Hyper(service))) => {
+                let io = crate::h1::Rewound::new(io, read);
+                // In an allocation of its own, made here: hyper's connection is about a kilobyte,
+                // which every connection's task would otherwise have room for.
+                Box::pin(handed_over::<_, D>(&http, io, service, &mut stop, bound.as_deref(), &alive)).await;
+            }
+            Some((io, read, crate::h1::Next::Switch(offer))) => offer.start(io, read, async move {
+                let _ = stop.wait_for(Option::is_some).await;
+            }),
+            None => {}
         }
     }
 }
@@ -2359,9 +2364,9 @@ async fn until_stopped<C: Future>(
     .await
 }
 
-/// The rest of a connection Corten's own gave back at a request that is hyper's (one that may
-/// have a body or switch protocols; [`crate::h1::Rewound`]: that request's head and what the
-/// client sent behind it are read first). hyper serves it as `serve_listener` has it serve every
+/// The rest of a connection Corten's own gave back at an HTTP/1.0 keep-alive request
+/// ([`crate::h1::Rewound`]: that request's head and what the client sent behind it are read
+/// first). hyper serves it as `serve_listener` has it serve every
 /// connection without [`App::own_http1`], shutdown included.
 async fn handed_over<I, D>(
     http: &hyper::server::conn::http1::Builder,
@@ -2504,7 +2509,7 @@ impl tower_service::Service<Request> for Connection {
         // it alike on both.
         crate::security::mark_unnamed(&mut req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
-        // A `CONNECT` comes here from hyper alone, once the connection is its.
+        // The own connection replaces a successful `CONNECT` before it writes the answer.
         let connect = req.method() == http::Method::CONNECT;
         if let Some(bound) = &self.bound {
             bound.arrived();

@@ -1266,6 +1266,7 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_does
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let timeout = Duration::from_millis(600);
     let app = App::new(Routes::from(Table::new().route("/", tunnel)))
+        .own_http1(false)
         .header_timeout(timeout)
         .send_timeout(Duration::from_millis(300))
         .max_connections(1);
@@ -1383,7 +1384,7 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let app = App::new(Routes::from(Table::new().route("/", tunnel)));
+    let app = App::new(Routes::from(Table::new().route("/", tunnel))).own_http1(false);
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));

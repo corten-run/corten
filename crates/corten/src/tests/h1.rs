@@ -987,36 +987,16 @@ impl tower_service::Service<Request<Body>> for Hi {
     }
 }
 
-/// A request with a body that is hyper's on both connections: its `Upgrade` line makes it so,
-/// whatever its route does with it.
-const HANDED: &str = "POST /read HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\ncontent-length: 5\r\n\r\nhello";
+/// A request with a body that still hands the connection to hyper: HTTP/1.0 keep-alive.
+const HANDED: &str = "POST /read HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\nhello";
 
-/// The requests that are hyper's, by what makes each so: an `Upgrade` line, in any case and
-/// whatever it says, with whatever else its head has (a body, framed well or not, among it),
-/// `CONNECT`, and an HTTP/1.0 request that asks to keep its connection.
-fn hypers() -> Vec<String> {
-    let with = |method: &str, line: &str, body: &str| format!("{method} /read HTTP/1.1\r\n{HOST}{line}\r\n\r\n{body}");
-    vec![
-        with("GET", "connection: upgrade\r\nupgrade: echo", "behind"),
-        with("GET", "UPGRADE: websocket", ""),
-        with("GET", "Upgrade:", ""),
-        HANDED.to_owned(),
-        with("POST", "content-length: 5\r\nUpgrade: echo", "hello"),
-        with("POST", "upgrade: echo\r\nContent-Length: 0", ""),
-        with("POST", "upgrade: echo\r\ncontent-length: five", "hello"),
-        with("POST", "upgrade: echo\r\ncontent-length: 5\r\ncontent-length: 6", "hello"),
-        with("POST", "upgrade: echo\r\ntransfer-encoding: chunked", "5\r\nhello\r\n0\r\n\r\n"),
-        with("POST", "Transfer-Encoding: gzip\r\nupgrade: echo", "hello"),
-        with("POST", "upgrade: echo\r\ncontent-length: 5\r\ntransfer-encoding: chunked", "0\r\n\r\n"),
-        with("POST", "upgrade: echo\r\ncontent-length: 5\r\nexpect: 100-continue", "hello"),
-        format!("CONNECT /tunnel HTTP/1.1\r\n{HOST}\r\nthrough"),
-        format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}\r\n"),
-        format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello"),
-        // An HTTP/1.0 client that asks to keep its connection, however it says so.
-        "GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n".to_owned(),
-        "GET / HTTP/1.0\r\nConnection: close, Keep-Alive\r\n\r\n".to_owned(),
-        "GET / HTTP/1.0\r\nconnection: close\r\nCONNECTION: x-keep-alive-y\r\n\r\n".to_owned(),
-        "POST /read HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\nhello".to_owned(),
+/// HTTP/1.0 requests that are hyper's, however they ask to keep their connection.
+fn hypers() -> [&'static str; 4] {
+    [
+        "GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n",
+        "GET / HTTP/1.0\r\nConnection: close, Keep-Alive\r\n\r\n",
+        "GET / HTTP/1.0\r\nconnection: close\r\nCONNECTION: x-keep-alive-y\r\n\r\n",
+        HANDED,
     ]
 }
 
@@ -1100,7 +1080,7 @@ async fn the_bytes_hyper_is_given_are_the_ones_the_client_sent() {
             }
         }
     }
-    assert!(handoffs > 2_000, "{handoffs} handoffs");
+    assert!(handoffs > 1_000, "{handoffs} HTTP/1.0 handoffs");
 }
 
 /// Relays what the client sends on the connection `req` switches back to it.
@@ -1120,23 +1100,22 @@ fn relay(req: &mut Request<Body>) {
     });
 }
 
-/// A request that is hyper's (one that asks to switch, a `CONNECT`) is not answered by Corten's
-/// own connection: the answers before it go out, and the connection is hyper's from that request
-/// on, with everything the client sent behind it, bodies among it. So a route switches with
-/// hyper's `upgrade::on` on both, and a client receives the same bytes from both: the answers
-/// before in their order, the `101` (or a tunnel's `200`), then the new protocol's bytes, those
-/// that came in one write with the request among them. A request with `Upgrade` its route does
-/// not take is answered, and so are the requests behind it. Shutdown closes a connection that
-/// was handed over and is idle, and lets one that was handed over at a request still being
-/// answered finish it.
+/// A relayed switch on either connection writes the preceding HTTP answers in order, then the
+/// 101, then only switched bytes. A route that does not take `Upgrade` keeps speaking HTTP.
 #[tokio::test]
-async fn a_request_that_is_hypers_takes_the_rest_of_its_connection() {
+async fn a_relayed_switch_takes_the_rest_of_its_connection() {
     let entered = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(tokio::sync::Notify::new());
     let app = || {
-        let upgrade = crate::router::any(|mut req: Request<Body>| async move {
-            relay(&mut req);
-            (StatusCode::SWITCHING_PROTOCOLS, [(header::CONNECTION, "upgrade"), (header::UPGRADE, "echo")])
+        let upgrade = get(|upgrade: crate::upgrade::Upgrade| async move {
+            upgrade.switch(http::HeaderMap::new(), |mut io, _| async move {
+                let mut buf = [0; 64];
+                while let Ok(n @ 1..) = io.read(&mut buf).await {
+                    if io.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            })
         });
         let tunnel = crate::router::any(|mut req: Request<Body>| async move {
             relay(&mut req);
@@ -1193,19 +1172,23 @@ async fn a_request_that_is_hypers_takes_the_rest_of_its_connection() {
         got.push(answer);
         drop(client);
 
-        // A tunnel, behind an answer, with its first bytes in the same write.
+        // A raw hyper tunnel, behind an answer, with its first bytes in the same write.
         let mut client = TcpStream::connect(addr).await.unwrap();
         client.write_all(format!("{GET}CONNECT /tunnel HTTP/1.1\r\n{HOST}\r\nthrough").as_bytes()).await.unwrap();
-        let answers = until(&mut client, "through").await;
-        assert_eq!(statuses(&answers), [200, 200], "own: {own}: {answers}");
-        assert!(!answers[answers.rfind("HTTP/1.1").unwrap()..].contains("content-length"), "own: {own}: {answers}");
-        client.write_all(b"the tunnel").await.unwrap();
-        assert_eq!(until(&mut client, "the tunnel").await, "the tunnel", "own: {own}");
-        got.push(answers);
+        if own {
+            let (answers, closed) = read(&mut client, SOON).await;
+            assert!(closed && statuses(&answers) == [200, 501] && !answers.contains("through"), "{answers}");
+        } else {
+            let answers = until(&mut client, "through").await;
+            assert_eq!(statuses(&answers), [200, 200], "{answers}");
+            assert!(!answers[answers.rfind("HTTP/1.1").unwrap()..].contains("content-length"), "{answers}");
+            client.write_all(b"the tunnel").await.unwrap();
+            assert_eq!(until(&mut client, "the tunnel").await, "the tunnel");
+        }
         drop(client);
 
         // An `Upgrade` the route does not take, and bodies: answered, and the connection goes on
-        // through requests of every kind, hyper's from the second on.
+        // through requests of every kind.
         let mut client = TcpStream::connect(addr).await.unwrap();
         let requests = [GET.to_owned(), ask("/"), GET.to_owned(), post("/read", "hello"), GET.to_owned(), post("/read", "")];
         for request in requests {
@@ -1839,6 +1822,7 @@ async fn the_future_a_connection_is_served_in_is_small() {
     let got = own.closed(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
     assert_eq!(statuses(&got), [200]);
     let size = crate::h1::SERVE.get();
+    println!("own HTTP/1.1 connection future: {size} bytes");
     assert!((1..=1_024).contains(&size), "{size} bytes");
     own.stop().await;
 }

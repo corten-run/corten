@@ -138,9 +138,7 @@ pub(crate) struct Scanned {
     /// Where the target is in the head's bytes.
     pub target: (usize, usize),
     pub http11: bool,
-    /// The request is hyper's to answer: it is a `CONNECT`, its head has a line that says the
-    /// connection may switch ([`hypers`]), or it is an HTTP/1.0 request that asks to keep its
-    /// connection ([`keeps`]).
+    /// An HTTP/1.0 request that asks to keep its connection is hyper's ([`keeps`]).
     pub hypers: bool,
 }
 
@@ -162,13 +160,6 @@ pub(crate) fn may_be_whole(bytes: &[u8], had: usize) -> bool {
 pub(crate) fn speaks_h2(bytes: &[u8]) -> bool {
     let lines = bytes.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
     bytes[lines..].starts_with(H2_PREFACE)
-}
-
-/// Whether a header of this name makes its request hyper's: `Upgrade`, which asks to switch
-/// protocols. By the name alone, in any case, whatever its value and however many times it
-/// comes: this connection does not read its value, so it cannot read it differently from hyper.
-fn hypers(name: &[u8]) -> bool {
-    name.len() == 7 && name.eq_ignore_ascii_case(b"upgrade")
 }
 
 /// What `httparse` found in `bytes`, with each header's place in `indices`. `None` when the head
@@ -203,7 +194,7 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
     };
     let target = place(target.as_bytes())?;
     let http11 = version == 1;
-    let mut hyper = method == Method::CONNECT;
+    let mut hyper = false;
     indices.clear();
     for header in req.headers.iter() {
         // As hyper, where it notes each line's place (`record_header_indices`): a name `http`
@@ -211,7 +202,7 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
         if header.name.len() > MAX_NAME {
             return Err(Refusal::TooLarge);
         }
-        hyper |= hypers(header.name.as_bytes()) || (!http11 && keeps(header.name.as_bytes(), header.value));
+        hyper |= !http11 && keeps(header.name.as_bytes(), header.value);
         let (name, value) = (place(header.name.as_bytes())?, place(header.value)?);
         indices.push((name.0, name.1, value.0, value.1));
     }
@@ -421,7 +412,7 @@ pub(crate) fn write(
     let mut failed = false;
     let mut last = !keep_alive;
     if status == StatusCode::SWITCHING_PROTOCOLS {
-        // To a request that did not ask to switch (one that asks is hyper's): sent, and closed.
+        // This ends HTTP, even without work to hand the socket to.
         last = true;
     } else if status.is_informational() {
         // An interim answer cannot be the handler's answer: a 500 in its place, then close.
@@ -748,17 +739,15 @@ mod tests {
         assert!(!may_be_whole(b"GET / HTTP/1.1\r\nhost: a\r\n", 3));
     }
 
-    /// The one name, in any case, and nothing near it: the lines that frame a body are read here.
     #[test]
-    fn a_request_is_hypers_by_the_name_of_its_upgrade_line_alone() {
-        for name in ["upgrade", "Upgrade", "uPgRaDe", "UPGRADE"] {
-            assert!(hypers(name.as_bytes()), "{name}");
-        }
-        for name in ["upgrad", "upgrade2", "x-upgrade", "upgrade-insecure-requests", "connection", "te"] {
-            assert!(!hypers(name.as_bytes()), "{name}");
-        }
-        for name in ["content-length", "Content-Length", "transfer-encoding", "Transfer-Encoding", "expect", "Expect"] {
-            assert!(!hypers(name.as_bytes()), "{name}");
+    fn protocol_switches_are_not_a_reason_to_hand_off() {
+        for method in ["GET", "POST", "CONNECT"] {
+            for version in ["HTTP/1.0", "HTTP/1.1"] {
+                for name in ["Upgrade", "UPGRADE", "x-upgrade"] {
+                    let sent = format!("{method} / {version}\r\n{name}: echo\r\nConnection: upgrade\r\n\r\n");
+                    assert!(!scan(sent.as_bytes(), 1024, &mut Vec::new()).unwrap().unwrap().hypers, "{sent:?}");
+                }
+            }
         }
     }
 

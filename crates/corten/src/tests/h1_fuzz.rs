@@ -1096,7 +1096,7 @@ fn stream(seed: u64, index: usize, bases: &[Vec<u8>]) -> Stream {
     // And no request of such a stream asks to switch: behind one, hyper drops what it has
     // written and not flushed when the connection ends, and how much that is differs once
     // Corten's connection has answered a request with a body before it
-    // (`a_refusal_behind_a_switch_is_cut_by_hyper_where_the_socket_was_full`). The line's name
+    // (`a_refusal_after_an_unused_upgrade_is_whole_on_the_own_connection`). The line's name
     // and the method are made ones that ask for nothing.
     if read {
         for at in 0..bytes.len() {
@@ -2029,27 +2029,82 @@ async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection
     }
 }
 
-/// **hyper cuts a refusal short behind a request that asked to switch, and where it cuts depends
-/// on what the socket had taken.** A request with an `Upgrade` line leaves hyper with a switch
-/// it may be asked to make; when the connection then ends (a head behind it is refused), hyper
-/// gives the connection up for that switch without sending what it has written and not yet
-/// flushed (`Dispatcher::poll_inner`, which returns `Dispatched::Upgrade` before
-/// `poll_shutdown`). Over a pipe that holds little, part of the refusal, or more, is lost: by
-/// hyper's own connection, and by the one Corten's connection hands to hyper at the switch,
-/// which is hyper's from there.
-///
-/// With nothing before the switch but requests that have no body, the two lose the same bytes at
-/// every size of pipe tried. With requests before it that have bodies they do not: hyper's task
-/// waits once for each body (it reads the body in one turn and has the handler's answer in the
-/// next), its client takes what the pipe holds meanwhile, and so less waits unsent when the
-/// refusal is written; Corten's connection answers both in one turn and sends them before it
-/// hands over. Nothing differs but how much of what hyper wrote last was lost: what one sent is
-/// the beginning of what the other sent, and both closed.
-///
-/// So the gate sends no request that switches in a stream that has a body over a pipe that
-/// holds little ([`stream`]), and this holds both sides of it.
+/// Compare a real upgrade in both modes, including an interactive continue and every split
+/// around the request's ending. Only filter Date in the two HTTP heads. The bytes that follow
+/// deliberately include a look-alike head and date; they and the callback's observations are
+/// compared without normalization, and this exchange sends no subsequent HTTP sentinel.
 #[tokio::test(start_paused = true)]
-async fn a_refusal_behind_a_switch_is_cut_by_hyper_where_the_socket_was_full() {
+async fn both_connections_switch_at_the_same_byte_after_a_read_body() {
+    const REQUEST: &[u8] = b"GET /switch HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: echo\r\ncontent-length: 4\r\nexpect: 100-continue\r\n\r\n";
+    const OPAQUE: &[u8] = b"\0HTTP/1.1 200 OK\r\ndate: not a date\r\n\r\nopaque";
+    const LATE: &[u8] = b"more bytes";
+    async fn read_head(client: &mut DuplexStream) -> Vec<u8> {
+        let mut out = Vec::new();
+        while !out.ends_with(b"\r\n\r\n") {
+            out.push(client.read_u8().await.unwrap());
+        }
+        out
+    }
+    let mut modes = Vec::new();
+    for own in [false, true] {
+        let (seen, mut saw) = tokio::sync::mpsc::unbounded_channel();
+        let route = get(move |upgrade: crate::upgrade::Upgrade, body: Bytes| {
+            let seen = seen.clone();
+            async move {
+                upgrade.switch(::http::HeaderMap::new(), move |mut stream, _| async move {
+                    let mut opaque = Vec::new();
+                    stream.read_to_end(&mut opaque).await.unwrap();
+                    seen.send((body, opaque.clone())).unwrap();
+                    stream.write_all(&opaque).await.unwrap();
+                    stream.shutdown().await.unwrap();
+                })
+            }
+        });
+        let app = App::new(Routes::from(Table::new().route("/switch", route)));
+        let connect = serve_app(app, own, 32 * 1024);
+        let send = [b"body".as_slice(), OPAQUE].concat();
+        let mut actual = Vec::new();
+        for cut in 0..=REQUEST.len() + send.len() {
+            let (mut client, server) = tokio::io::duplex(64);
+            connect.send(server).unwrap();
+            let dialogue = async {
+                let first = cut.min(REQUEST.len());
+                client.write_all(&REQUEST[..first]).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                client.write_all(&REQUEST[first..]).await.unwrap();
+                let interim = read_head(&mut client).await;
+                assert_eq!(interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+                let second = cut.saturating_sub(REQUEST.len());
+                client.write_all(&send[..second]).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                client.write_all(&send[second..]).await.unwrap();
+                let switching = read_head(&mut client).await;
+                assert!(switching.starts_with(b"HTTP/1.1 101 "));
+                client.write_all(LATE).await.unwrap();
+                client.shutdown().await.unwrap();
+                let mut output = Vec::new();
+                client.read_to_end(&mut output).await.unwrap();
+                let expected = [OPAQUE, LATE].concat();
+                assert_eq!(output, expected);
+                let seen = saw.recv().await.unwrap();
+                assert_eq!((&seen.0[..], &seen.1[..]), (b"body".as_slice(), expected.as_slice()));
+                assert!(saw.try_recv().is_err());
+                (undated(&switching), output, seen)
+            };
+            actual.push(
+                tokio::time::timeout(Duration::from_secs(10), dialogue).await.unwrap_or_else(|_| panic!("own={own}, cut={cut}")),
+            );
+        }
+        modes.push(actual);
+    }
+    assert_eq!(modes[0], modes[1]);
+}
+
+/// An `Upgrade` line on an ordinary request leaves hyper with an uncommitted upgrade. It can
+/// then drop the unsent part of a later parser refusal when it hands the socket off instead of
+/// flushing it. Corten keeps speaking HTTP and flushes that refusal in full.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_after_an_unused_upgrade_is_whole_on_the_own_connection() {
     let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     let switch = "HEAD /drip HTTP/1.1\r\nupgrade: websocket\r\nhost: localhost\r\n\r\n";
     let wrong = "PUT http://other.example/ \r\nhost: localhost\r\nx-a: 1\r\r\n\r\n";
@@ -2058,23 +2113,17 @@ async fn a_refusal_behind_a_switch_is_cut_by_hyper_where_the_socket_was_full() {
                   b;a\r\n012345689ab\r\n4\r\n0123\r\n2\r\n01\r\n6\r\n012345\r\nC\r\n012345689abc\r\nC\r\n012345689abc\r\n0\r\n\r\n";
     let (hyper, own) = (serve(false, 700), serve(true, 700));
     let whole = |outcome: &Outcome| outcome.before.0.ends_with(b"content-length: 0\r\ndate: -\r\n\r\n");
-    for (name, before, alike) in [
-        ("no request before", "", true),
-        ("two without bodies", &*format!("{get}{get}"), true),
-        ("two with bodies", bodies, false),
-    ] {
-        let (mut cut, mut differ) = (0, 0);
+    for (name, before) in
+        [("no request before", ""), ("two without bodies", &*format!("{get}{get}")), ("two with bodies", bodies)]
+    {
+        let mut cut = 0;
         for pipe in (64..1200).step_by(3) {
             let bytes = format!("{before}{switch}{wrong}").into_bytes();
             let stream = Stream { index: 0, writes: vec![bytes], closes: false, pipe };
             let (theirs, ours) = (exchange(&hyper, &stream).await, exchange(&own, &stream).await);
             assert!(theirs.closed && ours.closed, "{name}, a pipe of {pipe}: hyper's {theirs:?}\nown: {ours:?}");
+            assert!(whole(&ours), "{name}, a pipe of {pipe}: {ours:?}");
             cut += usize::from(!whole(&theirs));
-            if theirs == ours {
-                continue;
-            }
-            differ += 1;
-            assert!(!alike, "{name}, a pipe of {pipe}: hyper's {theirs:?}\nown: {ours:?}");
             // What each sent, to its end, or to its last `Date` where it ends inside that line's
             // value, which is compared nowhere.
             let sent = |outcome: &Outcome| {
@@ -2085,18 +2134,9 @@ async fn a_refusal_behind_a_switch_is_cut_by_hyper_where_the_socket_was_full() {
                 }
             };
             let (theirs, ours) = (sent(&theirs), sent(&ours));
-            let (more, fewer) = if theirs.len() > ours.len() { (&theirs, &ours) } else { (&ours, &theirs) };
-            assert!(
-                more.starts_with(fewer),
-                "a pipe of {pipe}: hyper's {:?}\nown: {:?}",
-                Sent(theirs.clone()),
-                Sent(ours.clone())
-            );
-            // The answers Corten's connection made itself, before the switch, went whole.
-            assert!(find(&ours, b"read 47").is_some(), "a pipe of {pipe}: {:?}", Sent(ours.clone()));
+            assert!(ours.starts_with(&theirs), "a pipe of {pipe}: hyper's {:?}\nown: {:?}", Sent(theirs), Sent(ours));
         }
-        println!("{name}: hyper's refusal cut short at {cut} of 379 sizes of pipe, the two differ at {differ}");
+        println!("{name}: hyper's refusal cut short at {cut} of 379 sizes of pipe; the own connection sent it whole");
         assert!(cut > 0, "{name}: hyper's connection sent its refusal whole at every size");
-        assert_eq!(differ > 0, !alike, "{name}");
     }
 }
