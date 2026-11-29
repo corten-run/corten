@@ -566,8 +566,15 @@ pub(crate) fn vary(headers: &mut HeaderMap) {
         let line = line.as_bytes();
         line == crate::page::VARY.as_bytes() || line == crate::page::VARY_LANGUAGE.as_bytes()
     };
-    let already = headers
-        .get_all(header::VARY)
+    let values = headers.get_all(header::VARY);
+    let mut lines = values.iter();
+    // An unnamed public JSON answer varies on the cookie before compression. Keep both
+    // names in one static value instead of allocating storage for a second header value.
+    if lines.next().is_some_and(|line| line.as_bytes() == b"cookie" && !line.is_sensitive()) && lines.next().is_none() {
+        headers.insert(header::VARY, HeaderValue::from_static("cookie, accept-encoding"));
+        return;
+    }
+    let already = values
         .iter()
         .filter(|line| !page(line))
         .filter_map(|v| v.to_str().ok())
