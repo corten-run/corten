@@ -17,12 +17,11 @@
 // A count is one run of the probe under callgrind: any uncounted first request, 240 warm-up
 // requests, then the 1,000 that are counted. Kept cases use one connection (or write `--depth`
 // at a time); turnover cases send one request on each connection and include accept and close.
-// Each window has a callgrind dump before those 1,000 and one after. The count is what the
-// probe's first thread, which serves, ran between the two dumps, over the requests (`counted` in
-// probe.mjs). What other threads ran there is not in it: a run where they ran more than Corten's
-// clock does, or where the first thread did not serve, is refused. The serving thread also does
-// some work once a second whatever it serves, so a longer window counts a little more a request:
-// the seconds are printed to compare (README.md, How a number is read).
+// Each window has a callgrind dump before those 1,000 and one after (`counted` in probe.mjs).
+// Kept cases count the serving thread alone and refuse work off it beyond the clock's ticks.
+// Turnover cases count all threads, including the clock forgetting closed connections. A run
+// where the first thread did not serve is always refused. Some work is done once a second, so a
+// longer window counts a little more a request: the seconds are printed to compare (README.md).
 // `--allocations` reads the calls into the allocator from the same kind of dump.
 // A case with `App::own_http1` on, given a probe built without that switch (build.sh), is not
 // run: its line says so (with `--json`, its JSON's `unsupported` holds the probe's word, and with
@@ -90,12 +89,17 @@ async function count() {
       unsupported("instructions", name, error);
       continue;
     }
-    const counts = windows.map((window) => Math.round(each(window.serving, depth)));
+    const turnover = cases[name]?.turnover;
+    const readings = windows.map(({ serving, seconds, others, threads }) => ({
+      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving }),
+    }));
+    const counts = readings.map(({ instructions }) => Math.round(each(instructions, depth)));
     // The longest window, and the most the other threads ran in one, with how many they were.
     const seconds = Math.max(...windows.map((window) => window.seconds)).toFixed(1);
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
-    const measured = { ...of("instructions", name), counts, median: median(counts), windows: windows.map(({ serving, seconds, others, threads }) => ({ instructions: serving, seconds, others, threads })) };
-    console.log(values.json ? JSON.stringify(measured) : row([name, median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]));
+    const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
+    const split = turnover ? ` (serving + others per window: ${windows.map(({ serving, others }) => `${serving} + ${others}`).join(", ")})` : "";
+    console.log(values.json ? JSON.stringify(measured) : row([name, median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
   }
 }
 
@@ -121,11 +125,24 @@ async function allocations() {
       unsupported("allocations", name, error);
       continue;
     }
-    const found = allocatorCalls(window.profile);
+    const { calls: servingCalls, ...serving } = allocatorCalls(window.profile);
+    const others = { allocations: 0, frees: 0 };
+    const calls = { ...servingCalls };
+    for (const profile of window.otherProfiles) {
+      const found = allocatorCalls(profile);
+      others.allocations += found.allocations;
+      others.frees += found.frees;
+      for (const [call, count] of Object.entries(found.calls)) calls[call] = (calls[call] ?? 0) + count;
+    }
+    const allocations = serving.allocations + others.allocations;
+    const frees = serving.frees + others.frees;
     // Every case allocates for each request: fewer means the profile is not of the requests.
-    if (found.allocations < sent(COUNTED, depth)) throw new Error(`${name}: the profile holds ${found.allocations} allocations for ${sent(COUNTED, depth)} requests`);
-    const calls = Object.entries(found.calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
-    console.log(values.json ? JSON.stringify({ ...of("allocations", name), ...found }) : name.padEnd(width) + two(found.allocations).padStart(12) + two(found.frees).padStart(10) + "  " + calls);
+    if (allocations < sent(COUNTED, depth)) throw new Error(`${name}: the profile holds ${allocations} allocations for ${sent(COUNTED, depth)} requests`);
+    const turnover = cases[name]?.turnover;
+    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others }) };
+    const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
+    const split = turnover ? ` (allocations/frees a request: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)})` : "";
+    console.log(values.json ? JSON.stringify(measured) : name.padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
   }
 }
 

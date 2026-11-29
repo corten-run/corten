@@ -145,7 +145,13 @@ export function figure(text, expect) {
   }
   if (found === null || typeof found !== "object" || Object.hasOwn(found, "unsupported") || Object.entries(expect).some(([key, value]) => found[key] !== value)) return null;
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
-  if (expect.kind === "allocations") return whole(found.allocations) && whole(found.frees) && found.allocations >= found.requests ? found : null;
+  const turnover = cases[String(expect.case)]?.turnover;
+  if (expect.kind === "allocations") {
+    const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
+      whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
+    )));
+    return sound && found.allocations >= found.requests ? found : null;
+  }
   // An idle run's growth is its after less its before, stated as `grown` too, with the page size
   // it was read in: a run printed before they were has no figure, its growth not guessed from its
   // rounded `bytes`.
@@ -166,7 +172,8 @@ export function figure(text, expect) {
   const { counts, windows } = found;
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
   const sound = windows.every(
-    (window, at) => window && whole(window.instructions) && window.instructions >= found.requests && counts[at] === Math.round(window.instructions / found.requests) && Number.isFinite(window.seconds) && window.seconds >= 0 && whole(window.others) && whole(window.threads),
+    (window, at) => window && whole(window.instructions) && window.instructions >= found.requests && counts[at] === Math.round(window.instructions / found.requests) && Number.isFinite(window.seconds) && window.seconds >= 0 && whole(window.others) && whole(window.threads) &&
+      (!turnover || (whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others)),
   );
   return sound ? found : null;
 }
@@ -426,8 +433,10 @@ export function compare(base, head, { description = "", names = { base: "base", 
     // The counts, the longest window, and the most that threads other than the serving one ran in a window.
     const runs = (/** @type {any} */ side) => {
       if (!side) return "none";
+      const seconds = Math.max(...side.windows.map((/** @type {any} */ window) => window.seconds)).toFixed(1);
       const most = side.windows.reduce((/** @type {any} */ most, /** @type {any} */ window) => (window.others > most.others ? window : most));
-      return `${side.counts.join(" ")} (${Math.max(...side.windows.map((/** @type {any} */ window) => window.seconds)).toFixed(1)} s; others ${most.others} in ${most.threads})`;
+      const parts = cases[name]?.turnover ? `; serving + others per window: ${side.windows.map((/** @type {any} */ w) => `${w.serving} + ${w.others}`).join(", ")}` : "";
+      return `${side.counts.join(" ")} (${seconds} s; others ${most.others} in ${most.threads}${parts})`;
     };
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
     const high = over(b.median, h.median);
@@ -440,7 +449,11 @@ export function compare(base, head, { description = "", names = { base: "base", 
     const [b, h] = figuresFor(`allocations-${name}.json`, `${code(name)}'s allocations`);
     const waived = waiveComparison(name, h !== null);
     const each = (/** @type {any} */ side) => (side ? (side.allocations / side.requests).toFixed(2) : "none");
-    const calls = (/** @type {any} */ side) => (side ? `${whole(side.allocations)} and ${whole(side.frees)} frees` : "none");
+    const calls = (/** @type {any} */ side) => {
+      if (!side) return "none";
+      const parts = cases[name]?.turnover ? ` (allocations/frees: serving ${whole(side.serving.allocations)}/${whole(side.serving.frees)}, others ${whole(side.others.allocations)}/${whole(side.others.frees)})` : "";
+      return `${whole(side.allocations)} and ${whole(side.frees)} frees${parts}`;
+    };
     if (!b || !h) return [code(name), each(b), each(h), "", "", calls(b), calls(h), waived ? "not compared" : "no figure"];
     // By the calls themselves, over the same requests: a rise the two places of a rate hide is a rise.
     const more = h.allocations - b.allocations;

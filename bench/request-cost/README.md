@@ -9,8 +9,9 @@ Three numbers for a change to the request path
 ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests), Pull requests, item 2), each read from a
 small Corten app, the [probe](probe/src/main.rs), built against the commit being measured:
 
-1. Instructions a request: what the thread that serves runs to read one HTTP/1.1 request and
-   write its answer, counted by callgrind. Turnover cases also count accepting and closing its socket.
+1. Instructions a request, counted by callgrind. Kept-connection cases count the serving
+   thread's work. Turnover cases count all probe threads, including accepting and closing the
+   socket and the clock's cleanup.
 2. Allocations a request: calls into the allocator, from the same callgrind profile.
 3. Memory idle connections hold: growth in allocator live bytes after one request, after three,
    or before any byte. The same run also reports resident growth; it does not decide the gate.
@@ -24,7 +25,7 @@ only, and a POSIX shell.
 | --- | --- | --- |
 | [`crates/corten/tests/router_cost.rs`](../../crates/corten/tests/router_cost.rs) | The router in process, called with `oneshot`: no socket, no connection | Routing, the stages, the handler and the answer's body. Not reading or parsing the request, the connection's task, timers, or writing the answer. Use it for a change inside the router. |
 | [`bench/fullstack/cost-by-crate.sh`](../fullstack/cost-by-crate.sh) and [`cost-by-default.sh`](../fullstack/cost-by-default.sh) | `examples/card-market` (or the benchmark's axum app) as a server, one keep-alive connection, under callgrind | The whole request, as this kit counts it, for the item page and its JSON, of the checkout as it is: split by crate, or with each production default removed by a patch. Use them for where an app's request spends its instructions and for what a default costs. |
-| This kit | The probe as a server, one connection, under callgrind | The whole request too: the read, the parse, the connection, the router, the write. What it adds to the two scripts above: requests whose handlers do nearly nothing, so that a change to the connection is a large part of the count, a build of any named commit beside another, the requests written 16 at a time, allocations, and the memory of an idle connection. Use it to compare two commits on a change to the connection or to anything a request passes on its way in or out. |
+| This kit | The probe as a server under callgrind, with one kept connection or one connection a request | The whole request too: the read, the parse, the connection, the router, the write. What it adds to the two scripts above: requests whose handlers do nearly nothing, so that a change to the connection is a large part of the count, a build of any named commit beside another, the requests written 16 at a time, allocations, and the memory of an idle connection. Use it to compare two commits on a change to the connection or to anything a request passes on its way in or out. |
 | [`bench/fullstack/count.mjs`](../fullstack/count.mjs) | A catalog app's container under load, counted by `perf stat` | User and kernel instructions and cycles of the catalog's item page or JSON. Use it when the change is exercised by those routes, and for cycles. |
 
 Callgrind counts user-space instructions only: it does not see the kernel. A count from this kit
@@ -137,11 +138,11 @@ controls for connection turnover without a protocol switch. Each adds one answer
 depth-one instruction windows and one allocation window per build, under the same budgets as
 the kept-connection cases. There are no depth-16 or idle runs for them.
 
-These cases give no figure yet. Corten's clock holds each connection's watch by a weak
-reference and frees it on its next tick, so with a connection a request the clock's thread
-runs work for each request: 12,184 to 140,296 instructions in a window of 1,000 (measured on
-`304b5841d`), more than the ticks allow, and every window is refused (*One thread's work*,
-below). Counting that work, or not, is a decision about what a count is, left open here.
+A request that ends its connection also makes work for Corten's clock: it holds a weak
+reference to the connection's watch and frees it on its next tick. The turnover figures
+include that work and the clock's allocator calls, not just the serving thread's work.
+[How a number is read](#how-a-number-is-read) explains how the window contains the cleanup
+for the counted connections without counting cleanup from warm-up.
 
 Every request has a `Host` line and nothing else it does not need. An app that answers to any host
 reads its `Host` by itself and not against names, and finds it on a later line by other searches
@@ -237,9 +238,12 @@ reading with the switch on, not against the one with it off.
    (`--reps`) and the counts themselves, in instructions a request. Between them are two
    columns to read a count by: `seconds`, how long the longest of the three windows lasted, and
    `other threads`, the most that threads other than the serving one ran in a window and how
-   many they were (`243 in 1`). [How a number is read](#how-a-number-is-read) says what each
+   many they were (`243 in 1`). Turnover rows also show the serving and other threads' raw
+   instructions for each window. [How a number is read](#how-a-number-is-read) says what each
    is for.
 3. `--allocations` prints allocations and frees a request, and the calls they are made of.
+   Turnover rows also show allocations and frees a request from the serving thread and from
+   the other threads separately.
 4. `idle.mjs` prints bytes a connection for 5,000 connections (`--connections`), the resident
    growth in bytes and the page size it is read from (Idle memory, below). One client
    address has ports for about 28,000: for more, `--addresses` spreads them over that many
@@ -248,9 +252,9 @@ reading with the switch on, not against the one with it off.
 `--cases` takes a list of cases, and `--port` (8080 by default) the port the probe listens on,
 for two runs side by side on CPUs of their own. `--depth` takes at most 240. `--json`, on a
 count, on `--allocations` or on `idle.mjs`, prints in place of the text a line of JSON a case
-with what was measured, unrounded: each window's instructions, seconds and other threads, the
-allocator's calls and the requests they are over, an idle run's bytes a connection, its
-connections, its resident before and after, growth and page size. It is what
+with what was measured, unrounded: each window's counted instructions, seconds and other
+threads' instructions, the allocator's calls and the requests they are over, an idle run's bytes
+per connection, its connections, its resident before and after, growth and page size. It is what
 [`compare.mjs`](compare.mjs) reads; the text is for people. A count of several cases prints
 each case's line as it is counted, so one that fails at a later case has printed the earlier
 ones: the hosted job counts one case an invocation. `idle.mjs` prints its line once the probe
@@ -297,37 +301,38 @@ readings. There is no fallback to observer-off receipts or to RSS if live bytes 
 **Instructions.** A count is one run of the probe under callgrind. The client checks the case's
 first request if it has one and sends 240 warm-up requests; the probe then dumps and zeros its
 counts (`callgrind_control -d`), the client sends 1,000 more requests, and the probe dumps again.
-The count is what the second dump holds for the thread that serves, over 1,000 (over 992 at a
-depth of 16, which sends whole batches), to the nearest instruction. Kept-connection cases open
-before the first dump and close after the second. For turnover cases, each warm-up or counted
-request opens a fresh connection and reads through its close before the next starts, so each
-counted request includes the accept and close. Neither mode includes the probe's start, the
-first requests' one-time work or shutdown. What is in it beside the requests: what the serving
-thread does to write a dump, 775 instructions measured over a window with no request (under 1 a
-request); and what it does by the clock, below.
+The count is what the second dump holds for the threads the case counts, divided by the
+requests and rounded to the nearest instruction. Kept-connection cases open before the first
+dump and close after the second. At a depth of 16 they send whole batches, so the window holds
+992 requests. For turnover cases each request opens a fresh connection and reads through its
+close. The kit waits 1.25 seconds after the last close of both warm-up and counted requests,
+before each dump. The probe's default header and send timeouts make `Clock::start` use its
+one-second maximum tick interval; the extra 250 ms gives the connection task and clock time
+to finish. Warm-up watches are forgotten before the window, and the counted connections'
+watches are forgotten inside it. The longer window also counts the clock's own idle ticks
+(a few hundred instructions per window, less than one a request), without subtracting them.
+Neither mode includes the probe's start, the first requests' one-time work or shutdown. Both
+include writing a dump (775 instructions measured on the serving thread over a window with no
+request, under one a request) and the serving thread's work by the clock, below.
 
-*One thread's work, and only that.* The probe has two threads. Its first serves: its runtime is
-a current-thread one, on the thread `main` starts on. The other is the clock Corten starts to
-close idle connections, which wakes once a second, runs 243 instructions and sleeps. Callgrind
-is run with `--separate-threads=yes`, so a dump is a file a thread, and the count is read from
-the file of callgrind's thread 1, the process's first thread. Nothing another thread runs is in
-a count. That is right for the clock and wrong for anything else: a commit that moved a
-request's work to another thread would read as a saving it is not, and Corten has such a thread
-outside this probe's cases (`corten-compress`, which compresses held values off the request).
-So each run
-reads every thread's file of the window, and `count.mjs` prints, in `other threads`, what the
-others ran together and how many they were. A run is refused, with no figure, in two cases:
+*Which threads count.* The probe has two threads. Its first serves: its runtime is a
+current-thread one, on the thread `main` starts on. The other is Corten's clock, which wakes
+once a second and ran 243 instructions a tick with one connection open. Callgrind runs with
+`--separate-threads=yes`, so each dump has a file per thread. The kit reads them all and reports
+what the threads other than thread 1 ran and how many they were. Kept-connection cases count
+thread 1 alone. Turnover cases add every thread's work to the count and show the split for
+each window. The kit refuses a run in two cases:
 
 1. The first thread ran less than one instruction a request: it did not serve them. The probe
    rebuilt on a multi-thread runtime with one worker is refused this way ("the probe's first
    thread ran 0 instructions for 1000 requests, so it did not serve them (2 other threads ran
    19574250)"). The kit cannot count such a probe.
-2. The other threads together ran more than the clock's ticks explain: 300 instructions a tick,
-   for each whole second of the window and two more (600 for a window under a second). The 300
-   is the 243 with room for a commit that changes the clock a little; it is not measured again
-   for each commit.
-
-Work of another thread below that allowance is not refused and not counted: read the column.
+2. In a kept-connection case, the other threads together ran more than the clock's ticks
+   explain: 300 instructions a tick for each whole second of the window and two more (600 for
+   a window under a second). The 300 allows a little more than the clock's measured 243; it is
+   not measured again for each commit. Work within the allowance is reported but not counted.
+   Without this check, work moved off the serving thread could look like a saving. Turnover
+   cases count that work, so this second refusal does not apply.
 
 The clock is also why a count is not callgrind's total at exit, nor the difference of two such
 totals (a run of 240 requests and one of 1,240), which is how this kit first read it. When the
@@ -365,11 +370,13 @@ added this kit
 read one binary's counts up to 3 apart within one condition (24 and 22 counts each of four
 cases) and up to 4 apart across the two.
 
-**Allocations.** The same dump, written without name compression. The serving thread's calls to
-`malloc`, `calloc`, `realloc`, the aligned forms and jemalloc's `mallocx` and `rallocx` are the
-allocations, and to `free`, `sdallocx` and `dallocx` the frees; calls the allocator makes to
-itself are left out. A dump with fewer allocations than requests is refused: every case
-allocates for each request, so it is not a profile of them.
+**Allocations.** The same dump, written without name compression. As for instructions, kept
+connections count only the serving thread and turnover cases count all probe threads, reporting
+the serving and other threads separately. Calls to `malloc`, `calloc`, `realloc`, the aligned
+forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free`, `sdallocx` and
+`dallocx` are frees; calls the allocator makes to itself are left out. A dump with fewer
+allocations than requests is refused: every case allocates for each request, so it is not a
+profile of them.
 
 **Idle memory.** The probe is started without callgrind and warmed with 50 connections. The
 client then opens the connections one after another, sends what the case says on each and reads
@@ -429,7 +436,7 @@ give each a container of its own.
 
 **The allocator** is jemalloc by `LD_PRELOAD`, with the thread cache the image `corten new`
 writes sets (`tcache_max:524288`). That image also turns jemalloc's background thread on; here
-it is off, so what the allocator does is done by the thread that asked and is in its count. The
+it is off, so what the allocator does is done by the thread that asked. The
 probe refuses to start when jemalloc is not the allocator in use. With the 64 KiB cache of
 earlier images the nine cases measured then counted up to 22 instructions fewer (`get` 18,972 against 18,987,
 `unstaged` 12,838 against 12,860, `page-browser` the same).
@@ -457,10 +464,10 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
 2. Not time or cycles, and not the kernel's work: see the table above.
 3. Not HTTP/2, TLS, or a streamed or chunked answer: the client reads answers by their
    `Content-Length` even when the request is chunked.
-4. Not an app's runtime, and not what any thread but the first runs. The probe serves on one
-   thread; the app `corten new` writes runs a runtime of several. A count says nothing of what
-   threads cost each other, and work a commit does on another thread is not in it: the run is
-   refused when that is more than the clock's ticks, and printed beside the count either way.
+4. Not an app's runtime. The probe serves on one thread; the app `corten new` writes runs a
+   runtime of several. Even turnover counts, which include all probe threads, do not measure
+   what those threads cost each other. Kept-connection counts exclude work on other threads
+   and refuse it above the clock's allowance.
 5. Not memory under attack. Peak memory under a list of hostile clients needs those clients and
    a sampler of the container's memory, which this kit does not have.
 

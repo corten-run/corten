@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { instructions } from "./allocations.mjs";
 import { COUNTED, WARM, alone } from "./figures.mjs";
@@ -15,11 +16,13 @@ import { Answers, cases, masked, unexpected } from "./requests.mjs";
 /**
  * The allocator every reading runs with: jemalloc preloaded with the thread cache the image
  * `corten new` writes sets (512 KiB). That image also turns jemalloc's background thread on; here
- * it is off, so whatever the allocator does is done by the thread that asked, which is the one
- * a count reads.
+ * it is off, so whatever the allocator does is done by the thread that asked.
  */
 const ALLOCATOR = { LD_PRELOAD: "libjemalloc.so.2", MALLOC_CONF: "background_thread:false,tcache_max:524288", PROBE_ALLOCATOR: "jemalloc" };
 const IDLE_FRAME = "IDLE_ALLOCATOR";
+// Clock::start caps its tick at 1 s, which the probe's default timeouts reach. Give the
+// clock and the connection task 250 ms extra so the tick can forget the last closed watch.
+const TURNOVER_SETTLE_MS = 1_250;
 const socketStats = promisify(execFile);
 const splitCuts = (/** @type {number} */ length) => [37, 2048, length - 2];
 
@@ -346,8 +349,9 @@ export async function sendEach(name, port, count, patience = 30_000) {
  * one its runtime serves on (`profile`, written without name compression: allocations.mjs reads
  * it), the instructions it holds (`serving`), what the other threads ran in the window together
  * (`others`, and how many `threads`), and how long the window lasted (`seconds`, from the first
- * dump asked for to the second written). Fails when the window is not a count (`alone` in
- * figures.mjs): the first thread did not serve, or another thread ran more than the clock does.
+ * dump asked for to the second written). Turnover cases also return `otherProfiles` for their
+ * allocator calls. Fails when the first thread did not serve, or on a kept connection when
+ * the other threads ran more than the clock's ticks explain (`alone` in figures.mjs).
  * @param {string} binary @param {string} name
  * @param {{ cpu: string, port: number, depth: number, scratch: string }} how `scratch`: a directory for the dumps
  */
@@ -375,9 +379,11 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
     const connection = turnover ? undefined : await connect(name, port);
     const requests = (/** @type {number} */ count) => connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count);
     await requests(WARM);
+    if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
     dump(1);
     await requests(COUNTED);
+    if (turnover) await sleep(TURNOVER_SETTLE_MS);
     dump(2);
     seconds = (performance.now() - began) / 1000;
     await connection?.close();
@@ -392,10 +398,10 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   }
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
   const first = "callgrind.2-01";
-  const rest = written(2).filter((file) => file !== first);
+  const rest = written(2).filter((file) => file !== first).map(read);
   // A thread that ran nothing in the window may have no file: that is none of its instructions.
   const profile = existsSync(join(directory, first)) ? read(first) : "totals: 0\n";
-  const window = { serving: instructions(profile), others: rest.reduce((sum, file) => sum + instructions(read(file)), 0), threads: rest.length, seconds };
-  alone(window, depth);
-  return { profile, ...window };
+  const window = { serving: instructions(profile), others: rest.reduce((sum, other) => sum + instructions(other), 0), threads: rest.length, seconds };
+  alone(window, depth, Boolean(turnover));
+  return { profile, otherProfiles: turnover ? rest : [], ...window };
 }

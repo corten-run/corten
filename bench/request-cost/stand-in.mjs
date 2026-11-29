@@ -13,7 +13,8 @@
 // a file a thread, `<out>.<part>-01` and `-02`, and `<out>-01` and `-02` when the server is
 // stopped. The thread that serves "ran" 1,000 instructions a request and 600 more, a hundred
 // million for a connection opened and ten million for one closed; the other thread ran what the
-// clock runs in a tick.
+// clock runs in a tick. In the switch configuration it forgets closed connections after one
+// second without a response, doing work and freeing one watch per connection.
 //
 // The server's resident memory is what it writes in `$STAND_IN/proc/<pid>/status`, which
 // run.test.mjs has idle.mjs read in place of /proc (stand-in-status.mjs): 10,240 kB and a 4 kB
@@ -83,29 +84,38 @@ function serve() {
   let part = fresh();
   /** @type {ReturnType<typeof fresh>[]} */
   const parts = [];
+  /** Milliseconds from the last answer to each explicit dump. @type {number[]} */
+  const waits = [];
+  let lastAnswer = 0;
   /** Writes what was done since the last dump: a part's files, or the files of the server's end. */
   function dump(end = false) {
     const n = parts.length + 1;
     const named = end ? "" : `.${n}`;
     const serving = part.requests * 1000 + 600 + part.opened * 100_000_000 + part.closed * 10_000_000;
-    const others = Number(process.env.STAND_IN_OTHERS ?? 243);
+    const wait = performance.now() - lastAnswer;
+    if (!end) waits.push(wait);
+    const forgotten = configuration === "switch" && wait >= 1_000 ? part.closed : 0;
+    const others = Number(process.env.STAND_IN_OTHERS ?? 243) + forgotten * 100;
     const mallocs = process.env.STAND_IN_FEWER_MALLOCS ? part.requests - 1 : part.requests * 16;
     // Without --compress-strings=no callgrind names a function by a number after its first use.
     const malloc = options.includes("--compress-strings=no") ? "malloc" : "(7)";
-    const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ calls) =>
+    const call = (/** @type {string} */ name, /** @type {number} */ count) =>
+      count > 0 ? `cob=/usr/lib/libjemalloc.so.2\ncfn=${name}\ncalls=${count} 0\n1 ${count}\n` : "";
+    const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ allocations, frees = 0) =>
       `# callgrind format\nversion: 1\ncreator: stand-in\npart: ${n}\nthread: ${thread}\nevents: Ir\nsummary: ${total}\n\nob=/stand-in/probe\nfn=serve\n` +
-      (calls > 0 ? `cob=/usr/lib/libjemalloc.so.2\ncfn=${malloc}\ncalls=${calls} 0\n1 ${calls}\n` : "") +
-      `\ntotals: ${total}\n`;
+      call(malloc, allocations) + call("free", frees) + `\ntotals: ${total}\n`;
     const serves = Number(process.env.STAND_IN_THREAD ?? 1);
     if (out && options.includes("--separate-threads=yes")) {
-      for (const thread of [1, 2]) writeFileSync(`${out}${named}-0${thread}`, thread === serves ? profile(thread, serving, mallocs) : profile(thread, thread === 1 ? 0 : others, 0));
-      if (process.env.STAND_IN_THIRD) writeFileSync(`${out}${named}-03`, profile(3, Number(process.env.STAND_IN_THIRD), 0));
+      writeFileSync(`${out}${named}-01`, serves === 1 ? profile(1, serving, mallocs) : profile(1, 0, 0));
+      writeFileSync(`${out}${named}-02`, serves === 2 ? profile(2, serving, mallocs) : profile(2, others, 0, forgotten));
+      if (process.env.STAND_IN_THIRD) writeFileSync(`${out}${named}-03`, profile(3, Number(process.env.STAND_IN_THIRD), forgotten));
     } else if (out) {
       writeFileSync(`${out}${named}`, profile(1, serving + others, mallocs));
     }
     parts.push(part);
     part = fresh();
     writeFileSync(join(/** @type {string} */ (state), "parts.json"), JSON.stringify(parts));
+    writeFileSync(join(/** @type {string} */ (state), "waits.json"), JSON.stringify(waits));
   }
 
   let requests = 0;
@@ -160,6 +170,7 @@ function serve() {
         seen.push(head);
         part.requests += 1;
         requests += 1;
+        lastAnswer = performance.now();
         const line = /** @type {string} */ (head.split("\r\n")[0]).replace(/ HTTP\/1\.1$/, "");
         if (configuration === "switch" && line === "GET /socket") {
           const date = `date: ${new Date().toUTCString()}\r\n`;

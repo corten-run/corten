@@ -12044,13 +12044,14 @@ rules something out.
     bound under -1.98% or over +4.33% where no spread is recorded, and a smaller change was read
     across placements, which that Choice estimates at about 4.1 to 8.4 hours of turns for one
     workload on a setup with no eligible A/A. A count is the other way about.
-    [`bench/request-cost`](../bench/request-cost/README.md) counts the instructions the serving
-    thread runs for a request. On the 16-CPU host it was read on, where `get` counts 18,987, 30
-    counts of one binary spanned at most 1 instruction in each of its 13 rows, and 30 of four
-    cases with two busy loops on the probe's CPU spanned at most 1 and read at most 1 more; on a
-    slower, loaded machine one binary's counts were up to 4 apart. So a count of one binary
-    repeats to a few instructions, which one build's cycles do not, and it does not see what
-    cycles see: the kernel, another thread, a lock, a wait, a cache miss.
+    [`bench/request-cost`](../bench/request-cost/README.md) counts the serving thread's
+    instructions for a kept connection and all probe threads' instructions for a turnover case.
+    On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
+    at most 1 instruction in each of its 13 rows, and 30 of four cases with two busy loops on the
+    probe's CPU spanned at most 1 and read at most 1 more; on a slower, loaded machine one binary's
+    counts were up to 4 apart. So a count of one binary repeats to a few instructions, which one
+    build's cycles do not, and it does not see the kernel's work, lock contention, time spent
+    waiting, cache misses, or other threads' work for a kept connection.
 
     So [Pull requests](../CONTRIBUTING.md#pull-requests) (item 2) names three ways a change is
     decided and which one a change takes, counted, measured and the trend. They are not said

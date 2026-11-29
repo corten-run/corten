@@ -33,20 +33,21 @@ export const TICK = 300;
 export const ticks = (seconds) => (Math.floor(seconds) + 2) * TICK;
 
 /**
- * Refuses a window that is not a count of its requests. A count reads the probe's first thread
- * alone, so that thread must have served (at least an instruction a request), and the other
- * threads together must have run no more than the clock's ticks explain: work a commit moves to
- * another thread is otherwise a saving that is none.
+ * Refuses a window that is not a count of its requests. The probe's first thread must have
+ * served (at least an instruction a request). Unless the count includes all threads, the others
+ * must have run no more than the clock's ticks explain: work a commit moves to another thread
+ * is otherwise a saving that is none.
  * @param {{ serving: number, others: number, threads: number, seconds: number }} window what the
  *   first thread ran, what the `threads` other ones ran together, and how long the window lasted
  * @param {number} depth
+ * @param {boolean} [allThreads]
  */
-export function alone({ serving, others, threads, seconds }, depth) {
+export function alone({ serving, others, threads, seconds }, depth, allThreads = false) {
   const requests = sent(COUNTED, depth);
   if (serving < requests) {
     throw new Error(`not a count: the probe's first thread ran ${serving} instructions for ${requests} requests, so it did not serve them (${threads} other threads ran ${others})`);
   }
-  if (others > ticks(seconds)) {
+  if (!allThreads && others > ticks(seconds)) {
     throw new Error(
       `not a count: ${threads} other threads ran ${others} instructions in a window of ${seconds.toFixed(1)} s, where the clock's ticks explain ${ticks(seconds)} at most; ` +
         `the first thread ran ${serving}, and a count reads it alone`,

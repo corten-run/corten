@@ -74,7 +74,7 @@ async function counting(name, depth, asked = {}) {
   Object.assign(process.env, stand.env, asked);
   try {
     const window = await counted(stand.probe, name, { cpu: "3", port: await free(), depth, scratch: stand.directory });
-    return { window, started: stand.notes("started.json"), parts: stand.notes("parts.json"), connections: stand.notes("connections.json"), taskset: readFileSync(join(stand.directory, "held-to"), "utf8") };
+    return { window, started: stand.notes("started.json"), parts: stand.notes("parts.json"), waits: /** @type {number[]} */ (stand.notes("waits.json")), connections: stand.notes("connections.json"), taskset: readFileSync(join(stand.directory, "held-to"), "utf8") };
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key];
     Object.assign(process.env, before);
@@ -199,7 +199,9 @@ test("probe startup leaves no readiness timer after READY or an early child exit
 });
 
 test("a count is the first thread's dump of the 1,000 requests after the 240, on the one connection, before it closes", { skip }, async () => {
-  const { window, started, parts, taskset } = await counting("get", 1);
+  const { window, started, parts, waits, taskset } = await counting("get", 1);
+  assert.equal(waits.length, 2);
+  assert.ok(waits.every((wait) => wait < 1_000), `kept-connection dump waits: ${waits} ms`);
   // 1,000 requests at the stand-in's 1,000 instructions each and its 600: no connection opened or
   // closed in the window, which either would add millions for.
   assert.equal(window.serving, 1_000_600);
@@ -222,17 +224,38 @@ test("a count is the first thread's dump of the 1,000 requests after the 240, on
 });
 
 test("turnover counts one opened and closed connection per request and keeps warm-up outside the window", { skip }, async () => {
-  const { window, started, parts, connections } = await counting("switch-own", 1);
+  const { window, started, parts, waits, connections } = await counting("switch-own", 1);
   assert.equal(started.configuration, "switch");
   assert.equal(started.PROBE_OWN_HTTP1, "1");
   assert.equal(window.serving, 110_001_000_600);
-  assert.deepEqual([window.others, window.threads], [243, 1]);
+  assert.deepEqual([window.others, window.threads], [100_243, 1]);
+  assert.equal(waits.length, 2);
+  assert.ok(waits.every((wait) => wait >= 1_200), `turnover dump waits: ${waits} ms`);
   assert.deepEqual(parts, [
     { requests: 240, opened: 240, closed: 240, mostInARead: 1 },
     { requests: 1000, opened: 1000, closed: 1000, mostInARead: 1 },
     { requests: 0, opened: 0, closed: 0, mostInARead: 0 },
   ]);
   assert.deepEqual(connections, Array.from({ length: 1240 }, () => [sent("switch-own", Number(started.port))]));
+});
+
+test("turnover figures include the other threads' instructions, allocations and frees", { skip }, async () => {
+  const asked = { STAND_IN_THIRD: "50000" };
+  const run = await running("count.mjs", ["--cases", "close", "--json", "--reps", "1"], asked);
+  assert.equal(run.status, 0, run.stderr);
+  const { windows: [{ instructions, serving, others, threads }], counts, median } = JSON.parse(run.stdout);
+  assert.deepEqual([instructions, serving, others, threads], [110_001_150_843, 110_001_000_600, 150_243, 2]);
+  assert.deepEqual([counts, median], [[110_001_151], 110_001_151]);
+
+  const calls = await running("count.mjs", ["--cases", "close", "--json", "--allocations"], asked);
+  assert.equal(calls.status, 0, calls.stderr);
+  assert.deepEqual(JSON.parse(calls.stdout), {
+    kind: "allocations", case: "close", depth: 1, requests: 1000, allocations: 17_000, frees: 1000,
+    calls: { malloc: 17_000, free: 1000 }, serving: { allocations: 16_000, frees: 0 }, others: { allocations: 1000, frees: 1000 },
+  });
+
+  await assert.rejects(counting("get", 1, { ...asked, STAND_IN_OTHERS: "100243" }), /not a count: 2 other threads ran 150243 instructions/);
+  await assert.rejects(counting("close", 1, { STAND_IN_THREAD: "2" }), /the probe's first thread ran 0 instructions for 1000 requests, so it did not serve them/);
 });
 
 test("the handed GET sends one POST before both dumps and counts only GETs on that connection", { skip }, async () => {

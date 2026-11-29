@@ -72,13 +72,21 @@ const figures = () => ({
  */
 function printed(file, measured, page = 4_096) {
   const of = /** @type {Record<string, any>} */ (expect[file]);
+  const turnover = cases[of.case]?.turnover;
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
-    return JSON.stringify({ ...of, counts, median: median(counts), windows: counts.map((each) => ({ instructions: each * of.requests, seconds: 0.9, others: 243, threads: 1 })) }) + "\n";
+    const others = turnover ? 100_243 : 243;
+    const windows = counts.map((each) => {
+      const instructions = each * of.requests;
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others }) };
+    });
+    return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
   if (of.kind === "allocations") {
-    const [allocations, frees] = /** @type {number[]} */ (measured);
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations } }) + "\n";
+    const [allocations, frees] = /** @type {[number, number]} */ (measured);
+    const otherFrees = Math.min(1000, frees);
+    const split = turnover && { serving: { allocations, frees: frees - otherFrees }, others: { allocations: 0, frees: otherFrees } };
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -190,6 +198,16 @@ test("a figure is a run's whole JSON, of the run asked for: cut short, of anothe
   assert.equal(figure(JSON.stringify({ ...calls, allocations: 16_000 }), calls), null);
   assert.equal(figure(JSON.stringify({ ...calls, allocations: 16_000.5, frees: 1 }), calls), null);
   assert.equal(figure(JSON.stringify({ ...calls, allocations: 999, frees: 999 }), calls), null);
+  const turnoverCount = "count-switch.json";
+  const counted = JSON.parse(printed(turnoverCount, [20_000, 20_000, 20_000]));
+  assert.ok(figure(JSON.stringify(counted), /** @type {any} */ (expect[turnoverCount])));
+  delete counted.windows[0].serving;
+  assert.equal(figure(JSON.stringify(counted), /** @type {any} */ (expect[turnoverCount])), null);
+  const turnoverCalls = "allocations-switch.json";
+  const split = JSON.parse(printed(turnoverCalls, [16_000, 15_000]));
+  assert.ok(figure(JSON.stringify(split), /** @type {any} */ (expect[turnoverCalls])));
+  split.others.frees -= 1;
+  assert.equal(figure(JSON.stringify(split), /** @type {any} */ (expect[turnoverCalls])), null);
   // An idle run of 40 connections, of 5,000 from two addresses (`--addresses 2`), of another
   // case, of requests where none were to be sent, and one whose bytes are not its own growth
   // over its connections.
