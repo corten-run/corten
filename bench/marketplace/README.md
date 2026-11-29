@@ -768,8 +768,8 @@ at 10 iterations per source, including after a failed marketplace gate that buil
 with a 240-second probe budget and an 840-second deadline inside the step's 15 minutes. It is
 a functional check, not a measurement.
 
-New native runs retain `evidenceVersion: "marketplace-raw/v3"` alongside the
-`marketplace-results/v6` summary format. `validateSaved({ folder, round, commit })` from
+New native runs default to a `marketplace-results/v6` summary. The [standalone browser rows](nightly.md#standalone-browser-rows)
+opt in to v7. Both retain `evidenceVersion: "marketplace-raw/v3"`. `validateSaved({ folder, round, commit })` from
 `validate.mjs` returns the summary only after replaying the saved producer folder. Its CLI
 above exits nonzero for invalid evidence. Run it from a checkout of the measured commit, such as
 `git worktree add --detach <dir> <measured-full-commit>`: it checks the retained image references

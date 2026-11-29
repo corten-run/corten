@@ -35,7 +35,9 @@ bench/request-cost/  Instructions and allocations a request costs over a socket,
 ```
 
 Dependencies of `corten`: `hyper` and `hyper-util` (connections, including ones that switch
-protocols, HTTP/1.1 only), `http` (the HTTP types apps name as `corten::http`), `http-body`
+protocols, HTTP/1.1 only), `httparse` and `httpdate` (the parser hyper reads a request's head
+with and the formatter it writes `Date` with, both in its tree: `App::own_http1`'s connection
+uses the same two), `http` (the HTTP types apps name as `corten::http`), `http-body`
 (the body trait hyper and its clients share), `bytes` (bodies and multipart pieces),
 `matchit` (the router's path matching) and `percent-encoding` (its parameters, and the escapes
 in a route's query), `tokio`
@@ -103,6 +105,14 @@ Revisit `deny` when the Rust floor reaches 1.100.
 
 ## Checks
 
+Reproduce a bug locally when feasible and run the focused checks that exercise the change.
+Before merge, cover every applicable check below. A successful hosted run for the current PR
+head (or its test merge) counts for the commands it actually ran: link the run rather than
+repeating those commands locally. Run applicable checks that CI does not cover separately and
+report their results. A skipped step, a scoped no-op, or a run for another head is not evidence
+for that check. Local results do not replace required GitHub checks. This changes neither the
+review nor the release checks.
+
 Grouped benchmark replay and observer controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:core`,
 `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
@@ -145,12 +155,15 @@ their absence cannot establish framework or host qualification.
 changes run the harness and the affected apps, including consumers of shared drivers.
 The listed fleet-controller files and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
-app builds. Other files beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
+app builds. This includes the listed cloud controller tests, which still run in
+`check:workloads`. Unlisted workload files can be shared parity inputs. Other files
+beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
 also select everything. An `aspnet-aot` change runs the JSON jobs.
 Run `node --test scripts/benchmark-scope.test.mjs` to check both selectors, including
-the imports of the Catalog parity commands for each app.
+the imports of the Catalog parity commands for each app. The test also works when a
+worktree links its root and benchmark installs to their counterparts in another checkout.
 Both scope jobs compare a pull request merge commit with its first parent, using the full Git
 diff rather than GitHub's path-filter file list. Newer pull request runs still cancel earlier
 runs of the same workflow. Pushes to `main` have separate groups: GitHub can admit them out of
@@ -180,7 +193,7 @@ its exact commit and supplies a base for **later** pushes, not a rerun at the sa
 failed push after a transient lookup error only when an eligible ancestor exists. These CI
 checks establish no Catalog or Evidence coverage.
 
-All of these must pass before a pull request is ready. Run each command separately (shown for
+These are the local commands for the checks above. When running one locally, run it separately (shown for
 PowerShell from the repository root; in another shell use `$PWD` for `${PWD}`,
 `checkout=$(basename "$PWD")` for the first line, and, for the three lines from `$env:SITE_HELD` to
 `Remove-Item`, the one line
@@ -203,7 +216,7 @@ the check names a commit, run
 
 ```powershell
 $checkout = Split-Path -Leaf $PWD
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && CORTEN_TEST_OWN_HTTP1=1 cargo test -p corten-run --all-features --lib && cargo test --release --workspace --all-features"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && cd /src && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check
@@ -216,6 +229,9 @@ node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev
 docker rm -f corten-watchlist-dev
 docker build --build-arg CARD_MARKET_SMOKE=1 -f examples/card-market/Dockerfile -t corten-card-market .
 docker run -d --name corten-card-market -p 18481:8080 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "${PWD}/examples/card-market/fixtures:/fixtures:ro" corten-card-market
+node examples/card-market/smoke.mjs http://localhost:18481
+docker rm -f corten-card-market
+docker run -d --name corten-card-market -p 18481:8080 -e OWN_HTTP1=1 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "${PWD}/examples/card-market/fixtures:/fixtures:ro" corten-card-market
 node examples/card-market/smoke.mjs http://localhost:18481
 docker rm -f corten-card-market
 docker build -f examples/ui-gallery/Dockerfile -t corten-ui-gallery .
@@ -255,7 +271,13 @@ docker network rm feeds
 ```
 
 The first command also compiles every `rust` code block in `README.md` and `docs/guide/` as a
-doctest. Mark a fragment that cannot compile on its own `rust,ignore`, and a complete program
+doctest, and runs `corten`'s unit tests a second time with `CORTEN_TEST_OWN_HTTP1=1`: the
+servers those tests start with the default connection then answer on Corten's own HTTP/1.1
+connection, as an app that calls `App::own_http1(true)` does. Only `1` forces the switch on;
+unset, empty, `0` and every other value leave the test defaults unchanged. A test that says
+which connection it wants, or calls the router with no server, runs as it did the first time
+([Choice 78](docs/design.md#choice-own-http1)); card-market's smoke runs
+a second time for the same reason, against the app started with `OWN_HTTP1`. Mark a fragment that cannot compile on its own `rust,ignore`, and a complete program
 that serves forever `rust,no_run`. The second's `corten check` runs `--no-script-types`, since
 the Rust image has no Node; CI's `rust-checks` job installs TypeScript and type-checks the new app's
 scripts. The second ends by packaging every published crate and
@@ -428,6 +450,23 @@ holds the field module's response, verifies that the control is not inserted whi
 then checks the first change and that the document stayed the same. Its five-second output
 bound is unchanged.
 
+### Building the CI image locally
+
+When you need a local replay with the Git-capable CI image, run `npm ci` at the repository
+root, then:
+
+```sh
+version=$(node -p 'require("@playwright/test/package.json").version') &&
+  docker build --build-arg PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v${version}-noble" \
+    -f bench/workloads/test-tools.Dockerfile -t corten-evidence-tools .
+```
+
+The [Dockerfile](bench/workloads/test-tools.Dockerfile) has no default base. It uses the
+signed upstream Git verifier; update both the source pin and final image version check
+together. The compiler and source stay in the build stage. The final partial-clone check
+proves that a missing blob cannot be fetched with `--no-lazy-fetch` but can without it,
+using neither a network nor a Docker socket.
+
 ## Cluster integration tests
 
 `corten-cluster`'s tests run against real Postgres and NATS JetStream when two variables are
@@ -509,7 +548,11 @@ merges. It does not publish, fetch or verify an archive.
 1. A file under `bench/` whose name ends in `.tar`, `.tgz`, `.gz`, `.xz`, `.zst`, `.bz2`,
    `.zip` or `.7z` (in any case), or that is larger than 256 KiB, fails unless
    `scripts/bench-size.allow` lists its path with its exact blob ID. The name is matched, not the
-   contents: an archive under another name is not found by the check, and review has to.
+   contents: an archive under another name is not necessarily found by the check, and review has to.
+   Source documentation has no byte limit: a regular `.md` or `.markdown` file (in any case)
+   containing UTF-8 text without NUL bytes is exempt outside `results/` and `evidence/` directories. Those
+   directories hold benchmark output, including reports; their size rule is unchanged.
+   Review still distinguishes authored prose from raw data saved under a documentation name.
 2. The list holds the files that were in the tree when the check came. They stay where they are:
    removing one at the tip shrinks no full clone, since its blobs stay reachable in history, and
    their paths are cited. The list only shrinks: each line must be in the base's list at the same
@@ -659,6 +702,26 @@ establish a general ranking.
       not one of them). A count that sends a change here stays in the
       description. A pull request that declares a plan once this paragraph is on `main` is
       measured and stays so: it does not go from measured to counted.
+
+      **Accepting a correctness cost.** A maintainer may accept the cost of fixing incorrect
+      behavior or a privacy failure confined to an exceptional request path without a dedicated
+      cycle study. Keep `Request path: measured`. Show a regression test that fails on base and
+      passes on head. On base and head, verify the replies and measure equivalent requests:
+      the affected case, its nearest unaffected counterpart, and ordinary requests through
+      the same machinery up to the branch. Say which ordinary paths those controls cover.
+      Report the tool, runs, costs, and what they do not measure. Keep the ordinary-path
+      instruction, allocation and idle-memory budgets above; a missing relevant measurement
+      is not a pass. Keep all readings, including any miss.
+      An independent reviewer checks the fix, its scope and the evidence. Before merge, record
+      the maintainer's decision on the PR for the exact head: what cost is accepted, on which
+      path, why it is necessary, and what remains unmeasured. Without that decision the usual
+      measured rules apply. This is not a pass against a cycle margin or evidence of a speedup.
+
+      Do not use this exception for a shared hot-path change, a change to synchronization,
+      scheduling, I/O, data layout, allocator, toolchain or build profile, a material ordinary-path
+      regression, or a performance claim. Reading an existing request-local flag on the
+      exceptional path is not a change to synchronization if its writers, ordering and
+      coordination are unchanged. Required checks, release evidence and the trend are unchanged.
 
       **Trend.** `main` is to be read across placements against the last release, weekly and
       before each release, so that costs that each passed do not add up unseen
@@ -1105,7 +1168,10 @@ conflict, the order in the README decides. What to look for:
    gets wrong; a behavior with no test, or a test that would still pass if the behavior broke.
 - Performance at the user's end: a cost added to every request, render or page (instructions,
    allocation, bytes shipped, a round trip) with no before-and-after number, or a number taken
-   with a measurement that cannot see the change.
+   with a measurement that cannot see the change. When performance is the reason for harder-to-read
+   framework code, check what it saves over the clearer version. If the measurements show no
+   meaningful difference, ask for the clearer version that preserves the same compile-time
+   guarantees and uses the same primitives.
 - Compile-time safety and one way to do things: a mistake left to startup or to a request that
    the compiler could catch, a guarantee with no `compile_fail` doctest or `@ts-expect-error`
    line, a string at a seam (a URL, a ref, a class, a message key), or a second way to do

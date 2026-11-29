@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -77,6 +77,25 @@ test("fleet controller changes keep the harness, Corten build, JSON and evidence
   for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-new.mjs", "bench/workloads/fleet.test.mjs.bak"]) {
     assert.deepEqual(selectScope(allApps, [path, ...paths, ...attemptLock]), { apps: allApps, json: true });
   }
+});
+
+test("known cloud controller tests keep their workload checks without building unrelated Catalog apps", () => {
+  const tests = ["account-diagnostics", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
+    "preplan-archive", "production", "provider-worker", "public-errors", "recovery", "setup-recovery"]
+    .map(name => `bench/workloads/cloud-${name}.test.mjs`);
+  const expected = { apps: ["corten"], json: true };
+  const withdrawal = ["bench/workloads/CLOUD.md", "bench/workloads/cloud-fleet.test.mjs", "bench/workloads/droplet.mjs", "changelog.d/pr-2265-1.md"];
+  assert.deepEqual(selectScope(allApps, withdrawal), expected);
+  for (const path of tests) {
+    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
+  assert.deepEqual(selectScope(allApps, [...tests, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
+  for (const shared of ["cloud-production.test.mjs.bak", "cloud-future.test.mjs", "cloud-provider-engine.mjs"])
+    assert.deepEqual(selectScope(allApps, [...tests, "bench/workloads/" + shared]), { apps: allApps, json: true });
 });
 
 test("only Corten consumes its Live and Marketplace Cargo locks; shared inputs still select every app", () => {
@@ -265,20 +284,36 @@ test("CI dispatch validates its explicit ancestor and Release keeps the original
   }
 });
 
-async function localImports(entries) {
-  const cwd = fileURLToPath(root);
+async function localImports(entries, cwd = fileURLToPath(root)) {
   const { metafile } = await build({
     absWorkingDir: cwd, entryPoints: entries.flatMap(pattern => {
       const files = globSync(pattern, { cwd });
       assert.ok(files.length > 0, "no entry points for " + pattern);
       return files;
     }), bundle: true, platform: "node", format: "esm", packages: "external", write: false,
-    outdir: "unused", metafile: true, logLevel: "silent",
+    // Keep the install path used by the checkout even when it links to a shared install.
+    preserveSymlinks: true, outdir: "unused", metafile: true, logLevel: "silent",
   });
   // The bench package's installed files are its lock's, which must select the harness itself.
   return [...new Set(Object.keys(metafile.inputs).filter(path => !path.startsWith("node_modules/"))
     .map(path => path.startsWith("bench/node_modules/") ? "bench/package-lock.json" : path))];
 }
+
+test("linked installs leave the bench lock and repository inputs in scope", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "corten-scope-imports-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const cwd = join(temp, "checkout");
+  mkdirSync(join(cwd, "bench"), { recursive: true });
+  for (const [logical, target] of [["node_modules", "root-install"], ["bench/node_modules", "bench-install"]]) {
+    const install = join(temp, target);
+    mkdirSync(install);
+    writeFileSync(join(install, "dep.mjs"), "export {};\n");
+    symlinkSync(install, join(cwd, logical), process.platform === "win32" ? "junction" : "dir");
+  }
+  writeFileSync(join(cwd, "node_modules-helper.mjs"), "export {};\n");
+  writeFileSync(join(cwd, "entry.mjs"), 'import "./node_modules/dep.mjs"; import "./bench/node_modules/dep.mjs"; import "./node_modules-helper.mjs";\n');
+  assert.deepEqual((await localImports(["entry.mjs"], cwd)).sort(), ["bench/package-lock.json", "entry.mjs", "node_modules-helper.mjs"]);
+});
 
 test("every local module used by the Catalog harness starts the harness", async () => {
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {

@@ -19,6 +19,10 @@ Every implemented app must pass normal, disconnect, missed-updates, expired-curs
 slow-reader browser journeys. The saved `evidence/native-recovery/` captures preserve the
 actual bounded ASP.NET journeys, not group completion or load readiness.
 
+Topcoat's image build has a 15-minute limit because a cold build compiles both its CLI
+and the app. The five-minute build limit expired during compilation in r124, before
+Topcoat ran any recovery case. App startup, browser and timed limits are unchanged.
+
 Explicit-profile captures in `evidence/native-feed-corten/` and
 `evidence/native-feed-aspnet/` each retain all six native fault scenarios and historical
 1/2/4-browser measurements. Their v1 measurement records lack the newly required

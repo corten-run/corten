@@ -27,6 +27,7 @@ import { patchUploads, uploads } from "./smoke/uploads.mjs";
 import { prefetch, navAlso, navAmp, navFar, navNul } from "./smoke/prefetch.mjs";
 import { pageRefresh } from "./smoke/page-refresh.mjs";
 import { dataClients } from "./smoke/data-clients.mjs";
+import { svgNavigation } from "./smoke/svg-nav.mjs";
 import { withoutJs } from "./smoke/without-js.mjs";
 
 // Areas run in order and share their pages, routes, and listeners.
@@ -75,6 +76,7 @@ await runSmoke(async (browser) => {
   await navAmp(browser, swaps);
   await navFar(browser, swaps);
   await navNul(browser, swaps);
+  await svgNavigation(browser);
   await pageRefresh(page, swaps, noSwaps, errors, signsIn);
   await uploads(page, live, errors, signsIn);
   await dataClients(page, browser);

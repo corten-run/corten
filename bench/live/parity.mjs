@@ -368,9 +368,12 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
         const sourceSha256 = hash(JSON.stringify(sourceHashes));
         const existing = spawn("docker", ["image", "inspect", port.image], { encoding: "utf8", timeout: 15000 });
         const existingImage = existing.status === 0 ? JSON.parse(existing.stdout)[0] : undefined;
-        if (build || existingImage?.Config.Labels?.["bench.live.source-sha256"] !== sourceSha256) docker(["build", "--label", "agent.owner=codex", "--label", "agent.task=bench-parity-live",
-          "--label", `bench.live.source-sha256=${sourceSha256}`, "-t", port.image,
-          ...(port.dockerfile ? ["-f", join(context, port.dockerfile)] : []), port.rootContext ? root : context], { timeout: port.buildTimeoutMs ?? 300000 });
+        if (build || existingImage?.Config.Labels?.["bench.live.source-sha256"] !== sourceSha256) {
+          command("docker", ["build", "--label", "agent.owner=codex", "--label", "agent.task=bench-parity-live",
+            "--label", `bench.live.source-sha256=${sourceSha256}`, "-t", port.image,
+            ...(port.dockerfile ? ["-f", join(context, port.dockerfile)] : []), port.rootContext ? root : context],
+          { timeout: port.buildTimeoutMs ?? 300000 }, spawn, true);
+        }
         const built = JSON.parse(docker(["image", "inspect", port.image]))[0];
         const imageId = built.Id, imageSourceSha256 = built.Config.Labels?.["bench.live.source-sha256"];
         assert.equal(imageSourceSha256, sourceSha256, "stale/unbound native image: rerun with --build");

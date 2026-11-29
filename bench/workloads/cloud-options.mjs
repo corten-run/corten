@@ -15,7 +15,7 @@ export function quarantineCensusTargets(command) {
     && pairs.every((pair) => /^[a-f0-9]{64}:[a-f0-9]{64}$/.test(pair)), "invalid create quarantine targets");
   return pairs.map((pair) => pair.split(":"));
 }
-const providerCodes = ["provider-command", "provider-credential", "provider-output",
+const providerCodes = ["provider-command", "provider-credential", "provider-output", "provider-request-deadline",
   "account-request", "account-http", "account-capacity", "get-request", "get-http", "get-response", "list-request", "list-http", "list-response",
   "list-response-shape", "list-response-total", "list-response-id", "list-response-duplicate",
   "list-response-links", "list-response-pages", "list-response-next", "list-response-count", "list-response-bounds",

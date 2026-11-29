@@ -102,7 +102,7 @@ async function runnerFixture(t, measured) {
       port: new URL(native.host.base).port, top: native.provenance.processInventory }
       : { app, image, id, port: new URL(await fixture(t, app)).port });
   }
-  const ok = (stdout = "") => ({ status: 0, stdout });
+  const ok = (stdout = "") => ({ status: 0, signal: null, stdout });
   return { out, history, spawn(program, args) {
     assert.equal(program, "docker");
     if (args[0] === "build") {

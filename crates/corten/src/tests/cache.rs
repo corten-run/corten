@@ -3,6 +3,28 @@ use super::security::{big_policy_page, inline_default_page, inline_page, relayed
 use super::url::serves_url;
 use super::*;
 
+#[test]
+fn a_tuple_with_an_erased_refusal_needs_the_submit_key_watch() {
+    use crate::response::{IntoResponse, IntoResponseParts, Response, ResponseParts};
+
+    struct Part;
+    impl IntoResponseParts for Part {
+        type Error = Response;
+
+        fn into_response_parts(self, parts: ResponseParts) -> Result<ResponseParts, Self::Error> {
+            Ok(parts)
+        }
+    }
+
+    assert!(<Response as IntoResponse>::may_share().0);
+    assert!(<(Part, ()) as IntoResponse>::may_share().0);
+    assert!(<(Option<Part>, ()) as IntoResponse>::may_share().0);
+    type Headers = [(&'static str, &'static str); 1];
+    assert!(<(Headers, ()) as IntoResponse>::may_share().0);
+    assert!(!<Headers as IntoResponse>::may_share().0);
+    assert!(!<(http::HeaderMap, ()) as IntoResponse>::may_share().0);
+}
+
 /// Pages marked for shared caches, one that sets a cookie, one that must never be stored, and one
 /// that says nothing.
 fn cached_routes() -> Table {
@@ -2152,10 +2174,21 @@ async fn a_cookie_a_middleware_sets_on_the_usual_page_takes_its_cdn_caching_head
 /// any answer that draws one does; one that draws none keeps it.
 #[tokio::test]
 async fn a_refused_write_s_page_is_not_shared() {
-    let refused = |keyed: bool, cache: &'static str| {
+    let refused = |keyed: bool, request_mark: bool, cache: &'static str| {
         let router = App::new(Routes::from(Table::new().route("/", get(|| async { "home" }).post(|| async { "saved" }))))
             .error_page(
                 move |_: Failure, req: Req| async move {
+                    let req = if request_mark {
+                        // Only the request sees this draw. The refusal body stays the same.
+                        tokio::task::spawn_blocking(move || {
+                            drop(req.rendered(crate::SubmitKey::field(KeyedWrite::FIELDS.submit)).into_string());
+                            req
+                        })
+                        .await
+                        .unwrap()
+                    } else {
+                        req
+                    };
                     let form = html! {
                         <form method="post">if keyed { {crate::SubmitKey::field(KeyedWrite::FIELDS.submit)} }</form>
                     };
@@ -2184,15 +2217,17 @@ async fn a_refused_write_s_page_is_not_shared() {
             res.headers().clone()
         }
     };
-    for (keyed, cache, sent) in [
-        (true, "no-store", "private, no-store"),
-        (true, "public, max-age=60", "private, no-cache"),
-        (false, "no-store", "private, no-store"),
-        (false, "public, max-age=60", "private, no-cache"),
+    for (keyed, request_mark, cache, sent) in [
+        (true, false, "no-store", "private, no-store"),
+        (true, false, "public, max-age=60", "private, no-cache"),
+        (false, false, "no-store", "private, no-store"),
+        (false, false, "public, max-age=60", "private, no-cache"),
+        (false, true, "no-store", "private, no-store"),
+        (false, true, "public, max-age=60", "private, no-cache"),
     ] {
-        let headers = refused(keyed, cache).await;
+        let headers = refused(keyed, request_mark, cache).await;
         assert_eq!(headers[header::CACHE_CONTROL], sent, "keyed {keyed}, {cache}");
-        if keyed {
+        if keyed || request_mark {
             assert!(!headers.contains_key(header::ETAG), "a keyed refusal sends no tag ({cache}): {headers:?}");
         } else {
             assert_eq!(headers[header::ETAG], "\"given\"", "a refusal with no key keeps its tag ({cache})");
@@ -9247,6 +9282,14 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     // The file, what the line holds, how many lines hold it, and why each may.
     const OWN: &[(&str, &str, usize, &str)] = &[
         ("assets.rs", "NO_FAVICON_CACHE)]).into_response()", 1, "no icon: one 404 for everyone, public for an hour"),
+        (
+            "h1/head.rs",
+            "let status = if failed { StatusCode::INTERNAL_SERVER_ERROR } else { status };",
+            1,
+            "the 500 Corten's own connection writes in place of an interim answer, as hyper's connection writes its own: \
+             every header of the answer is dropped first, so none is left to share it \
+             (`the_500_in_place_of_an_interim_answer_has_none_of_the_answer_s_headers`)",
+        ),
         ("lib.rs", "source: error.into(), corten: false }", 1, "Error::new: a handler's own failure"),
         ("lib.rs", "source: status.canonical_reason()", 1, "Error::status: a handler's own failure"),
         ("lib.rs", "Error::status(StatusCode::NOT_FOUND)", 1, "Error::not_found: a handler's own failure"),
