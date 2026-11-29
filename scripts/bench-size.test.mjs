@@ -229,8 +229,16 @@ test("source Markdown can grow without a byte limit; an oversized result later r
   const other = "bench/new-group/docs/setup.MARKDOWN";
   const docs = commit(d, { [guide]: prose, [other]: prose + prose });
   assert.deepEqual(size.run(d, { head: docs, base, env }).problems, []);
-  const paths = ["bench/new-group/results/r1/report.md", "bench/new-group/evidence/notes.md", "bench/new-group/run.log", "bench/new-group/docs/guide.md.gz", "bench/new-group/binary.md"];
-  const outputs = commit(d, Object.fromEntries(paths.map((p) => [p, p.endsWith("binary.md") ? Buffer.alloc(LIMIT + 1) : prose])));
+  const files = {
+    "bench/new-group/results/r1/report.md": prose,
+    "bench/new-group/evidence/notes.md": prose,
+    "bench/new-group/run.log": prose,
+    "bench/new-group/docs/guide.md.gz": prose,
+    "bench/new-group/binary.md": Buffer.concat([Buffer.from(prose), Buffer.of(0)]),
+    "bench/new-group/invalid-text.md": Buffer.concat([Buffer.from(prose), Buffer.of(0xff)]),
+  };
+  const paths = Object.keys(files);
+  const outputs = commit(d, files);
   const end = commit(d, Object.fromEntries(paths.map((p) => [p, null])));
   const problems = size.run(d, { head: end, base, env }).problems;
   assert.equal(problems.length, paths.length, problems.join("\n"));

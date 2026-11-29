@@ -45,6 +45,7 @@
 // base and the tip may be missing and would go unread. It reads the commits as committed, not the
 // working tree; untracked and ignored files are not read, and nothing is published or fetched.
 // Usage: node scripts/bench-size.mjs [--base <revision>] [revision, HEAD by default]. Run by npm run check.
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -141,21 +142,16 @@ function git(root, args, env, input) {
 }
 
 /**
- * Only oversized Markdown candidates need a content lookup. Ask Git about the committed blob
- * itself, never the working file or a text conversion. Result/evidence trees are still output.
+ * Only oversized Markdown candidates need a content lookup. Check the complete committed blob,
+ * never the working file or a diff prefix. Result/evidence trees are still output.
  * @template {Entry} T
  * @param {string} root @param {T} entry @param {NodeJS.ProcessEnv} env @returns {T}
  */
 function sourceDocument(root, entry, env) {
   if (entry.size <= LIMIT || entry.unsupported || !regular(entry) ||
       !/\.(?:md|markdown)$/i.test(entry.path) || /\/(?:results|evidence)\//i.test(entry.path)) return entry;
-  try {
-    git(root, ["grep", "--threads=1", "--no-textconv", "-I", "-l", "-G", "-e", "^", entry.blob, "--"], env);
-    return { ...entry, sourceDocument: true };
-  } catch (error) {
-    if (/** @type {{status?: number}} */ (error).status === 1) return entry; // no matching text
-    throw error;
-  }
+  const bytes = git(root, ["cat-file", "blob", entry.blob], env);
+  return isUtf8(bytes) && !bytes.includes(0) ? { ...entry, sourceDocument: true } : entry;
 }
 
 /** The NUL-separated records of `out`, without empty ones. @param {Buffer} out */
