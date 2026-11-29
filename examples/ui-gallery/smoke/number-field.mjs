@@ -204,17 +204,25 @@ async function fractionalMinimum(gallery) {
         await larger.click();
         await larger.click();
         check("two Increase clicks across the quarter base keep 1.25", await quarter.inputValue() === "1.25", await quarter.inputValue());
+        await quarter.evaluate(i => {
+          const wrapper = document.createElement("span");
+          i.before(wrapper);
+          wrapper.append(i);
+        });
         await quarter.press("End");
-        check("End on the quarter grid stops at 9.75", await quarter.inputValue() === "9.75", await quarter.inputValue());
+        check("End on a wrapped quarter input uses its component's 9.75 endpoint",
+          await quarter.inputValue() === "9.75" && await larger.isDisabled(), await quarter.inputValue());
         await quarter.press("PageDown");
         check("unclipped PageDown subtracts ten half steps", await quarter.inputValue() === "4.75", await quarter.inputValue());
         await quarter.press("PageUp");
         check("unclipped PageUp adds ten half steps", await quarter.inputValue() === "9.75", await quarter.inputValue());
         await quarter.evaluate(i => { i.oninput = i.onchange = () => { i.dataset.extraEdit = "yes"; }; });
         await quarter.press("End");
-        if (await larger.isEnabled()) await larger.click();
-        check("repeating End or Increase at the native last step does not emit edits", await quarter.inputValue() === "9.75" &&
+        check("repeating End at the last step keeps Increase disabled and does not emit edits", await larger.isDisabled() && await quarter.inputValue() === "9.75" &&
           await quarter.getAttribute("data-extra-edit") === null, await quarter.inputValue());
+        const drawnMax = await quarter.evaluate(i => { const previous = i.max; i.max = "11"; i.dispatchEvent(new Event("input", { bubbles: true })); return previous; });
+        check("a new live maximum enables Increase past the old endpoint", await larger.isEnabled());
+        await quarter.evaluate((i, max) => { i.max = max; i.dispatchEvent(new Event("input", { bubbles: true })); }, drawnMax);
       }
 
       // Never bypass validation on the success path, including in the no-JS context.
@@ -352,7 +360,7 @@ async function typedEnd(page, enabled, engine) {
     const blank = !i.nextElementSibling.disabled && !i.previousElementSibling.disabled;
     i.value = i.min;
     i.dispatchEvent(new Event("input", { bubbles: true }));
-    const connected = blank && i.previousElementSibling.disabled && !i.nextElementSibling.disabled;
+    const connected = blank && i.previousElementSibling.disabled;
     i.value = previous;
     return connected;
   }, name);

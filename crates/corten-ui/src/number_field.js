@@ -17,15 +17,15 @@ const held = () => keep(() => ({ timer: 0, pressed: /** @type {Map<number, HTMLB
  * When the field joins the page: the buttons match the value, after a form reset too (which
  * sends no `input`), and a hold ends wherever the pointer is released.
  * @param {HTMLButtonElement} decrease @param {HTMLInputElement} input @param {HTMLButtonElement} increase
- * @param {AbortSignal} signal
+ * @param {HTMLElement} root @param {AbortSignal} signal
  */
-export function connect(decrease, input, increase, signal) {
-  sync(decrease, input, increase);
+export function connect(decrease, input, increase, root, signal) {
+  sync(decrease, input, increase, root);
   // `reset` comes before the form puts its values back.
   const form = input.form;
   if (form) {
     const add = form.addEventListener;
-    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(() => sync(decrease, input, increase)), { signal });
+    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(() => sync(decrease, input, increase, root)), { signal });
   }
   const s = held();
   /** @param {Event} event */
@@ -73,15 +73,15 @@ export function click(event, button, input, by) {
   else pressed.delete(pointer);
 }
 
-/** @param {KeyboardEvent} event @param {HTMLInputElement} input */
-export function key(event, input) {
+/** @param {KeyboardEvent} event @param {HTMLInputElement} input @param {HTMLElement} root */
+export function key(event, input, root) {
   // With no step there is none to add ten of (`stepUp` throws), and Home and End move the caret,
   // as in a text field, rather than go to an endpoint. The arrow keys stay the browser's:
   // they can land on a hinted end, even if the handler refuses it.
   if (input.step === "any") return;
   if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10);
   else if (event.key === "Home" && input.min !== "") step(input, "min");
-  else if (event.key === "End" && input.max !== "") step(input, "max");
+  else if (event.key === "End" && input.max !== "") step(input, "max", root.dataset.stepEnd);
   else return;
   event.preventDefault();
 }
@@ -89,32 +89,44 @@ export function key(event, input) {
 /**
  * Disables each button at its bound, and both when there is no step to add.
  * @param {HTMLButtonElement} decrease @param {HTMLInputElement} input @param {HTMLButtonElement} increase
+ * @param {HTMLElement} root
  */
-export function sync(decrease, input, increase) {
+export function sync(decrease, input, increase, root) {
   const value = input.valueAsNumber;
   const known = !Number.isNaN(value);
   const off = input.disabled || input.step === "any";
   decrease.disabled = off || (known && input.min !== "" && value <= Number(input.min));
   increase.disabled = off || (known && input.max !== "" && value >= Number(input.max));
+  const drawn = !increase.disabled && known && root.dataset.stepEnd;
+  if (drawn) {
+    const last = endpoint(input, drawn)?.last;
+    if (last && sameEnd(input.value, last)) increase.disabled = true;
+  }
+}
+
+/** @param {HTMLInputElement} input @param {string} hint */
+function endpoint(input, hint) {
+  const [min, max, spacing, last, alias] = hint.split(",");
+  return min === input.min && max === input.max && spacing === input.step && last ? { last, alias } : undefined;
 }
 
 /**
  * Adds native steps or selects an end; false when there is no accepted edit.
- * @param {HTMLInputElement} field @param {number | "min" | "max"} by
+ * @param {HTMLInputElement} field @param {number | "min" | "max"} by @param {string} [drawn]
  */
-function step(field, by) {
+function step(field, by, drawn) {
   if (field.disabled || field.readOnly) return false;
   const before = field.value;
   // A browser cannot restore the text of an unfinished edit such as "-".
   const input = !before && field.validity.badInput ? /** @type {HTMLInputElement} */ (field.cloneNode()) : field;
   const end = by === "max";
-  const hint = end && field.parentElement?.dataset.stepEnd?.split(",");
+  const hint = drawn && endpoint(input, drawn);
+  if (drawn && !hint) return false;
   const beforeValid = hint && fits(input);
   try {
     if (hint) {
-      const [min, max, spacing, last, alias] = hint;
-      if (!last || min !== input.min || max !== input.max || spacing !== input.step) return false;
-      input.value = alias ? max : last;
+      const { last, alias } = hint;
+      input.value = alias ? input.max : last;
       if (alias && !fits(input)) input.value = last;
     } else if (typeof by === "string") input.value = input[by];
     else if (by > 0) input.stepUp(by);

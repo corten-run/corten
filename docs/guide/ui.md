@@ -42,7 +42,9 @@ native step and pad without rounding. Home selects the minimum. When the server 
 the last step on an ordinary fixed-decimal grid whose minimum or maximum is finer than the
 step, it sends that value to the widget. End tries the maximum first only if the handler
 accepts it; otherwise it tries the last step. Each must also pass the browser's number checks.
-If neither fits, End leaves the edit alone. Without a server hint, End uses the native
+If neither fits, End leaves the edit alone. Increase disables at the last drawn step even
+when the maximum lies between steps; changing the native bounds invalidates that hint.
+Without a server hint, End uses the native
 maximum and the widget's prior step-based formatting; it does not search for a lower step.
 
 `NumberField` is for counts and measures, not money: a number input takes only the browser's

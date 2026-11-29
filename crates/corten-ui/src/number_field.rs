@@ -155,7 +155,7 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 ///
 /// let qty = Number { value: 1.into(), ..Number::new(QtyId, Order::FIELDS.qty, Bounds::new(1, 99), "Fewer", "More") };
 /// let html = NumberField { field: &qty }.to_html();
-/// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,@input,@increase,$s)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
+/// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,@input,@increase,$c,$s)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
 /// assert!(html.contains(r#"<input data-ref="input" type="number" inputmode="decimal" id="ui-qty" name="qty" value="1" min="1" max="99" step="1""#));
 /// ```
 #[component(js)]
@@ -169,7 +169,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let at_max = stepless || number.is_some_and(|v| v >= f.bounds.max());
     let attrs = f.bounds.number_field_attrs(&f.value);
     html! {
-        <div data-step-end={&attrs} on:connect={js::connect(decrease, input, increase, signal)}>
+        <div data-step-end={&attrs} on:connect={js::connect(decrease, input, increase, scope, signal)}>
             <button
                 ref={decrease}
                 type="button"
@@ -191,9 +191,9 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 {..attrs}
                 required={f.required}
                 disabled={f.disabled}
-                on:keydown={js::key(event, input)}
-                on:input={js::sync(decrease, input, increase)}
-                on:change={js::sync(decrease, input, increase)}
+                on:keydown={js::key(event, input, scope)}
+                on:input={js::sync(decrease, input, increase, scope)}
+                on:change={js::sync(decrease, input, increase, scope)}
                 {..f.attrs}
             >
             <button
