@@ -704,7 +704,7 @@ macro_rules! float {
                         let grid = FloatSteps::new(min, step)?;
                         let holds = |v: Self| grid.holds(v, || (v as f64 - min as f64) / step as f64);
                         if !holds(value) { return None; }
-                        holds(self)
+                        value == self || holds(self)
                     };
                     Some((end, alias))
                 })();
@@ -765,10 +765,10 @@ fn stored_f32_step(value: f32, min: f32, max: f32, step: f32, hints: Option<[&st
         let shown = point.fixed()?;
         reads_as_stored(shown.as_ref()).then_some(shown)
     })?;
-    // These are the native hints. A shortest-decimal tie may differ from the handler's
-    // canonical grid, so require the unchanged handler to admit the stored float too.
-    FloatSteps::new(min, step)?
-        .holds_decimal(value, decimal, || (f64::from(value) - f64::from(min)) / f64::from(step))
+    // On the same grid the candidate just passed the handler's nearest-or-neighbor
+    // check (even its bits match). A different origin, step or scale needs its own check.
+    let canonical = FloatSteps::new(min, step)?;
+    (canonical == grid || canonical.holds_decimal(value, decimal, || (f64::from(value) - f64::from(min)) / f64::from(step)))
         .then_some(point)
 }
 
@@ -848,6 +848,7 @@ impl Decimal {
 }
 
 /// The canonical origin and spacing lined up once, in units of `10^exponent`.
+#[derive(PartialEq)]
 struct FloatSteps {
     base: i128,
     step: i128,
@@ -1274,6 +1275,17 @@ mod tests {
         let mut out = String::new();
         bounds.input_value(&entry).write_attr(" value", &mut out);
         assert_eq!(out, r#" value="0.0""#);
+    }
+
+    #[test]
+    fn a_native_prefill_witness_alone_cannot_admit_a_value_on_a_different_handler_grid() {
+        let value = 1_000_000.0_f32 + 0.125;
+        let hints = Some(["0.025", "0.12"]);
+        let repair = |min, step| stored_f32_step(value, min, 2e6, step, hints, "1000000.12");
+        assert_eq!(repair(0.025, 0.12).unwrap().as_ref(), "1000000.105");
+        assert!(repair(0.025, 1.0).is_none());
+        assert!(repair(0.1, 0.12).is_none());
+        assert_eq!(repair(0.5, 0.12).unwrap().as_ref(), "1000000.105");
     }
 
     #[test]
