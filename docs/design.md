@@ -13586,23 +13586,29 @@ rules something out.
     its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests cover a
     failing and a panicking body, trailers and a `101` nobody asked for, on both connections);
     a request with a body over a pipe that holds little (above); a stream longer than one of
-    hyper's reads, 8,192 bytes, but for heads at the limit (one fixed test crosses it, with a
-    body left unread); more than one change to a stream, more than two limits on a head, and a
-    target over 65,534 bytes or a header name of 64 KiB (a fixed test sends the name); a
+    hyper's reads, 8,192 bytes, but for heads at the limit (one fixed test crosses it with a
+    body left unread; `h1_compare.rs` puts mixed heads at either first-read boundary and
+    pipelines at the 16-request yield); more than one change to a stream, more than two limits
+    on a head, and a target over 65,534 bytes or a header name of 64 KiB (fixed tests compose
+    edits to ordinary fields, bracket four more head limits, and send the longest accepted
+    target and name in pieces and over-limit examples in one write); a
     client's end that comes with its request, but where a handler's wait or a body's ends as
     its client closes, and a client's end while a write waits for it (a fixed test sends
     each); an answer of megabytes that nothing waits in, to a client that leaves partway, which
     the two cut at different points (above; no test holds it, there being nothing to hold them
     to); which handlers ran, since it compares what is sent and not what the app was asked,
     and here a pipeline's handlers run before the answers ahead of them have gone (above; a
-    fixed test counts them on both connections for a client that reads nothing); a
+    fixed test counts them on both connections for a client that reads nothing, and the fixed
+    comparisons check tagged dispatch order as well as wire bytes, including all orders of
+    `304`, `HEAD` and ordinary answers); a
     write that fails; TLS, which no test in the crate has with the switch on or off, since the crate
     has no TLS library among its dependencies or its tests' (one fixed test hands a connection
     over through the tests' stand-in for a TLS stream, an IO that holds what it is written
     until it is flushed, which is not TLS:
     `a_connection_over_a_wrapped_io_is_handed_to_hyper_as_a_plain_one_is`); shutdown (fixed
     tests begin it while an answer streams, before a handoff, and while an answer waits for
-    its client); several connections at once;
+    its client); several connections at once (a fixed comparison verifies that a client that
+    reads nothing does not hold up a second client on the same server);
     and anything in real time, which the tests of the timeouts cover on a socket. It is taken out again if a difference from hyper
     is found that the gate cannot be made to hold, if hyper's own connection comes within the
     counts above (its server gains a flush rule that is safe for pipelines, or stops allocating
@@ -13743,7 +13749,9 @@ rules something out.
     `8e456e75f`, read against the connection's polls and run with the switch forced on after
     the merge: five full library suites with no failures, and 200 runs of the shutdown test
     under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
-    count at `06a627979` and the limits of the tagged `post` and `deep` placement rows.
+    count at `06a627979` and the limits of the tagged `post` and `deep` placement rows;
+    2026-11-28, the fixed, tagged comparisons in `crates/corten/src/tests/h1_compare.rs` on
+    both connections and the first read and dispatch loop in the locked hyper 1.12.0 source.
 
 ## Rules
 

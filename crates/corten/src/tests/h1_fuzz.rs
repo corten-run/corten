@@ -129,7 +129,7 @@ async fn seen(req: Request<Body>) -> String {
 
 /// An app with an answer of each kind a connection writes differently, and a route that says what
 /// it was given.
-fn app() -> App {
+pub(super) fn app() -> App {
     static X: [u8; 20 * 1024] = [b'x'; 20 * 1024];
     let stream = || async {
         let pieces: [&'static [u8]; 4] = [b"first", b"second", &X, b"last"];
@@ -187,7 +187,7 @@ pub(super) fn serve_app(app: App, own: bool, head: usize) -> tokio::sync::mpsc::
 /// Bytes a server sent, as it sent them but for the value of each answer's `Date` ([`undated`]).
 /// Shown as text; compared as bytes.
 #[derive(PartialEq, Eq, Clone, Default)]
-struct Sent(Vec<u8>);
+pub(super) struct Sent(pub(super) Vec<u8>);
 
 impl std::fmt::Debug for Sent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -203,14 +203,14 @@ impl From<&str> for Sent {
 
 /// What a server did with a stream.
 #[derive(Debug, PartialEq, Eq)]
-struct Outcome {
+pub(super) struct Outcome {
     /// What it sent before the last request.
-    before: Sent,
+    pub(super) before: Sent,
     /// It closed the connection before the last request was sent.
-    closed: bool,
+    pub(super) closed: bool,
     /// What it sent to the last request.
-    after: Sent,
-    closed_after: bool,
+    pub(super) after: Sent,
+    pub(super) closed_after: bool,
 }
 
 /// What a client has received, and whether the server has closed the connection: filled by a
@@ -237,7 +237,7 @@ fn last_request(index: usize) -> String {
 
 /// Sends a stream to a server, each write once the server has done all it will with the one
 /// before, then the last request if the connection is still open and the client's side of it is.
-async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Outcome {
+pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Outcome {
     let (client, server) = tokio::io::duplex(stream.pipe);
     connect.send(server).expect("the server is listening");
     let (mut reading, mut client) = tokio::io::split(client);
@@ -456,19 +456,19 @@ fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool) -> Verdict {
 }
 
 /// One stream of the run.
-struct Stream {
-    index: usize,
+pub(super) struct Stream {
+    pub(super) index: usize,
     /// What the client sends, in the writes it sends it in.
-    writes: Vec<Vec<u8>>,
+    pub(super) writes: Vec<Vec<u8>>,
     /// The client closes its side behind the last write.
-    closes: bool,
+    pub(super) closes: bool,
     /// How many bytes the pipe holds each way: what the server writes beyond that waits for the
     /// client to read, and is taken in parts.
-    pipe: usize,
+    pub(super) pipe: usize,
 }
 
 /// A pipe that holds everything a stream sends and everything it is answered.
-const WIDE: usize = 1 << 20;
+pub(super) const WIDE: usize = 1 << 20;
 
 impl Stream {
     fn bytes(&self) -> Vec<u8> {
@@ -826,7 +826,7 @@ fn request(dice: &mut Dice, wild: bool, bodied: bool) -> Vec<u8> {
 }
 
 /// `bytes` changed in one way a broken or hostile client changes a stream.
-fn mutate(dice: &mut Dice, mut bytes: Vec<u8>) -> Vec<u8> {
+pub(super) fn mutate(dice: &mut Dice, mut bytes: Vec<u8>) -> Vec<u8> {
     const ODD: &[u8] = b"\r\n \t:\0\x80,;=/";
     if bytes.is_empty() {
         return bytes;
