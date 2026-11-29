@@ -217,10 +217,16 @@ test('paced warmup enforces its maximum request count in the native reader and s
   const f = await productionFixture(folder, { paceApiWarmup: true, cells: [`${app}/${profile.key}`] });
   const run = f.summary.apps[app].runs[profile.key][0], initial = f.load(run.warmup.raw);
   assert.equal(initial.clock.k6DurationMs, 1001);
-  const withRequests = n => {
-    const raw = structuredClone(initial), counts = { count: n, rate: n * 1000 / raw.clock.k6DurationMs };
-    for (const key of ['http_reqs', 'iterations', 'json_started', 'json_ok']) Object.assign(raw.k6.metrics[key], counts);
-    for (const key of ['json_started', 'json_ok']) Object.assign(raw.clock.metrics[key].values, counts);
+  const withRequests = (n, elapsed = initial.clock.k6DurationMs) => {
+    const raw = structuredClone(initial);
+    raw.command.clock.finishedAt += elapsed - raw.clock.k6DurationMs;
+    raw.clock.k6DurationMs = elapsed;
+    for (const key of ['http_reqs', 'iterations', 'json_started', 'json_ok'])
+      Object.assign(raw.k6.metrics[key], { count: n, rate: n * 1000 / elapsed });
+    for (const [key, { values }] of Object.entries(raw.clock.metrics)) {
+      if (key === 'json_started' || key === 'json_ok') values.count = n;
+      values.rate = values.count * 1000 / elapsed;
+    }
     raw.k6.metrics.checks.passes = n * 2; raw.k6.metrics.http_req_failed.fails = n;
     for (const row of Object.values(raw.k6.root_group.checks)) row.passes = n;
     return raw;
@@ -229,16 +235,19 @@ test('paced warmup enforces its maximum request count in the native reader and s
   assert.equal(derive(withRequests(160)).requests, 160); // 32 immediate starts plus four paced starts each.
   const tooMany = withRequests(161);
   assert.throws(() => derive(tooMany), { message: 'paced warmup exceeded its request bound' });
+  assert.equal(derive(withRequests(160, 1648)).requests, 160);
+  const drainTooMany = withRequests(225, 1648);
+  assert.throws(() => derive(drainTooMany), { message: 'paced warmup exceeded its request bound' });
   const legacy = structuredClone(tooMany);
   delete legacy.config.minIterationDuration;
   assert.equal(deriveTimedObservation(legacy, 'warmup', { ...f.summary.options, paceApiWarmup: undefined }, { source: profile.source }).requests, 161);
   // Rebind both retained native files so replay reaches the count check rather than a hash/byte mismatch.
   const save = writer(folder);
-  for (const [name, value] of [['summary', tooMany.k6], ['clock', tooMany.clock]]) {
+  for (const [name, value] of [['summary', drainTooMany.k6], ['clock', drainTooMany.clock]]) {
     const ref = save(`paced-${name}.json`, value);
-    tooMany.files[name] = { ...ref, bytes: readFileSync(join(folder, ref.path)).length };
+    drainTooMany.files[name] = { ...ref, bytes: readFileSync(join(folder, ref.path)).length };
   }
-  run.warmup.raw = f.put(tooMany);
+  run.warmup.raw = f.put(drainTooMany);
   const report = inspectJson(f.summary, { load: f.load });
   const warning = `${app} ${profile.key} timing pass 1: paced warmup exceeded its request bound`;
   assert.ok(report.warnings.includes(warning), report.warnings.find(w => w.startsWith(`${app} ${profile.key} timing pass 1`)));
