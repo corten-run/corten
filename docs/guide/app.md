@@ -278,10 +278,11 @@ answers any other ([below](#host-names)). What differs:
    with the switch on and 2,276 MiB with it off once both had stopped growing (medians of nine
    runs each on a host with nothing else running, measured at `11c2397fa`), about 5% more. Most
    of either is socket buffers, and so is the difference: the server's own memory was 30 to
-   41 MiB lower with the switch on, and the kernel held about 4 KB more for each connection,
-   answers written while the client took none. Either connection can leave one segment of
-   answers (32,768 bytes there) in the kernel for such a client; this one comes back to each
-   connection sooner and fills more of it. `max_connections` bounds how many connections hold
+   41 MiB lower with the switch on, and the kernel held more, about 4 KB a connection in that
+   flood at the median, nearly all of it answers written while the client took none. Either
+   connection leaves such answers in the kernel, usually up to one segment of them (32,768
+   bytes there) and on a few sockets more, with hyper too; this one comes back to each
+   connection sooner and writes more of them. `max_connections` bounds how many connections hold
    one, and `send_timeout` how long a connection that takes nothing is kept. Behind a
    proxy that does not pipeline to the app it does not arise. And a connection that has been
    handed to hyper holds about 1.6 KiB more while it waits than one hyper served from the start

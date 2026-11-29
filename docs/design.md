@@ -13576,13 +13576,18 @@ rules something out.
     the runs, at `11c2397fa` (this connection with the answer count, above): they do not. Over
     nine runs each way the server's container peaked at 2,234 MiB with the switch on against
     2,110 with it off at the harness's own reading, and at 2,390 against 2,276 once both had
-    stopped growing (medians), about 5% more. The process held 30 to 41 MiB less anonymous
+    stopped growing (medians; the harness's client gives up writing after 5 seconds, and the
+    second reading is with a client that waits 30), about 5% more. The process held 30 to
+    41 MiB less anonymous
     memory with the switch on in every set, and the kernel more. A list of every socket's
     memory 10 seconds after the client starts (`ss`, three runs each way and three more each
-    way under `bpftrace`) says which of the kernel's queues: the write queue alone, 19,090
-    bytes a socket with the switch on against 14,895 with it off at the median, where the
+    way under `bpftrace`) says which of the kernel's queues: nearly all of it the write queue,
+    19,090 bytes a socket with the switch on against 14,895 with it off at the median, where the
     receive queue held 37,782 against 37,596, and the container's socket memory was the sum over
-    its 32,768 sockets in every list. The trace says how. The kernel cuts each socket's send
+    its 32,768 sockets in every list. The sockets are not all alike on either side (some hold
+    one whole unsent segment, the rest answers sent and never acknowledged), so about 4 KB a
+    socket is the difference of the two medians in this flood and not a sum each connection
+    adds. The trace says how. The kernel cuts each socket's send
     buffer to 4,608 bytes under the host's memory pressure; the client takes the first answers
     and then advertises a window of zero; from then on every write is taken whole into the
     unsent segment at the end of the queue, past the send buffer and whatever the write's size,
@@ -13591,16 +13596,28 @@ rules something out.
     reached 32,768 bytes, the most the kernel put in one segment towards this client. Hyper's
     writes of one answer are taken the same way (one traced socket took twelve of them, from
     3,480 to 6,990 bytes, against the 4,608-byte buffer). So a socket holds the answers written
-    to it while its client's window was zero, up to one segment on either connection, and this
-    connection fills more of that segment because it comes back to each connection sooner: a
+    to it while its client's window was zero, and this
+    connection writes more of them because it comes back to each connection sooner: a
     batch of 16 answers every 0.5 to 1 second, two to five batches before the first refusal,
-    where hyper's loop returns after about 2 seconds, to a refusal. No rule in the connection's
-    own writes changes that. A cap on the bytes offered in one write is hyper's pattern, which
-    is taken past the buffer too, and the answer count holds handlers, not what a writable
-    socket takes. What would change it is a system call before each batch that asks the socket
-    what it holds unsent (a cost on every pipelined request, and a socket's own call under an IO
-    type that is generic), a second way of sending that ends a record with each write, or
-    answering a client that does read more slowly. None is built: the maintainer decided on
+    where hyper's loop returns after about 2 seconds, to a refusal. That is what was measured:
+    which queue, on the sockets listed, and the calls on the sockets traced (about 16 a run), on
+    one host's kernel. One segment is what a socket usually holds unsent and is not a limit on
+    it: of the sockets with unsent answers nearly all held exactly 32,768 bytes on either side,
+    but in the seven lists each way 0 to 133 of the 32,768 sockets held more with the switch on
+    (53,504 bytes on most of them, 119,168 at most) and 1 to 10 with it off (one in every list
+    held about 300,000, 324,544 at most), which was not explained. The first reports of these
+    runs, and the decision below as it was put to the maintainer, called one segment a bound on
+    both; it is the common case on both, the most any socket held was hyper's in every list,
+    and the limit either connection has is the kernel's own. That no rule on
+    the size of this connection's writes would close the difference is reasoned, not measured: the
+    answer count is the one rule that was run, and it did not (it holds handlers, not what a
+    writable socket takes), and a cap on the bytes offered in one write is hyper's pattern,
+    which the kernel was seen to take past the buffer as well; no cap was built or run. What
+    would change it, by the same reasoning, is a system call before each batch that asks the
+    socket what it holds unsent (a cost on every pipelined request, and a socket's own call
+    under an IO type that is generic), a second way of sending that ends a record with each
+    write, or answering a client that does read more slowly. None was built or measured, and
+    none will be on this evidence: the maintainer decided on
     2026-11-29 that the difference is recorded and not removed
     ([#2360 Corten's own HTTP/1.1 connection runs up to 219 handlers ahead of a client that reads nothing, and holds more memory under a pipelining flood: bound it by a count of requests before the switch can be the default](https://github.com/corten-run/corten/issues/2360#issuecomment-7253336607)).
     Most of both peaks is
@@ -13611,8 +13628,9 @@ rules something out.
     taking a little they did not). The difference is small beside the total, but it is a
     difference in the wrong
     direction on an attack, so it is recorded here as a known limit of this connection: about
-    4 KB more of the kernel's memory for each connection whose client reads nothing, inside a
-    bound of one segment a connection that the two connections share. An app behind a proxy
+    4 KB more of the kernel's memory a connection, at the median of that flood, for clients
+    that read nothing, under the kernel's limits on a socket, which are the same for both
+    connections. An app behind a proxy
     that does not pipeline
     to its origin does not meet it. A second cost is smaller and by design: a connection handed
     to hyper holds 10,082 bytes while it waits where hyper's own holds 8,470, the task it began in
@@ -13634,9 +13652,15 @@ rules something out.
     difference in the container's peak is recorded here; and no other attack's peak is beyond
     what its runs vary by (the flood's part was restated by the maintainer on 2026-11-29, in
     the decision linked above: it used to ask that the flood's peak with the switch on be no
-    higher than with it off, which the readings above show no rule in the connection's writes
-    can meet. As restated it is met at `11c2397fa`: 30 to 41 MiB less in the process, one
-    32,768-byte segment a connection on both, and about 5% more at the peak, recorded above);
+    higher than with it off, which the answer count does not meet and which, by the kernel's
+    rule as it was read, a rule on the size of this connection's writes would not. As restated
+    it is met for the build and the kernel that were read, `11c2397fa`, since when no line of
+    this connection outside its tests has changed: 30 to 41 MiB less in the process, measured;
+    the kernel's share for one connection under the same rule and the same limits on both, the
+    most one socket held unsent being 119,168 bytes with the switch on against 324,544 with it
+    off (the decision was put with one 32,768-byte segment as the bound on both, which the
+    lists do not bear out for either; that correction is beside the decision on the issue); and
+    about 5% more at the peak, recorded above. It was not read again at a later head);
     the handlers that run ahead of a client that does not read are held to a count that
     stands when handlers wait, and not by bytes of answers alone (met by the 16-answer limit
     between completed drains and flushes, above);
@@ -13767,8 +13791,13 @@ rules something out.
     against `11c2397fa`: nine runs each way for the two peaks and the process's anonymous
     memory, then every socket's memory by `ss` 10 seconds after the client starts, three runs
     each way, and three more each way under `bpftrace`, one of them tracing every send call on
-    about 16 sockets; no change to the connection's writes was built or measured, and the
-    kernel's rule was read from those traces and its source, on that host's kernel alone);
+    about 16 sockets; the peaks, the process's memory, which queue holds the difference and
+    the calls traced are what this measured, on that host's kernel alone);
+    reasoned (from those traces and the kernel's source, not from a run: a write is taken past
+    the send buffer into the unsent segment at the end of the queue whatever its size, so no
+    rule on the size of this connection's writes would close the difference; no cap on a
+    write, and none of the three things named as able to change it, was built or measured, and
+    the few sockets that held more than one segment unsent, on both sides, were not explained);
     bet (the maintainer's decision of 2026-11-29: about 5% more of a flood's peak, held by the
     kernel inside a bound hyper's connection shares, is worth recording and not worth a system
     call on every pipelined request to remove);
