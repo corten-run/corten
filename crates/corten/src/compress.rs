@@ -808,6 +808,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cookie_and_encoding_share_a_line_only_for_the_plain_cookie_value() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::VARY, HeaderValue::from_static("cookie"));
+        vary(&mut headers);
+        vary(&mut headers);
+        assert_eq!(headers.get_all(header::VARY).iter().count(), 1);
+        assert_eq!(headers[header::VARY], "cookie, accept-encoding");
+
+        for tail in ["X-Tenant", "*", "Accept-Encoding"] {
+            headers.insert(header::VARY, HeaderValue::from_static("cookie"));
+            headers.append(header::VARY, HeaderValue::from_static(tail));
+            vary(&mut headers);
+            let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.as_bytes()).collect();
+            let mut expected = vec![b"cookie".as_slice(), tail.as_bytes()];
+            if tail == "X-Tenant" {
+                expected.push(b"accept-encoding");
+            }
+            assert_eq!(lines, expected);
+        }
+
+        let mut sensitive = HeaderValue::from_static("cookie");
+        sensitive.set_sensitive(true);
+        headers.insert(header::VARY, sensitive);
+        vary(&mut headers);
+        let mut lines = headers.get_all(header::VARY).iter();
+        let first = lines.next().unwrap();
+        assert_eq!(first, "cookie");
+        assert!(first.is_sensitive());
+        assert_eq!(lines.next().unwrap(), "accept-encoding");
+        assert!(lines.next().is_none());
+    }
+
     /// The lines the stages compare whole before they search one ([`no_transform`], [`vary`]) say
     /// what the search finds in them, so comparing them changes no answer.
     #[test]
