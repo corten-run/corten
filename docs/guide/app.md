@@ -351,7 +351,8 @@ answers any other ([below](#host-names)). What differs:
    bare line feed for a line's
    end, as many parsers do, sees the body end where hyper does not, and would send another
    client's request where hyper is still reading trailers. No client that follows HTTP sends
-   such a body.
+   such a body. On a connection already handed to hyper (item 13) the body is read as hyper
+   reads it.
 10. How far ahead of the handler a body is read. hyper keeps one piece of a body ready beyond
     what the handler has taken, read as soon as it arrives, unless the client waits to be told
     to send. Corten's connection reads when the handler asks. A handler sees the same bytes
@@ -383,7 +384,12 @@ answers any other ([below](#host-names)). What differs:
     this one's body, for this request's handler: another client's cookies, say, in a comment
     the first one posts. No client that follows HTTP sends both. So with the switch on, a
     client or proxy that does send both has its request refused with 400 before any handler is
-    called, where with the switch off the handler is given the body its chunks frame.
+    called, where with the switch off the handler is given the body its chunks frame. That
+    holds too for a head that asks to switch protocols or is a `CONNECT`, which Corten's
+    connection would hand to hyper: it is refused before it is handed over. A connection
+    already handed to hyper keeps hyper's rules, this item's and item 9's: behind a request
+    with an `Upgrade` line that was not answered with the switch, a head with both is read by
+    its chunks and a bare line feed among trailers is read on, as with the switch off.
 14. A request without a body that Corten answers arrives with `Body::empty()`, where hyper gives
     the handler a body that has already ended. Both hold nothing and report that they have ended
     with length 0; only the body's `Debug` text differs for the handler.

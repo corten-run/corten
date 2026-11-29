@@ -13474,7 +13474,16 @@ rules something out.
     it, and they are not counted here. They are not kept either, so a size line of 4 MiB holds
     a read as any other bytes do (a case of the test of the bounds, below), and a client that
     sends them without end is one whose body does not end, which the app's deadline cuts
-    where it has one.
+    where it has one. A `Transfer-Encoding` whose last coding is `chunked` behind others
+    (`gzip, chunked`) is read by its chunks, as hyper reads it, with no 501 for the codings
+    before it and nothing decoded: the app is given the bytes as they were sent.
+
+    Two more answers are hyper's, and the RFC's only in part. A `Content-Length` above
+    `u64::MAX - 2` (hyper keeps the two values above it for a chunked body and for one that ends
+    with its connection) is a 431, where RFC 9112 6.3 answers an invalid length with a 400 and
+    names no status for one too large to read. And a body the app drops after its answer's head was written, with more of it
+    to come than is read past, ends the connection behind the answer without that head saying
+    `Connection: close`: it was written before the connection knew, as hyper's was.
 
     Two rules are stricter here than hyper's, on purpose. The first: **an LF with no CR before
     it among a body's trailers fails the body.** hyper reads a trailer to the next CR, so an LF inside
@@ -13518,7 +13527,17 @@ rules something out.
     `0x34`, and this connection refuses each with 400 (written first and run against the code
     before the change, where it failed at this connection's answer). A head whose
     `Content-Length` before the `Transfer-Encoding` is no number is a 400 from both, for the
-    length. It is the gate's third listed class (below).
+    length. It is the gate's third listed class (below). The head is refused so on the path
+    that hands a connection over as well: one that asks to switch protocols (`Upgrade`) or is a
+    `CONNECT`, which this connection gives to hyper unread, is looked at by its lines' names
+    first and refused the same way (`head::hand_over`, on that path alone).
+    `a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper` sends the four
+    heads with `Upgrade: x`, and as a `CONNECT`, and holds hyper's reading of them by their
+    chunks. Once a connection has been handed to hyper, every request behind it is read by
+    hyper's rules, these two included: a request with `Upgrade` that is not answered 101 leaves
+    its connection hyper's, and a head with both framings behind it there is read by its chunks
+    (the same test, its last case), as on every connection of an app that has not asked for
+    the switch.
 
     The app is given what hyper gives it (`body::Coming`, inside the `Body` a handler has
     today): the same pieces, a piece being what one read brought of the body up to its end or
