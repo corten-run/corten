@@ -76,6 +76,46 @@ test("continuation peer requires a fresh lease tied to its registered native str
   assert.equal((await monitor.done).terminal, false);
 });
 
+test("a closed monitor can identify one unacknowledged read-only download without settling collection", async (t) => {
+  const { retainedTerminalDownload, sealedMonitor } = await import("./cloud-control-stream.mjs");
+  const f = fixture(t), { monitor } = await f.ready;
+  f.frame("terminal", { id: registration.id, campaign: "r21-0123456789abcdef", nativeTerminal: true, sealSha256: "f".repeat(64) });
+  assert.equal((await monitor.done).terminal, true);
+  const closedPath = join(f.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.recoverAfterMs = Date.now() - 1;
+  closed.closedAtMs = closed.recoverAfterMs - 2 * streamLimits.leaseMs;
+  writeFileSync(closedPath, JSON.stringify(closed));
+  const destination = join(f.local, "results.tgz.download"), ip = "192.0.2.2", unit = "test.service";
+  writeFileSync(destination, "");
+  const start = { localTerminal: true, code: 0, request: { epoch: "bootstrap", invocation: {
+    channel: "ssh", requestSha256: digest(`set -euo pipefail\nsystemctl start ${unit}\n`),
+  } } };
+  const download = { request: { epoch: "collection", invocation: { channel: "sftp",
+    requestSha256: digest(JSON.stringify([`root@${ip}:/bench/results.tgz`, destination])),
+  } } };
+  const state = { ...binding, name: registration.host.hostname, ip, unit, control: { helperSha256: binding.helperSha256,
+    monitor: { phase: "closed", id: registration.id, registrationSha256: digest(JSON.stringify(registration)) },
+    sealed: ["bootstrap"], ledger: [start, download],
+  } };
+  const before = JSON.stringify(state);
+  assert.equal(retainedTerminalDownload(f.local, state).terminal.nativeTerminal, true);
+  assert.throws(() => sealedMonitor(f.local, state), /acknowledged control prefix/);
+  assert.equal(JSON.stringify(state), before, "the proof does not acknowledge the request");
+  assert.throws(() => retainedTerminalDownload(f.local, { ...state, ip: "192.0.2.99" }), /not the original archive download/);
+  assert.throws(() => retainedTerminalDownload(f.local, { ...state, control: { ...state.control,
+    ledger: [start, download, download],
+  } }), /acknowledged/);
+  const journalPath = join(f.local, "monitor-journal.jsonl"), journal = readFileSync(journalPath, "utf8");
+  const rows = journal.trimEnd().split("\n"), terminal = JSON.parse(rows.at(-1));
+  terminal.payload.sealSha256 = "0".repeat(64);
+  rows[rows.length - 1] = JSON.stringify(terminal);
+  writeFileSync(journalPath, rows.join("\n") + "\n");
+  assert.throws(() => retainedTerminalDownload(f.local, state), /matching terminal frame/);
+  writeFileSync(journalPath, journal);
+  writeFileSync(destination, "partial download");
+  assert.throws(() => retainedTerminalDownload(f.local, state), /bounded regular/);
+});
+
 test("continuation peer keeps its lease across nonterminal journal records but not a terminal frame", async (t) => {
   const f = fixture(t, { peerLease: true }), { monitor } = await f.ready;
   const s = { ...binding, name: registration.host.hostname, control: { helperSha256: binding.helperSha256,
