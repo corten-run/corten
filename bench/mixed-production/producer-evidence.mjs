@@ -1,7 +1,75 @@
 import assert from "node:assert/strict";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { gzipSync, gunzipSync } from "node:zlib";
 
 const roles = ["app", "upstream", "load"];
 const idPattern = /^[a-f0-9]{64}$/;
+
+export const timingJsonMax = 32 * 1024 ** 2, timingJsonExpandedMax = 4 * 1024 ** 3;
+const timingJsonMin = 16 * 1024;
+export function packedTimingPath(path) {
+  return /^measurement\/[a-z][a-z0-9-]*\/(?:fixture|api)\/(?:calibration-0|steady-[1-5])\/(?:(?:settings|window|(?:final-)?upstream-ledger|receipt|resource-boundaries)|(?:cycle|warmup)_\d{1,3}\/(?:capture|request_\d{1,5}))\.json$/.test(path);
+}
+
+export function unpackTimingJson(bytes, remaining = timingJsonMax) {
+  assert.ok(Number.isSafeInteger(remaining) && remaining >= timingJsonMin, "packed timing evidence exceeds decode budget");
+  const logical = gunzipSync(bytes, { maxOutputLength: Math.min(remaining, timingJsonMax) });
+  assert.ok(logical.length >= timingJsonMin && logical.length > bytes.length, "invalid packed timing evidence size");
+  return logical;
+}
+
+const sameFile = (a, b) => b?.isFile() && a.nlink === 1 && ["dev", "ino", "size", "mtimeMs", "ctimeMs", "nlink"].every((k) => a[k] === b[k]);
+export function readTimingFile(path, before) {
+  assert.ok(Number.isSafeInteger(before.size) && before.size >= 0 && before.size <= timingJsonMax, "oversized timing evidence file");
+  const raw = Buffer.alloc(before.size), fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    assert.ok(sameFile(before, fstatSync(fd)), "timing evidence input changed");
+    for (let at = 0; at < raw.length;) {
+      const count = readSync(fd, raw, at, raw.length - at, at);
+      assert.ok(count > 0, "short timing evidence input"); at += count;
+    }
+    assert.ok(sameFile(before, fstatSync(fd)) && sameFile(before, lstatSync(path)), "timing evidence input changed");
+    return raw;
+  } finally { closeSync(fd); }
+}
+
+export function packTimingEvidence(root) {
+  let remaining = timingJsonExpandedMax;
+  const visit = (relative, depth) => {
+    const dir = join(root, relative), stat = lstatSync(dir, { throwIfNoEntry: false });
+    if (!stat) return;
+    assert.ok(stat.isDirectory() && !stat.isSymbolicLink(), "unsafe timing evidence directory");
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const logical = `${relative}/${entry.name}`;
+      if (entry.isDirectory() && depth < 4) visit(logical, depth + 1);
+      if (!packedTimingPath(logical)) continue;
+      const input = join(root, logical), output = `${input}.gz`, before = lstatSync(input);
+      assert.ok(before.isFile() && before.nlink === 1, "unsafe timing evidence input");
+      if (before.size < timingJsonMin || before.size > timingJsonMax) continue;
+      const packed = gzipSync(readTimingFile(input, before));
+      if (packed.length >= before.size) continue;
+      remaining -= before.size; assert.ok(remaining >= 0, "packed timing evidence exceeds encode budget");
+      assert.ok(!lstatSync(output, { throwIfNoEntry: false }), "packed timing evidence already exists");
+      const out = openSync(output, "wx", 0o600);
+      let written;
+      try { writeFileSync(out, packed); fsyncSync(out); written = fstatSync(out); } finally { closeSync(out); }
+      assert.ok(readTimingFile(output, written).equals(packed), "packed timing evidence changed before publication");
+      if (process.platform !== "win32") {
+        const parent = openSync(dir, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0));
+        try {
+          const held = fstatSync(parent);
+          assert.ok(held.dev === stat.dev && held.ino === stat.ino, "timing evidence directory changed");
+          fsyncSync(parent);
+        } finally { closeSync(parent); }
+      }
+      assert.ok(sameFile(written, lstatSync(output)), "packed timing evidence changed before publication");
+      assert.ok(sameFile(before, lstatSync(input)), "timing evidence input changed");
+      unlinkSync(input);
+    }
+  };
+  visit("measurement", 0);
+}
 
 // Persist the original response before parsing it, including unsuccessful reads.
 export async function cpuBoundary({ docker, reader, participants, phase, onReceipt }) {

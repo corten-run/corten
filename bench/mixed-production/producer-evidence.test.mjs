@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, isAbsolute } from "node:path";
+import { dirname, join, relative, isAbsolute } from "node:path";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
 import { spawnSync } from "node:child_process";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { boundedQualificationProbes, qualificationProbes } from "../marketplace/qualification-fixture.mjs";
 import { boundedFeatureProfile, featureProfile, produceBoundedQualification, qualification,
   validateActiveQualification } from "../marketplace/feature-contract.mjs";
-import { cpuBoundary, replayCpuBoundary, participantEvidence } from "./producer-evidence.mjs";
+import { cpuBoundary, replayCpuBoundary, participantEvidence, packTimingEvidence, unpackTimingJson } from "./producer-evidence.mjs";
 import { pageProjection, probeProjection, producerEvidenceFiles, qualificationEvidence, replayQualificationEvidence } from "./qualification-evidence.mjs";
 import { runQualificationWorker } from "./qualify-worker.mjs";
 
@@ -26,6 +26,27 @@ const participants = Object.fromEntries(["app", "upstream", "load"].map((role, i
 const rawCounters = () => JSON.stringify(Object.fromEntries(Object.values(participants).map(({ id }, i) => [id, 100 + i])));
 const save = (file) => (receipt) => writeFileSync(file, JSON.stringify(receipt));
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
+
+test("post-run timing compression preserves exact bytes and leaves other receipts alone", () => temporary((dir) => {
+  const path = join(dir, "measurement/corten/fixture/steady-1/cycle_0/request_1.json");
+  const small = join(dirname(path), "request_2.json"), unrelated = join(dirname(path), "operator.json");
+  const bytes = Buffer.from(`{\n  "observations": "${"fixture".repeat(5000)}"\n}\n`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, bytes); writeFileSync(small, "{}\n"); writeFileSync(unrelated, bytes);
+  packTimingEvidence(dir);
+  assert.equal(existsSync(path), false);
+  const packed = readFileSync(`${path}.gz`);
+  assert.ok(packed.length < bytes.length);
+  assert.deepEqual(unpackTimingJson(packed), bytes);
+  assert.throws(() => unpackTimingJson(packed, bytes.length - 1));
+  assert.throws(() => unpackTimingJson(packed.subarray(0, -1)));
+  assert.equal(readFileSync(small, "utf8"), "{}\n");
+  assert.deepEqual(readFileSync(unrelated), bytes);
+  writeFileSync(path, bytes);
+  assert.throws(() => packTimingEvidence(dir), /already exists/);
+  assert.deepEqual(readFileSync(path), bytes);
+  assert.deepEqual(readFileSync(`${path}.gz`), packed);
+}));
 
 test("CPU sidecars retain original ID-bound bytes and replay both boundaries from real files", () => temporary(async (dir) => {
   for (const phase of ["before", "after"]) {

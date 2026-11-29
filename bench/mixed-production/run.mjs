@@ -14,6 +14,7 @@ import { extractNativeSource, nativeBuildContext } from "./build-context.mjs";
 import { createAttachedParticipant, createExecutionEvidence, executionContext, participantSetupCause } from "./execution-evidence.mjs";
 import { withImmutableGit } from "./immutable-git.mjs";
 import { executionMountArgs, prepareExecutionInputs, finalizeExecutionInputs } from "./execution-inputs.mjs";
+import { packTimingEvidence } from "./producer-evidence.mjs";
 
 export function parseArgs(args) {
   const options = { round: args[0], apps: null, images: null, readbacks: null, nativeAudits: null, build: false, buildRef: null, seed: 42, clients: 2, repetitions: 1,
@@ -312,6 +313,7 @@ export async function run(args) {
     } catch { summary.cleanupFailures.push({ image: tag }); }
     if (summary.executionInputs) try { finalizeExecutionInputs({ folder, repo }); } catch { summary.cleanupFailures.push({ stage: "execution-inputs-final" }); }
     try { await execution.seal(); } catch { summary.cleanupFailures.push({ stage: "execution-evidence-seal" }); }
+    if (summary.timing) try { packTimingEvidence(folder); } catch { summary.cleanupFailures.push({ stage: "timing-evidence-pack" }); }
     summary.finishedAt = new Date().toISOString(); save(); io.dispose();
   }
   console.log(`saved ${folder}; functionalPassed=${summary.functionalPassed}; timingBlocked=${summary.timingBlocked}`);

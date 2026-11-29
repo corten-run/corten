@@ -378,6 +378,11 @@ cycle. The fixture-backed windows in r128 hit the former 16-cycle cap after 40 t
 `--passes`, `--duration`, `--warmup`, `--calibration`, `--tail-seconds` and `--max-cycles`
 are explicitly bounded. A cycle budget exhausted before the window ends is a failure, not an
 invented offered rate. All attempted operations and draining work remain in raw evidence.
+After timing and participant cleanup, the runner can store larger timing JSON receipts as
+gzip. The logical paths, original bytes and receipt digests are unchanged. The verifier
+checks the stored tree's original 1 GiB ceiling, accepts either plain or packed receipts
+(never both at one path), and limits expansion to 32 MiB per receipt and 4 GiB total packed
+payload. A packing failure makes the run unpublishable; it is not a measurement result.
 Rates count actual complete-cycle operations over actual elapsed time including drain, so the
 reported mix stays exact. Primary HTTP latency and full client journey latency are separate;
 the latter includes native discovery, CSRF, readbacks, parsing and observation overhead.

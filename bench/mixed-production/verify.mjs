@@ -21,7 +21,7 @@ import { buildInputPaths, sourceAuditIdentity, verifySourceAudit, nativeDeployme
 import { replayResponseEvidence } from "./response-evidence.mjs";
 import { replayExecutionInputs } from "./execution-inputs.mjs";
 import { producerEvidenceFiles, qualificationProbeKeys, qualificationScope, replayQualificationEvidence } from "./qualification-evidence.mjs";
-import { replayCpuBoundary } from "./producer-evidence.mjs";
+import { packedTimingPath, readTimingFile, replayCpuBoundary, timingJsonExpandedMax, unpackTimingJson } from "./producer-evidence.mjs";
 import { replayStatsClient } from "./stats.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -154,17 +154,33 @@ function savedFolder(folder) {
     visit(); return files;
   };
   const original = scan();
-  const body = (path) => {
-    safePath(path); const item = original.get(path); assert.ok(item, "artifact missing");
-    const data = readFileSync(join(root, path)); assert.equal(sha256(data), item.sha256, "artifact changed"); return data;
+  const packed = new Map();
+  let decodeRemaining = timingJsonExpandedMax;
+  const decode = (stored, remaining) => {
+    const file = original.get(stored), bytes = readTimingFile(join(root, stored), { ...file, nlink: 1 });
+    assert.equal(sha256(bytes), file.sha256, "packed timing evidence changed");
+    return unpackTimingJson(bytes, remaining);
   };
-  const read = (path) => { assert.ok(original.get(path)?.size <= limits.jsonBytes, "JSON missing/oversized"); return json(body(path).toString("utf8")); };
+  for (const path of original.keys()) if (path.endsWith(".gz") && packedTimingPath(path.slice(0, -3))) {
+    const logical = path.slice(0, -3);
+    assert.ok(!original.has(logical), "raw and packed timing evidence overlap");
+    const bytes = decode(path, decodeRemaining);
+    decodeRemaining -= bytes.length;
+    packed.set(logical, { path, size: bytes.length, sha256: sha256(bytes) });
+  }
+  const member = (path) => original.get(path) ?? packed.get(path);
+  const body = (path) => {
+    safePath(path); const item = member(path); assert.ok(item, "artifact missing");
+    const data = item.path ? decode(item.path, item.size) : readFileSync(join(root, path));
+    assert.equal(sha256(data), item.sha256, "artifact changed"); return data;
+  };
+  const read = (path) => { assert.ok(member(path)?.size <= limits.jsonBytes, "JSON missing/oversized"); return json(body(path).toString("utf8")); };
   const artifact = (ref, expected) => {
     equal(ref?.path, expected); assert.match(ref?.sha256 ?? "", /^[a-f0-9]{64}$/);
-    assert.equal(original.get(safePath(expected))?.sha256, ref.sha256, "artifact digest differs"); return read(expected);
+    assert.equal(member(safePath(expected))?.sha256, ref.sha256, "artifact digest differs"); return read(expected);
   };
-  return { read, body, artifact, has: (path) => original.has(safePath(path)),
-    digest: (path) => { assert.ok(original.has(safePath(path)), "artifact missing"); return original.get(path).sha256; },
+  return { read, body, artifact, has: (path) => !!member(safePath(path)),
+    digest: (path) => { const item = member(safePath(path)); assert.ok(item, "artifact missing"); return item.sha256; },
     finish: () => equal(scan(), original), files: original };
 }
 

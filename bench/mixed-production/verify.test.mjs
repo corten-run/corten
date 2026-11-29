@@ -5,6 +5,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
 import { expectedPage, labels } from "../marketplace/records.mjs";
 import { createPlan } from "../workloads/mixed.mjs";
@@ -20,6 +21,7 @@ import { resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
 import { parseArgs } from "./run.mjs";
 import { mixedQualificationProfile, validateSaved } from "./verify.mjs";
+import { packTimingEvidence } from "./producer-evidence.mjs";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { createServer } from "node:http";
 import { chromium } from "@playwright/test";
@@ -532,6 +534,34 @@ test("saved windows rederive metrics and retain v1 proof blockers despite assert
       finally { writeFileSync(join(folder, receiptPath), receipt); writeFileSync(join(folder, "summary.json"), savedSummary); }
     }
     await changed(`${dir}/cycle_0/${plan.requests.find((r) => r.source === "fixture").id}.json`, (v) => { v.operation.primaryMs = 900; }, failed);
+  } finally {
+    writeFileSync(join(folder, "summary.json"), old); summary.timing = null;
+    const target = resolve(folder, "measurement"); assert.equal(dirname(target), resolve(folder)); rmSync(target, { recursive: true });
+  }
+});
+
+test("packed timing evidence replays the same original receipts and refuses changes or aliases", async () => {
+  await setup();
+  const old = readFileSync(join(folder, "summary.json")), dir = await addWindow();
+  try {
+    const receiptPath = `${dir}/receipt.json`, receipt = read(receiptPath), refRow = receipt.requestArtifacts[0];
+    const path = join(folder, refRow.path), raw = Buffer.concat([readFileSync(path), Buffer.alloc(16 * 1024, 32)]);
+    writeFileSync(path, raw); refRow.sha256 = sha256(raw); save(receiptPath, receipt);
+    const current = read("summary.json"); current.timing.cells.corten.fixture.passes[0].artifact = ref(receiptPath); save("summary.json", current);
+    const unpacked = await verify();
+    assert.equal(unpacked.verdict, "blocked", JSON.stringify(unpacked.issues));
+    assert.equal(unpacked.measurement.cells.corten.fixture.passes[0].primaryAttempts, 66);
+    packTimingEvidence(folder);
+    const gzPath = `${path}.gz`, gzip = readFileSync(gzPath);
+    assert.deepEqual(await verify(), unpacked);
+    writeFileSync(path, raw);
+    failed(await verify());
+    rmSync(path);
+    const changed = JSON.parse(raw); changed.operation.primaryMs = 900;
+    writeFileSync(gzPath, gzipSync(JSON.stringify(changed) + " ".repeat(16 * 1024)));
+    failed(await verify());
+    writeFileSync(gzPath, gzip.subarray(0, -1));
+    failed(await verify());
   } finally {
     writeFileSync(join(folder, "summary.json"), old); summary.timing = null;
     const target = resolve(folder, "measurement"); assert.equal(dirname(target), resolve(folder)); rmSync(target, { recursive: true });
