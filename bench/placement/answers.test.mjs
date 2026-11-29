@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { cases } from "../request-cost/requests.mjs";
 import { capture, compare, create, handoff, masked, Refusal, sha256, turn } from "./answers.mjs";
 import { starts } from "./mask.mjs";
 import { readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
@@ -43,6 +44,7 @@ const refused = (p, word) => p.then(() => assert.fail(`not refused (${word})`), 
 const compared = (ports, more = {}) => compare({ dir: fresh(), ports, path: "/page", lines: [], status: 200, mask: [], say: () => {}, ...more });
 
 const POST = { method: "POST", path: "/root/../page?x=1", headers: ["Content-Type: text/plain"], body: "é\0", batch: 3 };
+const CHUNKED = { ...POST, chunked: [1, 2] };
 const frame = (body, { status = "200 OK", age = 2 } = {}) =>
   Buffer.concat([Buffer.from(`HTTP/1.1 ${status}\r\nContent-Length: ${Buffer.byteLength(body)}\r\nAge: ${age}\r\n\r\n`), Buffer.from(body)]);
 
@@ -80,6 +82,23 @@ test("a POST batch sends the declared target, headers and byte-counted body befo
   const one = Buffer.from(`POST /root/../page?x=1 HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\né\0`);
   assert.deepEqual(s.requests, [Buffer.concat([one, one, one])]);
   assert.deepEqual(replies.map((r) => r.body.toString()), ["first", "second", "third"]);
+});
+
+test("the verifier sends chunked batches with sizes in UTF-8 bytes and still reads length-framed replies", async (t) => {
+  const s = await batchServer(t, (socket) => socket.end(Buffer.concat([frame("1"), frame("2"), frame("3")])), CHUNKED);
+  const one = `POST /root/../page?x=1 HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n\xc3\r\n2\r\n\xa9\0\r\n0\r\n\r\n`;
+  const replies = await readBatch(s.port, CHUNKED, 1500);
+  assert.deepEqual(s.requests, [Buffer.from(one.repeat(3), "latin1")]);
+  assert.deepEqual(replies.map((r) => r.body.toString()), ["1", "2", "3"]);
+});
+
+test("a declared chunked request matches the request-cost case on both switch settings", () => {
+  const port = 8123;
+  const request = {
+    method: "POST", path: "/baseline11?a=1&b=2", headers: [`Host: localhost:${port}`, "Content-Type: text/plain"],
+    body: `${" ".repeat(1563)}20${" ".repeat(1535)}`, chunked: [31, 509, 1024, 1536],
+  };
+  for (const name of ["post-chunked", "post-chunked-own"]) assert.deepEqual(wireBytes(request, port), cases[name].request(port), name);
 });
 
 test("a standalone POST and a 16-deep GET can be declared independently", async (t) => {
@@ -140,18 +159,20 @@ test("expected differences and masks still bind every slot, including a reversed
   assert.equal(same.outcome, "same");
 });
 
-test("real wrk sends exactly the generated POST batch bytes on loopback", { skip: !process.env.PLACEMENT_TEST_WRK }, async (t) => {
-  const s = await batchServer(t, (socket) => socket.write(Buffer.concat([frame("1"), frame("2"), frame("3")])));
-  const script = join(fresh(), "request.lua");
-  writeFileSync(script, requestScript(POST));
-  const { stdout } = await new Promise((resolve, reject) => execFile(process.env.PLACEMENT_TEST_WRK,
-    ["-t1", "-c1", "-d1s", "-s", script, `http://127.0.0.1:${s.port}${POST.path}`],
-    { env: { ...process.env, PLACEMENT_REQUEST_PORT: String(s.port) }, timeout: 5000 },
-    (error, stdout, stderr) => error ? reject(new Error(`${error.message}\n${stdout}\n${stderr}`)) : resolve({ stdout })));
-  assert.match(stdout, /^RESULT [1-9]\d* 0 0 0 0 0$/m);
-  assert.ok(s.requests.length > 1);
-  assert.ok(s.requests.every((r) => r.equals(wireBytes(POST, s.port))));
-});
+for (const [framing, request] of [["length-framed", POST], ["chunked", CHUNKED]]) {
+  test(`real wrk sends exactly the generated ${framing} POST batch bytes on loopback`, { skip: !process.env.PLACEMENT_TEST_WRK }, async (t) => {
+    const s = await batchServer(t, (socket) => socket.write(Buffer.concat([frame("1"), frame("2"), frame("3")])), request);
+    const script = join(fresh(), "request.lua");
+    writeFileSync(script, requestScript(request));
+    const { stdout } = await new Promise((resolve, reject) => execFile(process.env.PLACEMENT_TEST_WRK,
+      ["-t1", "-c1", "-d1s", "-s", script, `http://127.0.0.1:${s.port}${request.path}`],
+      { env: { ...process.env, PLACEMENT_REQUEST_PORT: String(s.port) }, timeout: 5000 },
+      (error, stdout, stderr) => error ? reject(new Error(`${error.message}\n${stdout}\n${stderr}`)) : resolve({ stdout })));
+    assert.match(stdout, /^RESULT [1-9]\d* 0 0 0 0 0$/m);
+    assert.ok(s.requests.length > 1);
+    assert.ok(s.requests.every((r) => r.equals(wireBytes(request, s.port))));
+  });
+}
 
 test("the one request: Host and the plan's header lines alone, none of curl's own (no User-Agent or Accept), and the answer as curl wrote it", LINUX, async (t) => {
   const s = await serving(plain("aaaa", { "x-one": "1" }));

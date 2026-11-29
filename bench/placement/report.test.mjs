@@ -83,6 +83,22 @@ test("the example plan is usable, and each field that is not is named", () => {
   bad((p) => { p.workloads[0].mask = [{ header: "age", value: "3" }]; }, "age has a field other than header and range");
 });
 
+test("a chunked plan declares every body byte and cannot supply its own framing", () => {
+  const usable = { method: "POST", path: "/post", headers: [], body: "é\0", chunked: [1, 2], batch: 3 };
+  const withRequest = (request) => problems(plan((p) => { p.workloads[0].request = request; }));
+  assert.deepEqual(withRequest(usable), []);
+  has(withRequest({ ...usable, method: undefined, body: undefined, batch: undefined }), "request.chunked requires request.body");
+  for (const header of ["cOnTeNt-LeNgTh: 3", "TRANSFER-ENCODING: chunked"])
+    has(withRequest({ ...usable, headers: [header] }), "no framing or connection headers");
+  for (const chunked of [true, [], [0, 3], [-1, 4], [1.5, 1.5], [Number.MAX_SAFE_INTEGER + 1]])
+    has(withRequest({ ...usable, chunked }), "request.chunked: a nonempty list of positive integer byte sizes");
+  for (const chunked of [[1, 1], [3, 1]])
+    has(withRequest({ ...usable, chunked }), "request.chunked sizes must add up to the UTF-8 byte length of request.body");
+  has(withRequest({ ...usable, batch: 257 }), "request.batch: an integer from 1 to 256");
+  // The plain body would fit; its chunk framing makes the wire batch too large.
+  has(withRequest({ ...usable, body: "a".repeat(4000), chunked: Array(4000).fill(1), batch: 64 }), "the request batch exceeds 1 MiB");
+});
+
 test("a part's numbers come from the plan: K, the rank, the pad lists, the order", () => {
   const pilot = resolve(EXAMPLE, "pilot", "plain");
   assert.deepEqual([pilot.K, pilot.R, pilot.seconds, pilot.rank, pilot.lowerRank, pilot.sides, pilot.comparisons], [100, 8, 3, 59, 42, ["base"], ["pilot-plain"]]);

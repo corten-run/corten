@@ -78,10 +78,12 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-any-short": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: a.test:8123\r\n\r\n", "*"],
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
+    "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
+      `1f\r\n${" ".repeat(31)}\r\n1fd\r\n${" ".repeat(509)}\r\n400\r\n${" ".repeat(1023)}2\r\n600\r\n0${" ".repeat(1535)}\r\n0\r\n\r\n`],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
-  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split"];
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked"];
   assert.deepEqual(OWN, own);
   const all = {
     ...expected,
@@ -165,6 +167,8 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     get: "3",
     post: "23",
     "post-absolute": "23",
+    "post-chunked": "23",
+    "post-chunked-own": "23",
     unstaged: "3",
     pipeline: "ok",
     text: "ok",
