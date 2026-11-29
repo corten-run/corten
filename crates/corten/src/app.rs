@@ -2994,7 +2994,12 @@ impl<S: Steps> Layer<S> {
                     let page = page::error_page(&self.shared, asked, Failure::CrossSite).await;
                     // The error page's language, as on any other answer (below).
                     let asked = watch.0.asked_language();
+                    // A render on the request can mark it outside the error page's own poll.
+                    let drew_key = watch.0.key_drawn();
                     let mut page = signal::follow(page, watch, self.zoned());
+                    if drew_key {
+                        cache::unrepeatable(&mut page);
+                    }
                     let vary = page::vary_on_language(asked, page.headers_mut());
                     (page, vary)
                 }
