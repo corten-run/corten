@@ -1892,6 +1892,50 @@ async fn a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_r
     }
 }
 
+/// An answer with nothing to write behind its head (to a `HEAD`, a 304, an empty body), to a
+/// request whose handler dropped a body that ended in the piece hyper read ahead of it, from a
+/// client that closed its side behind the body: the gate's streams 59355, 180563 and 230152 of
+/// seed 20261124 at `722b6ac8f`, each reduced to the request that differed and what it needs
+/// before it. hyper had read the body to its end, found the client's end behind it and answers
+/// the request nothing. Corten's connection found that end too as the handler dropped the body,
+/// but looked for the client's end only where an answer has a body to write, so it sent the head
+/// of the others. A client that stays is answered by both.
+#[tokio::test(start_paused = true)]
+async fn an_answer_without_a_body_is_not_sent_to_a_client_gone_behind_a_body_hyper_read_to_its_end() {
+    let held = "host: localhost\r\ntransfer-encoding: chunked\r\n";
+    let wait = "GET /wait HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let empty = format!("GET /empty HTTP/1.1\r\nhost: localhost\r\ncontent-length: 888\r\n\r\n{}", payload(888));
+    // The stream, the app's limit for a head, and what hyper answers when the client closes its
+    // side behind it.
+    let cases = [
+        // 230152: the handler takes the body's one chunk and holds the rest, and hyper reads its
+        // last chunk ahead meanwhile.
+        (format!("HEAD /held HTTP/1.1\r\n{held}\r\n5\r\nhello\r\n0\r\n\r\n"), 32 * 1024, vec![]),
+        (format!("GET /held HTTP/1.1\r\n{held}if-none-match: *\r\n\r\n5\r\nhello\r\n0\r\n\r\n"), 32 * 1024, vec![]),
+        // 180563: the same behind a `100 Continue`, which both send.
+        (format!("HEAD /held HTTP/1.1\r\n{held}expect: 100-continue\r\n\r\n5\r\nhello\r\n0\r\n\r\n"), 700, vec![]),
+        // 59355: a handler that reads none of a body that came whole with what was sent before
+        // it, its first piece cut by a read held to the limit; behind a request that waits, so
+        // the client's end is known by then.
+        (format!("{wait}{empty}"), 700, vec![200]),
+    ];
+    for (sent, limit, hypers) in cases {
+        let (hyper, own) = (serve(false, limit), serve(true, limit));
+        for closes in [true, false] {
+            let stream = Stream { index: 0, writes: vec![sent.clone().into_bytes()], closes, pipe: WIDE };
+            let (theirs, ours) = (exchange(&hyper, &stream).await, exchange(&own, &stream).await);
+            let statuses = all(&theirs).iter().map(|answer| answer.status).collect::<Vec<_>>();
+            let what = format!("{sent:?} at a limit of {limit}, closed behind: {closes}");
+            if closes {
+                assert_eq!(statuses, hypers, "hyper's, {what}");
+            } else {
+                assert_eq!(statuses.len(), hypers.len() + 2, "hyper's, {what}: {statuses:?}");
+            }
+            assert_eq!(theirs, ours, "{what}");
+        }
+    }
+}
+
 /// An answer that waits for its client to read it is cut when the client closes its side, on
 /// both connections: hyper looks for the client's end each time its task is woken while a request
 /// is being answered and nothing the client sent is unread, before it writes any more, and gives

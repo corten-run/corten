@@ -13804,7 +13804,15 @@ rules something out.
     now of the piece hyper read ahead where the request, head and body, is no longer than that
     read (`Conn::pass`), and
     `a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_read_it` holds it
-    at both limits, across each read's end, and past hyper's first read.
+    at both limits, across each read's end, and past hyper's first read. That end was looked
+    for only where the answer's body is asked for, so an answer with nothing to write behind
+    its head (to a `HEAD`, a 304, an empty body) was sent to a client that had closed its side
+    behind a body ended in the piece hyper read ahead, which hyper answers nothing. The gate's
+    long run at `722b6ac8f` met that in three streams of 255,174 (59355, 180563 and 230152 of
+    seed 20261124), and they fail as well with this connection's code at `0a90cf296`. Such an
+    answer is now given up as any other is (`Conn::ended_ahead_and_left`), and
+    `an_answer_without_a_body_is_not_sent_to_a_client_gone_behind_a_body_hyper_read_to_its_end`
+    sends each, reduced, to a client that leaves and to one that stays.
 
     Three things here are not hyper's, and cannot be made so by a look. Each comes from what
     hyper has read by a time and this connection has not: hyper reads a piece of a body ahead

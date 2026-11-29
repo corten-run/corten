@@ -947,6 +947,22 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         pieces == 2 || (pieces == 1 && rest && within)
     }
 
+    /// For an answer with nothing to write behind its head: the request's body, if its handler
+    /// dropped it, read past or given up as it is first in [`Conn::poll_body`]. `true` where it
+    /// ended in the piece hyper read ahead of the app and the client has closed its side behind
+    /// it: hyper has looked for that since it read the piece, and answers nothing.
+    async fn ended_ahead_and_left(&mut self) -> bool {
+        poll_fn(|cx| {
+            let fed = self.poll_feed(cx, false);
+            if fed == Fed::Again {
+                // Whoever was given a piece is polled by itself; this task runs on behind it.
+                cx.waker().wake_by_ref();
+            }
+            Poll::Ready(fed == Fed::EndedAhead && self.poll_left(cx).is_err())
+        })
+        .await
+    }
+
     /// Behind an answer whose request's body is unfinished: the answer goes out, and the body is
     /// read for whoever holds it (a task that outlived the handler), as it asks, to the body's
     /// end. Only then is the next request read: until then what the client sends is this
@@ -1486,6 +1502,14 @@ where
                 }
                 Err(_) => return false,
             }
+        } else if conn.feed.is_some() && conn.ended_ahead_and_left().await {
+            // An answer with nothing to write behind its head (to `HEAD`, a 304, an empty body)
+            // is not given to a client found gone behind a body that ended in the piece hyper
+            // read ahead, as [`Conn::poll_body`] gives no other answer to one.
+            if conn.unwrite() {
+                conn.close().await;
+            }
+            return false;
         }
         // The answer is whole: for the header timeout, the connection is idle from the flush
         // that follows (`Answered`'s drop, then `Watched`'s flush), so one is owed even if the
