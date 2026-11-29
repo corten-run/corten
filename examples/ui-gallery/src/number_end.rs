@@ -53,12 +53,12 @@ impl Inputs {
             aligned: 1_000_000.01.into(),
             tiny: Entry::typed("1.0000000000000004"),
             ordinary: 3.0.into(),
-            gauge: 1_000_000.125.into(),
+            gauge: (1_000_000.0_f32 + 0.125).into(),
             portion: 0.3.into(),
             capacity: 10_000_000.0.into(),
             inside: 9_999_998.0.into(),
-            zero_base: 335_545.10.into(),
-            offset_base: 1_234_567.375.into(),
+            zero_base: 335_545.1.into(),
+            offset_base: (1_234_567.0_f32 + 0.375).into(),
         }
     }
 }

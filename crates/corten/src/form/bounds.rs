@@ -1225,14 +1225,14 @@ mod tests {
 
     #[test]
     fn f32_prefills_use_the_drawn_decimal_grid_even_when_fixed_rounding_misses() {
-        assert_f32_prefill(Bounds::new(0.25, 2e6), 1_234_567.25, "1234567.25");
-        assert_f32_prefill(Bounds::new(0.025, 2e6).step(0.12), 1_000_000.125, "1000000.105");
+        assert_f32_prefill(Bounds::new(0.25, 2e6), 1_234_567.0 + 0.25, "1234567.25");
+        assert_f32_prefill(Bounds::new(0.025, 2e6).step(0.12), 1_000_000.0 + 0.125, "1000000.105");
     }
 
     #[test]
     fn f32_prefills_recover_unrepresentable_steps_at_zero_and_fractional_minima() {
-        assert_f32_prefill(Bounds::new(0.0, 1e6).step(0.05), 335_545.10, "335545.10");
-        assert_f32_prefill(Bounds::new(0.35, 2e6), 1_234_567.35, "1234567.35");
+        assert_f32_prefill(Bounds::new(0.0, 1e6).step(0.05), 335_545.1, "335545.10");
+        assert_f32_prefill(Bounds::new(0.35, 2e6), 1_234_567.0 + 0.375, "1234567.35");
     }
 
     #[test]
