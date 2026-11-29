@@ -378,7 +378,7 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
 fn stream(res: Response, coding: Option<Coding>) -> Response {
     let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING) || headers.get(header::CACHE_CONTROL).is_some_and(no_transform) {
+    if headers.contains_key(header::CONTENT_ENCODING) || headers.get_all(header::CACHE_CONTROL).iter().any(no_transform) {
         return res;
     }
     let (mut parts, body) = res.into_parts();
@@ -547,15 +547,18 @@ pub(crate) fn varies(content_type: &str, headers: &HeaderMap) -> bool {
 
 /// [`varies`], for a media type already read from its `Content-Type`.
 fn varies_as(essence: &str, headers: &HeaderMap) -> bool {
-    compressible(essence) && !headers.get(header::CACHE_CONTROL).is_some_and(no_transform)
+    compressible(essence) && !headers.get_all(header::CACHE_CONTROL).iter().any(no_transform)
 }
 
 /// Whether a `Cache-Control` line says `no-transform`. The line the stages give an answer that
-/// says nothing of caching is compared first: most answers carry it, and `str::contains` prepares
-/// a search made for long text before it looks. A test holds that line to what the search says
-/// of it.
+/// says nothing of caching is compared first: most answers carry it. A comma inside a quoted
+/// extension value does not start a directive (RFC 9111 section 5.2).
 fn no_transform(line: &HeaderValue) -> bool {
-    *line != crate::cache::PRIVATE && line.to_str().is_ok_and(|line| line.contains("no-transform"))
+    *line != crate::cache::PRIVATE
+        && crate::cache::split_unquoted(line.as_bytes(), b',').any(|directive| {
+            let name = directive.split(|&b| b == b'=').next().unwrap_or(directive);
+            name.trim_ascii().eq_ignore_ascii_case(b"no-transform")
+        })
 }
 
 /// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. A page's own line
@@ -1136,6 +1139,44 @@ mod tests {
         assert!(!headers.contains_key("content-encoding"));
         assert_eq!(headers["vary"], "accept-encoding", "caches must still key on the coding");
         assert_eq!(body, original.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn compression_and_conditional_responses_follow_the_no_transform_directive() {
+        for (lines, compress) in [
+            (vec!["NO-TRANSFORM"], false),
+            (vec!["private, no-cache", "No-Transform"], false),
+            (vec![r#"note="escaped\", comma", nO-trAnsform"#], false),
+            (vec![r#"note="mentions, no-transform", x-no-transform"#], true),
+            (vec!["public, max-age=60"], true),
+        ] {
+            let answer = |kind, body| {
+                let mut res = Response::new(body);
+                res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+                for line in &lines {
+                    res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+                }
+                res
+            };
+            let payload = bytes::Bytes::from("data: price\n\n".repeat(256));
+            let buffered = || answer("text/plain", Body::from(payload.clone()));
+            let stream = Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>(payload.clone())]));
+            for res in [buffered(), answer("text/event-stream", stream)] {
+                let res = finish(res, negotiate(&accept("gzip"))).await;
+                assert_eq!(
+                    res.headers().get(header::CONTENT_ENCODING).map(|v| v.as_bytes()),
+                    compress.then_some(&b"gzip"[..]),
+                    "{lines:?}"
+                );
+                assert_eq!(res.headers().contains_key(header::VARY), compress, "{lines:?}");
+                if !compress {
+                    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), payload);
+                }
+            }
+            let res = crate::cache::tag(buffered(), &[HeaderValue::from_static("*")], None).await;
+            assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{lines:?}");
+            assert_eq!(res.headers().contains_key(header::VARY), compress, "304: {lines:?}");
+        }
     }
 
     #[tokio::test]

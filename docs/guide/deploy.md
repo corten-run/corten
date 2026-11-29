@@ -702,6 +702,10 @@ The starter enables `compress`: zstd, Brotli and gzip for responses compressed p
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
 for event streams ([Choice 32](../design.md#choice-stream-coding)).
 
+To keep Corten from compressing a generated response, set the `no-transform` directive in
+`Cache-Control`. Corten reads all field lines and compares directive names without regard to
+case. Text inside another directive's quoted value does not turn compression off.
+
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
 clients that do not offer zstd, and try high-level zstd for assets and held JSON where the
