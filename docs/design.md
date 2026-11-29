@@ -12049,9 +12049,9 @@ rules something out.
     On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
     at most 1 instruction in each of its 13 rows, and 30 of four cases with two busy loops on the
     probe's CPU spanned at most 1 and read at most 1 more; on a slower, loaded machine one binary's
-    counts were up to 4 apart. So a count of one binary repeats to a few instructions, which one
-    build's cycles do not, and it does not see the kernel's work, lock contention, time spent
-    waiting, cache misses, or other threads' work for a kept connection.
+    counts were up to 4 apart. Those kept-connection counts repeated to a few instructions,
+    which one build's cycles do not. A count does not see the kernel's work, lock contention,
+    time spent waiting, cache misses, or other threads' work for a kept connection.
 
     So [Pull requests](../CONTRIBUTING.md#pull-requests) (item 2) names three ways a change is
     decided and which one a change takes, counted, measured and the trend. They are not said
@@ -12079,8 +12079,14 @@ rules something out.
     is a judgment about an acceptable cost, not a new performance threshold.
 
     The budget is +0.5% of base's instructions in a case, about 95 on `get`. It is a proposal,
-    not a measured threshold. It is well over what repeats of one binary differ by, 4 at most,
-    0.02% of `get`'s count. It is not well over what two builds can differ by. The kit's page
+    not a measured threshold. It is well over the 4-instruction spread measured for
+    kept-connection cases, 0.02% of `get`'s count. Turnover was wider: `switch` on both builds
+    and `close-own` on the switches build spanned 0.053% to 0.066% across three windows a case.
+    A follow-up on the same switches binary spanned about 0.13% across five `close-own` windows,
+    just over a quarter of the budget. The clock freed all watches in every window; the spread
+    was in serving-thread work, including I/O readiness and timer polling. These measurements
+    do not bound turnover repeatability or change the budget. The budget is not well over what
+    two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
     the build directory (`get` 19,019 against 18,987, 0.17%), which building both sides in one
     directory keeps out, and says of two commits that a difference of a few tens of
@@ -12441,10 +12447,10 @@ rules something out.
     [design Choice 72](#choice-placement-runs)'s; and the trend's first run, one run under the
     tag `evidence/trend-2026-11-26`, every workload read and both A/As resolved); reasoned (a bound inside the default band does
     not decide, so for a change this small the only cycles reading was across placements; a
-    count of one binary repeats within 4 in 18,987, so a rise of 0.5% is not the count's own
-    noise, which says nothing of two commits (the bet above); callgrind counts the serving
-    thread's user-space instructions, so the kernel, another thread, a lock, a wait and the
-    cache are not in a count, which is what the list is made from; one idle figure a run
+    kept-connection count of one binary repeated within 4 in 18,987, so a rise of 0.5% is not
+    that repeat spread, which says nothing of two commits (the bet above); callgrind counts
+    user-space instructions, so the kernel, lock contention, waits and caches are not in the
+    count, nor are other threads for kept connections; one idle figure a run
     cannot be told from another of the same binary, so a rise is read against base's own
     runs; 8 bytes more a connection is 40,000 bytes over the gate's 5,000 connections, over
     twice the four pages, so the floor still sees a field a connection keeps, which is
@@ -12518,8 +12524,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-11-28, the measured-way rules at `d3630d9d9` compared with the affected
-    refusal and ordinary control evidence reported in
+    Last checked: 2026-11-29, the turnover spread and clock cleanup with the kit at `11b3ad5d0`
+    in the local Linux runs above; 2026-11-28, the measured-way rules at `d3630d9d9` compared with
+    the affected refusal and ordinary control evidence reported in
     [#2358 Drop a refused error page's ETag when the request observed a submit key](https://github.com/corten-run/corten/pull/2358)
     (not a cycle measurement); 2026-11-25, the kit's page read at `3eb752d8e` for its repeats and its builds
     in five directories (taken on `c9666dc96`, not taken again), and
