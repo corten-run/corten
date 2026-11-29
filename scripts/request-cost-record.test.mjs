@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { record } from "./request-cost-record.mjs";
 
@@ -7,9 +8,11 @@ const base = { ref: "main", sha: "b".repeat(40) };
 const ancestor = "c".repeat(40);
 const table = [
   "## What a request costs: `aaaaaaaaa` against `ccccccccc`", "",
-  "**Does not pass as counted:**", "  | settings, counts and idle readings |  ",
+  "**Does not pass as counted:**", "", "### Instructions a request", "", "### Allocations a request",
+  "", "### Memory idle connections hold", "  | settings, counts and idle readings |  ",
   "", "### Runs that gave no figure", "- refusal", "", "Run 4, attempt 1, on CPU, settings.",
 ];
+const digest = createHash("sha256").update(table.join("\n") + "\n").digest("hex");
 const step = { name: "The table and the verdict", conclusion: "failure",
   started_at: "2026-11-21T00:00:01Z", completed_at: "2026-11-21T00:00:01Z" };
 function reader(change = () => {}) {
@@ -22,7 +25,8 @@ function reader(change = () => {}) {
     [`compare/${base.sha}...${head.sha}?per_page=1`]: { merge_base_commit: { sha: ancestor } },
     "actions/runs/4/attempts/1/jobs": { total_count: 1,
       jobs: [{ id: 9, name: "request-cost", status: "completed", steps: [step] }] },
-    "actions/jobs/9/logs": table.map((line) => "2026-11-21T00:00:01.6200000Z " + line).join("\r\n"),
+    "actions/jobs/9/logs": [...table, "Request Cost SHA-256: " + digest]
+      .map((line) => "2026-11-21T00:00:01.6200000Z " + line).join("\r\n"),
   };
   const calls = new Map();
   return (path) => {
@@ -42,8 +46,12 @@ for (const [reason, change] of [
   ["second run", (r, p) => { if (p.includes("workflows/")) r[p].total_count++; }],
   ["rerun during read", (r, p, n) => { if (p.includes("workflows/") && n === 2) r[p].workflow_runs[0].run_attempt++; }],
   ["wrong PR", (r, p) => { if (p.includes("workflows/")) r[p].workflow_runs[0].pull_requests[0].number++; }],
+  ["missing PR association", (r, p) => { if (p.includes("workflows/")) r[p].workflow_runs[0].pull_requests = []; }],
   ["head moved", (r, p, n) => { if (p === "pulls/1" && n === 2) r[p] = { base, head: base }; }],
-  ["truncated", (r, p) => { if (p.endsWith("/logs")) r[p] = r[p].split("\r\n").slice(0, -1).join("\r\n"); }],
+  ["truncated before footer", (r, p) => { if (p.endsWith("/logs")) r[p] = r[p].split("\r\n").slice(0, -2).join("\r\n"); }],
+  ["historical or missing checksum", (r, p) => { if (p.endsWith("/logs")) r[p] = r[p].split("\r\n").slice(0, -1).join("\r\n"); }],
+  ["omitted interior section", (r, p) => { if (p.endsWith("/logs")) r[p] = r[p].split("\r\n").filter(l => !l.includes("### Allocations")).join("\r\n"); }],
+  ["altered reading", (r, p) => { if (p.endsWith("/logs")) r[p] = r[p].replace("idle readings", "different readings"); }],
   ["wrong step time", (r, p) => { if (p.endsWith("/logs")) r[p] = r[p].replaceAll("00:00:01", "00:00:09"); }],
   ["ambiguous heading", (r, p) => { if (p.endsWith("/logs")) r[p] += "\r\n" + r[p].split("\r\n")[0]; }],
 ]) {

@@ -1,6 +1,7 @@
 // Author-side reader. Never run downloaded code or write to the PR.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 const repo = "corten-run/corten";
@@ -50,10 +51,14 @@ export function record(number, read = api) {
     "no unique, complete comparison for this head and merge base");
   const block = lines.slice(first, ends[0] + 1);
   assert(block.every((line) => line !== undefined), "incomplete log inside the comparison");
+  const markdown = block.join("\n") + "\n";
+  const digest = createHash("sha256").update(markdown).digest("hex");
+  assert(lines[ends[0] + 1] === "Request Cost SHA-256: " + digest,
+    "missing or mismatched summary checksum; inspect the hosted job summary");
   assert.deepEqual(current(), run, "run changed during retrieval");
   const latest = pr();
   assert(latest.head.sha === head.sha && latest.base.ref === base.ref, "PR changed during retrieval");
-  return `[Request Cost run ${run.id}, attempt 1](https://github.com/${repo}/actions/runs/${run.id}/job/${job.id})\n\nMeasured head: \`${head.sha}\`; merge base: \`${mergeBase}\`.\n\n${block.join("\n")}\n`;
+  return `[Request Cost run ${run.id}, attempt 1](https://github.com/${repo}/actions/runs/${run.id}/job/${job.id})\n\nMeasured head: \`${head.sha}\`; merge base: \`${mergeBase}\`.\n\n${markdown}`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

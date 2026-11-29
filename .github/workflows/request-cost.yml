@@ -101,5 +101,7 @@ jobs:
             cat "$RUNNER_TEMP/table.md"
             echo
             echo "Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, on $(lscpu | sed -n 's/^Model name: *//p' | head -n 1), $(valgrind --version), $(rustc --version | cut -d' ' -f1-2). Seconds: $(paste -sd, "$builds/seconds" | sed 's/,/, /g'). The head is counted against the commit where it left the base's branch, not as merged: what the base gained since is in neither build. The description was read as it stood when this run started: a line added to it since is read by the next run a push or a reopening of the pull request starts, not by a rerun of this one."
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } | tee "$GITHUB_STEP_SUMMARY"
+          digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")
+          echo "Request Cost SHA-256: ${digest%% *}"
           exit "$status"
