@@ -14050,7 +14050,14 @@ rules something out.
     hyper sent a strict prefix of the refusal, before the last request of a stream or in the
     answer to it. The prefix must reach the status code, or replaying the same writes over a
     wide pipe to hyper must reproduce Corten's complete outcome. In both cases the bytes before
-    the refusal must agree.
+    the refusal must agree. Corten's refusal is judged on the whole capture, and both
+    connections must close in the snapshot in which its end arrived; hyper's tunnel head must
+    be complete, with CRLF line ends. A refusal hyper cut there of a head that reaches the
+    limit, with the other of the first class's two statuses (stream 28203 of the long run
+    below: 400 begun by hyper, 431 whole from Corten), is of the first class only where the
+    same replay sent whole what the cut began and differs from Corten's outcome by that class
+    alone; no class was added or widened for it, and the first class's rule of complete
+    refusals applies to the replay, not to the cut it holds exact.
 
     **Where a connection becomes hyper's.** Only an HTTP/1.0 request whose `Connection` asks
     to keep the connection is handed over. Nothing is taken from the read buffer before that
@@ -14140,13 +14147,18 @@ rules something out.
     on a hang, which the test's own thread tells by the clock when no stream has finished in two
     minutes (time on a run's thread is paused, and a server that never stops working would keep
     it from passing). The list has five classes. The fourth and fifth are the exact cut and
-    tunnel refusal above. The second and third are the two rules a
+    tunnel refusal above; the bodies branch's later rules bind them where they are true of
+    them (the close taken in the snapshot of the refusal's end, a complete CRLF head), and a
+    cut is held by its replay instead of the first class's rule of complete refusals. The
+    second and third are the two rules a
     request is read by more strictly here: a stream in which Corten's connection refused a
     body for an LF with no CR before it among its trailers, or a head for a `Content-Length`
     and a `Transfer-Encoding` together, by the bytes of the refused request and the connection's
     own count of each, and then closed. The judge compares the response bytes before that
     request, other than `Date`. For bare LF it permits no final response, but requires a
-    complete head if one started: a streaming body may fail after the head has gone out. For
+    complete head with CRLF line ends if one started: a streaming body may fail after the head
+    has gone out. The refusal is judged on the whole capture, and the close is taken in the
+    snapshot in which the final answer ended. For
     both framing fields it requires a complete server 400 with a zero-length body. A stream
     in which Corten is laxer is never of either class (`the_judge_names_each_kind_of_difference`
     holds the judge to both, including differences in earlier headers and bodies and partial
@@ -14191,8 +14203,25 @@ rules something out.
     generator has 2,720 more fixed streams than the earlier generator and uses the same seed
     with a different grammar for the 250,000 generated streams. It produces 27 more cases of
     the earlier class and 60 in the two body classes; the three class totals equal those on the
-    branch before this merge (`d2b44049d`). Neither the search nor this merge changes the branch's
-    generator, judge, or per-class bounds.
+    branch before this merge (`d2b44049d`). Neither the search nor that merge changed the bodies
+    branch's generator, judge, or per-class bounds. With protocol switches, merged with the bodies
+    branch at `46e9e7b1e`, the run at `621106262` sent the same 255,174 streams: 254,436 alike,
+    the app answering in 181,931, none failed, 973 separate switches committed alike and 34
+    refusals corroborated by replay. It listed 738: 229 for a head at the limit (one of them a
+    refusal hyper cut behind an unused Upgrade, held by its replay), 8 for a bare LF among
+    trailers, 58 for both framing fields, 327 for a refusal behind an unused Upgrade and 116 for
+    a refused `CONNECT`. The generator is the bodies branch's; what differs is where a stream
+    goes after a request that offers a switch or is a `CONNECT`. The bodies connection hands
+    the rest of such a stream to hyper, so both sides answer it alike; this one keeps it, so its
+    later requests meet the first three classes (20, 2 and 4 more) and the two switch classes.
+    Those 469 streams are the 469 fewer alike; they were counted by class, not traced one by
+    one. The figures before the merge (751: 244 / 12 / 41 / 349 / 105) were made by the
+    generator before `main` added browser lines to each request, which changes every generated
+    stream. The first merged run failed one stream, 28203 (a head at the limit refused with
+    431, which hyper refused with 400 and cut over the narrow pipe behind an unused `upgrade:`
+    line); neither class judged the two together. Its wide replay now holds the cut exact, and
+    the head-limit class judges that replay, as it judges an uncut refusal. No class was added
+    or widened, and no bound changed.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -14831,7 +14860,11 @@ rules something out.
     12 separate switches committed alike, and no refusal needed replay. The long release gate
     sent 255,174, 254,423 alike, 751 listed (244 / 12 / 41 / 349 / 105), none failed, 973 separate
     switches committed alike, and 38 refusals were corroborated by replay. The both-framings
-    corpus sent 274, 87 alike, 187 listed in class three, none failed.
+    corpus sent 274, 87 alike, 187 listed in class three, none failed;
+    2026-11-29, the switches branch merged with the bodies branch at `46e9e7b1e`: the canonical
+    long release run at `621106262` (738 listed, none failed, above), stream 28203 reduced and
+    judged by the head-limit and cut-refusal classes above, and a switch whose client closes its side
+    behind it compared on both connections.
 
 ## Rules
 

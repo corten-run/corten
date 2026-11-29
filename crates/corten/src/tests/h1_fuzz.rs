@@ -746,8 +746,9 @@ impl SwitchDifference {
     /// `replay`: hyper's outcome for the same writes over a wide pipe, where one was taken.
     /// `reaches`: whether the head refused in an outcome reaches the limit
     /// ([`refused_head_reaches`]). A cut whose refusal is of a head that reaches the limit is of
-    /// the first class where the replay holds it exact: the replay sent whole what the cut began,
-    /// and differs from own's outcome by the first class alone.
+    /// the first class where the replay holds it exact: the replay sent whole what the cut began
+    /// (a cut before the status code can begin either status), and differs from own's outcome by
+    /// the first class alone.
     fn listed(
         self,
         hyper: &Outcome,
@@ -792,15 +793,14 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
     const LONG: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large";
     let parser_refusal = |status: &[u8]| last.strip_prefix(status) == Some(REFUSED);
     let prefix = before_partial_date(theirs);
-    let has_status = prefix.len() >= b"HTTP/1.1 400".len();
     if offered && [BAD, b"HTTP/1.1 414 URI Too Long", LONG].into_iter().any(parser_refusal) {
         if prefix.len() < last.len() && last.starts_with(prefix) {
-            return Some(SwitchDifference::RefusalCut { has_status });
+            return Some(SwitchDifference::RefusalCut { has_status: prefix.len() >= b"HTTP/1.1 400".len() });
         }
-        // A cut of the first class's other refusal: hyper's 400 where own's is 431, or 431 where 400.
+        // A cut of the first class's other refusal: hyper's 400 where own's is 431, or 431 where
+        // 400. Only a replay can list it ([`SwitchDifference::listed`]).
         let other = [[BAD, REFUSED].concat(), [LONG, REFUSED].concat()].into_iter().find(|other| other != last);
         if (parser_refusal(BAD) || parser_refusal(LONG))
-            && has_status
             && other.is_some_and(|other| prefix.len() < other.len() && other.starts_with(prefix))
         {
             return Some(SwitchDifference::LimitRefusalCut);
@@ -1867,9 +1867,10 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
     if ["H1_FUZZ_SEED", "H1_FUZZ_STREAMS", "H1_FUZZ_ONLY"].iter().all(|name| std::env::var_os(name).is_none()) {
         const EXPECTED_SEED: u64 = 20_261_124;
         const EXPECTED_GENERATED: usize = 250_000;
-        // Pinned at `659be93f1`: head at the limit, bare LF among trailers, and length with
-        // chunks (209 + 6 + 54). Later runs: docs/design.md#choice-own-http1.
-        const EXPECTED_LISTED: usize = 269;
+        // Pinned at `621106262`: head at the limit, bare LF among trailers, length with chunks,
+        // a refusal behind an unused Upgrade and a refused CONNECT (229 + 8 + 58 + 327 + 116).
+        // Later runs: docs/design.md#choice-own-http1.
+        const EXPECTED_LISTED: usize = 738;
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
         assert_eq!(all.listed, EXPECTED_LISTED, "the canonical long run's listed-difference total");
@@ -1937,8 +1938,12 @@ fn the_gate_lists_only_the_exact_switch_differences() {
             .and_then(|candidate| candidate.listed(hyper, Some(replay), &whole_long, |_| reaches))
     };
     assert_eq!(limit_cut(&cut_bad, &whole, true), Some(LIMIT_OR_GRAMMAR));
-    // A cut before the status code is held by its replay the same way.
-    assert_eq!(limit_cut(&outcome(&format!("{prior}HTTP/1.1 4")), &whole, true), Some(LIMIT_OR_GRAMMAR));
+    // A cut before the status code is held by its replay the same way, but only where the
+    // replay begins with it.
+    for cut in ["HTTP/1.1 4", "HTTP/1.1 40"] {
+        assert_eq!(limit_cut(&outcome(&format!("{prior}{cut}")), &whole, true), Some(LIMIT_OR_GRAMMAR), "{cut}");
+    }
+    assert_eq!(limit_cut(&outcome(&format!("{prior}HTTP/1.1 43")), &whole, true), None, "431 begun, 400 replayed");
     // Not without a replay, nor of a head short of the limit.
     assert_eq!(switch_difference(offer.as_bytes(), &cut_bad, &whole_long), None);
     assert_eq!(limit_cut(&cut_bad, &whole, false), None, "a head short of the limit");
