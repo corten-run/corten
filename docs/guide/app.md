@@ -224,7 +224,8 @@ socket.
 
 The [request-cost kit](../../bench/request-cost/README.md#the-cases) has switch-on cases to
 help evaluate the connection. Its `post-own` and `get-handed-own` rows measure requests after
-handoff, not the handoff itself.
+handoff, not the handoff itself. The `unstaged-any-long-split-own` row counts a 4 KiB host
+name sent in four pieces; `unstaged-any-long-own` sends the same request whole.
 
 The app is given the same requests, and its clients are answered in correct HTTP with the head
 hyper writes: the same lines in the same order. This is not a promise of hyper's bytes for every

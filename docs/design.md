@@ -13203,17 +13203,14 @@ rules something out.
     compressed, from 211,835 to 211,950 (0.05% more). Corten's own connection now takes the
     names a browser usually sends by their bytes (see The names of a head's lines, below).
     A request with a body costs the same on both to a tenth of a percent (22,838 and 22,815,
-    19 allocations), since hyper answers it on both. One kind of request costs more here: one
-    whose head is longer than this connection's first read of 2,560 bytes, where hyper's first
-    read is of 8,192. A request whose `Host` is a name of 4,096 bytes costs 22,503 on hyper's
+    19 allocations), since hyper answers it on both. A request whose `Host` is a name of
+    4,096 bytes costs 22,503 on hyper's
     connection and 24,313 on this one, 8.0% more (the kit's `unstaged-any-long`, a case `main`
     gained while this change was in review; `unstaged-any-encoded` reads the same 1,810
-    more). The read buffer grows for such a head, which by the code is a second read, a copy
-    of what the first brought and a second look through the head; which of those the 1,810
-    are was not read from a profile. A first read of hyper's size would take the difference
-    away and would have a waiting connection keep a read buffer of 8,192 bytes where it keeps
-    2,560, which is more than the idle memory this connection saves; it was not built or
-    counted. A connection that waits for a request holds 7,424 bytes against
+    more). That count does not establish why. On a different revision, `314630a42`, the
+    [warmed profile of the whole long head](https://github.com/corten-run/corten/issues/2333)
+    showed no incomplete-head search; checking the long header value's bytes cost 2,462
+    instructions in that run. A connection that waits for a request holds 7,424 bytes against
     8,471 after one short request, 7,558 against 12,562 after three with a browser's header
     lines, and 2,279 against 2,698 before its client has sent a byte (the median of three
     readings of each). When this Choice was first written, against an earlier `main`, the
@@ -13945,7 +13942,8 @@ rules something out.
     over 5,000 connections, for `main` at `0e1d764fb`, for this change at `568aa8d1a`, with the
     switch off and on (on by one call added to the kit's probe); between `568aa8d1a` and
     `2f8984ddc`, no file under `crates/` differs but in its tests and in documentation comments,
-    so the counts were not taken again in that range;
+    so the counts were not taken again in that range; the warmed `unstaged-any-long-own`
+    profile on `314630a42` showed no incomplete-head search, not a cause for the earlier gap;
     the figures are in the
     text above, and the ones of earlier heads it names were taken the same way against the
     `main` of their time: `f02d8511f` against `8270df196`, `7076a0c95` and `8dbd3db5f` against
@@ -14123,7 +14121,8 @@ rules something out.
     2026-11-28, the fixed, tagged comparisons in `crates/corten/src/tests/h1_compare.rs` on
     both connections and the first read and dispatch loop in the locked hyper 1.12.0 source;
     2026-11-28, the fixed response outcomes on both connections at `ae643d990`
-    (`tests::h1_outcomes`);
+    (`tests::h1_outcomes`); 2026-11-29, the warmed whole-head profile and its base revision
+    `314630a42` in the [fragmented-head investigation](https://github.com/corten-run/corten/issues/2333);
     2026-11-27, the names' counts and idle figures with `bench/request-cost` on `7fd1cd46a`
     against `2f8984ddc`, with the switch off and on, the hosted job's idle readings at
     `309a2a1dc`, and the gate's long run on both;

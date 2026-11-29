@@ -93,10 +93,14 @@ pub(crate) struct Scanned {
 /// `is_complete_fast`).
 pub(crate) fn may_be_whole(bytes: &[u8], had: usize) -> bool {
     let bytes = &bytes[had.saturating_sub(3)..];
-    bytes.iter().enumerate().any(|(at, byte)| match byte {
-        b'\r' => bytes[at + 1..].starts_with(b"\n\r\n"),
-        b'\n' => bytes[at + 1..].starts_with(b"\n") || bytes[at + 1..].starts_with(b"\r\n"),
-        _ => false,
+    // Select at compile time: neither the SSE2 search nor the portable word search needs a shared dispatch pointer.
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    let lf = memchr::arch::x86_64::sse2::memchr::One::new(b'\n').expect("SSE2 is enabled for this target");
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    let lf = memchr::arch::all::memchr::One::new(b'\n');
+    lf.iter(bytes).any(|at| {
+        let rest = &bytes[at + 1..];
+        rest.starts_with(b"\n") || rest.starts_with(b"\r\n")
     })
 }
 
@@ -658,6 +662,27 @@ mod tests {
         assert!(may_be_whole(b"GET / HTTP/1.1\r\n\r\n", 17));
         assert!(may_be_whole(b"GET / HTTP/1.1\n\n", 15));
         assert!(!may_be_whole(b"GET / HTTP/1.1\r\nhost: a\r\n", 3));
+    }
+
+    #[test]
+    fn the_end_search_agrees_with_a_byte_search_at_every_split() {
+        for padding in [0, 1, 7, 15, 16, 31, 32, 63, 64, 255] {
+            let mut prefix = b"GET / HTTP/1.1\r\nhost: ".to_vec();
+            prefix.extend(std::iter::repeat_n(b'x', padding));
+            for ending in [b"\r\n\r\n".as_slice(), b"\n\n", b"\r\n\n", b"\n\r\n", b"\n\r", b"\r\r", b"\nx\n", b""] {
+                for (leading, after) in [(b"".as_slice(), b"".as_slice()), (b"", b"GET /next HTTP/1.1\r\n"), (b"\n\r\n", b"")] {
+                    let bytes = [leading, prefix.as_slice(), ending, after].concat();
+                    for had in 0..=bytes.len() {
+                        // The old byte search accepted these endings in the new bytes and the three before them.
+                        let window = &bytes[had.saturating_sub(3)..];
+                        let expected = [b"\r\n\r\n".as_slice(), b"\n\n", b"\n\r\n"]
+                            .iter()
+                            .any(|end| window.windows(end.len()).any(|part| part == *end));
+                        assert_eq!(may_be_whole(&bytes, had), expected, "{padding} {ending:?} {after:?} {had}");
+                    }
+                }
+            }
+        }
     }
 
     /// The four names, in any case, and nothing near them.
