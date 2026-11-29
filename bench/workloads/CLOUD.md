@@ -687,6 +687,28 @@ launch approval includes the stopped host's original ID: even a renamed or
 retagged host still present in the account prevents creation. An active cleanup
 blocks admission. This does not retire or retry the failed group, or publish a result.
 
+If a monitored independent group reached its bound terminal marker and only its
+later read-only archive download lost acknowledgement, keep that attempt, its
+allocation, the operation lock and the original download unchanged. To run a
+different monitored group in the same continuation, stop dispatch while a
+separate reviewer checks the original collection exit, the exact read-only
+request, the absence of further mutation authority from its collector, and the
+original same-account allocation. Save the reviewed record outside the state
+roots and bind its SHA-256 as `operatorProofSha256`. Put exactly
+`{ schema: "benchmark-retained-download/v1", binding, operatorProofSha256 }` in
+the old slot's exclusive `receipts/retained-download.json`. Obtain `binding`
+read-only from `retainedDownloadBinding(readFleet(slot, round, { priorSelection: true }))`.
+
+The binding requires the exact closed monitor and terminal journal, the absent
+collector PID, the retained lock and original zero-byte destination, and only
+the original download outstanding. A PID check does not establish process-tree
+closure. The other group's normal preview and launch approval bind this
+receipt. Its complete provider census must still contain the exact original
+host with unchanged ownership and placement, and the host still counts toward
+capacity. A change to the receipt or local custody refuses at the create
+dispatch fence. Offline handoff, retry of the old group, collection, cleanup
+and publication are not authorized by this receipt.
+
 A monitored attempt that reached native setup but then failed can remain locked
 after audited external deletion. Do not clear its locks or mark it collected.
 After independent review of the original failed archive, the evidence that the

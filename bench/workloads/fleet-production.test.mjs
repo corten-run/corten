@@ -18,7 +18,7 @@ import { providerTransport } from "./cloud-provider.mjs";
 import { productionPlan } from "./cloud-production.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { bootstrapWorkspaceScript, captureSshOwner, fleetPlan, installSshIngress, preloginUserData, reservation, savedLoadLayout, savedPlacement, tags, verifySshIngress } from "./cloud-contract.mjs";
-import { checkQuarantineCensus, externalFailedHostBinding, readExternalFailedHost, readFleet, readLaunchIntent, recheckCreateQuarantine, recheckSetupAttempt, unacknowledgedCreateBinding, verifyCollectedGroup } from "./fleet-verify.mjs";
+import { checkQuarantineCensus, externalFailedHostBinding, readExternalFailedHost, readFleet, readLaunchIntent, recheckCreateQuarantine, recheckSetupAttempt, retainedDownloadBinding, unacknowledgedCreateBinding, verifyCollectedGroup } from "./fleet-verify.mjs";
 import { unitQuery } from "./cloud-options.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { createErroredReceipt, createErroredRecord, offlineNeverStarted, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript } from "./cloud-retirement.mjs";
@@ -947,6 +947,60 @@ test("continuation child refuses a historical staged lock acquired after parent 
   assert.ok(trace.some(({ method, path }) => method === "GET" && path.startsWith("/v2/droplets?")), "child reached its fresh census");
   assert.ok(trace.every(({ method }) => method === "GET"), "no provider mutation");
   assert.equal(p.saved(path.join(group, group)).createIntentAt, undefined);
+});
+
+test("a retained terminal download only allows a different monitored group beside the exact owned host", { timeout: 90000 }, async (t) => {
+  const p = fixture(t), first = "json-api", second = "localized-marketplace", denied = "hardening";
+  fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
+  p.deps.inspect = () => assert.fail("no result to inspect");
+  const args = (group, round = "r21") => [round, "--continuation-root", p.h.base, "--group", group];
+  const prepare = (group, round, extra = []) => fleetMain([...args(group, round), "--prepare", "--commit", commit,
+    "--ssh-key", "42", "--account-id", accountId, "--context", context, ...extra], p.deps);
+  const approve = async (group) => {
+    assert.equal(await fleetMain([...args(group), "--detach", "--print-approval"], p.deps), 3);
+    return [...args(group), "--detach", "--approve-reviewed-merged-ready", p.output.at(-1).approvalSha256];
+  };
+  assert.equal(await prepare(first), 3);
+  assert.equal(await fleetMain(await approve(first), p.deps), 3);
+  const slot = path.join(p.h.base, first), local = path.join(slot, first, "groups-r21");
+  const savePath = path.join(local, "state.json"), state = JSON.parse(fs.readFileSync(savePath));
+  assert.equal(state.control.monitor.phase, "closed");
+  const closedPath = path.join(local, "monitor-local-closed.json"), closed = JSON.parse(fs.readFileSync(closedPath));
+  closed.recoverAfterMs = Date.now() - 1;
+  closed.closedAtMs = closed.recoverAfterMs - 2 * streamLimits.leaseMs;
+  fs.writeFileSync(closedPath, JSON.stringify(closed));
+  const download = path.join(local, "results.tgz.download"), lock = path.join(local, "operation.lock");
+  fs.writeFileSync(download, "", { flag: "wx" });
+  const stoppedPid = Number(execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }));
+  fs.writeFileSync(lock, JSON.stringify({ pid: stoppedPid, at: new Date().toISOString() }), { flag: "wx" });
+  state.control.ledger.push({ request: controlRequest(state, "scp", [`root@${state.ip}:/bench/results.tgz`, download], 60000, "collection"), localTerminal: false });
+  fs.writeFileSync(savePath, JSON.stringify(state));
+  await assert.rejects(prepare(second), /unresolved custody/);
+  const record = path.join(slot, "receipts", "retained-download.json"), binding = retainedDownloadBinding(readFleet(slot, "r21"));
+  fs.writeFileSync(record, JSON.stringify({ schema: "benchmark-retained-download/v1", binding, operatorProofSha256: "e".repeat(64) }), { flag: "wx" });
+  const original = p.events().filter((row) => row.group === first);
+  const protectedFiles = [savePath, lock, download, record], before = protectedFiles.map((file) => fs.readFileSync(file));
+  await assert.rejects(prepare(first, "r22"), /already reserved/);
+  await assert.rejects(prepare(second, undefined, ["--offline-handoff"]), /offline handoff/);
+  assert.equal(await prepare(second), 3);
+  assert.equal(await prepare(denied), 3);
+  const reject = await approve(denied), report = await inspectContinuation(p.h.base, p.deps);
+  assert.equal(report.report.status, "incomplete");
+  const prior = report.report.groups.find((row) => row.group === first);
+  assert.equal(prior.outcome, "retained-download"); assert.equal(prior.retryable, undefined); assert.equal(prior.result, undefined);
+  assert.equal(p.output.at(-1).subject.continuation.peers[0].kind, "retained-download");
+  const inventory = fs.readFileSync(p.hosts), altered = JSON.parse(inventory);
+  altered[0].tags = [];
+  fs.writeFileSync(p.hosts, JSON.stringify(altered));
+  try {
+    assert.equal(await fleetMain(reject, p.deps), 2);
+    assert.ok(p.refusals().some((messages) => messages.some((message) => /tag/.test(message))));
+    assert.equal(p.events().filter((row) => row.method === "POST").length, 1);
+  } finally { fs.writeFileSync(p.hosts, inventory); }
+  assert.equal(await fleetMain(await approve(second), p.deps), 3);
+  assert.deepEqual(p.events().filter((row) => row.method === "POST").map(({ group }) => group), [first, second]);
+  assert.deepEqual(p.events().filter((row) => row.group === first), original);
+  assert.ok(protectedFiles.every((file, i) => fs.readFileSync(file).equals(before[i])), "old custody remains byte-identical");
 });
 
 test("independent continuation admits two remote-active hosts and collects a failed terminal host without waiting for its peer", { timeout: 90000 }, async (t) => {
