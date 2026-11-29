@@ -144,10 +144,10 @@ export function streamRecoveryReady(local, monitor) {
   return Date.now() >= closed.recoverAfterMs;
 }
 
-function requireAcknowledgedStart(state) {
-  assert.ok(state.control.sealed.includes("bootstrap") && state.control.ledger.every(r => r.localTerminal));
+function requireAcknowledgedStart(state, ledger = state.control.ledger) {
+  assert.ok(state.control.sealed.includes("bootstrap") && ledger.every(r => r.localTerminal), "acknowledged control prefix required");
   const start = digest(`set -euo pipefail\nsystemctl start ${state.unit}\n`);
-  assert.ok(state.control.ledger.some(r => r.request.epoch === "bootstrap" && r.code === 0
+  assert.ok(ledger.some(r => r.request.epoch === "bootstrap" && r.code === 0
     && r.request.invocation.channel === "ssh" && r.request.invocation.requestSha256 === start), "acknowledged unit start required");
 }
 
@@ -222,10 +222,73 @@ export function requireUnfinishedJournal(path, monitorId) {
 export function sealedMonitor(local, state) {
   assert.equal(state.control.monitor.phase, "closed");
   const { registration, terminal } = settledMonitor(local, state);
+  requireSealedLocalClose(local, terminal);
+  return { registration, terminal };
+}
+
+function requireSealedLocalClose(local, terminal) {
   const closed = JSON.parse(regular(join(local, "monitor-local-closed.json")));
   assert.ok(closed.code === 0 && closed.signal === null);
   assert.ok(terminal.kind === "terminal" && terminal.nativeTerminal === true && terminal.localClosed === true && terminal.remoteDrained === false);
   assert.match(terminal.sealSha256, /^[a-f0-9]{64}$/);
+  return closed;
+}
+
+function requireRetainedTerminalJournal(local, state, terminal, closedAtMs) {
+  const { id, registrationSha256 } = state.control.monitor, { campaign, sealSha256 } = terminal;
+  const prefix = state.round + "-";
+  assert.ok(typeof campaign === "string" && campaign.startsWith(prefix) && /^[a-f0-9]{16}$/.test(campaign.slice(prefix.length)),
+    "invalid terminal campaign");
+  const required = (ok) => assert.ok(ok, "retained download monitor journal differs");
+  let registered = false, sequence = Infinity, leaseAt = closedAtMs;
+  // Read newest first. Challenge and transfer frames are not journaled, so
+  // wire sequence numbers need not be contiguous.
+  for (const frame of journalFrames(join(local, "monitor-journal.jsonl"), true, streamLimits.frameBytes)) {
+    required(!registered && frame?.id === id);
+    const { kind, payload } = frame;
+    if (kind === "peer-lease") {
+      required(sequence !== Infinity && Object.keys(frame).length === 3
+        && Number.isSafeInteger(frame.atMs) && frame.atMs > 0 && frame.atMs <= leaseAt);
+      leaseAt = frame.atMs;
+      continue;
+    }
+    required(Object.keys(frame).length === 5 && frame.schema === "benchmark-control-frame/v1"
+      && Number.isSafeInteger(frame.sequence) && frame.sequence > 0 && frame.sequence < sequence && frame.sequence <= 1000000
+      && payload && typeof payload === "object" && !Array.isArray(payload));
+    if (sequence === Infinity) {
+      assert.ok(kind === "terminal" && Object.keys(payload).length === 4 && payload.id === id
+        && payload.nativeTerminal === true && payload.campaign === campaign && payload.sealSha256 === sealSha256,
+      "monitor journal has no matching terminal frame");
+    } else if (kind === "registered") {
+      required(frame.sequence === 1 && digest(JSON.stringify(payload)) === registrationSha256);
+      registered = true;
+    } else {
+      required(kind === "progress" && typeof payload.state === "string" && payload.state.length > 0
+        && (payload.round === undefined || payload.round === state.round)
+        && (payload.campaign === undefined || payload.campaign === campaign));
+    }
+    sequence = frame.sequence;
+  }
+  required(registered);
+}
+
+// Local classification only. A pending read is not a settled download, proof
+// of process-tree closure, an archive hash, or authorization to retry.
+export function retainedTerminalDownload(local, state) {
+  const { monitor, ledger } = state.control;
+  assert.equal(monitor.phase, "closed");
+  const last = ledger.at(-1), request = last?.request, destination = join(local, "results.tgz.download");
+  assert.ok(last && !last.localTerminal && request?.epoch === "collection" && request.invocation?.channel === "sftp",
+    "one unacknowledged collection download required");
+  requireAcknowledgedStart(state, ledger.slice(0, -1));
+  assert.equal(request.invocation.requestSha256, digest(JSON.stringify([`root@${state.ip}:/bench/results.tgz`, destination])),
+    "not the original archive download");
+  regular(destination, 0);
+  const registration = monitorRegistration(local, state), terminal = localStreamStatus(local);
+  assert.equal(registration.host.hostname, state.name, "monitor hostname differs");
+  assert.ok(streamRecoveryReady(local, monitor), "closed monitor lease required");
+  const { closedAtMs } = requireSealedLocalClose(local, terminal);
+  requireRetainedTerminalJournal(local, state, terminal, closedAtMs);
   return { registration, terminal };
 }
 

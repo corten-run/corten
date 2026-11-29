@@ -34,12 +34,12 @@ import { parseArgs } from "node:util";
 import { allocatorCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { WithoutOwnHttp1, connect, counted, send, start } from "./probe.mjs";
-import { cases, named, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
+import { cases, countCases, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    cases: { type: "string", default: Object.keys(cases).join(",") },
+    cases: { type: "string" },
     depth: { type: "string", default: "1" },
     reps: { type: "string" },
     cpu: { type: "string", default: "0" },
@@ -55,8 +55,8 @@ const whole = (/** @type {string} */ name, /** @type {string} */ text) => {
   if (!/^[1-9]\d*$/.test(text)) throw new Error(`--${name} takes a whole number above 0, not ${JSON.stringify(text)}`);
   return Number(text);
 };
-const names = named(values.cases);
 const depth = whole("depth", values.depth);
+const names = countCases(values.cases, depth);
 // The 240 requests before the counted ones are written `depth` at a time too: above 240 none would be.
 if (depth > WARM) throw new Error(`--depth takes at most ${WARM}`);
 if (values.reps !== undefined && (values.allocations || values.answers !== undefined)) throw new Error("--reps is for instruction counts: --allocations and --answers read one run");

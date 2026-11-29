@@ -241,15 +241,20 @@ the switch off.
 
 The body is read from the socket only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits in the socket, so a handler that reads slowly holds its
-client back, and a body no handler reads costs the server what came with its head. A body
-its handler left unfinished is read past only where that takes no waiting, two more pieces of
+client back, and a body no handler reads costs the server what came with its head. As with
+hyper, the connection has no body-read timeout of its own. A slow body is bounded by the
+request deadline and any limits the reader sets, but a background task that keeps the body
+unread after the answer can keep the connection open without a body-read deadline. A body its
+handler left unfinished is read past only where that takes no waiting, two more pieces of
 it at the most and no more than 24 KiB; otherwise the connection is closed behind the answer,
 and the rest of the body is not read. That is hyper's rule, drawn in one place a little
 differently (item 5 below).
 
 The [request-cost kit](../../bench/request-cost/README.md#the-cases) has switch-on cases to
 help evaluate the connection. Its `post-own` row is a request with a body, and `get-handed-own`
-the requests without one behind such a request, each read on Corten's connection.
+the requests without one behind such a request, each read on Corten's connection. The
+`unstaged-any-long-split-own` row counts a 4 KiB host name sent in four pieces;
+`unstaged-any-long-own` sends the same request whole.
 
 The app is given the same requests, and its clients are answered in correct HTTP with the head
 hyper writes: the same lines in the same order. This is not a promise of hyper's bytes for every
@@ -312,7 +317,10 @@ answers any other ([below](#host-names)). What differs:
    connection, as HTTP has it do when a connection is closed on it, sees no difference. For
    the same reason an answer to such a request may say `connection: close` on one and close
    without saying so on the other, where the body turns out to be wrong, or its client leaves,
-   in the part one of them had read and the other had not.
+   in the part one of them had read and the other had not. A request whose body is dropped can
+   go unanswered when its client has closed its sending side, where hyper answers it. For
+   example, earlier requests can push the body's end beyond hyper's first read, so hyper
+   answers before it sees the end while Corten sees it and does not answer.
 6. A client that pipelines requests and reads no answer holds a little more of the server's
    memory than with hyper: the same flood of such clients took a 4 GiB container to 2,178 to
    2,323 MiB with the switch on and 2,101 to 2,137 MiB with it off (measured at `568aa8d1a`,
@@ -400,22 +408,32 @@ answers any other ([below](#host-names)). What differs:
     committed 101, and it refuses `CONNECT` tunnels. See the switch rules below for the exact
     differences and their HTTP requirements.
 
-Instruction counts per request over a socket at `a5496b2f8` (release build, jemalloc, one
-connection): the shortest request the counting kit sends, to a route that says
-`unstaged` and answers two bytes, goes from 10,587 to 9,424, a staged API route's `GET` from
-18,354 to 17,184, and a 12 KB page from 33,220 to 32,272, each with three allocations fewer. A
-request with the header lines a browser sends costs as many instructions as it did, to within
-1% either way (the same `GET` 23,894 and 23,737, a compressed page 211,835
-and 211,873), with the three allocations fewer. A `POST` with a body of two bytes goes from
-22,839 to 20,821 and from 19 allocations to 17, the same body sent as one chunk from 26,427
-to 22,973, and a body of 2,000 chunks of a byte each from 5,361,141 to 2,897,164. A
-request whose head is longer than 2,560 bytes costs more than it did: one with a `Host` name
-of 4,096 bytes goes from 22,503 to 24,400, since Corten's connection reads less at first than
-hyper does and takes such a head in two reads. A
-connection waiting for a request holds 7,423 bytes where hyper's holds 8,471, after a request
-with a body as after one without. Separate [placement runs](../design.md#choice-own-http1)
-measured cycles before the revised handoff and before bodies were read here, not latency; none
-has been taken since. The instruction counts do not measure latency either.
+In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
+the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`
+from 18,354 to 17,096, and a 12 KB page from 33,220 to 32,186, each with three fewer allocations.
+With browser headers, instructions were within a third of a percent either way; a request with
+a body was still served by hyper in both modes. A head with a 4,096-byte `Host` cost 24,313
+instructions against hyper's 22,503: Corten's first read is 2,560 bytes, so it needs a second
+read. A waiting connection held 7,424 bytes against hyper's 8,471.
+
+An early build that read bodies (`a5496b2f8`) counted 20,821 instructions and 17 allocations
+for a two-byte `POST`, against hyper's 22,839 and 19. The same body sent as one chunk went from
+26,427 to 22,973 instructions, and a body of 2,000 one-byte chunks from 5,361,141 to 2,897,164.
+A waiting connection held 7,423 bytes against hyper's 8,471, after a request with a body as
+well as one without. [Choice 78](../design.md#choice-own-http1) gives the readings for the
+merged code. The separate placement runs measured cycles before the revised handoff and before
+bodies were read here. Neither set of measurements measures latency.
+
+Corten's own connection now takes common browser header names by their bytes, without changing
+which names it accepts or how an app reads them. With the switch on in both builds,
+[`bench/request-cost`](../../bench/request-cost/README.md) measured `dfc2ea497` against
+`a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per request (5.64%
+fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from 211,055 to
+209,734 instructions (0.63% fewer) and 23 to 20 allocations. Requests handed to hyper do not
+use this path. The two earlier idle-memory misses stand as published in
+[Choice 78](../design.md#choice-own-http1); the current allocator live-byte medians were unchanged.
+The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
+decides the counted lane for the header-name change without reclassifying either reading.
 
 ## Access logs
 
@@ -3774,7 +3792,9 @@ lookup: the page shows who the handler saw (a sign-out that removed the session 
 still shows them signed in), and a lookup that failed because the store was down is not tried
 again. A middleware's own request extensions do not reach it: the handler took that request,
 and keeping them for a failure would copy every request's. Who is asking is a `Caller`, and a
-trace span goes in `App::layer`, around the error page too. A request id a middleware makes can
+trace span goes in `App::layer`, around the error page too. Start the span there, name it
+from `MatchedPath` in middleware when a route matches, and record the final status back in
+the layer. A request id a middleware makes can
 go on the answer as a header (which the error page keeps), but the page's body cannot show it.
 When the lookup itself fails, an optional caller is `None` there, so the page is drawn signed
 out rather than not at all. Keeping the credentials for it is measured below.

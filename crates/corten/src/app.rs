@@ -1301,10 +1301,11 @@ impl<M: Middleware> App<M> {
     /// hyper reads one piece ahead; behind a long body its handler left unread, a
     /// connection may be kept where hyper would have closed it, or closed where it would
     /// have been kept; a body its handler holds unread while the rest of it arrives in several
-    /// writes keeps its connection where hyper closes it, and is not answered for a client that
-    /// has left by then where hyper answers; a body type of the app's own that panics where it
-    /// is asked its length or whether it has ended, or as it is dropped, takes with its
-    /// connection the answers before it that had not been sent; an answer cut short because its
+    /// writes keeps its connection where hyper closes it; a request whose body is dropped may
+    /// go unanswered for a client that has closed its sending side where hyper answers, depending
+    /// on whether hyper read to the body's end before answering; a body type of the app's own
+    /// that panics where it is asked its length or whether it has ended, or as it is dropped,
+    /// takes with its connection the answers before it that had not been sent; an answer cut short because its
     /// client closed its side while none of it waited, or over a socket that takes little, is
     /// cut after more of it, or less, than hyper sends; and a client that
     /// pipelines requests and reads no answer holds more of the server's memory than it does

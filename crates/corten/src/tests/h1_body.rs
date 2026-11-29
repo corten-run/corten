@@ -192,6 +192,16 @@ fn app(log: &Log) -> App {
             }),
         )
         .route("/late", any(late))
+        .route(
+            "/late-drop",
+            any(|req: Request<Body>| async move {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    drop(req.into_body());
+                });
+                StatusCode::ACCEPTED
+            }),
+        )
         .route("/panic", any(panics))
         .route(
             "/read-wait",
@@ -914,6 +924,43 @@ async fn the_bytes_behind_a_body_are_the_next_request() {
     }
 }
 
+/// The first bytes behind the last piece of a body may be just the start of a new head. Its
+/// end search starts at that head and finds its last LF across reads, even at the head limit.
+#[tokio::test(start_paused = true)]
+async fn a_split_head_behind_a_body_is_read_at_the_limit() {
+    use super::h1::several;
+
+    const LIMIT: usize = 700;
+    let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
+    let app = app(&Log::default()).max_request_head(LIMIT);
+    // Leave the connection at the test default, so this runs on either path.
+    tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, app, std::future::pending()));
+
+    let (prefix, suffix) = ("GET /seen HTTP/1.1\r\nhost: localhost\r\nx-padding: ", "\r\n\r\n");
+    let next = format!("{prefix}{}{suffix}", "x".repeat(LIMIT - prefix.len() - suffix.len()));
+    let (start, rest) = next.split_at("GET /".len());
+    let (rest, lf) = rest.split_at(rest.len() - 1);
+    for (framing, part, end) in [("content-length: 5\r\n", "he", "llo"), (CHUNKED, "5\r\nhe", "llo\r\n0\r\n\r\n")] {
+        let (mut client, server) = tokio::io::duplex(WIDE);
+        connect.send(server).expect("the server is listening");
+        let head = format!("POST /read HTTP/1.1\r\nhost: localhost\r\n{framing}expect: 100-continue\r\n\r");
+        client.write_all(head.as_bytes()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+        client.write_all(b"\n").await.unwrap();
+        assert_eq!(several(&mut client, 1).await, "HTTP/1.1 100 Continue\r\n\r\n");
+        client.write_all(part.as_bytes()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+        client.write_all(format!("{end}{start}").as_bytes()).await.unwrap();
+        let first = several(&mut client, 1).await;
+        assert!(first.starts_with("HTTP/1.1 200 ") && first.ends_with("\r\n\r\nread 5"), "{first:?}");
+        client.write_all(rest.as_bytes()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+        client.write_all(lf.as_bytes()).await.unwrap();
+        let second = several(&mut client, 1).await;
+        assert!(second.starts_with("HTTP/1.1 200 ") && second.ends_with("\r\n\r\nseen"), "{second:?}");
+    }
+}
+
 /// A client that closes its side with a body unfinished: the app's read fails, its answer is
 /// sent (the client can still read), and the connection is closed, as with hyper; a handler that
 /// did not read answers as it would have. At every byte of a body of each framing.
@@ -1082,6 +1129,20 @@ async fn a_body_is_read_behind_its_answer_by_a_task_that_holds_it() {
         ["body=10 trailers=[]", "body=11 trailers=[\"x-t=1\"]", "failed after 5: error reading a body from connection"];
     assert_eq!(read(&pair.logs[0]), expected, "hyper's");
     assert_eq!(read(&pair.logs[1]), expected);
+}
+
+/// Dropping an unfinished body from another task wakes the idle connection to close it, even
+/// though the client sends no more body bytes after the answer.
+#[tokio::test(start_paused = true)]
+async fn a_body_dropped_behind_its_answer_wakes_the_connection() {
+    let pair = pair();
+    let head = "POST /late-drop HTTP/1.1\r\nhost: localhost\r\ncontent-length: 10\r\n\r\nabc";
+    let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let (theirs, ours) = pair.talk(&[head, get]).await;
+    assert!(theirs.0[0].starts_with("HTTP/1.1 202 "), "hyper's: {theirs:?}");
+    assert!(!theirs.0[0].contains("\r\nconnection: close\r\n"), "the answer was sent before the body was dropped");
+    assert!(theirs.0[1].is_empty() && theirs.1, "hyper's: {theirs:?}");
+    assert_eq!(ours, theirs);
 }
 
 /// An answer whose body is the request's body, read as the answer is written: each piece the

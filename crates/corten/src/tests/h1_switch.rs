@@ -504,7 +504,7 @@ async fn a_bodiless_switch_needs_no_continue_on_either_connection() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn switching_needs_a_complete_body_and_a_continue_if_expected() {
     async fn echo(mut stream: Stream, _: crate::Signal) {
         let mut got = [0; 4];
@@ -540,12 +540,21 @@ async fn switching_needs_a_complete_body_and_a_continue_if_expected() {
             assert!(head(&mut client).await.starts_with("HTTP/1.1 101 "));
             assert_eq!(tail(&mut client).await, b"tail", "the discarded body was not handed over");
 
-            let mut client = server.client();
-            client.write_all(ask("/read", "echo", &(fields.to_owned() + "Expect: 100-continue\r\n")).as_bytes()).await.unwrap();
-            assert_eq!(head(&mut client).await, "HTTP/1.1 100 Continue\r\n\r\n");
-            client.write_all((body.to_owned() + "tail").as_bytes()).await.unwrap();
-            assert!(head(&mut client).await.starts_with("HTTP/1.1 101 "));
-            assert_eq!(tail(&mut client).await, b"tail");
+            let request = ask("/read", "echo", &(fields.to_owned() + "Expect: 100-continue\r\n"));
+            for cut in [request.len(), request.len() - 1] {
+                let mut client = server.client();
+                let (first, rest) = request.as_bytes().split_at(cut);
+                client.write_all(first).await.unwrap();
+                if !rest.is_empty() {
+                    // The next read must resume the head search across the final CR/LF.
+                    assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+                    client.write_all(rest).await.unwrap();
+                }
+                assert_eq!(head(&mut client).await, "HTTP/1.1 100 Continue\r\n\r\n");
+                client.write_all((body.to_owned() + "tail").as_bytes()).await.unwrap();
+                assert!(head(&mut client).await.starts_with("HTTP/1.1 101 "));
+                assert_eq!(tail(&mut client).await, b"tail");
+            }
         }
         server.stop().await;
     }

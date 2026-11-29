@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { getHeapStatistics } from "node:v8";
 import { serveProviderWorker } from "./cloud-provider-worker.mjs";
 
-const [mode, trace, hostsPath, stateDir, group, userId] = process.argv.slice(2);
-assert.equal(process.argv.length, 8);
+const [mode, trace, hostsPath, stateDir, group, userId, round] = process.argv.slice(2);
+assert.equal(process.argv.length, 9);
+assert.match(round, /^r[1-9]\d{0,8}$/);
 assert.ok(["success", "overlap", "advertisement", "marker", "provider-failure", "withhold-close", "host-id-mismatch", "late-create",
   "startup-refusal", "catalog-denial", "catalog-count", "catalog-shape", "catalog-pagination", "catalog-disconnect"].includes(mode));
 assert.ok(getHeapStatistics().heap_size_limit <= 128 * 1024 ** 2);
@@ -14,7 +15,7 @@ delete process.env.NODE_OPTIONS;
 process.stdin.resume(); // Drain the transport's actual captured bootstrap bytes.
 const record = (event) => appendFileSync(trace, `${JSON.stringify({ group, ...event })}\n`);
 if (mode === "startup-refusal") { record({ boundary: "before-provider-boot" }); process.exit(2); }
-const state = () => JSON.parse(readFileSync(join(stateDir, "groups-r21/state.json")));
+const state = () => JSON.parse(readFileSync(join(stateDir, `groups-${round}/state.json`)));
 const hosts = () => existsSync(hostsPath) ? JSON.parse(readFileSync(hostsPath)) : [];
 const later = mode === "overlap" && group !== "catalog-page";
 let clock = 0, accountsAfterRegions, firstInventoryPage = true;

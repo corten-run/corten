@@ -646,6 +646,15 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_lf_fails_the_trailer_without_waiting_for_more() {
+        for prefix in [b"0\r\n".as_slice(), b"0\r\nx-first: value"] {
+            let mut decoder = Decoder::chunked(LIMIT);
+            assert!(matches!(decoder.step(&mut Inbox::holding(prefix)), Step::More), "{prefix:?}");
+            assert!(matches!(decoder.step(&mut Inbox::holding(b"\n")), Step::Wrong), "{prefix:?}");
+        }
+    }
+
+    #[test]
     fn trailers_are_a_map_of_their_own_whatever_their_names() {
         let (body, trailers, left) =
             read(Decoder::chunked(LIMIT), b"1\r\nx\r\n0\r\nx-t: 1\r\nContent-Length: 9\r\nx-t: 2\r\n\r\nrest").unwrap();
