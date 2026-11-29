@@ -546,6 +546,11 @@ merges. It does not publish, fetch or verify an archive.
 5. A path under `bench/` that is not valid UTF-8, has a control character (a newline or a tab
    among them) or has a name starting or ending with white space fails as unsupported.
 
+When two open changes grow the same guide near the limit, split a self-contained section
+before merging. Check the combined result, not just each branch: after the first change
+lands, merge the updated base into the second branch and let its pull-request checks pass
+on that merge. Two passing checks against the old base do not check the combined file.
+
 The base is the commit the change merges into: `--base <revision>`, else `CORTEN_BENCH_SIZE_BASE`,
 else the merge base with `origin/main`, also when the checked commit is a merge commit: a topic
 that has merged `main` keeps its own earlier commits behind its first parent, and they are part of
