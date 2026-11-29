@@ -616,6 +616,33 @@ async fn a_partial_page_keeps_no_transform_without_keeping_another_lines_lifetim
 }
 
 #[tokio::test]
+async fn a_partial_page_preserves_redaction_on_joined_cache_control() {
+    for (first_marked, next_marked) in [(false, false), (false, true), (true, false)] {
+        let routes = Table::new().route(
+            "/",
+            get(move |req: Req| async move {
+                let mut first = HeaderValue::from_static(r#"public, note="first"#);
+                let mut next = HeaderValue::from_static(r#"continuation", s-maxage=60"#);
+                first.set_sensitive(first_marked);
+                next.set_sensitive(next_marked);
+                Ok::<_, Error>((
+                    Cache::public(std::time::Duration::from_secs(60)),
+                    appended([(header::CACHE_CONTROL, first), (header::CACHE_CONTROL, next)]),
+                    req.test_page("Partial", html! { <p>"partial"</p> })?,
+                ))
+            }),
+        );
+        let req = Request::get("/").header("corten", "nav").body(Body::empty()).unwrap();
+        let res = app(routes, None).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let policy = &res.headers()[header::CACHE_CONTROL];
+        assert_eq!(policy, r#"private, note="first, continuation""#);
+        assert_eq!(policy.is_sensitive(), first_marked || next_marked);
+        assert_eq!(format!("{policy:?}").contains("continuation"), !(first_marked || next_marked));
+    }
+}
+
+#[tokio::test]
 #[cfg(feature = "compress")]
 async fn a_page_setting_a_cookie_keeps_no_transform_but_not_a_shared_lifetime() {
     let routes = Table::new().route(

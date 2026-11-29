@@ -565,7 +565,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         // Use only the first line's lifetime, but honor a compression opt-out on any line.
         if let header::Entry::Occupied(mut entry) = headers.entry(header::CACHE_CONTROL) {
             let first = entry.get();
-            let browser = match first.to_str() {
+            let mut browser = match first.to_str() {
                 Ok(text) => {
                     let mut rest = entry.iter().skip(1).peekable();
                     let field = field_value(first, &mut rest);
@@ -575,6 +575,8 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
                 Err(_) if no_transform(entry.iter()) => HeaderValue::from_static("private, no-transform"),
                 Err(_) => HeaderValue::from_static("private"),
             };
+            // A retained directive can contain bytes from more than one marked field line.
+            browser.set_sensitive(entry.iter().any(HeaderValue::is_sensitive));
             entry.insert(browser);
         }
     }
