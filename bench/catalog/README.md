@@ -665,7 +665,7 @@ unchecked change can still select an app. A change to the directory of an app th
 and the apps that share a driver it changed (`aspnet-aot` runs the JSON jobs instead), a change
 to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, the toolchain
 files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
-`bench/marketplace/corten` and `bench/live/apps/corten`, like the listed fleet-controller files,
+`bench/marketplace/corten` and `bench/live/apps/corten`, this guide and the listed fleet-controller files
 select Corten and both JSON jobs. This includes `bench/workloads/fleet.mjs` and its unit
 test; the Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
