@@ -80,8 +80,8 @@ export function key(event, input) {
   // they can land on a hinted end, even if the handler refuses it.
   if (input.step === "any") return;
   if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10);
-  else if (event.key === "Home" && input.min !== "") step(input, input.min);
-  else if (event.key === "End" && input.max !== "") step(input, input.max);
+  else if (event.key === "Home" && input.min !== "") step(input, "min");
+  else if (event.key === "End" && input.max !== "") step(input, "max");
   else return;
   event.preventDefault();
 }
@@ -100,14 +100,14 @@ export function sync(decrease, input, increase) {
 
 /**
  * Adds native steps or selects an end; false when there is no accepted edit.
- * @param {HTMLInputElement} field @param {number | string} by
+ * @param {HTMLInputElement} field @param {number | "min" | "max"} by
  */
 function step(field, by) {
   if (field.disabled || field.readOnly) return false;
   const before = field.value;
   // A browser cannot restore the text of an unfinished edit such as "-".
   const input = !before && field.validity.badInput ? /** @type {HTMLInputElement} */ (field.cloneNode()) : field;
-  const end = typeof by === "string" && by === input.max;
+  const end = by === "max";
   const hint = end && input.dataset.stepEnd?.split(",");
   const beforeValid = hint && fits(input);
   try {
@@ -116,7 +116,7 @@ function step(field, by) {
       if (!last || min !== input.min || max !== input.max || spacing !== input.step) return false;
       input.value = alias ? max : last;
       if (alias && !fits(input)) input.value = last;
-    } else if (typeof by === "string") input.value = by;
+    } else if (typeof by === "string") input.value = input[by];
     else if (by > 0) input.stepUp(by);
     else input.stepDown(-by);
 

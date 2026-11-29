@@ -7776,8 +7776,8 @@ rules something out.
     native range hints at full double precision, or native step validation stops admitting
     these off-grid End spellings.
 
-    Last checked: 2026-11-28, finer-minimum End with the mounted widget and native number
-    inputs in Chromium, Firefox and WebKit (Playwright 1.65.1); 2026-11-18, gallery POSTs
+    Last checked: 2026-11-29, gallery POSTs after End on aligned, off-grid and single-step
+    ranges in Chromium, Firefox and WebKit (Playwright 1.65.1); 2026-11-18, gallery POSTs
     without JavaScript in all three engines (Playwright 1.64.1) returned 422 for ordinary
     endpoints and 200 for inward values, and a separate no-JavaScript probe confirmed the
     precise-end counterexample in Chromium and WebKit.

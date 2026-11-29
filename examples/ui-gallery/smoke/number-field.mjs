@@ -419,4 +419,22 @@ async function typedEnd(page, enabled, engine) {
   await last.press("End");
   check("a still valid but stale endpoint cannot move End backwards after mutation", await last.inputValue() === "2000000.51" &&
     await last.getAttribute("data-edits") === "", await last.inputValue());
+
+  await page.goto(url);
+  const only = page.getByLabel("only", { exact: true });
+  await ready("only");
+  await only.evaluate(i => {
+    i.max = i.min;
+    i.value = "0.5";
+    i.dataset.edits = "";
+    i.oninput = i.onchange = e => { i.dataset.edits += e.type + " "; };
+  });
+  await only.press("End");
+  check("End still refuses a stale hint when the bounds coincide",
+    await only.inputValue() === "0.5" && await only.getAttribute("data-edits") === "");
+  await only.press("Home");
+  const home = await only.evaluate(i => ({ value: i.value, valid: i.validity.valid, edits: i.dataset.edits }));
+  const posted = home.valid ? await submit(only) : null;
+  check("Home selects the live minimum even when it equals the maximum", home.value === "0" &&
+    home.edits === "input change " && posted?.status === 200 && posted.post === "only=0", JSON.stringify({ home, posted }));
 }
