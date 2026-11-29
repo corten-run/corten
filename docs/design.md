@@ -13155,16 +13155,14 @@ rules something out.
     allocations are: the same `GET` goes from 23,894 to 23,811 (0.3% fewer), a text answer from
     25,841 to 25,877 (0.1% more) and the page, compressed, from 211,835 to 211,950 (0.05% more).
     A request with a body costs the same on both to a tenth of a percent (22,838 and 22,815,
-    19 allocations), since hyper answers it on both. One kind of request costs more here: one
-    whose head is longer than this connection's first read of 2,560 bytes, where hyper's first
-    read is of 8,192. A request whose `Host` is a name of 4,096 bytes costs 22,503 on hyper's
+    19 allocations), since hyper answers it on both. A request whose `Host` is a name of
+    4,096 bytes costs 22,503 on hyper's
     connection and 24,313 on this one, 8.0% more (the kit's `unstaged-any-long`, a case `main`
     gained while this change was in review; `unstaged-any-encoded` reads the same 1,810
-    more). The buffer grows on the first such head, but the count warms the connection first.
-    [#2333 Corten's own HTTP/1.1 connection searches a head that arrives in pieces one byte at a time](https://github.com/corten-run/corten/issues/2333) found no
-    incomplete-head search in its warmed whole-head profile; checking the long header value's
-    bytes cost 2,462 instructions. A larger first buffer was not built or counted, and the
-    whole-head difference cannot be attributed to its size. A connection that waits for a request holds 7,424 bytes against
+    more). That count does not establish why. On a different revision, `314630a42`, the
+    [warmed profile of the whole long head](https://github.com/corten-run/corten/issues/2333)
+    showed no incomplete-head search; checking the long header value's bytes cost 2,462
+    instructions in that run. A connection that waits for a request holds 7,424 bytes against
     8,471 after one short request, 7,558 against 12,562 after three with a browser's header
     lines, and 2,279 against 2,698 before its client has sent a byte (the median of three
     readings of each). When this Choice was first written, against an earlier `main`, the
@@ -13757,7 +13755,8 @@ rules something out.
     over 5,000 connections, for `main` at `0e1d764fb`, for this change at `568aa8d1a`, with the
     switch off and on (on by one call added to the kit's probe); between `568aa8d1a` and
     `2f8984ddc`, no file under `crates/` differs but in its tests and in documentation comments,
-    so the counts were not taken again in that range;
+    so the counts were not taken again in that range; the warmed `unstaged-any-long-own`
+    profile on `314630a42` showed no incomplete-head search, not a cause for the earlier gap;
     the figures are in the
     text above, and the ones of earlier heads it names were taken the same way against the
     `main` of their time: `f02d8511f` against `8270df196`, `7076a0c95` and `8dbd3db5f` against
@@ -13892,7 +13891,8 @@ rules something out.
     under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
     count at `06a627979` and the limits of the tagged `post` and `deep` placement rows;
     2026-11-28, the fixed response outcomes on both connections at `ae643d990`
-    (`tests::h1_outcomes`).
+    (`tests::h1_outcomes`); 2026-11-29, the warmed whole-head profile and its base revision
+    `314630a42` in the [fragmented-head investigation](https://github.com/corten-run/corten/issues/2333).
 
 ## Rules
 

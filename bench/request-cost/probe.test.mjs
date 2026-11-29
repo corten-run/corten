@@ -6,6 +6,17 @@ import net from "node:net";
 import test from "node:test";
 import { Connection, send } from "./probe.mjs";
 import { cases } from "./requests.mjs";
+import { checkSplitReads } from "./split-reads.mjs";
+
+test("reads may divide a piece but never cross a cut or omit a request", async () => {
+  const reads = (/** @type {number[]} */ sizes) => ["SYSCALL[7,1](288) sys_accept4 ( 3, 0x123, 0x234, 526336 ) [sync] --> Success(0x4)", ...sizes.flatMap((n) => [
+    "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x123, 128, 0, 0x0, 0x0 ) --> [async] ...",
+    `SYSCALL[7,1](45) ... [async] --> Success(0x${n.toString(16)})`,
+  ])];
+  await checkSplitReads(reads([2, 1, 2, 3, 2]), [3, 5], 2);
+  await assert.rejects(checkSplitReads(reads([4, 1]), [3, 5], 1), /across the split at 3/);
+  await assert.rejects(checkSplitReads(reads([3]), [3, 5], 1), /0 of 1/);
+});
 
 const ok = (/** @type {string} */ body, more = "", status = "200 OK") => `HTTP/1.1 ${status}\r\ncontent-length: ${body.length}\r\ndate: now\r\n${more}\r\n${body}`;
 
@@ -63,6 +74,23 @@ test("send writes whole batches of the depth, each after the answers to the one 
   const { reads } = await sending(() => ok("ok"), "pipeline", 10, 4);
   assert.equal(total(reads), 8);
   assert.ok(Math.max(...reads) <= 4, `a read brought ${Math.max(...reads)} requests`);
+});
+
+test("an empty queue sampled before arrival is not a read", async () => {
+  const server = await standIn(() => null);
+  const connection = await Connection.open(server.port);
+  try {
+    connection.write(Buffer.from("abc"));
+    const samples = ["0 0 bytes_received:2", "0 0 bytes_received:3", "3 0 bytes_received:3", "0 0 bytes_received:3"];
+    await connection.waitForRead(async () => {
+      assert.ok(samples.length, "read after the drain");
+      return `ESTAB ${samples.shift()}`;
+    });
+    assert.deepEqual(samples, []);
+  } finally {
+    connection.socket.destroy();
+    await server.close();
+  }
 });
 
 test("the long head in pieces waits for a read before each next write", async () => {

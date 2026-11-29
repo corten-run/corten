@@ -1,7 +1,9 @@
 // Starts the probe held to one CPU, under callgrind or not, and talks HTTP/1.1 to it.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { checkSplitReads } from "./split-reads.mjs";
 import net from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -19,6 +21,7 @@ import { Answers, cases, masked, unexpected } from "./requests.mjs";
 const ALLOCATOR = { LD_PRELOAD: "libjemalloc.so.2", MALLOC_CONF: "background_thread:false,tcache_max:524288", PROBE_ALLOCATOR: "jemalloc" };
 const IDLE_FRAME = "IDLE_ALLOCATOR";
 const socketStats = promisify(execFile);
+const splitCuts = (/** @type {number} */ length) => [37, 2048, length - 2];
 
 /** @param {import("node:stream").Readable} stdout */
 function idleFrames(stdout) {
@@ -200,12 +203,18 @@ export class Connection {
   }
 
   /** Do not write the next piece until the probe has read all bytes through this one. */
-  async waitForRead() {
+  async waitForRead(sample = async () => {
+    const { remoteAddress, remotePort, localAddress, localPort } = this.socket;
+    const filter = `src ${remoteAddress}:${remotePort} and dst ${localAddress}:${localPort}`;
+    return (await socketStats("ss", ["-4HntiO", filter], { timeout: this.patience })).stdout;
+  }) {
     const until = performance.now() + this.patience;
+    let arrived = false;
     do {
-      const { stdout } = await socketStats("ss", ["-4HntiO", `src 127.0.0.1:${this.port} and dst 127.0.0.1:${this.socket.localPort}`], { timeout: this.patience });
-      // A TCP ACK alone means the kernel received it. Recv-Q counts bytes the probe has not read.
-      if (/^ESTAB\s+0\s/.test(stdout) && Number(/\bbytes_received:(\d+)/.exec(stdout)?.[1]) === this.socket.bytesWritten) return;
+      const stdout = await sample();
+      // Linux samples Recv-Q before bytes_received. Only a later sample can prove the drain.
+      if (arrived && /^ESTAB\s+0\s/.test(stdout)) return;
+      arrived ||= Number(/\bbytes_received:(\d+)/.exec(stdout)?.[1]) === this.socket.bytesWritten;
     } while (!this.closed && performance.now() < until);
     throw new Error("the probe did not read the previous piece of the request head");
   }
@@ -269,7 +278,7 @@ export async function send(connection, name, count, depth = 1) {
     if (cases[name]?.split) {
       if (depth !== 1) throw new Error(`${name} sends one split head at a time`);
       let from = 0;
-      for (const cut of [37, 2048, request.length - 2]) {
+      for (const cut of splitCuts(request.length)) {
         connection.write(request.subarray(from, cut));
         await connection.waitForRead();
         from = cut;
@@ -310,6 +319,9 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
   const { configuration, hosts, own } = /** @type {typeof cases[string]} */ (cases[name]);
+  const split = cases[name]?.split;
+  const trace = join(directory, "syscalls");
+  if (split) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
   const probe = await start(binary, configuration, { cpu, port, hosts, own, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
@@ -330,6 +342,11 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
     await connection.close();
   } finally {
     await probe.stop();
+  }
+  if (split) {
+    const length = /** @type {typeof cases[string]} */ (cases[name]).request(port).length;
+    const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
+    await checkSplitReads(lines, [...splitCuts(length), length], WARM + COUNTED);
   }
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
   const first = "callgrind.2-01";

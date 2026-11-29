@@ -92,7 +92,8 @@ pub(crate) struct Scanned {
 /// `is_complete_fast`).
 pub(crate) fn may_be_whole(bytes: &[u8], had: usize) -> bool {
     let bytes = &bytes[had.saturating_sub(3)..];
-    memchr::memchr_iter(b'\n', bytes).any(|at| {
+    // The portable word search needs no runtime CPU dispatch on each unfinished read.
+    memchr::arch::all::memchr::One::new(b'\n').iter(bytes).any(|at| {
         let rest = &bytes[at + 1..];
         rest.starts_with(b"\n") || rest.starts_with(b"\r\n")
     })
@@ -628,9 +629,8 @@ mod tests {
             let mut prefix = b"GET / HTTP/1.1\r\nhost: ".to_vec();
             prefix.extend(std::iter::repeat_n(b'x', padding));
             for ending in [b"\r\n\r\n".as_slice(), b"\n\n", b"\r\n\n", b"\n\r\n", b"\n\r", b"\r\r", b"\nx\n", b""] {
-                let head = [prefix.as_slice(), ending].concat();
-                for after in [b"".as_slice(), b"GET /next HTTP/1.1\r\n"] {
-                    let bytes = [head.as_slice(), after].concat();
+                for (leading, after) in [(b"".as_slice(), b"".as_slice()), (b"", b"GET /next HTTP/1.1\r\n"), (b"\n\r\n", b"")] {
+                    let bytes = [leading, prefix.as_slice(), ending, after].concat();
                     for had in 0..=bytes.len() {
                         // The old byte search accepted these endings in the new bytes and the three before them.
                         let window = &bytes[had.saturating_sub(3)..];

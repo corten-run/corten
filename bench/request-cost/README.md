@@ -83,9 +83,11 @@ switch-off runs.
 
 The split case sends one request at a time. After each nonfinal write the client uses Linux
 `ss -ti` (iproute2) to check the probe's endpoint of that connection: it must have received
-all bytes written so far and its receive queue must be empty. A delay or a TCP acknowledgement
-alone would not prove the application had read the piece. The client, not the serving thread,
-checks the socket; no extra HTTP requests enter the count.
+all bytes written so far, then a later sample must show its receive queue empty. Those two
+fields of one sample are not an atomic snapshot. In split instruction and allocation runs the
+client also checks Valgrind's syscall log: a serving-thread read must end at each cut and at
+each request's end, or the run has no figure. A piece may take more than one read. Neither
+check adds code to the serving thread or another HTTP request to the count.
 
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
 `App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate
@@ -133,7 +135,8 @@ which are read in line. Every answer is checked
 against the table: a 200, the encoding or none, and the body, which for the page is the whole of
 it from its doctype to its last row. The compressed page is decompressed (with Node's own zstd)
 and checked as the page is. `count.mjs --depth 16` writes 16
-requests at a time, as a client that pipelines does; the rows read that way have been
+requests at a time, as a client that pipelines does. Without `--cases`, depths above one omit
+split cases; explicitly naming one at those depths is an error. The rows read that way have been
 `pipeline`, `get`, `unstaged` and `text`, and are those four and `pipeline-own`.
 
 ## Running it
@@ -143,7 +146,7 @@ zstd), `git`, `taskset`, `getconf`, valgrind, jemalloc (`libjemalloc.so.2`), `pk
 headers. On Debian 13, or in the `rust:1-trixie` container with Node added:
 
 ```sh
-apt-get update && apt-get install -y valgrind libjemalloc2 pkg-config libzstd-dev
+apt-get update && apt-get install -y iproute2 valgrind libjemalloc2 pkg-config libzstd-dev
 ```
 
 Build the probe against each commit to compare, one after another in one directory outside the

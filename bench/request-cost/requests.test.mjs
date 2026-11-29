@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import zlib from "node:zlib";
-import { Answers, OWN, cases, masked, named, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, OWN, cases, countCases, masked, named, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+
+test("pipelined counts default to non-split cases and reject explicit splits", () => {
+  assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
+  assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split")));
+  for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
+    assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
+  }
+});
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
 

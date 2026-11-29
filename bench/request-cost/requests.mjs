@@ -109,6 +109,15 @@ export const cases = {
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
 };
 
+/** At pipeline depth, keep the ordinary defaults but reject an explicitly named split case before counting anything.
+ * @param {string | undefined} list @param {number} depth */
+export function countCases(list, depth) {
+  const names = list === undefined ? Object.keys(cases).filter((name) => depth === 1 || !cases[name]?.split) : named(list);
+  const incompatible = depth !== 1 && names.find((name) => cases[name]?.split);
+  if (incompatible) throw new Error(`${incompatible} sends one split head at a time`);
+  return names;
+}
+
 /** The cases a list names, or an error naming the one that is not a case. @param {string} list */
 export function named(list) {
   const names = list.split(",");
