@@ -1510,7 +1510,11 @@ rules something out.
     matchit: a connection loop, stages, a router, handlers and the readers they take. axum left
     it in four steps, each measured, and tower's traits stay only at its edges: `App::layer`
     takes a tower layer, and the whole router is a tower `Service` for a server of the app's
-    own.** Each part is one of these, and each is built on the one before it:
+    own.** Keep these edges available by default. An app can start a trace span before routing,
+    name it in middleware once the route is known, and record the status of the final response,
+    including an error page. The matched-route middleware alone does not surround that work.
+    The [Chase Sets pilot's layer and middleware](https://github.com/chase-sets/chase-sets/blob/df07713193ddf8c6bc54d3933e892ccd07111ed3/deployables/corten-pilot/platform/src/telemetry.rs#L218-L291)
+    use both this way (checked 2026-11-29). Each part of the request path is built on the one before it:
 
     1. Transport: tokio's TCP listeners, and the app's own (`corten::Listener`, a TLS step in
        `serve_wrapped`). UDP is only HTTP/3's, which [Limit 14](#limit-http1) leaves to the proxy.
@@ -2172,6 +2176,8 @@ rules something out.
     which is why the dispatch suite comes first and an opt-in protocol must not silently
     weaken a security bound even though the no-proxy live app already fails).
 
+    Revisit the tower edge if the ordinary middleware stage can cover these whole-request uses
+    or a breaking change in tower's traits would reach apps.
     Revisit when: a router of Corten's cannot pass the dispatch suite without changing a case
     (other than the deliberate `501` and empty-segment changes migration step 1 records), or
     counts more than axum's on any request measured in step 2 (that step then waits, and this
