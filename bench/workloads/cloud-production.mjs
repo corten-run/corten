@@ -273,6 +273,8 @@ export function productionDispatch({ processRun, provider, interrupted, historic
         return unsentCreate;
       }
     }
+    // A supervised terminal archive transfer rechecks local custody after the last await before spawning SFTP.
+    if (args[0] === "scp") args[5]?.beforeTransfer?.();
     let result, failure;
     // An in-process provider engine awaits once more before its request, so it receives the
     // same guard and calls it after that await. The private provider worker is another

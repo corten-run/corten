@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertFleetCensus, bootstrapWorkspaceScript, canSkipHostChromium, fleetCatalogCommand, fleetRegion, installBenchmarkUnit, ownedDroplet, reservation, rootManagerCheckSeconds, rootManagerDrainSeconds, stagedFleet, tags, terminalUnit, validateLaunchFleet } from "./cloud-contract.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { archiveLimit, archiveMembers, digest, discardPublicationStage, durable, durableCopy, durableNew, evidenceFileIdentity, extractArchive, fileHash, physical, regular, resolveStateRoot, syncDirectory,
-  pinEvidenceTree, treeHash, verifyArchiveTree, withVerifiedArchive } from "./cloud-local.mjs";
+  pinEvidenceTree, treeHash, verifyArchiveTree, withReservedDownload, withVerifiedArchive } from "./cloud-local.mjs";
 import { absentCollectionCandidate, absentCollectionPolicy, campaignOutcome, controllerFailure, controllerState, erroredCreate, fleetCatalogResult, full,
   pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
 import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
@@ -146,7 +146,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     heldLock.own();
     assert.ok(regular(statePath, 1024 * 1024).equals(sealedStateBytes), "sealed reservation changed; preserve custody");
   };
-  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined) => {
+  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt) => {
     controllerState(value, options.round);
     // An interrupted ordinary save can leave its exclusive staging file behind.
     // Never consume it or let it prevent a failure-only write under retained custody.
@@ -154,9 +154,19 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     const bytes = stateBytes(value);
     if (!pinnedRetirement) {
       requireSealedState();
-      durable(staging, bytes);
-      requireSealedState();
-      replace(staging, statePath); syncDirectory(local);
+      const publish = () => { replace(staging, statePath); syncDirectory(local); };
+      if (beforeArchiveReceipt) {
+        const fd = openSync(staging, "wx", 0o600);
+        try {
+          writeFileSync(fd, bytes); fsyncSync(fd); syncDirectory(local);
+          const staged = handoffStateSnapshot(staging);
+          assert.ok(sameStateVersion(staged.stat, fstatSync(fd, { bigint: true })) && staged.bytes.equals(Buffer.from(bytes)),
+            "archive transfer receipt stage changed; preserve custody");
+          requireSealedState(); beforeArchiveReceipt();
+          assert.ok(sameStateVersion(staged.stat, lstatSync(staging, { bigint: true })), "archive transfer receipt stage changed; preserve custody");
+          publish();
+        } finally { closeSync(fd); }
+      } else { durable(staging, bytes); requireSealedState(); publish(); }
       if (sealedStateBytes) sealedStateBytes = Buffer.from(bytes);
       return;
     }
@@ -302,7 +312,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const row = state.control.ledger.at(-1);
         try {
           boundary(); assert.equal(row.request, registration.request);
-          row.localTerminal = true; row.code = r.status; writeState(state);
+          const beforeReceipt = registration.beforeReceipt;
+          beforeReceipt?.();
+          row.localTerminal = true; row.code = r.status;
+          writeState(state, renameSync, beforeReceipt ? "archive-receipt" : undefined, beforeReceipt);
         } catch (error) { preserveOperationLock = true; throw error; }
         await controlCheckpoint(interrupted);
       }
@@ -636,7 +649,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     launchHostKey(local, state);
     return result;
   }
-  const transport = async (binary, args, timeout, allowFail, deferCleanup) => {
+  const transport = async (binary, args, timeout, allowFail, deferCleanup, checkTransfer) => {
     await own(); assert.ok(state.id && state.ip, "bound host required");
     const mixedRecovery = state.group === "mixed-production" && (options.cancelMixedWait || options.retireFailedNative && !groupedPreplan);
     const pinnedKey = mixedRecovery ? mixedWait.knownHostsSha256 : options.r21MeasuredCheckout ? recoveryApproval.knownHostsSha256 : undefined;
@@ -644,6 +657,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     if (existsSync(join(local, "known_hosts"))) regular(join(local, "known_hosts"), 1024 * 1024);
     let startedAtMs;
     const invoke = (hostOptions) => {
+      checkTransfer?.(true);
       let registration;
       if (state.control) {
         assert.equal(state.control.helperSha256, guardianSha256, "control source changed; preserve host");
@@ -651,6 +665,14 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const intent = controlRequest(state, binary, args, timeout ?? 60000, controlEpoch, sealing);
         state.control.ledger.push({ request: intent, localTerminal: false }); save();
         registration = controlRegistration(intent);
+        if (checkTransfer) {
+          const pending = Buffer.from(stateBytes(state));
+          const checkPending = (empty) => {
+            checkTransfer(empty);
+            assert.ok(regular(statePath, 1024 * 1024).equals(pending), "archive transfer state changed; preserve custody");
+          };
+          registration = { ...registration, beforeTransfer: () => checkPending(true), beforeReceipt: checkPending };
+        }
       }
       startedAtMs = Date.now();
       return execute(binary, [...hostOptions, ...args], timeout, allowFail, undefined, undefined, registration);
@@ -661,7 +683,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     return { ...result, startedAtMs };
   };
   const ssh = (script, timeout = 60000, allowFail = false, deferCleanup) => transport("ssh", [`root@${state.ip}`, script], timeout, allowFail, deferCleanup);
-  const scp = (from, to) => transport("scp", ["-q", from, to], 15 * 60000);
+  const scp = (from, to, checkTransfer) => transport("scp", ["-q", from, to], 15 * 60000, undefined, undefined, checkTransfer);
   async function waitForSsh() {
     const windowMs = 120000, spacingMs = 5000, attempts = windowMs / spacingMs;
     let previous = now(); const deadline = previous + windowMs;
@@ -1948,6 +1970,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           assert.fail("offline handoff not acknowledged; preserve host");
         }
         const sealed = state.control?.monitor?.phase === "closed" || offlineAck;
+        const checkCollectionLock = state.control?.monitor?.phase === "closed" && !options.r21MeasuredCheckout ? heldLock.own : undefined;
+        const expected = !state.archiveSha256 && checkCollectionLock ? `${archive}.expected.sha256` : undefined;
+        const savedObservation = expected && lstatSync(expected, { throwIfNoEntry: false }) ? regular(expected, 128) : undefined;
         const groupedCandidate = !options.r21MeasuredCheckout && state.status === "running" && groupedFailureCandidate(state);
         if (groupedCandidate && failedMonitorRecovery) assert.ok(state.launchHostKeySha256, "no launch-established host key; preserve host");
         const grouped = groupedCandidate && state.launchHostKeySha256
@@ -2051,14 +2076,34 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           if (!idleScript) await ssh(setupCandidate ? `if test -e /bench/results.tgz || test -L /bench/results.tgz; then
 test -f /bench/results.tgz && test ! -L /bench/results.tgz && test "$(stat -c '%s' -- /bench/results.tgz)" -le ${archiveLimit}
 else ${pack}; fi` : pack, 11 * 60000);
-          const { hash } = await remoteHash(sealed && unitState === "terminal" && !options.r21MeasuredCheckout), download = `${archive}.download`;
+          const terminal = unitState === "terminal" && !options.r21MeasuredCheckout;
+          const { hash } = await remoteHash(sealed && terminal && !savedObservation), download = `${archive}.download`;
+          let checkObservation;
+          if (expected && (terminal || savedObservation)) {
+            // Keep the original remote digest even if SFTP never acknowledges.
+            const bytes = Buffer.from(`${hash}  results.tgz\n`);
+            heldLock.own();
+            if (savedObservation) assert.ok(savedObservation.equals(bytes), "original archive hash observation differs; preserve host");
+            else durableNew(expected, bytes, heldLock.own);
+            checkObservation = () => {
+              assert.ok(regular(expected, bytes.length).equals(bytes), "original archive hash observation differs; preserve host");
+            };
+            checkObservation();
+          }
           // Reserve the destination before SCP, so a crash cannot make it look retryable.
-          durable(download, ""); await scp(`root@${state.ip}:/bench/results.tgz`, download);
-          // Re-write through a synced exclusive file; never replace unexplained evidence.
-          durableCopy(download, `${archive}.synced`, hash); renameSync(`${archive}.synced`, archive); syncDirectory(local);
-          state.archiveSha256 = hash; save();
-        }
-        verifyArchive(); await archiveMembers(archive, state.archiveSha256); check();
+          const transfer = async (checkDestination) => {
+            const custody = checkDestination && ((empty) => { checkCollectionLock(); checkObservation?.(); checkDestination(empty); });
+            await scp(`root@${state.ip}:/bench/results.tgz`, download, custody);
+            custody?.();
+            durableCopy(download, `${archive}.synced`, hash, { archive, check: custody });
+            checkCollectionLock?.();
+          };
+          if (checkCollectionLock) { checkCollectionLock(); await withReservedDownload(download, transfer); }
+          else { durable(download, ""); await transfer(); }
+          state.archiveSha256 = hash;
+          verifyArchive(); checkCollectionLock?.(); save();
+        } else verifyArchive();
+        await archiveMembers(archive, state.archiveSha256); check();
         if (!state.evidence) {
           const extracted = mkdtempSync(join(local, "evidence-"));
           (state.extractionAttempts ??= []).push(basename(extracted)); save();
@@ -2089,13 +2134,14 @@ else ${pack}; fi` : pack, 11 * 60000);
           const deletion = ["compute", "droplet", "delete", state.id, "--force"];
           if (sealed) {
             const { hash, stamp } = await remoteHash(); assert.equal(hash, state.archiveSha256, "exit archive changed");
+            const requireCollectionCustody = checkCollectionLock && (() => { checkCollectionLock(); unchanged(); });
             const requireDispatchCustody = (includeTree = true) => {
               if (includeTree) treeUnchanged();
               unchanged(); requireApprovedSeal(); requireSealedState();
             };
             // Account check, then transport's exact ownership check, then one short
             // SSH fence. The hashes and provider reads are outside its freshness budget.
-            await execute("doctl", deletion, 120000, true, { unchanged, ...(sealedRecovery ? {
+            await execute("doctl", deletion, 120000, true, { unchanged: requireCollectionCustody ?? unchanged, ...(sealedRecovery ? {
               publishIntent() {
                 requireDispatchCustody();
                 state.deletionIntentAt = new Date().toISOString(); save("deletion-intent");
@@ -2113,7 +2159,7 @@ else ${pack}; fi` : pack, 11 * 60000);
             } }, undefined, undefined, sealedRecovery ? includeTree => {
               try { requireDispatchCustody(includeTree); } catch { return false; }
               return true;
-            } : undefined);
+            } : requireCollectionCustody);
           } else {
             assert.ok(await inspectUnit(), "unit became active; preserve host"); await own(); check(); unchanged();
             state.deletionIntentAt = new Date().toISOString(); save("deletion-intent"); await execute("doctl", deletion, 120000);
