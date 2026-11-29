@@ -378,11 +378,16 @@ cycle. The fixture-backed windows in r128 hit the former 16-cycle cap after 40 t
 `--passes`, `--duration`, `--warmup`, `--calibration`, `--tail-seconds` and `--max-cycles`
 are explicitly bounded. A cycle budget exhausted before the window ends is a failure, not an
 invented offered rate. All attempted operations and draining work remain in raw evidence.
+The 64-cycle cap is an input change for future bindings, not a change to earlier runs.
 After timing and participant cleanup, the runner can store larger timing JSON receipts as
-gzip. The logical paths, original bytes and receipt digests are unchanged. The verifier
-checks the stored tree's original 1 GiB ceiling, accepts either plain or packed receipts
-(never both at one path), and limits expansion to 32 MiB per receipt and 4 GiB total packed
-payload. A packing failure makes the run unpublishable; it is not a measurement result.
+gzip. A non-root Linux standalone run keeps plain receipts rather than modifying directories
+owned by its containers. The logical paths, original bytes and receipt digests are unchanged.
+The runner and verifier check the original 1 GiB and 100,000-entry limits on the stored tree;
+packing saves bytes, not entries. The verifier accepts either plain or packed receipts (never
+both at one path), with up to 32 MiB per decoded receipt and 4 GiB across the distinct packed
+receipts. These checks still apply if a faster or differently configured run produces more
+cycles. If packing fails or is interrupted, preserve the output as failed; do not edit it to
+qualify it. A pack or storage limit failure is apparatus failure, not a measured outcome.
 Rates count actual complete-cycle operations over actual elapsed time including drain, so the
 reported mix stays exact. Primary HTTP latency and full client journey latency are separate;
 the latter includes native discovery, CSRF, readbacks, parsing and observation overhead.

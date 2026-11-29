@@ -7,6 +7,7 @@ const roles = ["app", "upstream", "load"];
 const idPattern = /^[a-f0-9]{64}$/;
 
 export const timingJsonMax = 32 * 1024 ** 2, timingJsonExpandedMax = 4 * 1024 ** 3;
+export const nativeEvidenceStorage = Object.freeze({ files: 100000, bytes: 1024 ** 3, fileBytes: 256 * 1024 ** 2, depth: 64 });
 const timingJsonMin = 16 * 1024;
 export function packedTimingPath(path) {
   return /^measurement\/[a-z][a-z0-9-]*\/(?:fixture|api)\/(?:calibration-0|steady-[1-5])\/(?:(?:settings|window|(?:final-)?upstream-ledger|receipt|resource-boundaries)|(?:cycle|warmup)_\d{1,3}\/(?:capture|request_\d{1,5}))\.json$/.test(path);
@@ -69,6 +70,24 @@ export function packTimingEvidence(root) {
     }
   };
   visit("measurement", 0);
+}
+
+// Report a count or size overflow before the runner seals an apparently successful native round.
+export function checkNativeEvidenceStorage(folder, limits = nativeEvidenceStorage) {
+  let entries = 0, bytes = 0;
+  const visit = (directory, depth) => {
+    assert.ok(depth <= limits.depth);
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      assert.ok(++entries <= limits.files, "artifact count exceeded");
+      const path = join(directory, entry.name), stat = lstatSync(path);
+      if (stat.isDirectory()) visit(path, depth + 1);
+      else {
+        assert.ok(stat.isFile() && stat.nlink === 1 && stat.size <= limits.fileBytes, "unsafe/oversized artifact");
+        bytes += stat.size; assert.ok(bytes <= limits.bytes, "artifact bytes exceeded");
+      }
+    }
+  };
+  visit(folder, 0);
 }
 
 // Persist the original response before parsing it, including unsuccessful reads.

@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { boundedQualificationProbes, qualificationProbes } from "../marketplace/qualification-fixture.mjs";
 import { boundedFeatureProfile, featureProfile, produceBoundedQualification, qualification,
   validateActiveQualification } from "../marketplace/feature-contract.mjs";
-import { cpuBoundary, replayCpuBoundary, participantEvidence, packTimingEvidence, unpackTimingJson } from "./producer-evidence.mjs";
+import { checkNativeEvidenceStorage, cpuBoundary, nativeEvidenceStorage, replayCpuBoundary, participantEvidence,
+  packTimingEvidence, unpackTimingJson } from "./producer-evidence.mjs";
 import { pageProjection, probeProjection, producerEvidenceFiles, qualificationEvidence, replayQualificationEvidence } from "./qualification-evidence.mjs";
 import { runQualificationWorker } from "./qualify-worker.mjs";
 
@@ -46,6 +47,17 @@ test("post-run timing compression preserves exact bytes and leaves other receipt
   assert.throws(() => packTimingEvidence(dir), /already exists/);
   assert.deepEqual(readFileSync(path), bytes);
   assert.deepEqual(readFileSync(`${path}.gz`), packed);
+}));
+
+test("packing can clear the stored-byte budget but cannot clear the entry budget", () => temporary((dir) => {
+  const path = join(dir, "measurement/corten/fixture/steady-1/cycle_0/request_1.json");
+  const bytes = Buffer.from(`{"sample":"${"fixture".repeat(5000)}"}`);
+  mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes);
+  const limits = { ...nativeEvidenceStorage, bytes: bytes.length - 1, files: 6 };
+  assert.throws(() => checkNativeEvidenceStorage(dir, limits), /artifact bytes exceeded/);
+  packTimingEvidence(dir);
+  checkNativeEvidenceStorage(dir, limits);
+  assert.throws(() => checkNativeEvidenceStorage(dir, { ...limits, files: 5 }), /artifact count exceeded/);
 }));
 
 test("CPU sidecars retain original ID-bound bytes and replay both boundaries from real files", () => temporary(async (dir) => {

@@ -21,7 +21,8 @@ import { buildInputPaths, sourceAuditIdentity, verifySourceAudit, nativeDeployme
 import { replayResponseEvidence } from "./response-evidence.mjs";
 import { replayExecutionInputs } from "./execution-inputs.mjs";
 import { producerEvidenceFiles, qualificationProbeKeys, qualificationScope, replayQualificationEvidence } from "./qualification-evidence.mjs";
-import { packedTimingPath, readTimingFile, replayCpuBoundary, timingJsonExpandedMax, unpackTimingJson } from "./producer-evidence.mjs";
+import { nativeEvidenceStorage, packedTimingPath, readTimingFile, replayCpuBoundary, timingJsonExpandedMax, timingJsonMax,
+  unpackTimingJson } from "./producer-evidence.mjs";
 import { replayStatsClient } from "./stats.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -29,8 +30,7 @@ const sources = ["fixture", "api"], roles = ["app", "upstream", "load"];
 const gaps = new Set(["native-form-unavailable", "independent-alert-readback-unavailable", "native-body-extraction-failed",
   "capture-failed-after-primary-start", "preparation-or-injector-failed", "native-preparation-failed"]);
 const windowOutcome = (slot) => slot == null ? "not-run" : ["not-run", "failed", "measured", "calibration-or-window-rejected"].includes(slot.outcome) ? slot.outcome : "invalid-outcome";
-export const limits = Object.freeze({ files: 100000, bytes: 1024 ** 3, fileBytes: 256 * 1024 ** 2,
-  jsonBytes: 32 * 1024 ** 2, depth: 64, gitTimeoutMs: 60000 });
+export const limits = Object.freeze({ ...nativeEvidenceStorage, jsonBytes: timingJsonMax, gitTimeoutMs: 60000 });
 const equal = (a, b) => assert.ok(isDeepStrictEqual(a, b), "saved evidence differs");
 const keys = (value, expected) => equal(Object.keys(value).sort(), [...expected].sort());
 // Exact pre-migration mixed-production registry digest, not an alternative active
