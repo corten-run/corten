@@ -2507,8 +2507,9 @@ maintainer instead. r16's report, the first to read it, found no drift and no wa
    client (Spring) gets 1 s, since it drops an expired connection late (with 4 s set, it reused
    connections idle 4.8 to 5.3 s in four of five runs of the check). Node's `fetch` (the JavaScript apps) and Rails' `Net::HTTP` (2 s by
    default) already stay under 5 s, and Laravel's client opens a connection per request. None of
-   these adds a retry; Go's transport and the JDK client retry a request lost on a reused connection
-   on their own, which hides the loss without preventing it. The Express-on-Bun deployment
+   these adds a retry. Spring's JDK client disables automatic reconnect and replay. Gin's page
+   transport can still replay a request lost on a reused connection; its JSON handlers use a
+   separate client that does not reuse upstream connections. The Express-on-Bun deployment
    (`bench/deployments/express-bun`) is an exception: it runs the same Express handlers under Bun
    1.4.5, whose `fetch` keeps an idle connection for 5 minutes unless told otherwise (the
    pinned source's `arm_idle_timeout` in `src/http/HTTPContext.rs`). It is a functional
