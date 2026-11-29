@@ -563,35 +563,48 @@ test("production SFTP refuses before transfer when its pending row was removed",
   assert.equal(readFileSync(join(h.local, "results.tgz.download")).length, 0);
 });
 
-test("SFTP acknowledgement never publishes a substituted staged receipt", async t => {
+for (const change of ["stage", "state", "lock"]) test(`SFTP acknowledgement refuses a changed ${change} during receipt publication`, async t => {
   const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
   const path = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(path));
   closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(path, JSON.stringify(closed));
-  const opened = new Map(); let replace, pending;
-  const open = fs.openSync, sync = fs.fsyncSync;
+  const opened = new Map(); let changed = false, pending, expectedState, receiptStage;
+  const open = fs.openSync, sync = fs.fsyncSync, read = fs.readSync;
   t.mock.method(fs, "openSync", (file, flags, ...rest) => {
     const fd = open(file, flags, ...rest);
-    if (typeof file === "string" && /^state\.json(?:\..*)?\.tmp$/.test(basename(file)) && flags === "wx") opened.set(fd, file);
+    if (typeof file === "string" && /^state\.json(?:\..*)?\.tmp$/.test(basename(file))) opened.set(fd, file);
+    else opened.delete(fd);
     return fd;
   });
   t.mock.method(fs, "fsyncSync", fd => {
     sync(fd); const stage = opened.get(fd); opened.delete(fd);
-    if (!pending || !stage || replace) return;
+    if (!pending || !stage || receiptStage) return;
     const forged = JSON.parse(readFileSync(stage)), row = forged.control.ledger.at(-1);
     if (!row.localTerminal || row.request.invocation.channel !== "sftp") return;
+    receiptStage = stage;
+    if (change !== "stage") return;
     renameSync(stage, `${stage}.original`); row.code = 91;
-    replace = Buffer.from(JSON.stringify(forged)); writeFileSync(stage, replace, { flag: "wx" });
+    writeFileSync(stage, JSON.stringify(forged), { flag: "wx" }); changed = true;
+  });
+  t.mock.method(fs, "readSync", (fd, ...args) => {
+    const count = read(fd, ...args);
+    if (changed || change === "stage" || !receiptStage || opened.get(fd) !== receiptStage) return count;
+    changed = true;
+    if (change === "lock") writeFileSync(join(h.local, "operation.lock"), "replacement lock\n");
+    else { expectedState = Buffer.concat([pending, Buffer.from(" \n")]); writeFileSync(h.statePath, expectedState); }
+    return count;
   });
   syncBuiltinESMExports();
-  t.after(() => { fs.openSync.mock?.restore(); fs.fsyncSync.mock?.restore(); syncBuiltinESMExports(); });
+  t.after(() => { fs.openSync.mock?.restore(); fs.fsyncSync.mock?.restore(); fs.readSync.mock?.restore(); syncBuiltinESMExports(); });
   const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
     processRun(...args) { if (args[0] === "scp") pending = readFileSync(h.statePath); return h.run(...args); },
-    interrupted: () => Boolean(replace) });
+    interrupted: () => changed });
   const error = await h.task({ run }).collect().then(() => null, cause => cause);
-  assert.ok(replace && pending);
-  assert.ok(readFileSync(h.statePath).equals(pending), "substituted stage became the saved acknowledgement");
-  assert.match(error?.message ?? "", /archive transfer receipt stage changed/);
+  assert.ok(changed && pending);
+  assert.ok(readFileSync(h.statePath).equals(expectedState ?? pending), "saved an acknowledgement after receipt custody changed");
+  assert.match(error?.message ?? "", change === "stage" ? /archive transfer receipt stage changed/
+    : change === "state" ? /archive transfer state changed/ : /operation\.lock (?:changed|was replaced)/);
   assert.ok(existsSync(join(h.local, "operation.lock")));
+  if (change === "lock") assert.equal(readFileSync(join(h.local, "operation.lock"), "utf8"), "replacement lock\n");
   assert.ok(!existsSync(join(h.local, "results.tgz"))); assert.equal(h.deletes, 0);
 });
 

@@ -159,10 +159,11 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const fd = openSync(staging, "wx", 0o600);
         try {
           writeFileSync(fd, bytes); fsyncSync(fd); syncDirectory(local);
-          beforeArchiveReceipt(); requireSealedState();
           const staged = handoffStateSnapshot(staging);
           assert.ok(sameStateVersion(staged.stat, fstatSync(fd, { bigint: true })) && staged.bytes.equals(Buffer.from(bytes)),
             "archive transfer receipt stage changed; preserve custody");
+          requireSealedState(); beforeArchiveReceipt();
+          assert.ok(sameStateVersion(staged.stat, lstatSync(staging, { bigint: true })), "archive transfer receipt stage changed; preserve custody");
           publish();
         } finally { closeSync(fd); }
       } else { durable(staging, bytes); requireSealedState(); publish(); }
