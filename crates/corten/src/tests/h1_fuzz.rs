@@ -1528,8 +1528,9 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
 
 /// The list lets through a few streams of a run made at random, not the run, and a few of each
 /// class: the first class (a refusal of a long head) in fewer than one stream of 200, and each of
-/// the stricter two in fewer than one of 2,000. A run of 255,174 streams at `a5496b2f8` listed 235,
-/// 9 and 30; the suite's run of 8,174 lists 6, none and 1.
+/// the stricter two in fewer than one of 2,000. With the browser-name generator and body reader
+/// together, the suite's seeded run of 8,174 streams lists 2, 0 and 0. The long run lists
+/// 209, 6 and 53 of 255,174, with four failures outside the list (`docs/design.md#choice-own-http1`).
 fn bounded(found: &Found) {
     let first = found.listed - found.bare_lfs - found.both_framings;
     let classes = [(LIMIT_OR_GRAMMAR, first, 200), (BARE_LF, found.bare_lfs, 2_000), (BOTH_FRAMINGS, found.both_framings, 2_000)];

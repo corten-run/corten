@@ -243,10 +243,10 @@ the switch off.
 The body is read from the socket only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits in the socket, so a handler that reads slowly holds its
 client back, and a body no handler reads costs the server what came with its head. As with
-hyper, there is no separate body-read timeout: the request deadline bounds a slow body while
-the handler is running, but a background task that keeps the body unread after the answer
-can keep the connection open without a body-read deadline. A body its handler left unfinished
-is read past only where that takes no waiting, two more pieces of
+hyper, the connection has no body-read timeout of its own. A slow body is bounded by the
+request deadline and any limits the reader sets, but a background task that keeps the body
+unread after the answer can keep the connection open without a body-read deadline. A body its
+handler left unfinished is read past only where that takes no waiting, two more pieces of
 it at the most and no more than 24 KiB; otherwise the connection is closed behind the answer,
 and the rest of the body is not read. That is hyper's rule, drawn in one place a little
 differently (item 5 below).
