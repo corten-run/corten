@@ -114,7 +114,10 @@ With the maintainer's approval, add `"balancedPhase": true` and that SHA-256 as 
 Supply `--phase-from <ordinary pilot results dir>` when resolving each non-dry balanced part.
 The kit checks the declared digest against the source plan, inputs, run and host record, and
 placement receipts and counter CSVs. It checks matching setup, workload and R, eligibility,
-no K through 254 and a positive screen, and carries the verified admission into the reports.
+no K through 254 and a positive screen, and saves the admission with the result. To re-verify
+it, use `node report.mjs <balanced results dir> --phase-from <ordinary pilot results dir>`.
+Without the source, replay labels the admission as recorded at resolution and not re-verified
+(`phaseAdmission.reverified: false` in JSON). Trend does not run balanced blocks.
 Cite the pilot, its sizing refusal and diagnostic, and the approval in the declaration before
 the balanced pilot's first turn. Reviewers check approval, publication before that turn and no
 prior binding miss. Neither a prior gated reading nor a binding single-build miss is changed.

@@ -10388,7 +10388,8 @@ rules something out.
     is a descriptive screen, not a test of significance or causality. Chance or a schedule effect
     that follows phase can pass it. The fresh predeclared pilot measures whether blocks reduce
     spread; only a balanced pilot or an eligible A/A under that protocol may size blocks.
-    The report records what the kit verified. Reviewers check the cited maintainer approval,
+    The report distinguishes admission as recorded at resolution from admission re-verified by
+    replay with the ordinary pilot record. Reviewers check the cited maintainer approval,
     publication before the first turn and the absence of a prior binding miss. A prior gated
     reading or binding single-build miss stands; never turn a candidate to choose the reading.
 
@@ -10410,9 +10411,7 @@ rules something out.
     from the look-back alone. These blocks were not declared or run together: the look-back
     sizes nothing, records no spread, and clears no refusal.
 
-    K = 5 to 254 means 20 to 1,016 placement pairs per comparison. The block protocol visits
-    each page quarter's offset difference once per block and repeats a difference only after
-    exhausting all 256; the pad sizes themselves stay distinct. At the archived Brotli pilots'
+    K = 5 to 254 means 20 to 1,016 placement pairs per comparison. At the archived Brotli pilots'
     measured median of 77 seconds per placement pair, 100 blocks take about 8.6 host-hours, and
     254 about 21.7 for a pilot, or 43.5 for a gated part and its A/A, estimated before links and
     verification. Set a practical time budget before the pilot; if a sized run will not fit,

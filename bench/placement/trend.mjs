@@ -146,6 +146,7 @@ export function problems(t) {
     for (const w of p.workloads) {
       if (w.seed !== undefined) why.push(`workload ${w.name}: seed: the run gives it, from its date`);
       if (w.expect !== undefined) why.push(`workload ${w.name}: expect: the run records how the release and main answer differently, before any turn`);
+      if (w.balancedPhase === true) why.push(`workload ${w.name}: trend does not run balanced blocks`);
       if (w.K !== "pilot") why.push(`workload ${w.name}: K: "pilot", since every run sizes K from its own pilot`);
       if (obj(w.request) && w.request.script !== undefined) why.push(`workload ${w.name}: request.script: a trend's plan names no script, since a run copies the probe alone beside its plan: every workload is asked for by the kit's own`);
     }

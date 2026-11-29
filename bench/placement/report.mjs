@@ -121,9 +121,11 @@ export function read(dir) {
   const { part, workload: W, K, R, P, Q, balancedPhase } = r, count = P.length;
   if (balancedPhase && !dry) {
     const a = saved.phaseAdmission;
-    if (!a || a.record !== r.phaseFrom || !Number.isFinite(a.explained) || a.explained < 0.5 || a.explained > 1 || a.eligible !== true || a.noSizeThrough !== K_MAX ||
+    if (a?.run === runId || a?.plan === planSha) refused.push("balanced-phase admission cites the run itself or its own plan");
+    else if (!a || a.record !== r.phaseFrom || !Number.isFinite(a.explained) || a.explained < 0.5 || a.explained > 1 || a.eligible !== true || a.noSizeThrough !== K_MAX ||
         !Array.isArray(a.counts) || a.counts.length !== 16 || a.counts.some((n) => !Number.isInteger(n) || n < 3) ||
-        !(typeof a.cpuModel === "string" && a.cpuModel && /^[0-9a-f-]{36}$/.test(a.run) && /^[0-9a-f]{64}$/.test(a.plan))) refused.push("no verified ordinary pilot admission for the declared phaseFrom record");
+        typeof a.cpuModel !== "string" || !a.cpuModel || typeof a.run !== "string" || !/^[0-9a-f-]{36}$/.test(a.run) ||
+        typeof a.plan !== "string" || !/^[0-9a-f]{64}$/.test(a.plan)) refused.push("no usable ordinary pilot admission for the declared phaseFrom record");
     else if (a.cpuModel !== hostId.model) refused.push(`the qualifying ordinary pilot was read on '${a.cpuModel}', not this run's CPU model '${hostId.model}'`);
     if (part === "gated" && (saved.sized?.K !== K || saved.sized.balancedPhase !== true)) refused.push("a balanced-phase gated run needs a K checked from a balanced-phase A/A");
   }
@@ -334,10 +336,19 @@ export function admitPhase(dir, plan, w, inputs) {
 
 const section = (s) => (s.archive ? `${s.archive}(${s.member})` : s.object);
 
-export function report(dir) {
+export function report(dir, { phaseFrom = null } = {}) {
+  const refuse = (why) => ({ exit: 2, json: { exit: 2, refused: why }, md: ["# Refused: these results are not read", "", ...why.map((r) => `- ${r}`), ""].join("\n") });
   const run = read(dir);
-  if (run.refused) return { exit: 2, json: { exit: 2, refused: run.refused }, md: ["# Refused: these results are not read", "", ...run.refused.map((r) => `- ${r}`), ""].join("\n") };
+  if (run.refused) return refuse(run.refused);
   const { dry, part, workload: W, K, R, results, plan, balancedPhase } = run, w = plan.workloads.find((x) => x.name === W);
+  const reverified = phaseFrom !== null;
+  let admission = run.phaseAdmission;
+  if (reverified) {
+    if (!balancedPhase || dry) return refuse(["--phase-from is only for a non-dry balanced-phase replay"]);
+    try { admission = admitPhase(phaseFrom, plan, w, run.inputs); }
+    catch (e) { return refuse([`balanced-phase admission could not be re-verified: ${e.message}`]); }
+    if (Object.keys(admission).some((k) => !same(admission[k], run.phaseAdmission[k]))) return refuse(["the replayed ordinary pilot does not match the saved admission"]);
+  }
   const unit = balancedPhase ? "block" : "placement";
   const out = [`# ${plan.name}: \`${W}\` across ${balancedPhase ? "balanced-phase blocks" : "placements"}, ${part === "pilot" ? "the pilot" : "the gated run"}`, ""];
   if (dry) out.push("**DRY RUN: a test of the scripts, read for nothing. No figure below is a measurement of anything.**", "");
@@ -354,10 +365,11 @@ export function report(dir) {
   if (run.wire) json.wire = run.wire;
   if (balancedPhase) {
     json.balancedPhase = true;
-    if (run.phaseAdmission && !dry) {
-      const a = run.phaseAdmission;
-      json.phaseAdmission = { ...a, review: phaseReview };
-      out.push(`Admission checked at resolution: ordinary pilot ${a.run} (plan SHA-256 ${a.plan}, record SHA-256 ${a.record}) matched this workload, R and setup; eligible, no K through ${a.noSizeThrough}, and ${fmt(a.explained)} of squared prediction error explained by line phase.`,
+    if (admission && !dry) {
+      const a = admission;
+      json.phaseAdmission = { ...a, reverified, review: phaseReview };
+      const how = reverified ? "Admission re-verified by this replay" : "Admission as recorded at resolution (not re-verified by this replay)";
+      out.push(`${how}: ordinary pilot ${a.run} (plan SHA-256 ${a.plan}, record SHA-256 ${a.record}) matched this workload, R and setup; eligible, no K through ${a.noSizeThrough}, and ${fmt(a.explained)} of squared prediction error explained by line phase.`,
         `Still for review: ${phaseReview.join("; ")}.`, "");
     }
   }
@@ -386,19 +398,23 @@ export function report(dir) {
       `The A/A's lowest and highest ${unit} median as recorded: ${fmt(aa.recorded.min)} to ${fmt(aa.recorded.max)} (standard deviation ${width(aa.recorded.sd)}); the change's: ${fmt(ch.min)} to ${fmt(ch.max)}.`, "",
       `- The margin, \`${W}\`: ${reads("margin") ? `**${word}** (${gate}).` : `${left}.`}`);
     json.gated = { resolution: res, reads: w.reads, margin: reads("margin") ? gate : "not read", reading: reads("margin") ? word : "not read", aaBound: aa.recorded.bound, aaBoundSwapped: aa.swapped.bound, aaLower: aa.recorded.lower, aaLowerSwapped: aa.swapped.lower, aaMin: aa.recorded.min, aaMax: aa.recorded.max, changeMedian: ch.median, changeBound: ch.bound, recordsSpread: w.recordsSpread };
-    if (balancedPhase && reads("margin") && gate === "meets +1%") {
+    const warnPhase = () => {
+      if (!balancedPhase) return;
       const over = phases[`change-${W}`].map(({ phase, measures }) => ({ phase, median: measures[GATE].median })).filter((p) => p.median >= MARGIN);
       if (over.length) {
         json.gated.phasesAtOrAboveMargin = over;
-        out.push(`- **Phase diagnostic:** the block meets +1%, but these same-phase cycle medians are at or above +1%: ${over.map((p) => `${p.phase} bytes (${fmt(p.median)})`).join(", ")}. This does not change the block verdict or establish a single binary's cost.`);
+        out.push(`- **Phase diagnostic:** the block verdict passes, but these same-phase cycle medians are at or above +1%: ${over.map((p) => `${p.phase} bytes (${fmt(p.median)})`).join(", ")}. This does not change the block verdict or establish a single binary's cost.`);
       }
-    }
+    };
+    const marginPass = reads("margin") && gate === "meets +1%";
+    if (marginPass) warnPhase();
     if (w.reduction == null) out.push("- A CPU-cost win: the plan declares no reduction for this workload, so none is read.");
     else if (!reads("reduction")) { out.push(`- A CPU-cost win, a smallest worthwhile reduction of ${(100 * w.reduction).toFixed(2)}%: ${left}.`); json.gated.win = "not read"; }
     else {
-      const benefit = win(ch, aa.recorded, aa.swapped, w.reduction) + unchecked;
-      out.push(`- A CPU-cost win, a smallest worthwhile reduction of ${(100 * w.reduction).toFixed(2)}%: the change's bound ${fmt(ch.bound)} against ${pct(-w.reduction)}, the A/A's lower bound ${fmt(aa.recorded.lower)} as recorded and ${fmt(aa.swapped.lower)} with the labels swapped: **${benefit}**.`);
-      json.gated.win = benefit;
+      const benefit = win(ch, aa.recorded, aa.swapped, w.reduction);
+      out.push(`- A CPU-cost win, a smallest worthwhile reduction of ${(100 * w.reduction).toFixed(2)}%: the change's bound ${fmt(ch.bound)} against ${pct(-w.reduction)}, the A/A's lower bound ${fmt(aa.recorded.lower)} as recorded and ${fmt(aa.swapped.lower)} with the labels swapped: **${benefit}${unchecked}**.`);
+      json.gated.win = benefit + unchecked;
+      if (!marginPass && benefit === "reduction established") warnPhase();
     }
     const canRecord = res === "resolved";
     out.push(w.recordsSpread
@@ -464,13 +480,14 @@ export function phaseDiagnostic(dir) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2), diagnostic = args[0] === "--phase-diagnostic";
   if (diagnostic) args.shift();
-  if (args.length !== 1 || !existsSync(args[0]) || !statSync(args[0]).isDirectory()) { console.error("usage: node report.mjs [--phase-diagnostic] <results dir>"); process.exit(3); }
+  const phaseFrom = !diagnostic && args.length === 3 && args[1] === "--phase-from" ? args.splice(1)[1] : null;
+  if (args.length !== 1 || !existsSync(args[0]) || !statSync(args[0]).isDirectory()) { console.error("usage: node report.mjs <results dir> [--phase-from <ordinary pilot results dir>] | node report.mjs --phase-diagnostic <results dir>"); process.exit(3); }
   if (diagnostic) {
     try { console.log(phaseDiagnostic(args[0])); } catch (e) { console.error(`phase diagnostic: ${e.message}`); process.exit(2); }
     process.exit(0);
   }
   let r;
-  try { r = report(args[0]); } catch (e) { console.error(e.stack ?? String(e)); process.exit(3); }
+  try { r = report(args[0], { phaseFrom }); } catch (e) { console.error(e.stack ?? String(e)); process.exit(3); }
   writeFileSync(join(args[0], "report.json"), JSON.stringify(r.json, null, 1) + "\n");
   console.log(r.md);
   process.exit(r.exit);

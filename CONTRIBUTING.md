@@ -1062,8 +1062,10 @@ establish a general ranking.
       its pilot's first turn, with a link to the earlier ordinary pilot and its diagnostic and the
       pilot record's SHA-256 in `phaseFrom`. With `--phase-from`, the kit verifies the same setup,
       workload and R, eligibility, no K through 254 and a positive descriptive line-phase screen
-      ([design Choice 72](docs/design.md#choice-placement-runs)). The author cites the maintainer's
-      approval; reviewers check approval, publication before the first turn and no earlier binding
+      ([design Choice 72](docs/design.md#choice-placement-runs)). Replay re-verifies admission only
+      if given the ordinary pilot results with `report.mjs --phase-from`; otherwise it labels the
+      admission as recorded at resolution. The author cites the maintainer's approval; reviewers
+      check approval, publication before the first turn and no earlier binding
       miss. A changed plan cannot turn a decided miss into a pass. K is 5 to 254 **blocks** per
       comparison, each four placement pairs. The base uses list p, and the head and the A/A's
       second side use list q. Each side visits phases 0, 16, 32 and 48 once per block; the offset

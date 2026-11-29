@@ -287,10 +287,12 @@ test("balanced gated dry run builds, verifies and turns q on the head; a failed 
     const [lo, hi = lo] = range.split("-").map(Number);
     return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
   });
-  assert.ok(cpus.length >= 3, "this fixture needs three CPUs for the plan's distinct pins");
+  t.diagnostic(`balanced handoff runner: ${cpus.length} available CPUs`);
+  if (cpus.length < 2) { t.skip("needs separate CPUs for the fixture server and load"); return; }
   const pl = JSON.parse(readFileSync(join(here, "example", "plan.json")));
   pl.base = pl.head = commit;
-  pl.host.cpus = { server: cpus[0], load: [cpus[1]], driver: cpus[2] };
+  const driver = cpus[2] ?? Math.max(...cpus) + 1;
+  pl.host.cpus = { server: cpus[0], load: [cpus[1]], driver };
   pl.probe = { ...pl.probe, tree: ["Cargo.lock"], env: {}, build: "fixture-build", start: "$BIN $PORT" };
   pl.workloads[0].balancedPhase = true;
   mkdirSync(join(dir, "probe"));
@@ -333,7 +335,11 @@ for event in $(printf '%s' "$events" | tr ',' ' '); do printf '12345,,%s,1000,%s
   writeFileSync(join(dir, "plan.json"), JSON.stringify(pl));
   ok(process.execPath, join(kit, "plan.mjs"), join(dir, "plan.json"), "gated", "plain", work);
   const resolved = join(work, "plan", "resolved.sh");
-  writeFileSync(resolved, readFileSync(resolved, "utf8").replace("PORT_A='18081'", `PORT_A='${PORTS[0]}'`).replace("PORT_B='18082'", `PORT_B='${PORTS[1]}'`));
+  let shell = readFileSync(resolved, "utf8").replace("PORT_A='18081'", `PORT_A='${PORTS[0]}'`).replace("PORT_B='18082'", `PORT_B='${PORTS[1]}'`);
+  // Only a fixture with synthetic load and counters can share the driver's and load's CPU.
+  // Keep the declared plan valid and remap the driver only in this dry-run shell handoff.
+  if (cpus.length === 2) shell = shell.replace(`CPU_DRIVER='${driver}'`, `CPU_DRIVER='${cpus[1]}'`);
+  writeFileSync(resolved, shell);
   assert.match(ok("sh", join(kit, "build.sh"), work), /BUILD-DONE$/);
   const { P, Q } = JSON.parse(readFileSync(join(work, "plan", "resolved.json")));
   assert.deepEqual(readdirSync(join(work, "bin")).filter((x) => x.startsWith("head-p")).sort(), Q.map((q) => `head-p${q}`).sort());
