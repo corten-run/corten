@@ -1317,14 +1317,16 @@ mod tests {
 
     #[test]
     fn the_last_or_next_decimal_point_witnesses_whether_an_f32_cap_holds() {
-        for (step, last, next, lower, upper) in [
-            (0.01, "1999999.991", "2000000.001", true, true),
-            (0.08, "1999999.921", "2000000.001", false, true),
-            (0.15, "1999999.951", "2000000.101", true, false),
-            (0.75, "1999999.501", "2000000.251", false, false),
+        for (min, cap, step, last, next, lower, upper) in [
+            (0.001_f32, 2_000_000_f32, 0.01, "1999999.991", "2000000.001", true, true),
+            (0.001, 2_000_000.0, 0.08, "1999999.921", "2000000.001", false, true),
+            (0.001, 2_000_000.0, 0.15, "1999999.951", "2000000.101", true, false),
+            (0.001, 2_000_000.0, 0.75, "1999999.501", "2000000.251", false, false),
+            // At this power of two the closer point (0.071 below) rounds away,
+            // while the farther point (0.109 above) reads as the cap.
+            (0.009, 2_097_152.0, 0.18, "2097151.929", "2097152.109", false, true),
         ] {
-            let cap = 2_000_000_f32;
-            let bounds = Bounds::new(0.001, cap).step(step);
+            let bounds = Bounds::new(min, cap).step(step);
             assert_eq!(last.parse::<f32>().unwrap() == cap, lower);
             assert_eq!(next.parse::<f32>().unwrap() == cap, upper);
             assert!(bounds.read(&Entry::typed(last)).is_some());
@@ -1332,7 +1334,7 @@ mod tests {
             let mut root = String::new();
             bounds.number_field_attrs(&Entry::default()).write_attr(" data-step-end", &mut root);
             let suffix = if lower || upper { ",max" } else { "" };
-            assert_eq!(root, format!(" data-step-end=\"0.001,2000000,{step},{last}{suffix}\""));
+            assert_eq!(root, format!(" data-step-end=\"{min},{cap},{step},{last}{suffix}\""));
         }
     }
 
