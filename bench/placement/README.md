@@ -533,6 +533,17 @@ side's aligned sections, its list and the second pads' lines.
     that case after one build read its margin outside names the margin in `reads`; the report's
     pass or miss for it then says only whether the target comes under the case, and the single
     build's reading stands.
+15. It cannot read a request that switches protocols, nor one connection a request. A plan takes
+    no connection headers, so neither `Connection: upgrade` with `Upgrade: websocket` nor
+    `Connection: close` can be declared, and the answer check refuses a 101. Nor would declaring
+    them be enough for the switch: `wrk` 4.1.0, sending the request-cost kit's WebSocket
+    handshake to its probe's `/socket` (a 101 and an empty close frame, then the probe's close),
+    kept a steady load by reconnecting, but counted every request as a socket read error (83,935
+    requests, 83,935 read errors, in 5 seconds on four connections) and checked neither the 101
+    nor the frame, and a turn with any error is refused. With `Connection: close` and a
+    length-framed `ok` it reconnected with no errors (87,837 requests). So a plan could declare
+    the close workload only with a connection field and an answer check that reads to EOF, and
+    the switch workload not without a load tool that reads a 101 and what follows it as an answer.
 
 ## What is this host's alone
 
