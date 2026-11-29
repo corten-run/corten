@@ -503,7 +503,9 @@ export function retainedDownloadPeer(fleet) {
 }
 
 export function recheckContinuationPeers(root, indexSha256, provider, group, peers = [], round) {
-  assert.ok(Array.isArray(peers) && peers.length < selection().groups.length);
+  // The selected group cannot have an ordinary peer, but each group can
+  // contribute one abandoned allocation in addition to its ordinary host.
+  assert.ok(Array.isArray(peers) && peers.length < 2 * selection().groups.length, "too many continuation peers");
   const groups = new Map([[group, round]]), abandonedGroups = new Map(), ids = new Set(), ips = new Set();
   const states = peers.map((proof) => {
     assert.equal(dirname(proof.root), root, "peer belongs to another continuation");
