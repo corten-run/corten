@@ -381,8 +381,10 @@ async fn a_large_always_ready_response_to_a_departing_reader_is_a_valid_prefix()
             } else {
                 data.resize(FULL, 0);
                 tokio::time::timeout(SOON, client.read_exact(&mut data[FIRST..])).await.unwrap().unwrap();
-                for (index, bytes) in (0..PIECES).zip(data.chunks_exact(SIZE)) {
-                    assert!(bytes == piece(index), "own: {own}; complete body, piece {index}");
+                let (received, tail) = data.as_chunks::<SIZE>();
+                assert!(tail.is_empty());
+                for (index, bytes) in (0..PIECES).zip(received) {
+                    assert!(*bytes == piece(index), "own: {own}; complete body, piece {index}");
                 }
                 client.get_mut().write_all(AFTER.as_bytes()).await.unwrap();
                 let after = eof(&mut client).await;
