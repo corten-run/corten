@@ -12,8 +12,9 @@
 #   <directory>/<side>/unbuilt (see compare.mjs's STOPPED) and fails nothing here.
 #   Exit status 1, with nothing built, when there is no merge base.
 # bash job.sh read <directory> <cpu>
-#   Each build's answers, then each run `compare.mjs --readings` names, on base and then on
-#   head, the probe held to <cpu>. A build with `unbuilt` is not run at all, whatever it left.
+#   Each build's switch capability and answers, then each run `compare.mjs --readings` names,
+#   on base and then on head, the probe held to <cpu>. Clears both builds' previous evidence
+#   first. A build with `unbuilt` is not run at all, whatever it left.
 #   Just before launching timeout, sample the clock and skip the run if it is at or past
 #   STOP_AT (seconds since the epoch, required); otherwise the limit is the time left at that
 #   sample, at most 120 seconds, with 10 seconds' grace before KILL. A run that fails or is
@@ -105,16 +106,30 @@ read|diagnose)
   }
   output=$builds
   if [ "$mode" = read ]; then
+    plan=readings
+    node "$kit/compare.mjs" --readings > "$output/$plan"
+    cases=$(node -p 'Object.keys(require(process.argv[1]).cases).join("\n")' "$kit/requests.mjs")
+    # Clear both sides before looking for a probe or checking the cutoff. Keep unrelated captures,
+    # commits, checksums and build logs.
+    for side in base head; do
+      at=$builds/$side
+      evidence=("$at/own-http1")
+      while read -r name; do
+        evidence+=("$at/answers/$name.http" "$at/answers/$name.unsupported")
+      done <<< "$cases"
+      while read -r file _; do
+        evidence+=("$at/$file" "$at/$file.refused" "$at/$file.said")
+      done < "$output/$plan"
+      rm -f -- "${evidence[@]}"
+    done
     began=$SECONDS
     for side in base head; do
       binary=$(probe "$side")
       [ -n "$binary" ] || continue
+      if [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
       within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" < /dev/null || echo "::warning::not every answer from $side"
     done
-    if diff -r "$builds/base/answers" "$builds/head/answers"; then echo "the two builds answer the same"; fi
     echo "answers $((SECONDS - began))" >> "$builds/seconds"
-    plan=readings
-    options=()
   else
     output=$4
     if ! mkdir -- "$output"; then
@@ -142,10 +157,9 @@ read|diagnose)
     mkdir -- "$output/base" "$output/head"
     printf '%s\n' "${diagnostic_probes[base]##*/}" "${diagnostic_probes[head]##*/}" > "$output/complete.tmp"
     plan=allocator-readings
-    options=(--allocator)
+    node "$kit/compare.mjs" --readings --allocator > "$output/$plan"
   fi
   began=$SECONDS
-  node "$kit/compare.mjs" --readings "${options[@]}" > "$output/$plan"
   while read -r file script options; do
     for side in base head; do
       if [ "$mode" = diagnose ]; then

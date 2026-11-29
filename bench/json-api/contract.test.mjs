@@ -64,6 +64,21 @@ test("timing plan covers every native app, payload and source without any HTML t
   assert.ok(!/browser|text\/html|FormData/.test(load));
 });
 
+test("opt-in pacing changes only API warmup, not the timed phases or the fixture warmup", () => {
+  const args = ["j1", "--group", "json-api"];
+  const legacy = parseArgs(args), paced = parseArgs([...args, "--pace-api-warmup"]);
+  assert.ok(!Object.hasOwn(legacy, "paceApiWarmup"));
+  assert.equal(paced.paceApiWarmup, true);
+  for (const source of ["api", "fixture"]) {
+    for (const phase of ["warmup", "fixed", "sat64", "sat256"]) {
+      const old = loadConfig(legacy, phase, source);
+      assert.deepEqual(loadConfig(paced, phase, source), phase === "warmup" && source === "api"
+        ? { ...old, minIterationDuration: "214ms" } : old);
+    }
+  }
+  assert.throws(() => loadConfig(paced, "warmup"), /source/);
+});
+
 test("app order rotates deterministically across passes while every explicit profile keeps a complete matrix", async () => {
   for (const passes of [1, 3, 5]) {
     const options = parseArgs(["j1", "--group", "json-api", "--passes", String(passes)]), before = structuredClone(options);
