@@ -35,6 +35,9 @@ for (const [name, paths, apps, json] of [
   ...["src/main.rs", "src/hosts.rs", "tests/check-parity.mjs", "tests/marketplace.json"]
     .map((path) => [`Topcoat parity input: ${path}`, [`bench/fullstack/apps/topcoat/${path}`], ["topcoat"], false]),
   ["workflow edit", [".github/workflows/catalog.yml"], allApps, true],
+  ["scope selector edit", ["scripts/benchmark-scope.mjs"], allApps, true],
+  ["scope test only", ["scripts/benchmark-scope.test.mjs"], [], false],
+  ["scope test and one app", ["scripts/benchmark-scope.test.mjs", "bench/fullstack/apps/rails/app.rb"], ["rails"], false],
   ["docs only", ["docs/design.md", "CHANGELOG.md"], [], false],
   ["JSON-only app", ["bench/fullstack/apps/aspnet-aot/Program.cs"], [], true],
   ["unknown app directory", ["bench/fullstack/apps/newapp/catalog.test.mjs"], allApps, true],

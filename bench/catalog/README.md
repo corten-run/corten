@@ -669,7 +669,8 @@ files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo 
 select Corten and both JSON jobs. This includes `bench/workloads/fleet.mjs` and its unit
 test; the Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
-selects them all. A manual run or a push without a usable base and diff also selects them all;
+selects them all. Editing the scope selector selects every app; editing only its tests runs
+them in `npm run check` without selecting an app. A manual run or a push without a usable base and diff also selects them all;
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 
