@@ -430,6 +430,107 @@ async fn a_generic_switch_defaults_to_the_first_offered_protocol() {
 }
 
 #[tokio::test]
+async fn a_websocket_selection_is_not_layered_or_versioned_on_the_own_connection() {
+    for own in [true, false] {
+        for (selection, append) in [("echo", true), ("echo, websocket", false), ("websocket/13", false), ("websocket,", false)] {
+            let (started, mut runs) = mpsc::unbounded_channel();
+            let route = get(move |upgrade: Upgrade| {
+                let started = started.clone();
+                async move { upgrade.websocket(move |_, _| async move { started.send(()).unwrap() }) }
+            });
+            let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(
+                move |mut res: Response| {
+                    if append {
+                        res.headers_mut().append(header::UPGRADE, HeaderValue::from_static(selection));
+                    } else {
+                        res.headers_mut().insert(header::UPGRADE, HeaderValue::from_static(selection));
+                    }
+                    res
+                },
+            ));
+            let server = Server::start(app, own, None);
+            let mut client = server.client();
+            client.write_all(ask("/switch", "echo, websocket, websocket/13", KEY).as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            if own {
+                assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "{answer}");
+            } else {
+                // Hyper trusts the final 101. The helper's original selection was only websocket.
+                assert!(answer.starts_with("HTTP/1.1 101 "), "{answer}");
+                assert!(answer.contains(&format!("upgrade: {selection}\r\n")), "{answer}");
+                if append {
+                    assert!(answer.contains("upgrade: websocket\r\n"), "{answer}");
+                }
+            }
+            assert!(tail(&mut client).await.is_empty());
+            server.stop().await;
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), (!own).then_some(()));
+            assert_eq!(runs.recv().await, None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn both_connections_allow_other_protocol_layers() {
+    let route = || {
+        get(|upgrade: Upgrade| async move {
+            upgrade.switch(HeaderMap::new(), |_, _| async {}).header(header::UPGRADE, HeaderValue::from_static("echo/1, other"))
+        })
+    };
+    for (own, response) in switch_offers(route, "echo/1, other", "").await {
+        assert!(switching_to(&response, "echo/1, other"), "own={own}: {response}");
+    }
+}
+
+const BAD_HANDSHAKES: [(&str, u16, &str); 4] = [
+    ("Sec-WebSocket-Key: !!!!!!!!!!!!!!!!!!!!!!==\r\nSec-WebSocket-Version: 13\r\n", 400, "TvMY1AZzKhEoJkfj0PvDAHYr9TM="),
+    ("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZR==\r\nSec-WebSocket-Version: 13\r\n", 400, "Zgw8jYXtqX5qJr7MJ1Q/MqzeSRI="),
+    (
+        concat!(
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+        ),
+        400,
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+    ),
+    (
+        concat!("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n", "Sec-WebSocket-Version: 13\r\n"),
+        426,
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+    ),
+];
+
+#[tokio::test]
+async fn the_websocket_helper_rejects_malformed_or_repeated_handshake_fields() {
+    let route = || get(|upgrade: Upgrade| async move { upgrade.websocket(|_, _| async {}) });
+    for (fields, status, _) in BAD_HANDSHAKES {
+        for (own, answer) in switch_offers(route, "websocket", fields).await {
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}, {fields:?}: {answer}");
+            assert_eq!(answer.contains("sec-websocket-version: 13\r\n"), status == 426, "{answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_own_connection_validates_handshake_fields_on_a_relayed_websocket() {
+    let route = get(|upgrade: Upgrade, req: Request<Body>| async move {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::SEC_WEBSOCKET_ACCEPT, req.headers()["x-accept"].clone());
+        upgrade.switch(headers, |_, _| async {})
+    });
+    let server = Server::start(routes(Table::new().route("/switch", route)), true, None);
+    // Even an Accept computed for the first supplied key cannot validate these handshakes.
+    for (fields, _, accept) in BAD_HANDSHAKES {
+        let mut client = server.client();
+        client.write_all(ask("/switch", "websocket", &format!("{fields}x-accept: {accept}\r\n")).as_bytes()).await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 500 "), "{fields:?}: {answer}");
+        assert!(tail(&mut client).await.is_empty());
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn the_own_connection_rejects_close_in_the_final_switch_response() {
     let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
     let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(|mut res: Response| {
