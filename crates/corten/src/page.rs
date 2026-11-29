@@ -800,8 +800,11 @@ impl crate::view::Attrs for NavLink<'_> {
         out.push_str(r#" href=""#);
         crate::view::escape_into(self.url, out);
         out.push('"');
-        out.push_str(if self.order_and_flags & 1 != 0 { r#" data-nav="section""# } else { " data-nav" });
-        out.push_str(r#" data-nav-group=""#);
+        out.push_str(if self.order_and_flags & 1 != 0 {
+            r#" data-nav="section" data-nav-group=""#
+        } else {
+            r#" data-nav data-nav-group=""#
+        });
         out.push_str(self.group);
         out.push_str(r#"" data-nav-order=""#);
         let order = self.order_and_flags >> 3;
