@@ -395,6 +395,10 @@ answers any other ([below](#host-names)). What differs:
 14. A request without a body that Corten answers arrives with `Body::empty()`, where hyper gives
     the handler a body that has already ended. Both hold nothing and report that they have ended
     with length 0; only the body's `Debug` text differs for the handler.
+15. A [protocol switch](#websockets-and-relays) validates the final 101 and proves the
+    request's end on the own connection. It does not echo a request's `close` option into a
+    committed 101, and it refuses `CONNECT` tunnels. See the switch rules below for the exact
+    differences and their HTTP requirements.
 
 Instruction counts per request over a socket at `a5496b2f8` (release build, jemalloc, one
 connection): the shortest request the counting kit sends, to a route that says
@@ -442,8 +446,10 @@ response is ready, including the error page's waits, not the time to transmit th
 logging never consumes a stream or waits for it to close. A connection rejected before it
 reaches the router, such as a head too large for the HTTP parser, has no access event.
 A final `100` or `103` from a handler or layer, which the HTTP/1 server cannot send as a final
-answer and replaces with an empty `500` before closing the connection, is logged as that `500`;
-a `101` is logged as itself.
+answer and replaces with an empty `500` before closing the connection, is logged as that `500`.
+On the own connection, a 101 to a switch request or a successful `CONNECT` can still be
+replaced after the router. For those answers the connection writes the same access event once
+it knows the final status, with zero body bytes.
 A response future dropped before its response is ready (a connection that ended, a timeout of
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.
@@ -2789,8 +2795,9 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `Identify` (a request with `Origin` or `Sec-Fetch-Site`).
 2. A request that does not ask to switch gets a 400: the extractor serves tunnels too, so it
    cannot name a required protocol in the `Upgrade` header a 426 must carry. An HTTP/1.0
-   request does not ask, whatever its headers say, since HTTP/1.0 cannot switch (RFC 9110,
-   7.8). A WebSocket handshake with a version other than 13 gets a 426 with
+   request does not ask, whatever its headers say, since HTTP/1.0 cannot switch. On either
+   connection, an offer with no protocol or an invalid protocol name or version gets a 400
+   (RFC 9110, 7.8). A WebSocket handshake with a version other than 13 gets a 426 with
    `Sec-WebSocket-Version: 13`, `Upgrade: websocket` and `Connection: upgrade`, kept on the
    error page and JSON failures; one with no version is taken as one of another version, which
    tells the client which to send. A handler that gives that error a 400 (`with_status`) keeps
@@ -2821,22 +2828,33 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
 
 With `own_http1(true)`, the final response after middleware must still carry this request's
 `Switch`. A declined or replaced non-101 answer stays HTTP. A requested 101 with no matching
-`Switch`, a missing or conflicting `Connection: upgrade`, an unoffered protocol, or incorrect
-WebSocket accept headers is replaced by an empty 500 and the connection closes. A bare 101 when
-there was no offer sends just a head and closes without handing over anything. A switch sends
-no HTTP body, `Content-Length`, `Transfer-Encoding` or `Trailer`, even if middleware added
-one. The work begins only after that head and any preceding replies have been flushed.
+`Switch`, a missing `Connection: upgrade`, an unoffered protocol, a response `close` option,
+or a missing, incorrect or repeated `Sec-WebSocket-Accept` is replaced by an empty 500 and
+the connection closes. RFC 9110, 7.8 requires selecting an offered protocol and sending the
+`upgrade` option; RFC 9112, 9.6 requires closure after a response that says `close`; RFC 6455,
+4.1, 4.2.2 and 11.3.3 require the single matching accept field. The hyper path does not
+validate a relayed or middleware-modified 101 this way. A bare 101 when there was no offer
+sends just a head and closes without handing over anything. A switch sends no HTTP body,
+`Content-Length`, `Transfer-Encoding` or `Trailer`, even if middleware added one. Work begins
+only after that head and any preceding replies have been flushed.
+
+A request's `Connection: upgrade, close` can still switch on either connection. Its `close`
+ends HTTP persistence, not the switch at the interim 101. Unlike hyper, the own connection does
+not add `close` to the 101, since that would promise to close the transport after that message
+(RFC 9112, 9.6).
 
 If the handler read the body to its end, or the ordinary bounded discard proves its end, the
 first byte the stream reads is the first byte after that body. If the body cannot be proved
 complete, the own connection replaces the 101 with an empty 400 and closes. It also does so
-when `Expect: 100-continue` was not answered by ordinary body demand, even for an empty body:
-HTTP requires a 100 before a 101 in that case. No late 100 is sent for a switch. These
-replacement responses are private and not cacheable.
+when the framing indicates content and `Expect: 100-continue` was not answered by ordinary
+body demand: RFC 9110, 7.8 requires the 100 before a 101. No late 100 is sent for a switch.
+Without content framing, or with `Content-Length: 0`, the switch proceeds without a 100 as
+on hyper's connection (RFC 9110, 10.1.1). Replacement responses are private and not cacheable.
 
 A `CONNECT` on the own connection never opens a tunnel. If the app would send a `2xx` (or 101),
-Corten sends an empty, non-cacheable `501 Not Implemented`, closes and logs a `corten::h1` warning with the
-app and wire statuses. An enabled access log is at the router, before that replacement.
+Corten sends an empty, non-cacheable `501 Not Implemented` and closes. The access log, when
+enabled, records the selected wire status for both CONNECT and switch replacements. Without
+an access event, unsupported tunnels and invalid 101s produce a `corten::h1` warning.
 Other responses, including a route's refusal and the 404 for an authority-form target, are
 ordinary HTTP. Apps using `hyper::upgrade::on` directly must leave `own_http1` off for
 `CONNECT` tunnels or raw hyper upgrades; the hyper connection is unchanged.
