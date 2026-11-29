@@ -1,6 +1,6 @@
 use corten::prelude::*;
 
-use super::{BulkBar, ConfirmDialog, InventoryRow, ItemCount, Line, PriceEdited};
+use super::{BulkBar, ConfirmDialog, InventoryRow, ItemCount, Line, PriceCell, PriceEdited};
 use crate::{
     app::{ArchiveInput, GridQuery, Level, Sort, url},
     text::{Msg, USD, msg},
@@ -36,7 +36,7 @@ pub struct ArchiveDialogId;
 /// gets the checkbox that was clicked (`select.closest()`), so 500 rows cost one `data-on`, and
 /// the script writes a row's holes through `rows(body, InventoryRow)`.
 #[component(css, js)]
-pub fn InventoryGrid<'a>(lines: &'a [Line<'a>], view: &'a GridQuery, t: Msg) -> impl Render {
+pub fn InventoryGrid<'a>(lines: &'a [Line<'a>], view: &'a GridQuery, t: Msg, refused: Option<&'a PriceCell<'a>>) -> impl Render {
     let (body, select, all, count, bar, form, empty, note, shown) = refs();
     let q = GridQuery::FIELDS;
     // A header's link: the page sorted by its column, with the filter kept.
@@ -126,6 +126,7 @@ pub fn InventoryGrid<'a>(lines: &'a [Line<'a>], view: &'a GridQuery, t: Msg) -> 
                                 qty={line.qty}
                                 sold_out={line.qty == 0}
                                 price_cents={line.item.price_cents}
+                                refused={refused.filter(|cell| cell.id == line.item.id)}
                                 selected={false}
                                 hidden={line.hidden}
                                 select={select}

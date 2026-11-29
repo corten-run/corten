@@ -1066,7 +1066,9 @@ with corten-ui's failed `Toast` in place of the form, the refusal's own text in 
 ([Toaster](ui.md)). A post that can be refused is a `data-patch` form: a plain post's refusal draws the
 whole page and leaves the address at the action's URL, whose GET may not exist. The one exception is
 a download, which must be a plain post ([below](#files)): its refusal redirects to the page that
-says why.
+says why. In [seller-desk](../../examples/seller-desk/src/app.rs), a refused price edit
+redraws just the cell for an action, or the inventory with the same entry and error in its row
+for a plain POST. Only a successful plain edit redirects.
 
 A 502 or a dropped connection can hide a write that committed, and the user, the browser or the
 runtime then sends it again. Add a `SubmitKey` field to the form struct and draw it with
