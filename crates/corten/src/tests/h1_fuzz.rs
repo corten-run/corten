@@ -1250,14 +1250,18 @@ struct Found {
     answered: usize,
     /// Streams the last request was sent on, and those where it found the connection closed.
     asked: usize,
-    /// Streams whose outcomes differ by a class on the list, those of them by the second class
-    /// and by the third, and the first of each class.
+    /// Streams whose outcomes differ by a class on the list, those of them by the second class,
+    /// the third, the fourth and the fifth, and the first of each class.
     listed: usize,
     bare_lfs: usize,
     both_framings: usize,
+    unused_upgrades: usize,
+    connects: usize,
     first_listed: Option<String>,
     first_bare_lf: Option<String>,
     first_both: Option<String>,
+    first_unused_upgrade: Option<String>,
+    first_connect: Option<String>,
     failures: Vec<String>,
 }
 
@@ -1320,6 +1324,16 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                 found.both_framings += 1;
                 found.first_both.get_or_insert_with(|| describe(class));
             }
+            Verdict::Listed(class) if class == UNUSED_UPGRADE => {
+                found.listed += 1;
+                found.unused_upgrades += 1;
+                found.first_unused_upgrade.get_or_insert_with(|| describe(class));
+            }
+            Verdict::Listed(class) if class == CONNECT_REFUSED => {
+                found.listed += 1;
+                found.connects += 1;
+                found.first_connect.get_or_insert_with(|| describe(class));
+            }
             Verdict::Listed(class) => {
                 found.listed += 1;
                 found.first_listed.get_or_insert_with(|| describe(class));
@@ -1375,9 +1389,13 @@ where
         all.listed += found.listed;
         all.bare_lfs += found.bare_lfs;
         all.both_framings += found.both_framings;
+        all.unused_upgrades += found.unused_upgrades;
+        all.connects += found.connects;
         all.first_listed = all.first_listed.or(found.first_listed);
         all.first_bare_lf = all.first_bare_lf.or(found.first_bare_lf);
         all.first_both = all.first_both.or(found.first_both);
+        all.first_unused_upgrade = all.first_unused_upgrade.or(found.first_unused_upgrade);
+        all.first_connect = all.first_connect.or(found.first_connect);
         all.failures.extend(found.failures);
     }
     all
@@ -1392,16 +1410,20 @@ fn report(seed: u64, found: &Found) {
         listed,
         bare_lfs,
         both_framings,
+        unused_upgrades,
+        connects,
         first_listed,
         first_bare_lf,
         first_both,
+        first_unused_upgrade,
+        first_connect,
         failures,
     } = found;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}) failed={} last_request_sent={asked}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_sent={asked}",
         failures.len()
     );
-    for first in [first_listed, first_bare_lf, first_both].into_iter().flatten() {
+    for first in [first_listed, first_bare_lf, first_both, first_unused_upgrade, first_connect].into_iter().flatten() {
         eprintln!("the first listed difference of its class: {first}");
     }
     for failure in failures.iter().take(20) {
