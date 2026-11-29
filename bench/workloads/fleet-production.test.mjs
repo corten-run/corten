@@ -1032,7 +1032,7 @@ for (const scenario of ["different group", "named replacement", "changed replace
     if (scenario === "changed replacement") {
       assert.equal(await fleetMain(launch, p.deps), 2, "the dispatch fence must refuse a change after create intent");
       assert.equal(JSON.parse(fs.readFileSync(abandonment)).operatorProofSha256, "0".repeat(64));
-      assert.ok(p.refusals().flat().some((message) => /approved peer changed/.test(message)));
+      assert.ok(p.refusals().flat().includes("local custody or cancellation refused create before dispatch"));
       assert.deepEqual(p.events().filter((row) => row.method === "POST").map(({ group }) => group), [first]);
       const refused = JSON.parse(fs.readFileSync(path.join(successor, first, "groups-r22/state.json")));
       assert.equal(refused.status, "reserved"); assert.equal(refused.createIntentAt, undefined);
