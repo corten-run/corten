@@ -624,6 +624,14 @@ macro_rules! float {
                     return None;
                 }
                 let end = Decimal { digits: last, exponent: scale }.fixed();
+                // All three hints are whole units at this scale. If they fit well inside the
+                // type's decimal round-trip precision, one unit separates distinct floats:
+                // the computed last step reads back on the grid and the off-grid cap cannot
+                // be a spelling of a neighboring step. Leave an extra digit for that neighbor.
+                let limit = 10u128.pow(<$t>::DIGITS - 1);
+                if finer_min && exact_cap.is_some() && [base, gap, cap_units].iter().all(|v| v.unsigned_abs() < limit) {
+                    return Some(format!("{lo},{hi},{spacing},{end}"));
+                }
                 let value = <Self as Numeric>::read(&end)?;
                 if !finer_min {
                     // Only extend the ordinary finer-minimum rule to a cap one float away
