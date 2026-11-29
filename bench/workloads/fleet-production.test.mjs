@@ -116,7 +116,7 @@ function fixture(t, mode = "success", fakeRoleGroup, dispatch) {
   const sources = fleetWorkerPaths.map((file) => {
     const target = path.join(repo, file); fs.mkdirSync(path.dirname(target), { recursive: true });
     let source = committed.get(file);
-    if (file === "bench/workloads/cloud-local.mjs" && (dispatch?.onArchiveOpen || dispatch?.swapEvidence)) {
+    if (file === "bench/workloads/cloud-local.mjs" && (dispatch?.onArchiveOpen || ["archive", "tree"].includes(dispatch?.swapEvidence))) {
       const saved = path.join(h.temp, "retained", "catalog-page", "groups-r20");
       const archive = path.join(saved, "results.tgz");
       const member = path.join(saved, "evidence-Synthetic", "campaign", ".host-attempt.json");
@@ -166,6 +166,15 @@ function fixture(t, mode = "success", fakeRoleGroup, dispatch) {
       const roleDefault = "compiler, roleCheck, captureReplay, remainingAdmission = false";
       assert.equal(source.split(before).length, 2, "review fixture injection when production signature changes");
       assert.equal(source.split(roleDefault).length, 2, "review role-check fixture default");
+      if (dispatch?.swapEvidence === "late-archive") {
+        const finalCheck = "recheckIndexed?.();";
+        const archive = JSON.stringify(path.join(h.temp, "retained", "catalog-page", "groups-r20", "results.tgz"));
+        const marker = JSON.stringify(path.join(h.temp, "historical-swap-fired"));
+        assert.equal(source.split(finalCheck).length, 2, "review final indexed evidence seam");
+        source = source.replace(finalCheck, `syntheticFs.appendFileSync(${archive}, 'swapped during evidence hash');
+          syntheticFs.writeFileSync(${marker}, 'swapped', { flag: 'wx' });
+          ${finalCheck}`);
+      }
       if (dispatch?.move) {
         const beforeCheck = "for (const stillIdle of setupIdleChecks) stillIdle();";
         const pathLiteral = JSON.stringify(path.join(h.base, ...dispatch.path));
@@ -512,7 +521,8 @@ async function futureCatalogController() {
 
 const archiveOpenRaces = { "indexed lock acquired during archive read": ".fleet-operation.lock",
   "indexed intent acquired during archive read": "launch-intent.json" };
-const evidenceOpenRaces = { "archive swapped during tree hash": "archive", "hashed member swapped during tree hash": "tree" };
+const evidenceOpenRaces = { "archive swapped during tree hash": "archive", "hashed member swapped during tree hash": "tree",
+  "archive mutated before final indexed fence": "late-archive" };
 for (const scenario of ["current roster", "missing peer", "renamed old host", "unstable census", "archive changed at dispatch",
   ...Object.keys(archiveOpenRaces), ...Object.keys(evidenceOpenRaces)]) test(`indexed Catalog roster change: ${scenario}`, { timeout: 90000 }, async (t) => {
   const catalog = "catalog-page", peer = "recoverable-live", withPeer = ["current roster", "missing peer"].includes(scenario);
@@ -523,8 +533,8 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "u
   const { index, retained, oldTree, oldArchive, oldBytes, collected } = retainCatalogFixture(p,
     (apps) => apps.filter((app) => app !== "proa"), !!onArchiveOpen);
   const indexBytes = fs.readFileSync(index);
-  const swapFile = swapEvidence === "archive" ? oldArchive
-    : swapEvidence === "tree" ? path.join(path.dirname(oldArchive), "evidence-Synthetic", "campaign", ".host-attempt.json") : undefined;
+  const swapFile = swapEvidence === "tree" ? path.join(path.dirname(oldArchive), "evidence-Synthetic", "campaign", ".host-attempt.json")
+    : swapEvidence ? oldArchive : undefined;
   const swapBytes = swapFile && fs.readFileSync(swapFile);
   const args = (group, round = "r21") => [round, "--continuation-root", p.h.base, "--group", group];
   const prepare = (group, round, extra = []) => fleetMain([...args(group, round), "--prepare", "--commit", commit,
@@ -639,7 +649,8 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "u
     }
     if (swapFile) {
       assert.equal(state.status, "reserved", "positively unsent create returned to reserved");
-      assert.equal(fs.readFileSync(swapFile, "utf8"), "swapped during evidence hash");
+      const changed = Buffer.from("swapped during evidence hash");
+      assert.deepEqual(fs.readFileSync(swapFile), swapEvidence === "late-archive" ? Buffer.concat([swapBytes, changed]) : changed);
       fs.writeFileSync(swapFile, swapBytes);
     }
   }

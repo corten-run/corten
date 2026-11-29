@@ -640,10 +640,11 @@ verified, with confirmed deletion, and its exact indexed archive and extracted
 tree must pass strict replay at its measured commit. Admission replays this
 archive only when selecting Catalog. Approval binds the original host ID,
 state, archive and tree. Before handing off the create, dispatch rechecks
-them and checks the indexed locks and intent bytes again after hashing. The complete same-account
+their hashes, then checks the archive and tree identities, indexed locks and
+intent bytes again without rereading payloads. The complete same-account
 census must fit one response and must not list that ID even if its name or tags
-have changed. Other peer
-and census checks are unchanged, including those for a retained download.
+have changed. Other peer and census checks are unchanged, including those for
+a retained download.
 Do not change the index or the original files. The report keeps the original
 and replacement attempts separate and shows the original result until the
 replacement is verified. The replacement's saved launch approval must bind
