@@ -2754,10 +2754,11 @@ If the handler read the body to its end, or the ordinary bounded discard proves 
 first byte the stream reads is the first byte after that body. If the body cannot be proved
 complete, the own connection replaces the 101 with an empty 400 and closes. It also does so
 when `Expect: 100-continue` was not answered by ordinary body demand, even for an empty body:
-HTTP requires a 100 before a 101 in that case. No late 100 is sent for a switch.
+HTTP requires a 100 before a 101 in that case. No late 100 is sent for a switch. These
+replacement responses are private and not cacheable.
 
 A `CONNECT` on the own connection never opens a tunnel. If the app would send a `2xx` (or 101),
-Corten sends an empty `501 Not Implemented`, closes and logs a `corten::h1` warning with the
+Corten sends an empty, non-cacheable `501 Not Implemented`, closes and logs a `corten::h1` warning with the
 app and wire statuses. An enabled access log is at the router, before that replacement.
 Other responses, including a route's refusal and the 404 for an authority-form target, are
 ordinary HTTP. Apps using `hyper::upgrade::on` directly must leave `own_http1` off for

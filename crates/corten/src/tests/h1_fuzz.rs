@@ -67,6 +67,10 @@
 //!    behind the answer (`crate::h1::head` says why Corten's does not follow it). The class is of
 //!    a stream in which Corten's connection refused a head for that, by its own count of them,
 //!    with the same conditions as the second.
+//! 4. Behind an unused `Upgrade`, hyper can close with only a prefix of a parser refusal. Own
+//!    sends the whole refusal, with the same bytes before it.
+//! 5. Own replaces a successful `CONNECT` with an empty, unshared 501 and closes. Hyper sends
+//!    its successful tunnel head; the earlier answers are unchanged.
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
 //! paused: a client that waits for the server to go quiet waits until every task is idle, not for
@@ -444,11 +448,16 @@ fn chunked(body: &[u8]) -> Option<usize> {
 /// when `sent` does not hold that many whole requests so read, and then no difference is taken
 /// for a listed one.
 fn unanswered_from(sent: &[u8], answered: usize) -> Option<usize> {
+    after_requests(sent, answered, |_| {})
+}
+
+fn after_requests(sent: &[u8], answered: usize, mut see: impl FnMut(&httparse::Request<'_, '_>)) -> Option<usize> {
     let mut at = 0;
     for _ in 0..answered {
         let mut headers = [httparse::EMPTY_HEADER; 100];
         let mut request = httparse::Request::new(&mut headers);
         let httparse::Status::Complete(head) = request.parse(sent.get(at..)?).ok()? else { return None };
+        see(&request);
         let named = |name: &str| request.headers.iter().find(|header| header.name.eq_ignore_ascii_case(name));
         let body = &sent[at + head..];
         let body = if named("transfer-encoding").is_some() {
@@ -520,6 +529,73 @@ fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<&
         }
         (verdict, _) => verdict,
     }
+}
+
+const UNUSED_UPGRADE: &str = "after an unused Upgrade, hyper cuts a parser refusal that own flushes";
+const CONNECT_REFUSED: &str = "own refuses a CONNECT tunnel that hyper opens";
+
+/// The final response to a generated stream. No generated app body contains a status line.
+fn final_head(sent: &[u8]) -> Option<(&[u8], &[u8])> {
+    let at = sent.windows(7).rposition(|part| part == b"HTTP/1.")?;
+    Some(sent.split_at(at))
+}
+
+/// The bytes before a refusal may be compared even if hyper cut it in its Date value.
+fn before_partial_date(sent: &[u8]) -> &[u8] {
+    match sent.windows(6).rposition(|part| part == b"date: ") {
+        Some(at) if !sent[at..].contains(&b'\n') => &sent[..at + 6],
+        _ => sent,
+    }
+}
+
+fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<&'static str> {
+    if !hyper.closed || !own.closed || !hyper.after.0.is_empty() || !own.after.0.is_empty() {
+        return None;
+    }
+    let (prior, last) = final_head(&own.before.0)?;
+    let mut offered = false;
+    let rest = after_requests(sent, answers(prior).len(), |req| {
+        offered |= req.version == Some(1) && req.headers.iter().any(|line| line.name.eq_ignore_ascii_case("upgrade"));
+    })?;
+    let theirs = hyper.before.0.strip_prefix(prior)?;
+    let parser_refusal = |status: &[u8]| {
+        last.strip_prefix(status) == Some(b"\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n".as_slice())
+    };
+    let prefix = before_partial_date(theirs);
+    if offered
+        && [b"HTTP/1.1 400 Bad Request".as_slice(), b"HTTP/1.1 414 URI Too Long", b"HTTP/1.1 431 Request Header Fields Too Large"]
+            .into_iter()
+            .any(parser_refusal)
+        && prefix.len() < last.len()
+        && last.starts_with(prefix)
+    {
+        return Some(UNUSED_UPGRADE);
+    }
+
+    let mut request_fields = [httparse::EMPTY_HEADER; 100];
+    let mut request = httparse::Request::new(&mut request_fields);
+    if !request.parse(&sent[rest..]).ok()?.is_complete() || request.method != Some("CONNECT") {
+        return None;
+    }
+    let our_head = match request.version? {
+        0 => b"HTTP/1.0 501 Not Implemented\r\ncache-control: private, no-store\r\ncontent-length: 0\r\ndate: -\r\n\r\n".as_slice(),
+        1 => b"HTTP/1.1 501 Not Implemented\r\ncache-control: private, no-store\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n",
+        _ => return None,
+    };
+    if last != our_head {
+        return None;
+    }
+    let mut response_fields = [httparse::EMPTY_HEADER; 100];
+    let mut response = httparse::Response::new(&mut response_fields);
+    let httparse::Status::Complete(end) = response.parse(theirs).ok()? else { return None };
+    (end == theirs.len()
+        && response.version == request.version
+        && matches!(response.code, Some(200..=299))
+        && !response
+            .headers
+            .iter()
+            .any(|line| line.name.eq_ignore_ascii_case("content-length") || line.name.eq_ignore_ascii_case("transfer-encoding")))
+    .then_some(CONNECT_REFUSED)
 }
 
 /// [`judge`], but for the second and third listed classes.
@@ -1215,6 +1291,10 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             sent.extend_from_slice(last_request(index).as_bytes());
         }
         let verdict = judge(&theirs, &ours, refused_head_reaches(&sent, &theirs, limits[index % 2]), stricter);
+        let verdict = match verdict {
+            Verdict::Unlisted(_) | Verdict::Laxer(_) => switch_difference(&sent, &theirs, &ours).map_or(verdict, Verdict::Listed),
+            _ => verdict,
+        };
         let describe = |what: &str| {
             let sent = String::from_utf8_lossy(&stream.bytes()).into_owned();
             let writes: Vec<usize> = stream.writes.iter().map(Vec::len).collect();
@@ -1391,6 +1471,31 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
     assert_eq!(all.streams, streams, "every stream was sent");
     assert!(all.failures.is_empty(), "{} of {} streams fail the gate", all.failures.len(), all.streams);
     assert!(all.listed * 100 < all.streams, "{} of {} streams differ by a listed class", all.listed, all.streams);
+}
+
+#[test]
+fn the_gate_lists_only_the_exact_switch_differences() {
+    let outcome = |before: &str| Outcome { before: before.into(), closed: true, after: Sent::default(), closed_after: true };
+    let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let offer = "GET / HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\n\r\n";
+    let connect = "CONNECT /unread HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let prior = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi";
+    let refused = "HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
+    let short = outcome(&format!("{prior}HTTP/1.1 400 Bad Request\r\nconnection: clo"));
+    let whole = outcome(&format!("{prior}{refused}"));
+    assert_eq!(switch_difference(offer.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
+    assert_eq!(switch_difference(get.as_bytes(), &short, &whole), None);
+    assert_eq!(switch_difference(offer.as_bytes(), &whole, &short), None);
+    let tunnel = "HTTP/1.1 200 OK\r\ndate: -\r\n\r\n";
+    let refusal = "HTTP/1.1 501 Not Implemented\r\ncache-control: private, no-store\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
+    let stream = format!("{get}{connect}");
+    let (tunnel_sent, refused) = (outcome(&format!("{prior}{tunnel}")), outcome(&format!("{prior}{refusal}")));
+    assert_eq!(switch_difference(stream.as_bytes(), &tunnel_sent, &refused), Some(CONNECT_REFUSED));
+    assert_eq!(switch_difference(format!("{get}{get}").as_bytes(), &tunnel_sent, &refused), None);
+    let body = outcome(&format!("{prior}{refusal}unexpected"));
+    assert_eq!(switch_difference(stream.as_bytes(), &tunnel_sent, &body), None);
+    let changed = outcome(&format!("{}{tunnel}", prior.replace("hi", "no")));
+    assert_eq!(switch_difference(stream.as_bytes(), &changed, &refused), None);
 }
 
 /// The judge fails what the gate says it fails: a difference is never taken for none, and a

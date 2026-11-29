@@ -13087,6 +13087,10 @@ rules something out.
     would suggest an authorization refusal; a 400 would blame a well-formed request; a 500 would
     suggest an unexpected failure rather than a transport that intentionally cannot tunnel.
     Closing does not try to read another HTTP request from a client that sent tunnel bytes.
+    The replacement 400, 500 and 501 responses discard the app's headers and say
+    `Cache-Control: private, no-store`. The differential gate allows only the exact CONNECT
+    replacement or a whole parser refusal after an unused Upgrade where hyper sent a strict
+    prefix of the refusal. In both cases the bytes before it must agree.
 
     **Where a connection becomes hyper's.** Only an HTTP/1.0 request whose `Connection` asks
     to keep the connection is handed over. Nothing is taken from the read buffer before that
@@ -13898,8 +13902,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     on a switched connection is told when shutdown begins and is not waited for.
 
     The own connection never hands over a `CONNECT` socket and never writes a `2xx` for it. An
-    app's final `2xx` or 101 is replaced by an empty `501 Not Implemented` and connection close,
-    with a `corten::h1` warning giving both statuses. A refused `CONNECT` stays an ordinary
+    app's final `2xx` or 101 is replaced by an empty, non-cacheable `501 Not Implemented` and
+    connection close, with a `corten::h1` warning giving both statuses. A refused `CONNECT` stays an ordinary
     response. On hyper's connection a `2xx` still opens a tunnel with no body, `Content-Length`
     or `Transfer-Encoding` (RFC 9110 9.3.6); apps that use `hyper::upgrade::on` directly for it
     must keep the opt-in off. A `CONNECT` tunnel route is reached only in origin form

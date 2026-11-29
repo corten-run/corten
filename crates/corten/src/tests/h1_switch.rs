@@ -391,6 +391,7 @@ async fn successful_connect_becomes_501_and_a_refusal_stays_http() {
         client.write_all(format!("CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes()).await.unwrap();
         let refused = head(&mut client).await;
         assert!(refused.starts_with("HTTP/1.1 501 ") && refused.contains("connection: close\r\n"), "{refused}");
+        assert!(refused.contains("cache-control: private, no-store\r\n"));
         assert!(!refused.contains("x-success:"));
         assert!(tail(&mut client).await.is_empty());
         let mut client = server.client();

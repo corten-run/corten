@@ -1117,9 +1117,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             return;
         }
         answer.body_mut().discard();
+        use crate::response::IntoResponse;
+        let refuse = |status: StatusCode| {
+            crate::cache::unshared((status, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response())
+        };
         let failure = if self.connect {
             tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = 501, "CONNECT tunnels are not supported by Corten's own connection");
-            StatusCode::NOT_IMPLEMENTED
+            refuse(StatusCode::NOT_IMPLEMENTED)
         } else {
             let headers = answer.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
@@ -1129,10 +1133,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 return;
             };
             if offer.expects && !self.continued {
-                StatusCode::BAD_REQUEST
+                refuse(StatusCode::BAD_REQUEST)
             } else if !offer.selects(answer) {
                 tracing::warn!(target: "corten::h1", "a 101 did not select an offered protocol for its current request");
-                StatusCode::INTERNAL_SERVER_ERROR
+                refuse(StatusCode::INTERNAL_SERVER_ERROR)
             } else {
                 if let Some(feed) = &self.feed {
                     if let Asks::Dropped { ready, took } = feed.looks(cx) {
@@ -1143,16 +1147,18 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                     self.switching = true;
                     return;
                 }
-                StatusCode::BAD_REQUEST
+                refuse(StatusCode::BAD_REQUEST)
             }
         };
         self.offered = None;
         self.feed = None;
         self.ends = true;
         self.unkept = true;
-        answer.headers_mut().clear();
-        *answer.status_mut() = failure;
-        *answer.version_mut() = Version::HTTP_11;
+        let (parts, _) = failure.into_parts();
+        *answer.headers_mut() = parts.headers;
+        *answer.extensions_mut() = parts.extensions;
+        *answer.status_mut() = parts.status;
+        *answer.version_mut() = parts.version;
     }
 
     /// A piece of an answer's body, with what follows it on the wire.
