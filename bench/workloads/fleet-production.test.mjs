@@ -498,7 +498,8 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "a
   assert.equal(catalogResult.id, "900");
   assert.equal(catalogResult.archiveSha256, fileHash(oldArchive));
   if (withPeer) assert.deepEqual(peers.map(({ kind }) => kind), ["retained-download"]);
-  assert.equal(p.saved(path.join(catalog, catalog)).createIntentAt, undefined);
+  assert.ok(!fs.existsSync(path.join(p.h.base, catalog, catalog, "groups-r21/state.json")), "preview must not create child state");
+  assert.ok(!fs.existsSync(path.join(p.h.base, catalog, "launch-intent.json")), "preview must not consume the fleet intent");
   assert.equal(p.events().length, before);
   if (scenario === "missing peer") fs.writeFileSync(p.hosts, "[]");
   if (scenario === "renamed old host")
@@ -536,7 +537,7 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "a
   assert.equal(treeHash(retained), oldTree);
 });
 
-for (const scenario of ["hash only", "reorder only", "not deleted", "wrong pin", "changed tree", "missing archive", "missing measured checkout"]) test(`indexed Catalog refuses ${scenario}`, { timeout: 30000 }, async (t) => {
+for (const scenario of ["hash only", "reorder only", "not deleted", "wrong pin", "missing pin", "changed tree", "missing archive", "missing measured checkout"]) test(`indexed Catalog refuses ${scenario}`, { timeout: 30000 }, async (t) => {
   const p = fixture(t), catalog = "catalog-page";
   const { index, oldArchive } = retainCatalogFixture(p, (apps) => {
     if (scenario === "hash only") return apps;
@@ -549,20 +550,32 @@ for (const scenario of ["hash only", "reorder only", "not deleted", "wrong pin",
     delete state.destroyedAt;
     fs.writeFileSync(statePath, JSON.stringify(state));
   }
-  if (scenario === "wrong pin") {
+  if (scenario === "wrong pin" || scenario === "missing pin") {
     const entries = JSON.parse(fs.readFileSync(index));
-    entries[0].archives[catalog] = "0".repeat(64);
+    if (scenario === "missing pin") delete entries[0].archives[catalog];
+    else entries[0].archives[catalog] = "0".repeat(64);
     fs.writeFileSync(index, JSON.stringify(entries));
   }
   if (scenario === "changed tree") fs.appendFileSync(path.join(local, "evidence-Synthetic/run.log"), "changed");
   if (scenario === "missing archive") fs.unlinkSync(oldArchive);
   if (scenario === "missing measured checkout") delete p.deps.inspect;
   const error = { "hash only": /already verified/, "reorder only": /already verified/, "not deleted": /must be verified and deleted/,
-    "wrong pin": /archive pin differs/, "changed tree": /strictly equal/, "missing archive": /ENOENT/,
+    "wrong pin": /archive pin differs/, "missing pin": /already verified/, "changed tree": /strictly equal/, "missing archive": /ENOENT/,
     "missing measured checkout": /ENOENT|measured checkout/ }[scenario];
   await assert.rejects(fleetMain(["r21", "--continuation-root", p.h.base, "--group", catalog, "--prepare",
     "--commit", commit, "--ssh-key", "42", "--account-id", accountId, "--context", context], p.deps), error);
   assert.ok(!fs.existsSync(path.join(p.h.base, catalog)));
+  assert.deepEqual(p.events(), []);
+});
+
+test("unrelated admission never replays the changed indexed Catalog roster", async (t) => {
+  const p = fixture(t);
+  const { oldArchive } = retainCatalogFixture(p, (apps) => apps.filter((app) => app !== "proa"));
+  fs.unlinkSync(oldArchive);
+  p.deps.inspect = () => assert.fail("unrelated archives must not be replayed");
+  const { subject, rows } = await continuationAdmission(p.h.base, "mixed-production", p.deps);
+  assert.ok(!Object.hasOwn(subject.indexedCustody[0], "catalogResult"));
+  assert.equal(rows.find(({ group }) => group === "catalog-page").knownResult, true);
   assert.deepEqual(p.events(), []);
 });
 
