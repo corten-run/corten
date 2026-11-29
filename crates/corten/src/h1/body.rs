@@ -646,6 +646,17 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_lf_fails_the_trailer_without_reading_further() {
+        let rest = "x-next: value\r\n\r\nrest";
+        for trailer in ["", "x-first: value"] {
+            let sent = format!("0\r\n{trailer}\n{rest}");
+            let mut inbox = Inbox::holding(sent.as_bytes());
+            assert!(matches!(Decoder::chunked(LIMIT).step(&mut inbox), Step::Wrong), "{sent:?}");
+            assert_eq!(inbox.len(), rest.len(), "{sent:?}");
+        }
+    }
+
+    #[test]
     fn trailers_are_a_map_of_their_own_whatever_their_names() {
         let (body, trailers, left) =
             read(Decoder::chunked(LIMIT), b"1\r\nx\r\n0\r\nx-t: 1\r\nContent-Length: 9\r\nx-t: 2\r\n\r\nrest").unwrap();

@@ -13963,8 +13963,8 @@ rules something out.
     every byte. A twelfth, a head with a length and chunks, is cut the same way in a test of
     its own, `a_head_with_a_length_and_chunks_differs_by_its_class_alone_wherever_it_is_cut`,
     which holds each of its streams that ends before the head does to an answer alike and each
-    other to the third class alone: among the rest, its 188 listed streams would have been more
-    than the 1% of the suite's run that the list may let through. It fails on any stream where
+    other to the third class alone: its listed streams would swamp the class's bound if they
+    were counted in the general run. It fails on any stream where
     Corten's connection is laxer than hyper's (it answers more requests, or the app answers one
     hyper refused), on a difference in any byte that is not on the list, on a panic and
     on a hang, which the test's own thread tells by the clock when no stream has finished in two
@@ -13972,10 +13972,11 @@ rules something out.
     it from passing). The list has three classes. The second and third are the two rules a
     request is read by more strictly here: a stream in which Corten's connection refused a
     body for an LF with no CR before it among its trailers, or a head for a `Content-Length`
-    and a `Transfer-Encoding` together, by the connection's own count of each, closed, and had
-    answered every request before the last it answered as hyper did; a stream in which it is
-    the laxer is never of either class (`the_judge_names_each_kind_of_difference` holds the
-    judge to both). The first: a head that reaches the app's limit unfinished and is
+    and a `Transfer-Encoding` together, by the bytes of the refused request and the connection's
+    own count of each, and then closed. The judge compares the response bytes before that
+    request, other than `Date`, whether or not Corten answered the refused request. A stream in
+    which it is the laxer is never of either class (`the_judge_names_each_kind_of_difference`
+    holds the judge to both, including differences in earlier headers and bodies). The first: a head that reaches the app's limit unfinished and is
     malformed further on is refused by both, with 400 by one and 431 by the other, since which of
     the two hyper answers depends on where its reads ended, and Corten's connection reads a head
     no further than the limit. That class is of the head that was refused and not of the stream:
@@ -14036,10 +14037,10 @@ rules something out.
     it was; a name with a byte `from_bytes` refuses is equal to none of the twenty. A socket
     test on both connections checks the app's names and duplicate value order in these and
     other spellings, with one `Host` per request, and the refusal of space or tab before the
-    colon. The names that frame a request (`Content-Length`, `Transfer-Encoding`, `Expect`, `Upgrade`) are read
-    from their bytes by `scan`, in any spelling, and are not touched, and `Connection`, which
-    `build` reads for keep-alive by the `HeaderName` made of it, is the same name whichever way it
-    came. The twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
+    colon. `scan` still reads `Upgrade` by its bytes in any case for the handoff. `Content-Length`,
+    `Transfer-Encoding` and `Expect` are not in the byte-matched list: `build` reads them as
+    `HeaderName`s in any spelling and uses them to begin the body where there is one.
+    `Connection` is read for keep-alive by the same `HeaderName` whichever way it came. The twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
     27.2 had over HTTP/1.1 in a manual sample of requests without a body. Through Playwright
     1.65.1, `node scripts/request-heads.mjs` captures a navigation, a link followed, a reload,
     a stylesheet, an image and handwritten fetches that mirror selected runtime requests, and
@@ -14083,8 +14084,9 @@ rules something out.
     for `Corten` and `Purpose` (WebKit sent `Purpose` too). Left out are
     `If-Modified-Since`, which a browser sends only for an answer that had a `Last-Modified`,
     which Corten does not write; `Cache-Control`, which Chromium sent on a reload alone; and
-    `Origin`, `Pragma` and `Content-Type`, which no browser sent on a request without a body (one
-    with a body is hyper's). Of two orders counted before `purpose` was on the list, the other
+    `Origin`, `Pragma` and `Content-Type`, which no browser sent on the captured requests without
+    a body. The same byte matching now runs on requests with a body that Corten reads, but those
+    heads were not the basis of this list. Of two orders counted before `purpose` was on the list, the other
     way round (names and spellings both) cost 10 to 24 instructions more on the browser heads,
     27 more on a scratch head shaped as Go writes one, and 34 fewer on Chromium's navigation
     with every name lowered.
@@ -14480,9 +14482,9 @@ rules something out.
     body ahead of the app is proposed, which reopens what a connection holds for a body no
     handler reads; a count with the switch off moves away from `main` by more than
     the 48 instructions it was at an earlier head; what tiny-chunk-flood holds more of with the
-    switch on is found, or its peak comes within what its runs vary by; a way is found to begin
-    a body without the copy of the head that costs a request without one 29 instructions,
-    within the bound on the future a connection is served in; the look for a client's end is found to be more
+    switch on is found, or its peak comes within what its runs vary by; the extra copy of a
+    bodiless request's head returns or starting the body grows the serving future beyond its
+    bound; the look for a client's end is found to be more
     than hyper's own, or a way is found to know the client's end without it; the kit's cases
     with the switch on count a case further from the counts above, taken with the call added
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two

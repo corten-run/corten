@@ -60,8 +60,8 @@
 //!    trailers through whatever the client sends next, to the next empty line (`crate::h1::body`
 //!    says why Corten's does not follow it). The class is of a stream in which Corten's
 //!    connection refused a body for that, by its own count of them, closed the connection, and
-//!    answered every request before the last it answered as hyper's did; it is never one in
-//!    which Corten's connection is the laxer.
+//!    sent the same bytes as hyper before the response to the refused request, whether or not
+//!    it answered that request; it is never one in which Corten's connection is the laxer.
 //! 3. A head with both a `Content-Length` and a `Transfer-Encoding` line is refused by Corten's
 //!    connection with 400, and read by hyper's, which takes the body by its chunks and closes
 //!    behind the answer (`crate::h1::head` says why Corten's does not follow it). The class is of
@@ -545,19 +545,20 @@ fn framings_of(sent: &[u8], answered: usize) -> Option<(bool, bool)> {
 /// the request answered last, with a 400 of the connection's own, and its head has a line of each
 /// name. A bare LF: it is the request answered last, or the one behind it where the connection
 /// sent no answer to it, and its head is chunked, with no length, and its trailers have one.
-fn class_by_bytes(sent: &[u8], own: &Outcome) -> Option<&'static str> {
+/// The result includes the refused request's index, which is the number of answers before it.
+fn class_by_bytes(sent: &[u8], own: &Outcome) -> Option<(&'static str, usize)> {
     let ours = all(own);
-    let refused = ours.last() == Some(&Answer { status: 400, apps: false });
-    let last = ours.len().checked_sub(1);
-    let both = last.and_then(|last| framings_of(sent, last)).is_some_and(|(both, _)| both);
-    let bare_lf = |answered: Option<usize>| answered.and_then(|answered| framings_of(sent, answered)).is_some_and(|(_, lf)| lf);
-    if refused && both {
-        Some(BOTH_FRAMINGS)
-    } else if bare_lf(last) || bare_lf(Some(ours.len())) {
-        Some(BARE_LF)
-    } else {
-        None
+    if let Some(last) = ours.len().checked_sub(1) {
+        if let Some((both, bare_lf)) = framings_of(sent, last) {
+            if both && ours[last] == (Answer { status: 400, apps: false }) {
+                return Some((BOTH_FRAMINGS, last));
+            }
+            if bare_lf {
+                return Some((BARE_LF, last));
+            }
+        }
     }
+    framings_of(sent, ours.len()).filter(|&(_, bare_lf)| bare_lf).map(|_| (BARE_LF, ours.len()))
 }
 
 /// Every answer a server sent, to the stream and to the last request.
@@ -567,24 +568,39 @@ fn all(outcome: &Outcome) -> Vec<Answer> {
     all
 }
 
+/// The bytes before the answer (including any interim response) to request `index`. Like
+/// [`answers`], this uses the status lines of the gate app's output to locate answers. If the
+/// connection never answered that request, all its bytes are earlier; if it did not answer
+/// enough earlier requests, there is no prefix to compare.
+fn before_answer(sent: &[u8], index: usize) -> Option<&[u8]> {
+    let mut answered = 0;
+    for (at, line) in sent.windows(13).enumerate() {
+        if let [b'H', b'T', b'T', b'P', b'/', b'1', b'.', b'0' | b'1', b' ', a, b, c, b' '] = line {
+            if ![a, b, c].into_iter().all(u8::is_ascii_digit) {
+                continue;
+            }
+            if answered == index {
+                return Some(&sent[..at]);
+            }
+            answered += usize::from([*a, *b, *c] != *b"100");
+        }
+    }
+    (answered == index).then_some(sent)
+}
+
 /// `reaches_limit`: the head the servers refused is as long as the app's limit on a head, or
-/// longer ([`refused_head_reaches`]). `stricter`: the class, [`BARE_LF`] or [`BOTH_FRAMINGS`], of
-/// a rule by which Corten's connection refused a request of the stream that hyper's takes, where
-/// the stream's bytes describe it ([`class_by_bytes`]) and Corten's own count of that rule's
-/// refusals says it refused by it: either alone lists nothing.
-fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<&'static str>) -> Verdict {
+/// longer ([`refused_head_reaches`]). `stricter`: the class and index of the refused request,
+/// where the stream's bytes describe it ([`class_by_bytes`]) and Corten's own count of the
+/// rule's refusals says it refused by it: either alone lists nothing.
+fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<(&'static str, usize)>) -> Verdict {
     match (differs(hyper, own, reaches_limit), stricter) {
-        // The second and third classes: never where Corten's connection is the laxer one, and
-        // only where it closed the connection (at the request it refused, which is so the last it
-        // answered) and answered the requests before that one as hyper's did.
-        (Verdict::Unlisted(_), Some(class))
-            if own.closed && {
-                let (theirs, ours) = (all(hyper), all(own));
-                let before = ours.len().saturating_sub(1);
-                theirs.len() >= before && theirs[..before] == ours[..before]
-            } =>
-        {
-            Verdict::Listed(class)
+        (Verdict::Unlisted(_), Some((class, index))) if own.closed => {
+            let wire = |outcome: &Outcome| [&outcome.before.0[..], &outcome.after.0[..]].concat();
+            let (theirs, ours) = (wire(hyper), wire(own));
+            match (before_answer(&theirs, index), before_answer(&ours, index)) {
+                (Some(theirs), Some(ours)) if theirs == ours => Verdict::Listed(class),
+                _ => Verdict::Unlisted("the bytes before the refused answer differ"),
+            }
         }
         (verdict, _) => verdict,
     }
@@ -1331,7 +1347,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         if !(theirs.after.0.is_empty() && ours.after.0.is_empty()) {
             sent.extend_from_slice(last_request(index).as_bytes());
         }
-        let stricter = counted.filter(|class| class_by_bytes(&sent, &ours) == Some(*class));
+        let stricter = counted.and_then(|counted| class_by_bytes(&sent, &ours).filter(|(class, _)| *class == counted));
         let verdict = judge(&theirs, &ours, refused_head_reaches(&sent, &theirs, limits[index % 2]), stricter);
         let describe = |what: &str| {
             let sent = String::from_utf8_lossy(&stream.bytes()).into_owned();
@@ -1537,7 +1553,7 @@ fn the_judge_names_each_kind_of_difference() {
     };
     let (one, two) = (app(200, "hi"), app(200, "hi") + &app(200, "hi"));
     let short = |hyper: &Outcome, own: &Outcome, reaches: bool| judge(hyper, own, reaches, None);
-    let stricter = |hyper: &Outcome, own: &Outcome, class: Option<&'static str>| judge(hyper, own, false, class);
+    let stricter = |hyper: &Outcome, own: &Outcome, class| judge(hyper, own, false, class);
     let judge = |hyper: &Outcome, own: &Outcome| short(hyper, own, true);
     assert_eq!(judge(&outcome(&one, false, &one), &outcome(&one, false, &one)), Verdict::Same);
     let laxer = [
@@ -1584,33 +1600,45 @@ fn the_judge_names_each_kind_of_difference() {
     // body and answered the request when the last one had come, or the one behind it too.
     let failed = app(200, "failed");
     let listed = [
-        (outcome("", false, &one), outcome(&failed, true, "")),
-        (outcome(&one, false, &two), outcome(&(one.clone() + &failed), true, "")),
-        (outcome(&one, false, &one), outcome(&one, true, "")),
-        (outcome(&one, false, &one), outcome(&(one.clone() + &app(400, "")), true, "")),
+        (outcome("", false, &one), outcome(&failed, true, ""), 0),
+        (outcome(&one, false, &two), outcome(&(one.clone() + &failed), true, ""), 1),
+        (outcome(&one, false, &one), outcome(&one, true, ""), 1),
+        (outcome(&one, false, &one), outcome(&(one.clone() + &app(400, "")), true, ""), 1),
     ];
     // The third: Corten's connection refused a head with a length and chunks, and closed, where
     // hyper's answered it (and closed, as it does behind such a request).
-    let listed = listed.into_iter().map(|pair| (pair, BARE_LF)).chain([
-        ((outcome(&one, true, ""), outcome(&refusal, true, "")), BOTH_FRAMINGS),
-        ((outcome(&two, true, ""), outcome(&(one.clone() + &refusal), true, "")), BOTH_FRAMINGS),
+    let listed = listed.into_iter().map(|(hyper, own, index)| (hyper, own, BARE_LF, index)).chain([
+        (outcome(&one, true, ""), outcome(&refusal, true, ""), BOTH_FRAMINGS, 0),
+        (outcome(&two, true, ""), outcome(&(one.clone() + &refusal), true, ""), BOTH_FRAMINGS, 1),
     ]);
-    for ((hyper, own), class) in listed {
-        assert_eq!(stricter(&hyper, &own, Some(class)), Verdict::Listed(class), "{hyper:?} against {own:?}");
+    for (hyper, own, class, index) in listed {
+        assert_eq!(stricter(&hyper, &own, Some((class, index))), Verdict::Listed(class), "{hyper:?} against {own:?}");
         // Not of a stream in which no request was refused for one.
         assert!(matches!(stricter(&hyper, &own, None), Verdict::Unlisted(_)), "{hyper:?} against {own:?}");
     }
     // Not where Corten's connection is the laxer, kept its connection, or answered a request
     // before that one otherwise than hyper's; and the same is the same.
-    for class in [BARE_LF, BOTH_FRAMINGS] {
-        let class = Some(class);
+    for name in [BARE_LF, BOTH_FRAMINGS] {
+        let class = Some((name, 0));
         assert!(matches!(stricter(&outcome(&one, true, ""), &outcome(&two, true, ""), class), Verdict::Laxer(_)));
         assert!(matches!(stricter(&outcome(&refusal, true, ""), &outcome(&one, true, ""), class), Verdict::Laxer(_)));
         assert!(matches!(stricter(&outcome(&one, false, &one), &outcome(&failed, false, ""), class), Verdict::Unlisted(_)));
-        let other = outcome(&(app(404, "") + &failed), true, "");
-        assert!(matches!(stricter(&outcome(&one, false, &two), &other, class), Verdict::Unlisted(_)));
         assert_eq!(stricter(&outcome(&one, true, ""), &outcome(&one, true, ""), class), Verdict::Same);
+        let class = Some((name, 1));
+        let hyper = outcome(&one, false, &two);
+        for earlier in [app(404, ""), app(200, "ho"), one.replace("date: -", "x-other: yes\r\ndate: -")] {
+            let own = outcome(&(earlier + &failed), true, "");
+            assert!(matches!(stricter(&hyper, &own, class), Verdict::Unlisted(_)), "{hyper:?} against {own:?}");
+        }
     }
+    // A bare-LF refusal without a final answer must still match every answer before it. An
+    // interim response belongs to the request being answered, not the preceding one.
+    let go_on = "HTTP/1.1 100 Continue\r\n\r\n";
+    let hyper = outcome(&one, false, &format!("{go_on}{one}"));
+    let class = Some((BARE_LF, 1));
+    assert_eq!(stricter(&hyper, &outcome(&one, true, ""), class), Verdict::Listed(BARE_LF));
+    assert!(matches!(stricter(&hyper, &outcome(&app(200, "ho"), true, ""), class), Verdict::Unlisted(_)));
+    assert!(matches!(stricter(&hyper, &outcome(&format!("{go_on}{one}"), true, ""), class), Verdict::Unlisted(_)));
     // Not bytes that only read alike as text: what was sent is compared as it was sent.
     let odd = |byte: &[u8]| Outcome {
         before: Sent([one.as_bytes(), byte].concat()),
@@ -1638,17 +1666,17 @@ fn a_stricter_class_is_read_from_the_bytes_of_the_refused_request() {
     let after = |first: &str, second: &str| format!("{first}{second}");
     let cases = [
         // A head with both, refused by the connection itself, alone or behind an answered one.
-        (both.to_owned(), own(refusal), Some(BOTH_FRAMINGS)),
-        (after(get, both), own(&after(app, refusal)), Some(BOTH_FRAMINGS)),
+        (both.to_owned(), own(refusal), Some((BOTH_FRAMINGS, 0))),
+        (after(get, both), own(&after(app, refusal)), Some((BOTH_FRAMINGS, 1))),
         // Not answered by the connection's own 400, or not the request it refused.
         (both.to_owned(), own(app), None),
         (after(both, get), own(&after(app, refusal)), None),
         (after(get, &both.replace("content-length", "x-content-length")), own(&after(app, refusal)), None),
         // A bare LF among the trailers of the request answered last, or of the one behind it
         // where it was not answered.
-        (lf.to_owned(), own(app), Some(BARE_LF)),
-        (after(get, lf), own(app), Some(BARE_LF)),
-        (after(get, lf), own(&after(app, app)), Some(BARE_LF)),
+        (lf.to_owned(), own(app), Some((BARE_LF, 0))),
+        (after(get, lf), own(app), Some((BARE_LF, 1))),
+        (after(get, lf), own(&after(app, app)), Some((BARE_LF, 1))),
         // Not with each trailer ended by a CRLF, or a bare LF in a chunk's data.
         (crlf.clone(), own(app), None),
         (crlf.replace("hello", "he\nlo"), own(app), None),

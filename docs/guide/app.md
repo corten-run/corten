@@ -242,8 +242,11 @@ the switch off.
 
 The body is read from the socket only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits in the socket, so a handler that reads slowly holds its
-client back, and a body no handler reads costs the server what came with its head. A body
-its handler left unfinished is read past only where that takes no waiting, two more pieces of
+client back, and a body no handler reads costs the server what came with its head. As with
+hyper, there is no separate body-read timeout: the request deadline bounds a slow body while
+the handler is running, but a background task that keeps the body unread after the answer
+can keep the connection open without a body-read deadline. A body its handler left unfinished
+is read past only where that takes no waiting, two more pieces of
 it at the most and no more than 24 KiB; otherwise the connection is closed behind the answer,
 and the rest of the body is not read. That is hyper's rule, drawn in one place a little
 differently (item 5 below).
@@ -313,7 +316,10 @@ answers any other ([below](#host-names)). What differs:
    connection, as HTTP has it do when a connection is closed on it, sees no difference. For
    the same reason an answer to such a request may say `connection: close` on one and close
    without saying so on the other, where the body turns out to be wrong, or its client leaves,
-   in the part one of them had read and the other had not.
+   in the part one of them had read and the other had not. A request whose body is dropped can
+   go unanswered when its client has closed its sending side, where hyper answers it. For
+   example, earlier requests can push the body's end beyond hyper's first read, so hyper
+   answers before it sees the end while Corten sees it and does not answer.
 6. A client that pipelines requests and reads no answer holds a little more of the server's
    memory than with hyper: the same flood of such clients took a 4 GiB container to 2,178 to
    2,323 MiB with the switch on and 2,101 to 2,137 MiB with it off (measured at `568aa8d1a`,
@@ -423,7 +429,7 @@ fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from 211
 use this path. The two earlier idle-memory misses stand as published in
 [Choice 78](../design.md#choice-own-http1); the current allocator live-byte medians were unchanged.
 The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
-decides the counted lane for this change without reclassifying either reading.
+decides the counted lane for the header-name change without reclassifying either reading.
 
 ## Access logs
 

@@ -192,6 +192,16 @@ fn app(log: &Log) -> App {
             }),
         )
         .route("/late", any(late))
+        .route(
+            "/late-drop",
+            any(|req: Request<Body>| async move {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    drop(req.into_body());
+                });
+                StatusCode::ACCEPTED
+            }),
+        )
         .route("/panic", any(panics))
         .route(
             "/read-wait",
@@ -1079,6 +1089,20 @@ async fn a_body_is_read_behind_its_answer_by_a_task_that_holds_it() {
         ["body=10 trailers=[]", "body=11 trailers=[\"x-t=1\"]", "failed after 5: error reading a body from connection"];
     assert_eq!(read(&pair.logs[0]), expected, "hyper's");
     assert_eq!(read(&pair.logs[1]), expected);
+}
+
+/// Dropping an unfinished body from another task wakes the idle connection to close it, even
+/// though the client sends no more body bytes after the answer.
+#[tokio::test(start_paused = true)]
+async fn a_body_dropped_behind_its_answer_wakes_the_connection() {
+    let pair = pair();
+    let head = "POST /late-drop HTTP/1.1\r\nhost: localhost\r\ncontent-length: 10\r\n\r\nabc";
+    let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let (theirs, ours) = pair.talk(&[head, get]).await;
+    assert!(theirs.0[0].starts_with("HTTP/1.1 202 "), "hyper's: {theirs:?}");
+    assert!(!theirs.0[0].contains("\r\nconnection: close\r\n"), "the answer was sent before the body was dropped");
+    assert!(theirs.0[1].is_empty() && theirs.1, "hyper's: {theirs:?}");
+    assert_eq!(ours, theirs);
 }
 
 /// An answer whose body is the request's body, read as the answer is written: each piece the
