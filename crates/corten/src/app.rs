@@ -1300,8 +1300,8 @@ impl<M: Middleware> App<M> {
     /// it that had not been sent; an answer cut short because its client closed its side while
     /// none of it waited is cut after more of it, or less, than hyper sends; and a client that
     /// pipelines requests and reads no answer holds more of the server's memory than it does
-    /// with hyper, which is why this is off unless an app asks
-    /// (`docs/design.md#choice-own-http1`, with what was measured and what would make it the
+    /// with hyper, about 4 KB a connection in the kernel's socket buffers
+    /// (`docs/design.md#choice-own-http1`, with what was measured and what would make this the
     /// default). Behind a proxy that does not pipeline, that last does not arise.
     ///
     /// **Handlers run ahead of a client that does not read.** For requests without a body,

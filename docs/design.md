@@ -13161,8 +13161,8 @@ rules something out.
     new count to 16 against hyper's one over that pipe, for ready and waiting handlers and
     for requests arriving together or spaced apart. A successful flush says what the transport
     took, not what the peer read. That distinction is why the count meets the handler bound
-    but does not establish a lower flood peak: the kernel can keep taking full batches from
-    a connection whose peer reads nothing (below).
+    but does not lower the flood's peak: the kernel keeps taking full batches from
+    a connection whose peer reads nothing, up to one segment (measured, below).
 
     A
     handler can run for a request whose answer is never sent, where hyper would not have begun
@@ -13572,16 +13572,48 @@ rules something out.
     holds for clients that do not take them, less what it leaves in the kernel unread that
     hyper holds in the process. It is not room a connection keeps, and a cap on the connection's
     buffers would not take it away, so the room of the buffer of answers is left as it is.
-    Whether the two meet once every socket is full, which a flood longer than the harness's
-    would show, was not run. Most of both peaks is
+    Whether the two meet once every socket is full was then run, on a host with nothing beside
+    the runs, at `11c2397fa` (this connection with the answer count, above): they do not. Over
+    nine runs each way the server's container peaked at 2,234 MiB with the switch on against
+    2,110 with it off at the harness's own reading, and at 2,390 against 2,276 once both had
+    stopped growing (medians), about 5% more. The process held 30 to 41 MiB less anonymous
+    memory with the switch on in every set, and the kernel more. A list of every socket's
+    memory 10 seconds after the client starts (`ss`, three runs each way and three more each
+    way under `bpftrace`) says which of the kernel's queues: the write queue alone, 19,090
+    bytes a socket with the switch on against 14,895 with it off at the median, where the
+    receive queue held 37,782 against 37,596, and the container's socket memory was the sum over
+    its 32,768 sockets in every list. The trace says how. The kernel cuts each socket's send
+    buffer to 4,608 bytes under the host's memory pressure; the client takes the first answers
+    and then advertises a window of zero; from then on every write is taken whole into the
+    unsent segment at the end of the queue, past the send buffer and whatever the write's size,
+    because the kernel looks at the send buffer (and at `TCP_NOTSENT_LOWAT`) only where a write
+    needs a new segment, and a write is refused only once that segment has been sent or has
+    reached 32,768 bytes, the most the kernel put in one segment towards this client. Hyper's
+    writes of one answer are taken the same way (one traced socket took twelve of them, from
+    3,480 to 6,990 bytes, against the 4,608-byte buffer). So a socket holds the answers written
+    to it while its client's window was zero, up to one segment on either connection, and this
+    connection fills more of that segment because it comes back to each connection sooner: a
+    batch of 16 answers every 0.5 to 1 second, two to five batches before the first refusal,
+    where hyper's loop returns after about 2 seconds, to a refusal. No rule in the connection's
+    own writes changes that. A cap on the bytes offered in one write is hyper's pattern, which
+    is taken past the buffer too, and the answer count holds handlers, not what a writable
+    socket takes. What would change it is a system call before each batch that asks the socket
+    what it holds unsent (a cost on every pipelined request, and a socket's own call under an IO
+    type that is generic), a second way of sending that ends a record with each write, or
+    answering a client that does read more slowly. None is built: the maintainer decided on
+    2026-11-29 that the difference is recorded and not removed
+    ([#2360 Corten's own HTTP/1.1 connection runs up to 219 handlers ahead of a client that reads nothing, and holds more memory under a pipelining flood: bound it by a count of requests before the switch can be the default](https://github.com/corten-run/corten/issues/2360#issuecomment-7253336607)).
+    Most of both peaks is
     the kernel's socket buffers. `App::max_connections` bounds how many connections there are and
     `App::send_timeout` how long one that takes nothing is kept; neither bounds what one
     connection's own buffer holds, which the connection bounds itself (above; the first version
     of this Choice said the two settings bounded the flood's memory, and for a client that kept
     taking a little they did not). The difference is small beside the total, but it is a
     difference in the wrong
-    direction on an attack, so it is recorded here as a known limit for an app that opts in and is
-    to be fixed before the switch is on by default. An app behind a proxy that does not pipeline
+    direction on an attack, so it is recorded here as a known limit of this connection: about
+    4 KB more of the kernel's memory for each connection whose client reads nothing, inside a
+    bound of one segment a connection that the two connections share. An app behind a proxy
+    that does not pipeline
     to its origin does not meet it. A second cost is smaller and by design: a connection handed
     to hyper holds 10,082 bytes while it waits where hyper's own holds 8,470, the task it began in
     and hyper's connection in an allocation of its own, which keeps a connection that is never
@@ -13597,9 +13629,14 @@ rules something out.
     liveness probe went unanswered in five runs, four of them with the switch off.
 
     **What would make it the default, and what would take it out.** The default changes when all
-    of these hold: the pipelining flood's peak with the switch on is no higher than with it off,
-    and no other attack's is beyond what its runs vary by (still open: the handler count
-    does not bound how many bytes a writable socket can take);
+    of these hold: under the pipelining flood the process holds no more with the switch on than
+    with it off, the kernel's share for one connection has the same bound on both, and the
+    difference in the container's peak is recorded here; and no other attack's peak is beyond
+    what its runs vary by (the flood's part was restated by the maintainer on 2026-11-29, in
+    the decision linked above: it used to ask that the flood's peak with the switch on be no
+    higher than with it off, which the readings above show no rule in the connection's writes
+    can meet. As restated it is met at `11c2397fa`: 30 to 41 MiB less in the process, one
+    32,768-byte segment a connection on both, and about 5% more at the peak, recorded above);
     the handlers that run ahead of a client that does not read are held to a count that
     stands when handlers wait, and not by bytes of answers alone (met by the 16-answer limit
     between completed drains and flushes, above);
@@ -13726,6 +13763,15 @@ rules something out.
     and never committed, three runs each way, read four times a second with the container's
     `memory.current` and `memory.stat`: the figures above are of the sample where the container
     held most; no cap on the buffer of answers was tried);
+    measured (the flood on a host with nothing beside the runs, `MDA2AV/HttpArena@3388e45`
+    against `11c2397fa`: nine runs each way for the two peaks and the process's anonymous
+    memory, then every socket's memory by `ss` 10 seconds after the client starts, three runs
+    each way, and three more each way under `bpftrace`, one of them tracing every send call on
+    about 16 sockets; no change to the connection's writes was built or measured, and the
+    kernel's rule was read from those traces and its source, on that host's kernel alone);
+    bet (the maintainer's decision of 2026-11-29: about 5% more of a flood's peak, held by the
+    kernel inside a bound hyper's connection shares, is worth recording and not worth a system
+    call on every pipelined request to remove);
     platform (hyper 1.12.0 reads a request's head with httparse 1.10.1 under the settings and
     constructors `crates/corten/src/h1/head.rs` copies, writes an answer's head as that file
     writes it and its `Date` with httpdate 1.0.3, reads 8,192 bytes at first, keeps a
@@ -13752,7 +13798,8 @@ rules something out.
     a request: at an earlier head the entries compared were in a hash map keyed by type ids,
     which was read from the instructions that differed and not from the ids, and the functions
     that differ are the same source inlined otherwise; neither was proven for each instruction);
-    bet (an app that turns this on before the flood's memory is fixed sits behind a proxy that
+    bet (an app that turns this on and cannot give the kernel about 4 KB more for each
+    connection that reads nothing sits behind a proxy that
     does not pipeline, or bounds connections with `App::max_connections`; its handlers for
     requests without a body are cheap enough, or bounded by the app itself, that a batch can
     run ahead of a flush, and further batches can run while the transport takes their bytes);
@@ -13763,7 +13810,9 @@ rules something out.
     tree, Value 6).
 
     Revisit when: any other condition for the default above comes true, or all of them; a
-    flood reading shows what the count changes in transport memory, or a request-cost or cycles
+    change to when this connection writes, or to how much it offers a socket in one write, which
+    takes the flood's reading again; a kernel is found to take a write past the send buffer
+    otherwise than the one traced; a request-cost or cycles
     reading shows the count changes the existing batching benefit; the gate meets a difference
     that is not on its list, which is fixed or argued here before the list grows;
     hyper changes how it reads a head, writes one, cuts an unread body or flushes (a new hyper is
@@ -13801,7 +13850,10 @@ rules something out.
     under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
     count at `06a627979` and the limits of the tagged `post` and `deep` placement rows;
     2026-11-28, the answer-count prototype on `29bfe8256`, the two fixed tests and the long
-    differential gate in a debug build (no new flood or cycles reading).
+    differential gate in a debug build (no new flood or cycles reading); 2026-11-29, the
+    pipelining flood with `MDA2AV/HttpArena@3388e45` on `11c2397fa` on a host with nothing
+    beside the runs, nine runs each way, and every socket's memory in six more each way, with
+    the maintainer's decision of that day on the flood's condition.
 
 ## Rules
 

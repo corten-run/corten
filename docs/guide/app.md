@@ -274,13 +274,15 @@ answers any other ([below](#host-names)). What differs:
    is answered twice or out of order, and a client that sends its next request again on a new
    connection, as HTTP has it do when a connection is closed on it, sees no difference.
 6. A client that pipelines requests and reads no answer holds a little more of the server's
-   memory than with hyper: the same flood of such clients took a 4 GiB container to 2,178 to
-   2,323 MiB with the switch on and 2,101 to 2,137 MiB with it off (measured at `568aa8d1a`,
-   nine runs each). Most of either is socket buffers, and so is the difference: the server's
-   own memory was lower with the switch on, and the kernel held more, the answers the
-   connection had written, about twice as many by then, for clients that took none.
-   `max_connections` bounds how many connections hold one, and `send_timeout` how long a
-   connection that takes nothing is kept. This is why the switch is off unless set; behind a
+   memory than with hyper: the same flood of such clients took a 4 GiB container to 2,390 MiB
+   with the switch on and 2,276 MiB with it off once both had stopped growing (medians of nine
+   runs each on a host with nothing else running, measured at `11c2397fa`), about 5% more. Most
+   of either is socket buffers, and so is the difference: the server's own memory was 30 to
+   41 MiB lower with the switch on, and the kernel held about 4 KB more for each connection,
+   answers written while the client took none. Either connection can leave one segment of
+   answers (32,768 bytes there) in the kernel for such a client; this one comes back to each
+   connection sooner and fills more of it. `max_connections` bounds how many connections hold
+   one, and `send_timeout` how long a connection that takes nothing is kept. Behind a
    proxy that does not pipeline to the app it does not arise. And a connection that has been
    handed to hyper holds about 1.6 KiB more while it waits than one hyper served from the start
    (10,082 bytes against 8,470), so an app whose connections mostly carry bodies gains nothing
