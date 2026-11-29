@@ -748,7 +748,7 @@ export function browserExecutableOrigins() {
   return {
     committedMount(ref, id, epoch) {
       const seen = origins.get(ref), origin = participants.get(id);
-      if (seen === null || (origin && origin.epoch !== epoch)) return false;
+      if (seen === null || (origin && (!origin.task || (!origin.preStart && origin.epoch !== epoch)))) return false;
       return seen?.has(id) ? true : undefined;
     },
     observe(common, docker, owner = (container) => dockerExecutableOwners.get(container),
@@ -758,8 +758,18 @@ export function browserExecutableOrigins() {
       for (const { container, kernel } of docker.participants) {
         const { id, imageId } = container, task = owner(container) ?? null, before = participants.get(id);
         const epoch = dockerImageEpochs.get(container);
-        if (!before) participants.set(id, { imageId, task, epoch });
-        else if (before.imageId !== imageId || before.task !== task || (kernel && before.epoch !== epoch)) before.task = null;
+        const state = container.state;
+        const preStart = kernel === null && state.Status === "created" && state.Pid === 0 && container.restartCount === 0
+          && ["Running", "Paused", "Restarting", "Dead", "OOMKilled"].every((key) => state[key] === false)
+          && state.ExitCode === 0
+          && ["StartedAt", "FinishedAt"].every((key) => /^0001-01-01T00:00:00(?:\.0+)?Z$/.test(state[key]));
+        if (!before) participants.set(id, { imageId, task, epoch, preStart });
+        else if (before.imageId !== imageId || before.task !== task) before.task = null;
+        else if (before.preStart && !preStart) {
+          before.preStart = false;
+          if (kernel && epoch && container.restartCount === 0) before.epoch = epoch;
+          else before.task = null;
+        } else if (kernel && before.epoch !== epoch) before.task = null;
         for (const process of kernel?.processes ?? []) {
           const { executableRef } = process;
           if (!imageMounted(process, container)) { origins.set(executableRef, null); continue; }
