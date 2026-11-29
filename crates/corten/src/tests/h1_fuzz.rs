@@ -1538,7 +1538,8 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
     if ["H1_FUZZ_SEED", "H1_FUZZ_STREAMS", "H1_FUZZ_ONLY"].iter().all(|name| std::env::var_os(name).is_none()) {
         const EXPECTED_SEED: u64 = 20_261_124;
         const EXPECTED_GENERATED: usize = 250_000;
-        const EXPECTED_LISTED: usize = 182;
+        // Head at the limit, bare LF among trailers, and length with chunks: 209 + 6 + 54.
+        const EXPECTED_LISTED: usize = 269;
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
         assert_eq!(all.listed, EXPECTED_LISTED, "the canonical long run's listed-difference total");

@@ -13261,8 +13261,8 @@ rules something out.
     bodies here it cost 24,313 instructions with the switch on against 22,503 off (8.0% more),
     and `unstaged-any-encoded` read the same 1,810 more. With bodies here the early count at
     `a5496b2f8` read 24,400 against 22,503 and 24,545 against 22,647 respectively. These counts
-    do not establish why. On a different revision, `314630a42`, the
-    [warmed profile of the whole long head](https://github.com/corten-run/corten/issues/2333)
+    do not establish why. On a different revision, `314630a42`, the warmed whole-head profile in
+    [#2333 Corten's own HTTP/1.1 connection searches a head that arrives in pieces one byte at a time](https://github.com/corten-run/corten/issues/2333)
     showed no incomplete-head search; checking the long header value's bytes cost 2,462
     instructions in that run. Increasing the first read to 8,192 was not built or counted:
     it would give a waiting connection a larger read buffer without a demonstrated saving.
@@ -13848,8 +13848,9 @@ rules something out.
     turn that writes the answer's beginning, what that turn wrote now goes out before the
     client's end is looked for (`Conn::poll_waiting`). The end hyper read ahead is that also
     where a read of this connection's cut the body's first piece. Its reads are shorter than
-    hyper's first, of 8,192 bytes: its first is of 2,560, and none is longer than the app's
-    limit for a head. So a body that came whole in one write within hyper's first read can be
+    hyper's first, of 8,192 bytes: its first is of at most 2,560 and can be shorter when
+    the app has set a lower head limit. So a body that came whole in one write within
+    hyper's first read can be
     cut here and its rest read only as the body is dropped, and that end was taken for one
     found as the handler dropped it: the answer was written to a client that had closed its
     side behind the body, which hyper answers nothing. The gate of the branch that switches
@@ -13919,9 +13920,15 @@ rules something out.
     (`shutdown_lets_a_body_that_is_arriving_finish_and_cuts_one_that_does_not`). The bytes
     behind a body are the next request, read by the reader of heads that reads every other,
     under the same limit, with requests of both framings and of none sent in one write and a
-    byte at a time (`the_bytes_behind_a_body_are_the_next_request`). And the handlers that
-    run ahead of a client that reads nothing (above) now include those of requests with a
-    body: the same test counts as many for a `POST` with a body of five bytes as for a `GET`.
+    byte at a time (`the_bytes_behind_a_body_are_the_next_request`). In
+    `a_split_head_behind_a_body_is_read_at_the_limit`, a split `Expect` head receives its
+    `100 Continue`, then the last piece of the body brings the first bytes of the next head.
+    It is answered only after its last LF arrives, at the limit, with either framing and either
+    test default. Taking out the search position's reset on a complete head makes the next
+    head's first parse use a position from the previous head, and the test fails.
+    The handlers that run ahead of a client that reads nothing (above) now include those of
+    requests with a body: the same test counts as many for a `POST` with a body of five bytes
+    as for a `GET`.
 
     **What a body makes a connection hold.** Of a request's body the connection holds one read
     and nothing more of its own: a piece is the read's own bytes, shared and not copied, and
@@ -14056,9 +14063,11 @@ rules something out.
     request, other than `Date`, whether or not Corten answered the refused request. A stream in
     which it is the laxer is never of either class (`the_judge_names_each_kind_of_difference`
     holds the judge to both, including differences in earlier headers and bodies). The first: a head that reaches the app's limit unfinished and is
-    malformed further on is refused by both, with 400 by one and 431 by the other, since which of
-    the two hyper answers depends on where its reads ended, and Corten's connection reads a head
-    no further than the limit. That class is of the head that was refused and not of the stream:
+    malformed further on is refused by both, with 400 by one and 431 by the other. Which
+    refusal is seen depends on where the reads end. Corten refuses an unfinished head at the
+    limit; bytes already in the buffer may include more than the limit, for instance from the
+    read that finished the previous body. The limit still bounds the size of a head Corten
+    accepts. That class is of the head that was refused and not of the stream:
     the bytes sent from where the first request neither server answered begins are as many as
     the limit, and no head ends in the first that many of them. (Two reviews found the gate had
     compared the whole stream's length, which let a short head's refusal through behind requests
@@ -14076,7 +14085,16 @@ rules something out.
     test with the fixed streams and 250,000 made at random. In that canonical run the test
     checks the seed, generated stream count and listed-difference total against its recorded
     expectations. A pull request that changes either connection reports the seed and counts from
-    its CI log and updates a changed expected total in the same change.
+    its CI log and updates a changed expected total in the same change. With bodies read here,
+    the canonical total is 269: 209 for a head at the limit, 6 for a bare LF among trailers,
+    and 54 for a head with both framing fields. The run at `17b71e898`, seed 20261124, sent
+    255,174 streams: 254,905 alike, the app answering in 182,400 of those, and none failed the
+    judge or the class bounds. Only the imported expectation of 182 failed. The branch's
+    generator has 2,720 more fixed streams than the earlier generator and uses the same seed
+    with a different grammar for the 250,000 generated streams. It produces 27 more cases of
+    the earlier class and 60 in the two body classes; the three class totals equal those on the
+    branch before this merge (`d2b44049d`). Neither the search nor this merge changes the branch's
+    generator, judge, or per-class bounds.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -14672,8 +14690,7 @@ rules something out.
     on both connections and the first read and dispatch loop in the locked hyper 1.12.0 source;
     2026-11-28, the fixed response outcomes on both connections at `ae643d990`
     (`tests::h1_outcomes`);
-    2026-11-29, the warmed whole-head profile and its base revision `314630a42` in the
-    [fragmented-head investigation](https://github.com/corten-run/corten/issues/2333);
+    2026-11-29, the warmed whole-head profile and its base revision `314630a42`, linked above;
     2026-11-29, the committed request-cost kit, with switch-off and switch-on cases, answers
     and allocator live-byte idle readings on `dfc2ea497` and `a68bf1b5c`, and the standard
     and long differential gate runs at `a68bf1b5c`; 2026-11-29, the maintainer's lane ruling
@@ -14686,7 +14703,9 @@ rules something out.
     at `c39d881dd`, and the standard and long gate on that merged corpus (four failures in the
     long run, above); 2026-11-29, both test defaults, the standard gate and the long gate at
     `d2b44049d` (none failed, above), and the `bench/request-cost` comparison of `d2b44049d`
-    against `86c6203cd`.
+    against `86c6203cd`; 2026-11-29, at `17b71e898`, the canonical long release run with
+    269 listed and none outside the list, and the split head behind a body at the limit
+    tested with both defaults and with the reset removed in an uncommitted test build.
 
 ## Rules
 
