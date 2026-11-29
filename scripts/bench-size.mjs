@@ -5,6 +5,7 @@
 // is matched, not the contents: a small archive under another name is not found. The list holds
 // the files that were in the tree when this check came, which stay because their paths are cited
 // and removing them at the tip shrinks no full clone (their blobs stay reachable in history).
+// Markdown source documents are not benchmark output: see sourceDocument below.
 //
 // The list only shrinks. The check reads three things against a base, the commit a pull request
 // merges into (below):
@@ -78,7 +79,7 @@ const UNSUPPORTED = "rename it with valid UTF-8, no control characters and no na
 /**
  * A file in a tree. `mode` is Git's (100644, 100755, 120000 for a symbolic link, 040000 for a
  * directory, 160000 for a submodule); a hand-built entry without one is a regular file.
- * @typedef {{ key?: string, path: string, blob: string, size: number, mode?: string, unsupported?: string | null }} Entry
+ * @typedef {{ key?: string, path: string, blob: string, size: number, mode?: string, unsupported?: string | null, sourceDocument?: true }} Entry
  */
 /** @typedef {Entry & { commit: string }} Change */
 
@@ -137,6 +138,24 @@ function git(root, args, env, input) {
   return execFileSync("git", ["--literal-pathspecs", "-c", "log.showSignature=false", "-c", "log.showRoot=true", ...args], {
     cwd: root, env, input, stdio: ["pipe", "pipe", "pipe"], maxBuffer: 1 << 30,
   });
+}
+
+/**
+ * Only oversized Markdown candidates need a content lookup. Ask Git about the committed blob
+ * itself, never the working file or a text conversion. Result/evidence trees are still output.
+ * @template {Entry} T
+ * @param {string} root @param {T} entry @param {NodeJS.ProcessEnv} env @returns {T}
+ */
+function sourceDocument(root, entry, env) {
+  if (entry.size <= LIMIT || entry.unsupported || !regular(entry) ||
+      !/\.(?:md|markdown)$/i.test(entry.path) || /\/(?:results|evidence)\//i.test(entry.path)) return entry;
+  try {
+    git(root, ["grep", "--no-textconv", "-I", "-l", "-G", "-e", "^", entry.blob, "--"], env);
+    return { ...entry, sourceDocument: true };
+  } catch (error) {
+    if (/** @type {{status?: number}} */ (error).status === 1) return entry; // no matching text
+    throw error;
+  }
 }
 
 /** The NUL-separated records of `out`, without empty ones. @param {Buffer} out */
@@ -209,7 +228,7 @@ export function tracked(root, rev = "HEAD", env = process.env) {
     const [mode, type, blob, size] = record.subarray(0, tab).toString("latin1").split(/ +/);
     // A submodule is a commit, with no size; it is not a file of this repository.
     if (type !== "blob") return [];
-    return [{ ...decodePath(record.subarray(tab + 1)), blob, size: Number(size), mode }];
+    return [sourceDocument(root, { ...decodePath(record.subarray(tab + 1)), blob, size: Number(size), mode }, env)];
   });
 }
 
@@ -262,7 +281,7 @@ export function exemptLock(path, siblings) {
 export function reason(entry, siblings) {
   const archive = ARCHIVE.exec(entry.path);
   if (archive) return `an archive or compressed file (${archive[0]})`;
-  if (entry.size <= LIMIT || (regular(entry) && exemptLock(entry.path, siblings))) return null;
+  if (entry.size <= LIMIT || entry.sourceDocument || (regular(entry) && exemptLock(entry.path, siblings))) return null;
   const over = `${(entry.size / 1024).toFixed(1)} KiB (${entry.size} bytes), over the ${LIMIT / 1024} KiB limit`;
   const manifest = LOCKS.get(entry.path);
   if (manifest !== undefined) return `${over} (a lock file in LOCKS is exempt only as a regular file beside its manifest, ${manifest})`;
@@ -427,7 +446,7 @@ export function history(root, base, head, env = process.env) {
     }
     // A deletion has no new blob, and a submodule is a commit, not a file of this repository.
     if (status === "D" || mode === "160000" || /^0+$/.test(blob)) continue;
-    const id = `${path.key}\0${blob}`;
+    const id = `${path.key}\0${blob}\0${mode === "120000" ? "link" : "file"}`;
     if (!seen.has(id)) seen.set(id, { ...path, blob, mode, commit });
   }
   const found = [...seen.values()];
@@ -441,7 +460,7 @@ export function history(root, base, head, env = process.env) {
         return [id, Number(size)];
       }),
   );
-  return { changes: found.map((c) => ({ ...c, size: /** @type {number} */ (sizes.get(c.blob)) })), pairs: [...pairs.values()] };
+  return { changes: found.map((c) => sourceDocument(root, { ...c, size: /** @type {number} */ (sizes.get(c.blob)) }, env)), pairs: [...pairs.values()] };
 }
 
 /** Whether a lock file's exemption decides `entry`: a path in LOCKS, over the limit and not an archive. @param {Entry} entry */
