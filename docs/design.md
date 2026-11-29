@@ -13474,9 +13474,11 @@ rules something out.
     shown the gate what it lacked.) A difference of any other
     class fails the run, so the list grows
     only by a change to this Choice. The suite runs 3,000 streams made at random behind the fixed
-    ones on every `cargo test`, and a run of 250,000, with the same seed, is an ignored test the
-    pull request that changes the connection reports. What the gate does not send is listed
-    under what would make the connection the default, below.
+    ones on every `cargo test`. The hosted CI job `h1-long` explicitly runs the ignored test in
+    release mode on every candidate, with the fixed streams and 250,000 made at random with the
+    same seed. The required `rust` check needs that run to pass. A pull request that changes
+    either connection reports the run's seed and counts from the job log. What the gate does
+    not send is listed under what would make the connection the default, below.
 
     **What the gate met in hyper.** Over the pipes that hold little, two streams of the first
     run differed for a reason that is hyper 1.12.0's own, on both servers, since a request with
@@ -13728,7 +13730,9 @@ rules something out.
     `8e456e75f`, read against the connection's polls and run with the switch forced on after
     the merge: five full library suites with no failures, and 200 runs of the shutdown test
     under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
-    count at `06a627979` and the limits of the tagged `post` and `deep` placement rows.
+    count at `06a627979` and the limits of the tagged `post` and `deep` placement rows;
+    2026-11-28, one release run of the long gate at `04e7ee02a`, seed 20261124, with 252,454
+    streams, 252,276 answered alike, 178 in the one listed class and none failed.
 
 ## Rules
 

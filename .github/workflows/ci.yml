@@ -56,18 +56,19 @@ jobs:
             echo "::warning::Could not read the live main tip; checking the original push."
           fi
 
-  # The required check `rust`: it passes only when both lanes below ran and passed, and fails on
-  # one that failed, was cancelled or was skipped. The lanes run side by side on runners of their
-  # own, each with its own cache (rust-cache keys by job), so the release tests no longer wait for
-  # the rest.
+  # The required check `rust`: it passes only when all three lanes ran and passed, and fails on
+  # one that failed, was cancelled or was skipped. They run side by side on runners of their own,
+  # each with its own cache (rust-cache keys by job).
   rust:
-    needs: [main-tip, rust-checks, rust-release]
+    needs: [main-tip, rust-checks, rust-release, h1-long]
     if: always() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
     runs-on: ubuntu-26.04
     steps:
       - run: |
-          echo "rust-checks: ${{ needs.rust-checks.result }}, rust-release: ${{ needs.rust-release.result }}"
-          test "${{ needs.rust-checks.result }}" = success && test "${{ needs.rust-release.result }}" = success
+          echo "rust-checks: ${{ needs.rust-checks.result }}, rust-release: ${{ needs.rust-release.result }}, h1-long: ${{ needs.h1-long.result }}"
+          test "${{ needs.rust-checks.result }}" = success &&
+            test "${{ needs.rust-release.result }}" = success &&
+            test "${{ needs.h1-long.result }}" = success
 
   rust-checks:
     needs: main-tip
@@ -137,6 +138,31 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt,llvm-tools && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release --workspace --all-features
+
+  h1-long:
+    needs: main-tip
+    if: "!cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the full HTTP/1.1 differential gate
+        shell: bash
+        run: |
+          env -u H1_FUZZ_ONLY -u H1_FUZZ_SEED -u H1_FUZZ_STREAMS \
+            cargo test --locked --release -p corten-run --all-features --lib -- \
+            tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike \
+            --exact --ignored --nocapture --color never 2>&1 | tee "$RUNNER_TEMP/h1-long.log"
+          # libtest returns success even if the exact name matched no test. Require the gate's report too.
+          if ! grep -qE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/h1-long.log" ||
+             ! grep -qF 'H1 FUZZ seed=' "$RUNNER_TEMP/h1-long.log"; then
+            echo '::error::Expected exactly one passing HTTP/1.1 differential gate test and its stream report.'
+            exit 1
+          fi
 
   msrv:
     needs: main-tip
