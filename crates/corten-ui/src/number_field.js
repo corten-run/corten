@@ -108,7 +108,7 @@ function step(field, by) {
   // A browser cannot restore the text of an unfinished edit such as "-".
   const input = !before && field.validity.badInput ? /** @type {HTMLInputElement} */ (field.cloneNode()) : field;
   const end = by === "max";
-  const hint = end && input.dataset.stepEnd?.split(",");
+  const hint = end && field.parentElement?.dataset.stepEnd?.split(",");
   const beforeValid = hint && fits(input);
   try {
     if (hint) {

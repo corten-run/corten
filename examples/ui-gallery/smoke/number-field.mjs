@@ -374,6 +374,16 @@ async function typedEnd(page, enabled, engine) {
       check("the unchanged f32 cap reaches the typed handler without JS", sent.status === 200 && sent.post === "single=2000000",
         JSON.stringify(sent));
     }
+    for (const [name, expected] of [
+      ["gauge", "1000000.105"], ["portion", "0.300000000001"], ["capacity", "9999999.5"],
+      ["inside", "9999998.5"], ["zero_base", "335545.10"], ["offset_base", "1234567.35"],
+    ]) {
+      const input = page.getByLabel(name, { exact: true });
+      const text = await input.inputValue();
+      const sent = await input.evaluate(i => i.validity.valid) ? await submit(input) : null;
+      check("the drawn " + name + " is submittable without JavaScript", text === expected &&
+        sent?.status === 200 && new URLSearchParams(sent.post).get(name) === expected, JSON.stringify({ text, sent }));
+    }
     return;
   }
   for (const [name, start, value, changed] of /** @type {const} */ ([
@@ -437,4 +447,26 @@ async function typedEnd(page, enabled, engine) {
   const posted = home.valid ? await submit(only) : null;
   check("Home selects the live minimum even when it equals the maximum", home.value === "0" &&
     home.edits === "input change " && posted?.status === 200 && posted.post === "only=0", JSON.stringify({ home, posted }));
+
+  await page.goto(url);
+  await ready("ordinary");
+  const ordinary = page.getByLabel("ordinary", { exact: true });
+  await ordinary.press("End");
+  check("an app attribute cannot supply the widget's End position",
+    await ordinary.inputValue() === "10" && await ordinary.getAttribute("data-step-end") === "0,10,1,2");
+  for (const stale of [true, false]) {
+    const field = stale ? only : ordinary;
+    await field.evaluate(i => { i.min = "0"; i.max = "0.4"; i.step = "0.3"; i.value = ""; });
+    await field.press("-");
+    const unfinished = await field.evaluate(i => {
+      i.dataset.edits = "";
+      i.oninput = i.onchange = e => { i.dataset.edits += e.type + " "; };
+      return i.validity.badInput && !i.value;
+    });
+    await field.press("End");
+    const kept = await field.evaluate(i => i.validity.badInput && !i.value && i.dataset.edits === "");
+    await field.press("1");
+    check("refused End keeps the unfinished minus " + (stale ? "with a stale hint" : "after trying an invalid maximum"),
+      unfinished && kept && await field.inputValue() === "-1", JSON.stringify({ unfinished, kept, text: await field.inputValue() }));
+  }
 }

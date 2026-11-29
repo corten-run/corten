@@ -167,8 +167,9 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let stepless = f.bounds.is_any_step();
     let at_min = stepless || number.is_some_and(|v| v <= f.bounds.min());
     let at_max = stepless || number.is_some_and(|v| v >= f.bounds.max());
+    let attrs = f.bounds.number_field_attrs(&f.value);
     html! {
-        <div on:connect={js::connect(decrease, input, increase, signal)}>
+        <div data-step-end={&attrs} on:connect={js::connect(decrease, input, increase, signal)}>
             <button
                 ref={decrease}
                 type="button"
@@ -187,7 +188,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 inputmode="decimal"
                 id={&f.id}
                 name={f.name}
-                {..f.bounds.number_field_attrs(&f.value)}
+                {..attrs}
                 required={f.required}
                 disabled={f.disabled}
                 on:keydown={js::key(event, input)}
@@ -233,10 +234,12 @@ mod tests {
         assert!(double.read(&Entry::typed(cap)).is_none());
         let field = Number::new(EndId, f.single, single, "Less", "More");
         let html = NumberField { field: &field }.to_html();
-        assert!(html.contains(r#"min="0.01" max="2000000" step="1000000" data-step-end="0.01,2000000,1000000,1000000.01,max""#));
+        assert!(html.contains(r#"min="0.01" max="2000000" step="1000000""#));
+        assert!(html.split_once('>').unwrap().0.contains(r#" data-step-end="0.01,2000000,1000000,1000000.01,max""#));
         let field = Number::new(EndId, f.double, double, "Less", "More");
         let html = NumberField { field: &field }.to_html();
-        assert!(html.contains(r#"min="0.01" max="2000000" step="1000000" data-step-end="0.01,2000000,1000000,1000000.01""#));
+        assert!(html.contains(r#"min="0.01" max="2000000" step="1000000""#));
+        assert!(html.split_once('>').unwrap().0.contains(r#" data-step-end="0.01,2000000,1000000,1000000.01""#));
     }
 
     #[test]

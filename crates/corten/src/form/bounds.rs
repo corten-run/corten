@@ -272,7 +272,7 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
     pub fn number_field_attrs<'a>(
         &self,
         entry: &'a super::Entry<T>,
-    ) -> impl Attrs + crate::view::__private::Writes + use<'a, T, S> {
+    ) -> impl Attrs + AttrValue + crate::view::__private::Writes + use<'a, T, S> {
         NumberFieldAttrs(*self, entry)
     }
 
@@ -326,9 +326,17 @@ impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldAttrs<'_, T, S> {
     }
 }
 
+// Only the widget's root consumes this value. App-owned attributes on the input
+// can neither override a checked endpoint nor supply one on an unhinted grid.
+impl<T: Numeric, S: Spacing<T>> AttrValue for NumberFieldAttrs<'_, T, S> {
+    fn write_attr(&self, name: &str, out: &mut String) {
+        S::write_number_field_end(&self.0, name, out);
+    }
+}
+
 impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldAttrs<'_, T, S> {
     type Static = NumberFieldAttrs<'static, T, S>;
-    const WRITES: &'static [&'static str] = &["value", "min", "max", "step", "data-step-end"];
+    const WRITES: &'static [&'static str] = &["value", "min", "max", "step"];
 }
 
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
@@ -339,6 +347,8 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     fn holds(bounds: &Bounds<T, Self>, value: T) -> bool;
     #[doc(hidden)]
     fn render_attrs(bounds: &Bounds<T, Self>, out: &mut String);
+    #[doc(hidden)]
+    fn write_number_field_end(_bounds: &Bounds<T, Self>, _name: &str, _out: &mut String) {}
     #[doc(hidden)]
     fn render_number_field_attrs(bounds: &Bounds<T, Self>, entry: &super::Entry<T>, out: &mut String) {
         bounds.input_value(entry).write_attr(" value", out);
@@ -367,6 +377,10 @@ impl<T: Numeric> Spacing<T> for T {
         quoted(" step", &bounds.step, out);
     }
 
+    fn write_number_field_end(bounds: &Bounds<T>, name: &str, out: &mut String) {
+        bounds.max.write_number_field_end(bounds.min, bounds.step, name, out);
+    }
+
     fn render_number_field_attrs(bounds: &Bounds<T>, entry: &super::Entry<T>, out: &mut String) {
         // Use the decimal hints we just wrote; do not format ordinary bounds twice.
         fn hint(name: &str, value: &impl Render, out: &mut String) -> std::ops::Range<usize> {
@@ -384,24 +398,10 @@ impl<T: Numeric> Spacing<T> for T {
             })
         };
         let min = hint(" min", &bounds.min, out);
-        let max = hint(" max", &bounds.max, out);
+        hint(" max", &bounds.max, out);
         let step = hint(" step", &bounds.step, out);
-        let hints = [&out[min.clone()], &out[max.clone()], &out[step.clone()]];
         let prefill =
-            prefill.map(|(slot, v)| (slot, v.shown_from(bounds.min, bounds.max, bounds.step, Some([hints[0], hints[2]]))));
-        if let Some((end, alias)) = bounds.max.number_field_end(bounds.min, bounds.step, hints) {
-            out.push_str(" data-step-end=\"");
-            // The first three parts are already escaped attribute text, and the last is a decimal.
-            for range in [min, max, step] {
-                out.extend_from_within(range);
-                out.push(',');
-            }
-            out.push_str(end.as_ref());
-            if alias {
-                out.push_str(",max");
-            }
-            out.push('"');
-        }
+            prefill.map(|(slot, v)| (slot, v.shown_from(bounds.min, bounds.max, bounds.step, Some([&out[min], &out[step]]))));
         if let Some((slot, text)) = prefill {
             // A typed number consists only of numeric text. Submitted text was escaped above.
             out.insert_str(slot, &text);
@@ -490,9 +490,7 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
         self.shown(step)
     }
     #[doc(hidden)]
-    fn number_field_end(self, _min: Self, _step: Self, _hints: [&str; 3]) -> Option<(impl AsRef<str> + use<Self>, bool)> {
-        None::<(&'static str, bool)>
-    }
+    fn write_number_field_end(self, _min: Self, _step: Self, _name: &str, _out: &mut String) {}
 }
 
 mod sealed {
@@ -640,53 +638,74 @@ macro_rules! float {
                 text
             }
 
-            fn number_field_end(self, min: Self, step: Self, [lo, hi, spacing]: [&str; 3]) -> Option<(impl AsRef<str> + use<>, bool)> {
-                let places = fraction_places(spacing);
-                let finer_min = fraction_places(lo) > places;
-                if places >= 15 || (!finer_min && fraction_places(hi) <= places) || !(min <= self && step > 0.0) {
-                    return None;
-                }
-                let base = Decimal::fixed_hint(lo, 15)?;
-                let spacing_decimal = Decimal::fixed_hint(spacing, 15)?;
-                let cap = Decimal::fixed_hint(hi, 18)?;
-                let scale = base.exponent.min(spacing_decimal.exponent);
-                let (base, gap) = (base.at(scale)?, spacing_decimal.at(scale)?);
-                // Count whole grid units toward -infinity, retaining any smaller cap units.
-                let (cap_units, subdivisions) = if cap.exponent < scale {
-                    let subdivisions = 10_i128.checked_pow((scale - cap.exponent) as u32)?;
-                    (cap.digits.div_euclid(subdivisions), subdivisions)
+            fn write_number_field_end(self, min: Self, step: Self, name: &str, data: &mut String) {
+                if self.fract() == 0.0 && (min.fract() == 0.0 || min == step) { return; }
+                let start = data.len();
+                data.push_str(name);
+                data.push_str("=\"");
+                let lo_start = data.len();
+                min.render(data);
+                let a = data.len();
+                data.push(',');
+                self.render(data);
+                let b = data.len();
+                data.push(',');
+                step.render(data);
+                let (lo, hi, spacing) = (&data[lo_start..a], &data[a + 1..b], &data[b + 1..]);
+                let endpoint = (|| {
+                    let places = fraction_places(spacing);
+                    let finer_min = fraction_places(lo) > places;
+                    if places >= 15 || (!finer_min && fraction_places(hi) <= places) || !(min <= self && step > 0.0) {
+                        return None;
+                    }
+                    let base = Decimal::fixed_hint(lo, 15)?;
+                    let spacing_decimal = Decimal::fixed_hint(spacing, 15)?;
+                    let cap = Decimal::fixed_hint(hi, 18)?;
+                    let scale = base.exponent.min(spacing_decimal.exponent);
+                    let (base, gap) = (base.at(scale)?, spacing_decimal.at(scale)?);
+                    // Count whole grid units toward -infinity, retaining any smaller cap units.
+                    let (cap_units, subdivisions) = if cap.exponent < scale {
+                        let subdivisions = 10_i128.checked_pow((scale - cap.exponent) as u32)?;
+                        (cap.digits.div_euclid(subdivisions), subdivisions)
+                    } else {
+                        (cap.at(scale)?, 1)
+                    };
+                    if gap <= 0
+                        || cap_units < base
+                        || [base, gap, cap_units].iter().any(|v| v.unsigned_abs() >= 1_000_000_000_000_000)
+                    {
+                        return None;
+                    }
+                    let last = cap_units - (cap_units - base) % gap;
+                    let end = Decimal { digits: last, exponent: scale }.fixed()?;
+                    // At the finest scale, keep a spare digit of round-trip precision even for
+                    // the neighboring step. Distinct integer units then read as distinct floats:
+                    // the last step holds, and the cap holds only if it is exactly that step.
+                    let limit = 10u128.pow(<$t>::DIGITS - 1) / subdivisions as u128;
+                    let alias = if [base, gap, cap_units].iter().all(|v| v.unsigned_abs() < limit) {
+                        cap_units == last && cap.digits % subdivisions == 0
+                    } else {
+                        let value = <Self as Numeric>::read(end.as_ref())?;
+                        if !(min <= value && value <= self) {
+                            return None;
+                        }
+                        // A typed cap can hold even if its displayed decimal is off the grid.
+                        // Use the handler's canonical operands for both checks.
+                        let grid = FloatSteps::new(min, step)?;
+                        let holds = |v: Self| grid.holds(v, || (v as f64 - min as f64) / step as f64);
+                        if !holds(value) { return None; }
+                        holds(self)
+                    };
+                    Some((end, alias))
+                })();
+                if let Some((end, alias)) = endpoint {
+                    data.push(',');
+                    data.push_str(end.as_ref());
+                    if alias { data.push_str(",max"); }
+                    data.push('"');
                 } else {
-                    (cap.at(scale)?, 1)
-                };
-                if gap <= 0
-                    || cap_units < base
-                    || [base, gap, cap_units].iter().any(|v| v.unsigned_abs() >= 1_000_000_000_000_000)
-                {
-                    return None;
+                    data.truncate(start);
                 }
-                let last = cap_units - (cap_units - base) % gap;
-                let end = Decimal { digits: last, exponent: scale }.fixed()?;
-                // At the finest scale, keep a spare digit of round-trip precision even for
-                // the neighboring step. Distinct integer units then read as distinct floats:
-                // the last step holds, and the cap holds only if it is exactly that step.
-                let limit = 10u128.pow(<$t>::DIGITS - 1) / subdivisions as u128;
-                if [base, gap, cap_units].iter().all(|v| v.unsigned_abs() < limit) {
-                    return Some((end, cap_units == last && cap.digits % subdivisions == 0));
-                }
-                let value = <Self as Numeric>::read(end.as_ref())?;
-                if !(min <= value && value <= self) {
-                    return None;
-                }
-                // The handler uses canonical decimal operands, not the displayed hints. Prepare
-                // its grid once for both checks; a decimal rendering tie must not change either.
-                let grid = FloatSteps::new(min, step)?;
-                let holds = |v: Self| grid.holds(v, || (v as f64 - min as f64) / step as f64);
-                if !holds(value) {
-                    return None;
-                }
-                // A typed cap may hold even if its displayed decimal is off the grid (f32
-                // in particular). Try it first only when the very same handler accepts it.
-                Some((end, holds(self)))
             }
         }
     )*};
@@ -1086,7 +1105,7 @@ mod tests {
         let bounds = Bounds::new(0.25f64, 10.0).step(0.5);
         let mut hints = String::new();
         bounds.number_field_attrs(&Entry::default()).render_attrs(&mut hints);
-        assert!(hints.starts_with(" min=") && hints.contains(" data-step-end="));
+        assert!(hints.starts_with(" min=") && !hints.contains(" data-step-end="));
         for entry in [Entry::default(), Entry::typed(""), Entry::typed("\"<&"), Entry::from(0.75)] {
             let mut expected = String::from("<input");
             bounds.input_value(&entry).write_attr(" value", &mut expected);
