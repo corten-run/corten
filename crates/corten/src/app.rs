@@ -1287,9 +1287,9 @@ impl<M: Middleware> App<M> {
     /// head hyper writes, which is not a promise of hyper's bytes for every answer. Every limit
     /// here holds as it does with hyper: [`App::header_timeout`], [`App::send_timeout`],
     /// [`App::max_request_head`], [`App::max_connections`], the [deadline](App::deadline) and
-    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): the answers
-    /// to requests that arrived together (pipelined) leave in one write, where hyper writes each
-    /// as it is made, and their handlers run before the answers ahead of them have gone (the
+    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): small, ready
+    /// answers to requests that arrived together (pipelined) can share a write, where hyper writes
+    /// each as it is made, and their handlers can run before earlier answers have gone (the
     /// next paragraph); an answer's trailers are not sent; a head refused at the limit, or
     /// before its end has come, may be refused with the other of 400 and 431, or sooner or
     /// later; an answer whose body fails after more than a buffer of it was ready is cut short

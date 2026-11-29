@@ -13097,11 +13097,11 @@ rules something out.
     hyper's encoder writes it: the same lines in the same order, `content-length` from the body's
     size, `connection` chosen the same way, and `date` written by `httpdate`, the crate hyper
     writes its own with. Both crates were in the tree through hyper and are now dependencies by
-    name; the connection has no parser and no calendar of its own. The buffer is written to the socket and the
-    socket flushed before the connection's task waits for anything (the rest of a head, the
-    handler, the next piece of a body, another task's turn after 16 requests), when it holds
-    16 KiB, and after 16 completed answers since its last full drain and flush. Small, ready
-    answers to a pipeline still share a write. Nothing looks at the input to decide whether
+    name; the connection has no parser and no calendar of its own. Before waiting for the rest of
+    a head, a handler or the next piece of a body, it tries to send and flush what it has written.
+    It waits for delivery when the buffer reaches 16 KiB, before yielding after 16 ready requests,
+    and before starting another request after 16 answers since the last full drain and flush.
+    Small, ready answers to a pipeline can share a write. Nothing looks at the input to decide whether
     to flush: hyper's experimental `pipeline_flush` reports a flush complete without writing
     whenever unread input is buffered, even if all it holds is an incomplete head.
 

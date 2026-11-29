@@ -157,6 +157,8 @@ const TURN: u32 = 16;
 
 #[cfg(test)]
 std::thread_local! {
+    /// How many nonempty heads this thread's connections have tried to parse.
+    pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most room an [`Inbox`] of this thread's connections has held, for a test of the bound.
     pub(crate) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most room a read buffer of this thread had that was made for a look, which had none.
@@ -463,6 +465,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if bytes.is_empty() {
             return Ok(None);
         }
+        #[cfg(test)]
+        PARSED.set(PARSED.get() + 1);
         let found = match self.partial {
             // A head found unfinished is looked through again when its end may have come, as
             // hyper looks (`is_complete_fast`), so one sent a few bytes at a time is not parsed

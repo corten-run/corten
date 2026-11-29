@@ -9,7 +9,7 @@ use super::*;
 use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// How long a client waits for a server that should answer, or close, at once.
@@ -797,6 +797,123 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
     let (ran, writes) = count(REQUESTS, usize::MAX, false, true, 0).await;
     assert_eq!((ran, writes.iter().sum::<usize>()), (16, 16 * 75), "a flush that waits does not release the batch");
     assert_eq!(count(32, usize::MAX, true, false, 0).await, (32, vec![16 * 75; 2]), "one write per batch");
+}
+
+#[derive(Default)]
+struct PipelineWrites {
+    writes: Vec<usize>,
+    flush_calls: usize,
+    flush_credit: usize,
+    blocked: Option<std::task::Waker>,
+}
+
+/// A pipe whose writes are ready but whose flushes need the test's permission.
+struct PipelineIo {
+    pipe: tokio::io::DuplexStream,
+    writes: Arc<std::sync::Mutex<PipelineWrites>>,
+}
+
+impl PipelineIo {
+    async fn new(requests: usize, flush_credit: usize) -> (Self, tokio::io::DuplexStream) {
+        let (mut client, pipe) = tokio::io::duplex(8 * 1024);
+        client.write_all(GET.repeat(requests).as_bytes()).await.unwrap();
+        let writes = Arc::new(std::sync::Mutex::new(PipelineWrites { flush_credit, ..PipelineWrites::default() }));
+        (Self { pipe, writes }, client)
+    }
+}
+
+impl AsyncRead for PipelineIo {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.pipe).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PipelineIo {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let wrote = std::task::ready!(std::pin::Pin::new(&mut self.pipe).poll_write(cx, buf))?;
+        self.writes.lock().unwrap().writes.push(wrote);
+        std::task::Poll::Ready(Ok(wrote))
+    }
+
+    fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        let mut writes = self.writes.lock().unwrap();
+        writes.flush_calls += 1;
+        if writes.flush_credit == 0 {
+            writes.blocked = Some(cx.waker().clone());
+            return std::task::Poll::Pending;
+        }
+        writes.flush_credit -= 1;
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+async fn poll_once<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx))).await
+}
+
+#[tokio::test]
+async fn a_pipeline_resumes_only_after_the_blocked_flush_completes() {
+    use crate::h1::PARSED;
+    let (io, _client) = PipelineIo::new(40, 0).await;
+    let writes = io.writes.clone();
+    let ending = AtomicBool::new(false);
+    let ran = std::cell::Cell::new(0);
+    let service = tower::service_fn(|_: Request<Body>| {
+        let called = ran.get() + 1;
+        ran.set(called);
+        let inner = Box::pin(async move {
+            // Break the fairness streak in both batches so only the count can stop parsing.
+            if called % 16 == 0 {
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+        });
+        crate::watch::Answer { inner, watch: None, connect: false }
+    });
+    PARSED.set(0);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
+    // First poll waits in the handler; the second finishes it and waits at the cap.
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert_eq!((PARSED.get(), ran.get()), (16, 16), "no next head or handler before the first flush");
+    let wake = {
+        let mut writes = writes.lock().unwrap();
+        assert_eq!(writes.writes.iter().sum::<usize>(), 16 * 75, "the first batch reached the transport");
+        writes.flush_credit = 1;
+        writes.blocked.take().expect("the flush registered a wake")
+    };
+    wake.wake();
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert_eq!((PARSED.get(), ran.get()), (32, 32), "the same connection stops at the second flush");
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.writes.iter().sum::<usize>(), 32 * 75, "both batches reached the transport");
+    assert_eq!(writes.flush_credit, 0, "only the first batch may flush");
+    assert!(writes.blocked.is_some(), "the second batch is still waiting to flush");
+}
+
+#[tokio::test]
+async fn a_ready_pipeline_shorter_than_the_cap_shares_one_write_and_flush() {
+    let (io, _client) = PipelineIo::new(15, usize::MAX).await;
+    let writes = io.writes.clone();
+    let ending = AtomicBool::new(false);
+    let service = Does(|_| Response::new(Body::empty()));
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending(), "the connection waits for more requests");
+    let writes = writes.lock().unwrap();
+    assert_eq!((writes.writes.as_slice(), writes.flush_calls), (&[15 * 75][..], 1), "one write and one flush for the batch");
 }
 
 /// An answer its client has not taken stays with the connection while it waits for the next
