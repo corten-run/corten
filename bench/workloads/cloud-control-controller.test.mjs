@@ -1,6 +1,6 @@
 // Real controller with fake argv transport/provider responses. No host operations.
 import assert from "node:assert/strict";
-import fs, { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import fs, { existsSync, linkSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
 import test from "node:test";
@@ -9,6 +9,7 @@ import { acknowledgedBootstrapSeal, controlRequest, guardianSha256 } from "./clo
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 import { reservation, validateState } from "./cloud-contract.mjs";
 import { digest } from "./cloud-local.mjs";
+import { productionDispatch } from "./cloud-production.mjs";
 
 async function liveMonitor(h) {
   const pending = h.launch().launch();
@@ -452,6 +453,82 @@ test("a saved terminal archive observation must agree before any download is res
     }
     assert.equal(readFileSync(expected, "utf8"), record);
   }
+});
+
+test("losing the operation lock during the archive hash does not publish or download", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+  const lock = join(h.local, "operation.lock");
+  let transfers = 0;
+  await assert.rejects(h.task({ run(...args) {
+    if (args[0] === "scp") transfers++;
+    const result = h.run(...args);
+    if (args[0] === "ssh" && args[1].at(-1).includes("sha256sum <&3")) writeFileSync(lock, "replaced lock\n");
+    return result;
+  } }).collect(), /operation\.lock (?:changed|was replaced)/);
+  assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+  for (const name of ["results.tgz.expected.sha256", "results.tgz.download"])
+    assert.ok(!existsSync(join(h.local, name)));
+});
+
+test("an existing terminal archive observation forbids repack or transfer when the archive is missing", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+  const expected = join(h.local, "results.tgz.expected.sha256"), observed = `${"a".repeat(64)}  results.tgz\n`;
+  writeFileSync(expected, observed, { flag: "wx" });
+  let queries = 0, transfers = 0;
+  await assert.rejects(h.task({ run(...args) {
+    if (args[0] === "scp") transfers++;
+    if (args[0] === "ssh" && args[1].at(-1).includes("sha256sum <&3")) {
+      queries++; assert.ok(!args[1].at(-1).includes("/bench/pack.sh"));
+      return { status: 1, stdout: "", stderr: "" };
+    }
+    return h.run(...args);
+  } }).collect(), /terminal archive or idle-host proof unavailable/);
+  assert.equal(queries, 1); assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.equal(readFileSync(expected, "utf8"), observed);
+  assert.ok(!existsSync(join(h.local, "results.tgz.download")));
+});
+
+test("a replaced lock at the production SFTP checkpoint does not start transfer", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+  const lock = join(h.local, "operation.lock");
+  let transfers = 0, replaced = false;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) { if (args[0] === "scp") transfers++; return h.run(...args); }, interrupted() {
+      const row = h.saved().control.ledger.at(-1);
+      if (!replaced && row.request.epoch === "collection" && row.request.invocation.channel === "sftp") {
+        replaced = true; writeFileSync(lock, "replaced lock\n");
+      }
+      return false;
+    } });
+  await assert.rejects(h.task({ run }).collect(), /operation\.lock (?:changed|was replaced)/);
+  assert.ok(replaced); assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+  assert.equal(readFileSync(join(h.local, "results.tgz.download")).length, 0);
+  assert.equal(h.saved().control.ledger.at(-1).localTerminal, false);
+});
+
+test("two links left by interrupted archive hash publication remain untouched", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+  const expected = join(h.local, "results.tgz.expected.sha256"), stage = `${expected}.stage`;
+  const observed = `${"a".repeat(64)}  results.tgz\n`;
+  writeFileSync(stage, observed, { flag: "wx" }); linkSync(stage, expected);
+  let transfers = 0;
+  await assert.rejects(h.task({ run(...args) {
+    if (args[0] === "scp") transfers++;
+    return h.run(...args);
+  } }).collect(), /bounded regular unlinked file required/);
+  assert.equal(transfers, 0); assert.equal(h.deletes, 0);
+  assert.ok(!existsSync(join(h.local, "results.tgz.download")));
+  for (const path of [expected, stage]) assert.equal(readFileSync(path, "utf8"), observed);
 });
 
 test("ordinary collection can reconstruct an absent archive only with retained exit history", async t => {

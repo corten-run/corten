@@ -636,7 +636,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     launchHostKey(local, state);
     return result;
   }
-  const transport = async (binary, args, timeout, allowFail, deferCleanup) => {
+  const transport = async (binary, args, timeout, allowFail, deferCleanup, beforeTransfer) => {
     await own(); assert.ok(state.id && state.ip, "bound host required");
     const mixedRecovery = state.group === "mixed-production" && (options.cancelMixedWait || options.retireFailedNative && !groupedPreplan);
     const pinnedKey = mixedRecovery ? mixedWait.knownHostsSha256 : options.r21MeasuredCheckout ? recoveryApproval.knownHostsSha256 : undefined;
@@ -644,6 +644,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     if (existsSync(join(local, "known_hosts"))) regular(join(local, "known_hosts"), 1024 * 1024);
     let startedAtMs;
     const invoke = (hostOptions) => {
+      beforeTransfer?.();
       let registration;
       if (state.control) {
         assert.equal(state.control.helperSha256, guardianSha256, "control source changed; preserve host");
@@ -651,6 +652,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const intent = controlRequest(state, binary, args, timeout ?? 60000, controlEpoch, sealing);
         state.control.ledger.push({ request: intent, localTerminal: false }); save();
         registration = controlRegistration(intent);
+        if (beforeTransfer) registration = { ...registration, beforeTransfer };
       }
       startedAtMs = Date.now();
       return execute(binary, [...hostOptions, ...args], timeout, allowFail, undefined, undefined, registration);
@@ -661,7 +663,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     return { ...result, startedAtMs };
   };
   const ssh = (script, timeout = 60000, allowFail = false, deferCleanup) => transport("ssh", [`root@${state.ip}`, script], timeout, allowFail, deferCleanup);
-  const scp = (from, to) => transport("scp", ["-q", from, to], 15 * 60000);
+  const scp = (from, to, beforeTransfer) => transport("scp", ["-q", from, to], 15 * 60000, undefined, undefined, beforeTransfer);
   async function waitForSsh() {
     const windowMs = 120000, spacingMs = 5000, attempts = windowMs / spacingMs;
     let previous = now(); const deadline = previous + windowMs;
@@ -2051,16 +2053,26 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           if (!idleScript) await ssh(setupCandidate ? `if test -e /bench/results.tgz || test -L /bench/results.tgz; then
 test -f /bench/results.tgz && test ! -L /bench/results.tgz && test "$(stat -c '%s' -- /bench/results.tgz)" -le ${archiveLimit}
 else ${pack}; fi` : pack, 11 * 60000);
-          const { hash } = await remoteHash(sealed && unitState === "terminal" && !options.r21MeasuredCheckout), download = `${archive}.download`;
-          if (state.control?.monitor?.phase === "closed" && unitState === "terminal" && !options.r21MeasuredCheckout) {
+          const terminal = unitState === "terminal" && !options.r21MeasuredCheckout;
+          const expected = state.control?.monitor?.phase === "closed" && terminal ? `${archive}.expected.sha256` : undefined;
+          const savedObservation = expected && lstatSync(expected, { throwIfNoEntry: false });
+          const { hash } = await remoteHash(sealed && terminal && !savedObservation), download = `${archive}.download`;
+          let beforeTransfer;
+          if (expected) {
             // Keep the original remote digest even if SFTP never acknowledges.
-            const expected = `${archive}.expected.sha256`, bytes = Buffer.from(`${hash}  results.tgz\n`);
+            const bytes = Buffer.from(`${hash}  results.tgz\n`);
+            heldLock.own();
             if (lstatSync(expected, { throwIfNoEntry: false }))
               assert.ok(regular(expected, bytes.length).equals(bytes), "original archive hash observation differs; preserve host");
-            else durableNew(expected, bytes);
+            else durableNew(expected, bytes, heldLock.own);
+            beforeTransfer = () => {
+              heldLock.own();
+              assert.ok(regular(expected, bytes.length).equals(bytes), "original archive hash observation differs; preserve host");
+            };
+            beforeTransfer();
           }
           // Reserve the destination before SCP, so a crash cannot make it look retryable.
-          durable(download, ""); await scp(`root@${state.ip}:/bench/results.tgz`, download);
+          durable(download, ""); await scp(`root@${state.ip}:/bench/results.tgz`, download, beforeTransfer);
           // Re-write through a synced exclusive file; never replace unexplained evidence.
           durableCopy(download, `${archive}.synced`, hash); renameSync(`${archive}.synced`, archive); syncDirectory(local);
           state.archiveSha256 = hash; save();

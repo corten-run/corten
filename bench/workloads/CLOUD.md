@@ -2871,7 +2871,13 @@ kept as `results.tgz`. The original download remains retained too. A retry never
 replaces an unexplained download/archive. For an ordinary collect of a terminal
 unit with a closed monitor, the controller retains the original boot-bound hash
 observation in `results.tgz.expected.sha256` before reserving the download. An
-existing observation must match the fresh remote hash before the first download.
+existing observation must match a fresh read-only hash before the first download;
+the controller will not repack a missing archive. A hard stop can leave the final
+observation and its `.stage` as two hard links to the same file. Collection refuses
+that pair. After resolving retained-lock custody, verify the links name the same
+regular file, keep a byte copy and the proof outside the state roots, and remove
+only the proved `.stage` alias. Do not continue if the links or bytes cannot be
+accounted for or a download was already reserved.
 This file is not a verified local archive, a transport acknowledgement or an
 authorization to collect again. If the download is unacknowledged, retain the
 original lock, ledger and download without retrying or repacking. Verify the
