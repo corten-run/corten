@@ -668,11 +668,11 @@ macro_rules! float {
                     if places >= 15 || (!finer_min && fraction_places(hi) <= places) || !(min <= self && step > 0.0) {
                         return None;
                     }
-                    let base = Decimal::fixed_hint(lo, 15)?;
+                    let minimum = Decimal::fixed_hint(lo, 15)?;
                     let spacing_decimal = Decimal::fixed_hint(spacing, 15)?;
                     let cap = Decimal::fixed_hint(hi, 18)?;
-                    let scale = base.exponent.min(spacing_decimal.exponent);
-                    let (base, gap) = (base.at(scale)?, spacing_decimal.at(scale)?);
+                    let scale = minimum.exponent.min(spacing_decimal.exponent);
+                    let (base, gap) = (minimum.at(scale)?, spacing_decimal.at(scale)?);
                     // Count whole grid units toward -infinity, retaining any smaller cap units.
                     let (cap_units, subdivisions) = if cap.exponent < scale {
                         let subdivisions = 10_i128.checked_pow((scale - cap.exponent) as u32)?;
@@ -701,8 +701,22 @@ macro_rules! float {
                         }
                         // A typed cap can hold even if its displayed decimal is off the grid.
                         // Use the handler's canonical operands for both checks.
-                        let grid = FloatSteps::new(min, step)?;
-                        let holds = |v: Self| grid.holds(v, || (v as f64 - min as f64) / step as f64);
+                        // f32 Render uses Display's shortest digits. LowerExp uses the same
+                        // digits, with whole-number padding moved into the exponent.
+                        let reuse = <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS;
+                        let grid = if reuse {
+                            FloatSteps::from_decimals(minimum.unpadded(), spacing_decimal.unpadded())?
+                        } else {
+                            FloatSteps::new(min, step)?
+                        };
+                        let holds = |v: Self| {
+                            let estimate = || (v as f64 - min as f64) / step as f64;
+                            if reuse && v == self {
+                                grid.holds_decimal(v, cap.unpadded(), estimate)
+                            } else {
+                                grid.holds(v, estimate)
+                            }
+                        };
                         if !holds(value) { return None; }
                         value == self || holds(self)
                     };
@@ -781,6 +795,17 @@ struct Decimal {
 }
 
 impl Decimal {
+    fn unpadded(mut self) -> Self {
+        if self.digits == 0 {
+            return Self { digits: 0, exponent: 0 };
+        }
+        while self.digits % 10 == 0 {
+            self.digits /= 10;
+            self.exponent += 1;
+        }
+        self
+    }
+
     fn fixed_hint(text: &str, limit: usize) -> Option<Self> {
         let w = super::number::written(text)?;
         if w.exponent != 0 || w.whole.len() + w.fraction.len() > limit {
@@ -1286,6 +1311,24 @@ mod tests {
         assert!(repair(0.025, 1.0).is_none());
         assert!(repair(0.1, 0.12).is_none());
         assert_eq!(repair(0.5, 0.12).unwrap().as_ref(), "1000000.105");
+    }
+
+    #[test]
+    fn fixed_f32_render_hints_recover_the_handlers_exact_significand_and_exponent() {
+        let check = |v: f32| {
+            let hint = Decimal::fixed_hint(&v.to_html(), 18)?;
+            assert_eq!(Some(hint.unpadded()), Decimal::of(v), "{v:?}");
+            Some(())
+        };
+        for v in [-0.0, 0.0, 0.025, 0.12, -120.0, 2e6, 1_000_000.0 + 0.125, 16_777_216.0] {
+            assert!(check(v).is_some());
+        }
+        for exp in 0..=254 {
+            for significand in [0, 1, 0x13_579a, 0x40_0000, 0x7f_fffe, 0x7f_ffff] {
+                let v = f32::from_bits(exp << 23 | significand);
+                let _ = (check(v), check(-v));
+            }
+        }
     }
 
     #[test]
