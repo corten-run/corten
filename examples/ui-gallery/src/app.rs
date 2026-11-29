@@ -435,12 +435,14 @@ struct ExampleBounds {
     maximum_ratio: Entry<f32>,
     half_size: Entry<f64>,
     quarter_size: Entry<f64>,
+    capped_size: Entry<f64>,
 }
 
 const MINIMUM_RATIO: Bounds<f64, AnyStep> = Bounds::<f64>::any_step(0.001, 1.0).exclusive_min();
 const MAXIMUM_RATIO: Bounds<f32, AnyStep> = Bounds::<f32>::any_step(0.0, 1.0).exclusive_max();
 const HALF_SIZE: Bounds<f64> = Bounds::new(0.5, 10.0).step(1.0);
 const QUARTER_SIZE: Bounds<f64> = Bounds::new(0.25, 10.0).step(0.5);
+const CAPPED_SIZE: Bounds<f64> = Bounds::new(0.51, 1_000_000.5).step(1_000_000.0);
 
 fn minimum_ratio_rule(t: Msg) -> impl Render + std::fmt::Display {
     t.minimum_ratio_rule(msg::MinimumRatioRule { min: MINIMUM_RATIO.min().to_string(), max: MINIMUM_RATIO.max().to_string() })
@@ -456,6 +458,7 @@ async fn help(req: Req) -> HtmlResult {
         maximum_ratio: 0.5.into(),
         half_size: 1.5.into(),
         quarter_size: 0.75.into(),
+        capped_size: 0.51.into(),
     };
     help_page(&req, RatioExample { t: req.t(), example: &example, errors: None }, "")
 }
@@ -475,6 +478,9 @@ async fn check_bounds(req: Req, Form(form): Form<ExampleBounds>) -> HtmlResult {
     }
     if !form.quarter_size.is_blank() && QUARTER_SIZE.read(&form.quarter_size).is_none() {
         errors.add(f.quarter_size, "Enter a size in half steps from 0.25.");
+    }
+    if !form.capped_size.is_blank() && CAPPED_SIZE.read(&form.capped_size).is_none() {
+        errors.add(f.capped_size, "Enter a size in million-unit steps from 0.51.");
     }
     let valid = errors.is_empty();
     let result = if valid { "Both ratios are in range." } else { "" };
@@ -579,6 +585,16 @@ fn RatioExample<'a>(t: Msg, example: &'a ExampleBounds, errors: Option<&'a Error
                 />
             </Stepper>
             {e.message(f.quarter_size)}
+            <label for={e.id(f.capped_size)}>"Example capped size (optional)"</label>
+            <Stepper>
+                <NumberField
+                    field={&Number {
+                        value: example.capped_size.clone(), attrs: &e.aria(f.capped_size),
+                        ..Number::new(e.id(f.capped_size), f.capped_size, CAPPED_SIZE, "Decrease capped size", "Increase capped size")
+                    }}
+                />
+            </Stepper>
+            {e.message(f.capped_size)}
             <button>"Check the example ratios"</button>
         </form>
     }

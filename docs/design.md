@@ -7738,8 +7738,13 @@ rules something out.
     Any-step bounds and programmatic prefills share one formatter, using exponent notation
     past 18 digits written out. The digit budget governs notation, not logical ranges.
     Plain inputs use `Bounds::input_value`, which `NumberField` also uses; it preserves
-    submitted text on redisplay. Existing stepped fields and standalone `Entry` attributes
-    keep their formatting.
+    submitted text on redisplay. Standalone `Entry` attributes and any-step formatting are
+    unchanged by the finer-minimum rule for stepped fields: for an ordinary fixed-decimal
+    grid, a programmatic prefill can use the minimum's extra places when that keeps the value
+    on the grid and reads back as the same float. On those grids `NumberField` also checks
+    End's spelling against the exact decimal grid, since native tolerance can admit a
+    maximum that the handler rejects. It tries at most one native step down and keeps the
+    current value if none of these spellings works. Precision-heavy grids keep the prior behavior.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
@@ -7748,16 +7753,19 @@ rules something out.
     Stands on: platform ([HTML's number state](https://html.spec.whatwg.org/multipage/input.html#number-state-(type=number))
     and [floating-point syntax](https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#floating-point-numbers));
     measured (gallery POSTs at and just inside the `f64` minimum and `f32` maximum in three
-    engines, and the precise-end counterexample above); value (correctness, standards first,
-    and HTML that works without JavaScript).
+    engines, the precise-end counterexample above, and a tolerance-only End spelling in
+    Chromium and WebKit); value (correctness, standards first, and HTML that works without
+    JavaScript).
 
-    Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
-    native range hints at full double precision.
+    Revisit when: HTML gains an attribute for exclusive number bounds, browsers compare
+    native range hints at full double precision, or native step validation stops admitting
+    these off-grid End spellings.
 
-    Last checked: 2026-11-18, gallery POSTs with JavaScript disabled in Chromium, Firefox and
-    WebKit (Playwright 1.64.1), with 422 for ordinary endpoints and 200 for inward values, and
-    a separate no-JavaScript probe confirming the precise-end counterexample in Chromium and
-    WebKit.
+    Last checked: 2026-11-28, finer-minimum End with the mounted widget and native number
+    inputs in Chromium, Firefox and WebKit (Playwright 1.65.1); 2026-11-18, gallery POSTs
+    without JavaScript in all three engines (Playwright 1.64.1) returned 422 for ordinary
+    endpoints and 200 for inward values, and a separate no-JavaScript probe confirmed the
+    precise-end counterexample in Chromium and WebKit.
 
 65. <a id="choice-locked-check"></a>**Checking and shipping use the lock; local builds update it.**
     `corten check` uses `--locked` on the full Cargo metadata it already reads, before formatting

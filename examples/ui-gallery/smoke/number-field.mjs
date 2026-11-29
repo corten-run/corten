@@ -260,8 +260,45 @@ async function fractionalMinimum(gallery) {
           return i.previousElementSibling.disabled;
         });
         await nativeSpellingControl(half, browser.browserType().name());
+        // Reload the server's bounds after the isolated native-spelling controls.
+        await page.goto(help, { waitUntil: "domcontentloaded" });
+        await page.waitForFunction(() => {
+          const i = document.querySelector('input[name="capped_size"]');
+          // A synthetic change away from the drawn minimum proves the widget connected.
+          i.value = i.max;
+          i.dispatchEvent(new Event("input", { bubbles: true }));
+          const ready = i.nextElementSibling.disabled;
+          i.value = i.min;
+          i.dispatchEvent(new Event("input", { bubbles: true }));
+          return ready;
+        });
+        await cappedEnd(page);
       }
     } finally { await context.close(); }
+  }
+}
+
+/** @param {import("@playwright/test").Page} page */
+async function cappedEnd(page) {
+  const capped = page.getByLabel("Example capped size (optional)");
+  await capped.evaluate(i => {
+    i.dataset.edits = "";
+    for (const type of ["input", "change"]) i.addEventListener(type, () => { i.dataset.edits += type + " "; });
+  });
+  await capped.press("End");
+  const state = await capped.evaluate(i => ({ value: i.value, edits: i.dataset.edits, valid: i.form.checkValidity() }));
+  const submit = page.getByRole("button", { name: "Check the example ratios" });
+  if (state.valid) {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === "/help" && r.request().method() === "POST"),
+      submit.click(),
+    ]);
+    const sent = new URLSearchParams(response.request().postData()).get("capped_size");
+    check("End on a tolerance-only maximum submits the in-grid value to the handler",
+      response.status() === 200 && sent === "0.51" && state.value === "0.51" && state.edits === "",
+      JSON.stringify({ ...state, sent, status: response.status() }));
+  } else {
+    check("End on a tolerance-only maximum submits the in-grid value to the handler", false, JSON.stringify(state));
   }
 }
 
@@ -288,7 +325,14 @@ async function nativeSpellingControl(half, engine) {
     Object.assign(i, { min: "1e-7", max: "1", step: "1e-7", value: "0.1" }); key("Home");
     const exponent = { text: i.value, edits: edits.splice(0).join(" "), valid: i.validity.valid };
     Object.assign(i, { min: "0", max: "0.30000000000000004", step: "0.1", value: "0" }); key("End");
-    return { admitted, rejected, tiny, exponent, oldRoundedEnd: { text: i.value, edits: edits.join(" "), valid: i.validity.valid } };
+    const oldRoundedEnd = { text: i.value, edits: edits.splice(0).join(" "), valid: i.validity.valid };
+    Object.assign(i, { min: "0.51", max: "1000000.5", step: "1000000", value: "0.5100" });
+    let tries = 0;
+    // A fallback can also produce a tolerance-only spelling. It must not get a free pass.
+    i.stepDown = () => { tries++; i.value = i.max; };
+    try { key("End"); } finally { delete i.stepDown; }
+    const refusedFallback = { tries, text: i.value, edits: edits.join(" "), valid: i.validity.valid };
+    return { admitted, rejected, tiny, exponent, oldRoundedEnd, refusedFallback };
   });
   check("tiny prior native End spelling is preserved, never replaced by the mathematical endpoint", limits.rejected &&
     limits.admitted === (engine !== "firefox") &&
@@ -299,4 +343,7 @@ async function nativeSpellingControl(half, engine) {
   check("End preserves the old admitted 0.3 instead of the near-grid maximum",
     limits.oldRoundedEnd.text === "0.3" && limits.oldRoundedEnd.valid && limits.oldRoundedEnd.edits === "input change",
     JSON.stringify(limits.oldRoundedEnd));
+  check("End rejects a tolerance-only fallback and preserves the current spelling without events",
+    limits.refusedFallback.tries === 1 && limits.refusedFallback.text === "0.5100" &&
+    limits.refusedFallback.valid && limits.refusedFallback.edits === "", JSON.stringify(limits.refusedFallback));
 }
