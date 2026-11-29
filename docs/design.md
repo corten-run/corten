@@ -12341,9 +12341,10 @@ rules something out.
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change.
 
-    Last checked: 2026-11-28, the affected refusal and ordinary control evidence in
+    Last checked: 2026-11-28, the measured-way rules at `d3630d9d9` compared with the affected
+    refusal and ordinary control evidence reported in
     [#2358 Drop a refused error page's ETag when the request observed a submit key](https://github.com/corten-run/corten/pull/2358)
-    read for the exceptional-path decision; not a cycle measurement. 2026-11-25, the kit's page read at `3eb752d8e` for its repeats and its builds
+    (not a cycle measurement); 2026-11-25, the kit's page read at `3eb752d8e` for its repeats and its builds
     in five directories (taken on `c9666dc96`, not taken again), and
     [design Choice 72](#choice-placement-runs) read at `9e209a32f` for the default band, the
     hours a reading across placements takes, the fourth run's 0.5% and the first run's reading
