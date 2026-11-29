@@ -64,13 +64,13 @@ function readMetrics(summary, clock, { fixed = false } = {}) {
     successfulRps: counts.ok * 1000 / duration, p50: latency["p(50)"], p95: latency["p(95)"], p99: latency["p(99)"] };
 }
 
-export function deriveTimedObservation(raw, phase, options, { stream } = {}) {
+export function deriveTimedObservation(raw, phase, options, { stream, source } = {}) {
   assert.ok(raw?.schema === timedPhaseSchema, "versioned timed JSON phase required");
   assert.ok(["warmup", ...phases].includes(phase), "unknown timed JSON phase");
   for (const [key, max] of [["duration", 300], ["warmup", 120], ["rate", 10000]])
     assert.ok(Number.isSafeInteger(options?.[key]) && options[key] >= 1 && options[key] <= max, "invalid configured timed duration/rate");
   assert.ok(raw.phase === phase, "timed phase differs");
-  const config = loadConfig(options, phase);
+  const config = loadConfig(options, phase, source);
   same(raw.config, config, "timed native configuration differs");
   const { clock, command } = raw;
   same(command?.ioErrors, [], "timed command I/O fault");

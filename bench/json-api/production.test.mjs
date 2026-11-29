@@ -185,6 +185,31 @@ test('production healthy full roster and explicit missing passes use saved-repla
   assert.equal(gated.attemptComplete, true, gated.warnings.slice(0, 3).join('\n')); assert.equal(gated.baseline, false);
 });
 
+test('paced API warmup replays only with matching raw config and inspected container environment', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'json-v2-pace-'));
+  t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
+  const group = descriptor(), app = group.apps[0];
+  const profiles = group.cases.filter(p => p.payload === 'catalog-v1');
+  const f = await productionFixture(folder, { paceApiWarmup: true, cells: profiles.map(p => `${app}/${p.key}`) });
+  assert.equal(f.captured.length, 8);
+  for (const profile of profiles) {
+    const entry = f.summary.apps[app], run = entry.runs[profile.key][0];
+    const raw = f.load(run.warmup.raw), context = runtimeContext(f.summary, profile), native = f.load(entry.checks[profile.key].native);
+    const replay = r => deriveProductionPhase(r, run.identity, 'warmup', f.summary.options, f.summary.tools, context, { native });
+    assert.deepEqual(replay(raw), run.warmup.metrics);
+    const pace = profile.source === 'api' ? '214ms' : undefined;
+    assert.equal(raw.config.minIterationDuration, pace);
+    assert.equal(raw.before.participants.load.configuration.env.K6_MIN_ITERATION_DURATION, pace);
+    assert.equal(f.load(run.phases.sat64.raw).config.minIterationDuration, undefined);
+    assert.throws(() => replay({ ...raw, config: { ...raw.config, minIterationDuration: '1ms' } }), /configuration differs/);
+    raw.before.participants.load.configuration.env.K6_MIN_ITERATION_DURATION = 'UNTRUSTED_PACE';
+    raw.after.participants.load.configuration.env.K6_MIN_ITERATION_DURATION = 'UNTRUSTED_PACE';
+    assert.throws(() => replay(raw), { message: 'load iteration pacing differs' });
+  }
+  const report = inspectJson(f.summary, { load: f.load });
+  assert.match(renderJson(report), /API warmup: paced/);
+});
+
 test('production capture saves abnormal, I/O and bad99 evidence before rejecting, never target blame', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'json-v2-capture-'));
   t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
