@@ -47,6 +47,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
+| `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -71,10 +72,11 @@ requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
-of 2,560 bytes. In `post-own`, the first warm-up POST hands the connection to hyper, and the count
-is of later POSTs. In `get-handed-own`, the initial POST's answer is checked before sending any
-GET, and the 240 warm-up requests and the counted window contain only bodiless GETs. Neither
-case counts the handoff itself. The probe is started for the switch-on cases with
+of 2,560 bytes. On a build that hands request bodies to hyper, the first warm-up POST of
+`post-own` or `post-chunked-own` hands the connection over, and the count is of later POSTs.
+In `get-handed-own`, the initial POST's answer is checked before sending any GET, and the 240
+warm-up requests and the counted window contain only bodiless GETs. The handoff itself is not
+counted. The probe is started for the switch-on cases with
 `PROBE_OWN_HTTP1=1`, read once as it starts; every other case is started without it, whatever
 the environment the kit runs in holds, so the cases without `-own` count what they counted
 before the switch was a case. The probe's `READY` line says which mode it applied. A switch-on
@@ -114,7 +116,13 @@ inputs on both sides with the new probe; that is not a measurement of a framewor
 
 `get` and `unstaged` differ by more than the stages. The staged handler, which also answers
 `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
-refuses it), so that one reads none.
+refuses it), so that one reads none. The chunked pair uses the same handler: it collects the
+whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
+chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
+per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a
+[placement workload](../placement/README.md#the-plan-file) for the bulk reading. The pair
+adds one answer capture, three depth-one instruction windows and one allocation window per
+case per build, with no new depth-16 or idle runs.
 
 Every request has a `Host` line and nothing else it does not need. An app that answers to any host
 reads its `Host` by itself and not against names, and finds it on a later line by other searches
@@ -427,8 +435,8 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
      with the same crates built one after the other in one directory gave the same binary, byte
      for byte. Build every commit of a comparison in one directory.
 2. Not time or cycles, and not the kernel's work: see the table above.
-3. Not HTTP/2, TLS, a streamed or chunked answer, or a request body longer than two bytes: the
-   probe serves none, and the client reads answers by their `Content-Length`.
+3. Not HTTP/2, TLS, or a streamed or chunked answer: the client reads answers by their
+   `Content-Length` even when the request is chunked.
 4. Not an app's runtime, and not what any thread but the first runs. The probe serves on one
    thread; the app `corten new` writes runs a runtime of several. A count says nothing of what
    threads cost each other, and work a commit does on another thread is not in it: the run is
