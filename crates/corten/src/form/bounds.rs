@@ -625,7 +625,7 @@ macro_rules! float {
                 }
                 let end = Decimal { digits: last, exponent: scale }.fixed();
                 // All three hints are whole units at this scale. If they fit well inside the
-                // type's decimal round-trip precision, one unit separates distinct floats:
+                // type's decimal round-trip precision, adjacent units round to distinct floats:
                 // the computed last step reads back on the grid and the off-grid cap cannot
                 // be a spelling of a neighboring step. Leave an extra digit for that neighbor.
                 let limit = 10u128.pow(<$t>::DIGITS - 1);
