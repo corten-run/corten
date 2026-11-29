@@ -150,7 +150,7 @@ function sourceDocument(root, entry, env) {
   if (entry.size <= LIMIT || entry.unsupported || !regular(entry) ||
       !/\.(?:md|markdown)$/i.test(entry.path) || /\/(?:results|evidence)\//i.test(entry.path)) return entry;
   try {
-    git(root, ["grep", "--no-textconv", "-I", "-l", "-G", "-e", "^", entry.blob, "--"], env);
+    git(root, ["grep", "--threads=1", "--no-textconv", "-I", "-l", "-G", "-e", "^", entry.blob, "--"], env);
     return { ...entry, sourceDocument: true };
   } catch (error) {
     if (/** @type {{status?: number}} */ (error).status === 1) return entry; // no matching text
