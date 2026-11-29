@@ -13805,8 +13805,9 @@ rules something out.
     write, and none of the three things named as able to change it, was built or measured, and
     the few sockets that held more than one segment unsent, on both sides, were not explained);
     bet (the maintainer's decision of 2026-11-29: about 5% more of a flood's peak, held by the
-    kernel inside a bound hyper's connection shares, is worth recording and not worth a system
-    call on every pipelined request to remove);
+    kernel, is worth recording and not worth a system call on every pipelined request to
+    remove; it was put with a bound of one segment a connection shared with hyper's, which the
+    lists left open);
     platform (hyper 1.12.0 reads a request's head with httparse 1.10.1 under the settings and
     constructors `crates/corten/src/h1/head.rs` copies, writes an answer's head as that file
     writes it and its `Date` with httpdate 1.0.3, reads 8,192 bytes at first, keeps a
