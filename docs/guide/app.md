@@ -3572,7 +3572,9 @@ goes out bare unless the page is personal.
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or
 `private, no-store`), with no CDN caching headers or `ETag`. This applies even if the error page
-discards the key or refuses and Corten sends plain text instead.
+discards the key or refuses and Corten sends plain text instead. When a refused write's
+error page draws a key on another thread with `req.rendered`, it also loses its `ETag`,
+even if the page discards the rendered text.
 
 Subject to those cache rules, the page for a handler's own failure (its 404, its `Error`) keeps
 what a middleware wrote, `CDN-Cache-Control` and `Surrogate-Control` included, as the handler's
