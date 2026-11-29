@@ -601,6 +601,7 @@ macro_rules! float {
                 let mut text = if hints.is_none() { step.to_string() } else { String::new() };
                 let places = fraction_places(hints.map_or(text.as_str(), |[_, spacing]| spacing));
                 let mut finer_minimum = false;
+                let mut defer_fallback = false;
                 if min != step && min.fract() != 0.0 && min <= self && self <= max && places < 14 {
                     let [lo, spacing] = match hints {
                         Some(hints) => hints,
@@ -613,6 +614,11 @@ macro_rules! float {
                     let finer = fraction_places(lo);
                     if places < finer && finer < 15 {
                         finer_minimum = true;
+                        // Adding a step cannot change the minimum's last nonzero digit
+                        // beyond the step's precision. No spelling at `places` is on
+                        // that grid, so only format the fallback if repair fails.
+                        defer_fallback = <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS
+                            && matches!(lo.as_bytes().last(), Some(b'1'..=b'9'));
                         // Short decimals well inside the float's precision have a unique
                         // shortest value. Reuse the Display spellings already in hand; keep
                         // the canonical conversion for precision-heavy and exceptional inputs.
@@ -634,17 +640,23 @@ macro_rules! float {
                         }
                     }
                 }
-                text.clear();
-                write!(text, "{self:.places$}").unwrap();
+                let fallback = |text: &mut String| {
+                    text.clear();
+                    write!(text, "{self:.places$}").unwrap();
+                };
+                if !defer_fallback { fallback(&mut text); }
                 if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS
                     && (finer_minimum || f32_may_lose_fixed_digits(self as f32, places))
                     && min <= self && self <= max && step > 0.0
                 {
-                    if let Some(point) = stored_f32_step(self as f32, min as f32, max as f32, step as f32, hints, &text) {
+                    let legacy = (!defer_fallback).then_some(text.as_str());
+                    if let Some(point) = stored_f32_step(self as f32, min as f32, max as f32, step as f32, hints, legacy) {
                         text.clear();
                         text.push_str(point.as_ref());
+                        return text;
                     }
                 }
+                if defer_fallback { fallback(&mut text); }
                 text
             }
 
@@ -740,7 +752,7 @@ fn f32_may_lose_fixed_digits(value: f32, places: usize) -> bool {
     QUANTUM.get(places).is_some_and(|&unit| f64::from(value.abs()) * f64::from(f32::EPSILON) >= unit)
 }
 
-fn stored_f32_step(value: f32, min: f32, max: f32, step: f32, hints: Option<[&str; 2]>, legacy: &str) -> Option<Buf> {
+fn stored_f32_step(value: f32, min: f32, max: f32, step: f32, hints: Option<[&str; 2]>, legacy: Option<&str>) -> Option<Buf> {
     let [lo, gap] = hints.map_or([None; 2], |[lo, gap]| [Some(lo), Some(gap)]);
     let hint = |v: f32, text: Option<&str>, limit| match text {
         Some(text) => Decimal::fixed_hint(text, limit),
@@ -755,9 +767,10 @@ fn stored_f32_step(value: f32, min: f32, max: f32, step: f32, hints: Option<[&st
     let cap = if value == max { Some(hint(max, None, 18)?) } else { None };
     let within_cap = |point: Decimal| cap.is_none_or(|cap| point.at_most(cap));
     let reads_as_stored = |text: &str| text.parse::<f32>().is_ok_and(|v| v.to_bits() == value.to_bits());
-    if Decimal::fixed_hint(legacy, 18)
-        .is_some_and(|point| point.on_fixed_grid(base, gap) && within_cap(point) && reads_as_stored(legacy))
-    {
+    if legacy.is_some_and(|text| {
+        Decimal::fixed_hint(text, 18)
+            .is_some_and(|point| point.on_fixed_grid(base, gap) && within_cap(point) && reads_as_stored(text))
+    }) {
         return None;
     }
 
@@ -1288,11 +1301,25 @@ mod tests {
     fn a_native_prefill_witness_alone_cannot_admit_a_value_on_a_different_handler_grid() {
         let value = 1_000_000.0_f32 + 0.125;
         let hints = Some(["0.025", "0.12"]);
-        let repair = |min, step| stored_f32_step(value, min, 2e6, step, hints, "1000000.12");
+        let repair = |min, step| stored_f32_step(value, min, 2e6, step, hints, Some("1000000.12"));
         assert_eq!(repair(0.025, 0.12).unwrap().as_ref(), "1000000.105");
         assert!(repair(0.025, 1.0).is_none());
         assert!(repair(0.1, 0.12).is_none());
         assert_eq!(repair(0.5, 0.12).unwrap().as_ref(), "1000000.105");
+    }
+
+    #[test]
+    fn a_coarser_prefill_is_kept_when_no_grid_repair_exists_or_the_minimum_is_only_padded() {
+        let no_point = Bounds::new(0.001_f32, 10.0).step(1.0);
+        let mut attr = String::new();
+        no_point.input_value(&Entry::from(2.5)).write_attr(" value", &mut attr);
+        assert_eq!(attr, r#" value="2""#);
+        assert!(!no_point.holds(2.5));
+
+        let value = 1_000_000.0_f32 + 0.125;
+        let padded = value.shown_from(0.5, 2e6, 0.01, Some(["0.5000", "0.01"]));
+        assert_eq!(padded, "1000000.12");
+        assert_eq!(padded.parse::<f32>().unwrap().to_bits(), value.to_bits());
     }
 
     #[test]
