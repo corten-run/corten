@@ -497,8 +497,10 @@ test("an existing terminal archive observation forbids repack or transfer when t
   assert.ok(!existsSync(join(h.local, "results.tgz.download")));
 });
 
-for (const target of ["lock", "download"]) test(`a replaced ${target} at the production SFTP checkpoint does not start transfer`, async t => {
+for (const [target, expired] of [["lock", false], ["download", false], ["download", true]])
+test(`a replaced ${target} at the production SFTP checkpoint does not start transfer${expired ? " with expired unit history" : ""}`, async t => {
   const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  h.flags.expired = expired;
   const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
   closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
   const lock = join(h.local, "operation.lock"), download = join(h.local, "results.tgz.download");
@@ -542,8 +544,10 @@ test("two links left by interrupted archive hash publication remain untouched", 
   for (const path of [expected, stage]) assert.equal(readFileSync(path, "utf8"), observed);
 });
 
-for (const target of ["lock", "download", "archive"]) test(`archive publication refuses a changed ${target} after the production SFTP transfer`, async t => {
+for (const [target, expired] of [["lock", false], ["download", false], ["archive", false], ["lock", true], ["download", true]])
+test(`archive publication refuses a changed ${target} after the production SFTP transfer${expired ? " with expired unit history" : ""}`, async t => {
   const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  h.flags.expired = expired;
   const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
   closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
   const lock = join(h.local, "operation.lock"), download = join(h.local, "results.tgz.download"), final = join(h.local, "results.tgz");
@@ -574,6 +578,31 @@ for (const target of ["lock", "download", "archive"]) test(`archive publication 
   }
   if (target === "download") assert.deepEqual(readFileSync(download), readFileSync(`${download}.held`));
   if (target === "lock") assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+});
+
+for (const replaceLock of [true, false]) test(`SFTP acknowledgement preserves replaced state ${replaceLock ? "with a lost lock" : "with the original lock"}`, async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+  const lock = join(h.local, "operation.lock"), state = join(h.local, "state.json");
+  let other;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) {
+      const result = h.run(...args);
+      if (args[0] === "scp") {
+        if (replaceLock) writeFileSync(lock, "replaced lock\n");
+        other = Buffer.concat([readFileSync(state), Buffer.from(" \n")]);
+        writeFileSync(state, other);
+      }
+      return result;
+    }, interrupted: () => false });
+  const error = await h.task({ run }).collect().then(() => null, cause => cause);
+  assert.ok(other);
+  assert.ok(readFileSync(state).equals(other), "SFTP acknowledgement overwrote the replacement state");
+  assert.match(error?.message ?? "", replaceLock ? /operation\.lock (?:changed|was replaced)/ : /archive transfer state changed/);
+  assert.equal(h.deletes, 0);
+  assert.ok(!existsSync(join(h.local, "results.tgz")));
+  if (replaceLock) assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
 });
 
 test("a published terminal archive does not authorize DELETE after a production checkpoint loses the lock", async t => {

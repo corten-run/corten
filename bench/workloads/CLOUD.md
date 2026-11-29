@@ -2883,8 +2883,10 @@ retained-lock custody, verify the links name the same
 regular file, keep a byte copy and the proof outside the state roots, and remove
 only the proved `.stage` alias. Do not continue if the links or bytes cannot be
 accounted for or a download was already reserved.
-The supervised transfer checks its lock, observation and reserved download file
-both before SFTP and again before archive publication. Ordinary collection
+The supervised transfer checks its lock and reserved download file even without
+a saved observation. It also checks any saved observation. These checks run
+before SFTP, before saving its acknowledgement and before archive publication;
+the acknowledgement can only replace the controller's own pending state. Ordinary collection
 publishes the verified synced copy by hard link and never replaces an existing
 `results.tgz`; it needs hard-link support in the state directory. An unexplained
 final archive or interrupted `.synced` copy stays for custody inspection, not

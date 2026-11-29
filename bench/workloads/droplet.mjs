@@ -302,7 +302,10 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const row = state.control.ledger.at(-1);
         try {
           boundary(); assert.equal(row.request, registration.request);
-          row.localTerminal = true; row.code = r.status; writeState(state);
+          const beforeReceipt = registration.beforeReceipt;
+          beforeReceipt?.();
+          row.localTerminal = true; row.code = r.status;
+          writeState(state, beforeReceipt && ((stage, path) => { beforeReceipt(); renameSync(stage, path); }));
         } catch (error) { preserveOperationLock = true; throw error; }
         await controlCheckpoint(interrupted);
       }
@@ -636,7 +639,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     launchHostKey(local, state);
     return result;
   }
-  const transport = async (binary, args, timeout, allowFail, deferCleanup, beforeTransfer) => {
+  const transport = async (binary, args, timeout, allowFail, deferCleanup, checkTransfer) => {
     await own(); assert.ok(state.id && state.ip, "bound host required");
     const mixedRecovery = state.group === "mixed-production" && (options.cancelMixedWait || options.retireFailedNative && !groupedPreplan);
     const pinnedKey = mixedRecovery ? mixedWait.knownHostsSha256 : options.r21MeasuredCheckout ? recoveryApproval.knownHostsSha256 : undefined;
@@ -644,7 +647,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     if (existsSync(join(local, "known_hosts"))) regular(join(local, "known_hosts"), 1024 * 1024);
     let startedAtMs;
     const invoke = (hostOptions) => {
-      beforeTransfer?.();
+      checkTransfer?.(true);
       let registration;
       if (state.control) {
         assert.equal(state.control.helperSha256, guardianSha256, "control source changed; preserve host");
@@ -652,7 +655,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const intent = controlRequest(state, binary, args, timeout ?? 60000, controlEpoch, sealing);
         state.control.ledger.push({ request: intent, localTerminal: false }); save();
         registration = controlRegistration(intent);
-        if (beforeTransfer) registration = { ...registration, beforeTransfer };
+        if (checkTransfer) {
+          const pending = Buffer.from(stateBytes(state));
+          registration = { ...registration, beforeTransfer: () => checkTransfer(true), beforeReceipt() {
+            checkTransfer();
+            assert.ok(regular(statePath, 1024 * 1024).equals(pending), "archive transfer state changed; preserve custody");
+          } };
+        }
       }
       startedAtMs = Date.now();
       return execute(binary, [...hostOptions, ...args], timeout, allowFail, undefined, undefined, registration);
@@ -663,7 +672,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     return { ...result, startedAtMs };
   };
   const ssh = (script, timeout = 60000, allowFail = false, deferCleanup) => transport("ssh", [`root@${state.ip}`, script], timeout, allowFail, deferCleanup);
-  const scp = (from, to, beforeTransfer) => transport("scp", ["-q", from, to], 15 * 60000, undefined, undefined, beforeTransfer);
+  const scp = (from, to, checkTransfer) => transport("scp", ["-q", from, to], 15 * 60000, undefined, undefined, checkTransfer);
   async function waitForSsh() {
     const windowMs = 120000, spacingMs = 5000, attempts = windowMs / spacingMs;
     let previous = now(); const deadline = previous + windowMs;
@@ -2066,20 +2075,19 @@ else ${pack}; fi` : pack, 11 * 60000);
             if (savedObservation) assert.ok(savedObservation.equals(bytes), "original archive hash observation differs; preserve host");
             else durableNew(expected, bytes, heldLock.own);
             checkObservation = () => {
-              checkCollectionLock();
               assert.ok(regular(expected, bytes.length).equals(bytes), "original archive hash observation differs; preserve host");
             };
             checkObservation();
           }
           // Reserve the destination before SCP, so a crash cannot make it look retryable.
           const transfer = async (checkDestination) => {
-            const custody = checkDestination && ((empty) => { checkObservation(); checkDestination(empty); });
-            await scp(`root@${state.ip}:/bench/results.tgz`, download, custody && (() => custody(true)));
+            const custody = checkDestination && ((empty) => { checkCollectionLock(); checkObservation?.(); checkDestination(empty); });
+            await scp(`root@${state.ip}:/bench/results.tgz`, download, custody);
             custody?.();
             durableCopy(download, `${archive}.synced`, hash, { archive, check: custody });
             checkCollectionLock?.();
           };
-          if (checkObservation) await withReservedDownload(download, transfer);
+          if (checkCollectionLock) { checkCollectionLock(); await withReservedDownload(download, transfer); }
           else { durable(download, ""); await transfer(); }
           state.archiveSha256 = hash;
           verifyArchive(); checkCollectionLock?.(); save();
