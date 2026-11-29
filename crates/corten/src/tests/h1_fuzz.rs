@@ -776,12 +776,18 @@ fn final_head(sent: &[u8]) -> Option<(&[u8], &[u8])> {
     Some(sent.split_at(at))
 }
 
-/// The bytes before a refusal may be compared even if hyper cut it in its Date value.
-fn before_partial_date(sent: &[u8]) -> &[u8] {
-    match sent.windows(6).rposition(|part| part == b"date: ") {
-        Some(at) if !sent[at..].contains(&b'\n') => &sent[..at + 6],
-        _ => sent,
+/// Mask the part of a cut Date that could be its value, just as capture masks a whole Date.
+/// Keep its CR and every byte behind it. An ill-shaped value cannot match a server's Date.
+fn refusal_prefix(sent: &[u8]) -> Option<Cow<'_, [u8]>> {
+    let Some(at) = sent.windows(8).rposition(|part| part == b"\r\ndate: ").map(|at| at + 8) else {
+        return Some(Cow::Borrowed(sent));
+    };
+    let date = &sent[at..];
+    if date.is_empty() || find(date, b"\r\n").is_some() {
+        return Some(Cow::Borrowed(sent));
     }
+    let end = date.iter().position(|&byte| byte == b'\r').unwrap_or(date.len());
+    super::h1::date_value_matches(&date[..end], end != date.len()).then(|| Cow::Owned([&sent[..at], b"-", &date[end..]].concat()))
 }
 
 enum SwitchDifference {
@@ -808,7 +814,9 @@ impl SwitchDifference {
         reaches: impl Fn(&Outcome) -> bool,
     ) -> Option<&'static str> {
         let held = || {
-            let replay = replay.filter(|replay| replay.wire().starts_with(before_partial_date(&hyper.wire())))?;
+            let hyper_sent = hyper.wire();
+            let prefix = refusal_prefix(&hyper_sent)?;
+            let replay = replay.filter(|replay| replay.wire().starts_with(&prefix))?;
             (differs(replay, own, reaches(replay)) == Verdict::Listed(LIMIT_OR_GRAMMAR)).then_some(LIMIT_OR_GRAMMAR)
         };
         match self {
@@ -843,16 +851,16 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
     const BAD: &[u8] = b"HTTP/1.1 400 Bad Request";
     const LONG: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large";
     let parser_refusal = |status: &[u8]| last.strip_prefix(status) == Some(REFUSED);
-    let prefix = before_partial_date(theirs);
     if offered && [BAD, b"HTTP/1.1 414 URI Too Long", LONG].into_iter().any(parser_refusal) {
-        if prefix.len() < last.len() && last.starts_with(prefix) {
+        let prefix = refusal_prefix(theirs)?;
+        if prefix.len() < last.len() && last.starts_with(&prefix) {
             return Some(SwitchDifference::RefusalCut { has_status: prefix.len() >= b"HTTP/1.1 400".len() });
         }
         // A cut of the first class's other refusal: hyper's 400 where own's is 431, or 431 where
         // 400. Only a replay can list it ([`SwitchDifference::listed`]).
         let other = [[BAD, REFUSED].concat(), [LONG, REFUSED].concat()].into_iter().find(|other| other != last);
         if (parser_refusal(BAD) || parser_refusal(LONG))
-            && other.is_some_and(|other| prefix.len() < other.len() && other.starts_with(prefix))
+            && other.is_some_and(|other| prefix.len() < other.len() && other.starts_with(&prefix))
         {
             return Some(SwitchDifference::LimitRefusalCut);
         }
@@ -1940,6 +1948,36 @@ fn bounded(found: &Found) {
     for (class, listed, one_in) in classes {
         assert!(listed * one_in < found.streams, "{listed} of {} streams differ by {class:?}", found.streams);
     }
+}
+
+#[test]
+fn a_cut_date_keeps_its_terminator_in_the_refusal_comparison() {
+    let offer = b"GET / HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\n\r\n";
+    let prior = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi";
+    let refusal = |status| format!("HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: 0\r\ndate: ");
+    let bad = refusal("400 Bad Request");
+    let long = refusal("431 Request Header Fields Too Large");
+    let outcome = |head: &str, date: &str| Outcome {
+        before: format!("{prior}{head}{date}").as_str().into(),
+        closed: true,
+        after: Sent::default(),
+        closed_after: true,
+    };
+    let replay = outcome(&bad, "-\r\n\r\n");
+    for (own, class) in [(&replay, UNUSED_UPGRADE), (&outcome(&long, "-\r\n\r\n"), LIMIT_OR_GRAMMAR)] {
+        let listed = |date| {
+            let cut = outcome(&bad, date);
+            switch_difference(offer, &cut, own).and_then(|candidate| candidate.listed(&cut, Some(&replay), own, |_| true))
+        };
+        assert_eq!(listed("Sun, 06 Nov 1994 08:"), Some(class));
+        assert_eq!(listed("Sun, 06 Nov 1994 08:49:37 GMT\r"), Some(class));
+        assert_eq!(listed("Sun, 06 Nov 1994 08:49:37 GMT\rX"), None, "{class}");
+        assert_eq!(listed("Sun, 06 Nov 1994 08:49:37 GMX"), None, "{class}");
+    }
+    // The replay check also keeps the CR and the bytes behind it, independently of candidacy.
+    let cut = outcome(&bad, "Sun, 06 Nov 1994 08:49:37 GMT\rX");
+    let own = outcome(&long, "-\r\n\r\n");
+    assert_eq!(SwitchDifference::LimitRefusalCut.listed(&cut, Some(&replay), &own, |_| true), None);
 }
 
 #[test]
