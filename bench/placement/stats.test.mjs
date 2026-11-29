@@ -9,7 +9,7 @@ import { gauss, rng } from "./model.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { shuffled } from "./schedule.mjs";
 import { readPilot } from "./size.mjs";
-import { across, margin, MARGIN, median, ord, pct, placement, resolution, upperRank, win } from "./stats.mjs";
+import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, upperRank, win } from "./stats.mjs";
 import { blobs } from "./tags.mjs";
 
 const near = (got, want, what) => assert.ok(Math.abs(got - want) < 1e-12, `${what ?? ""} ${got} is not ${want}`);
@@ -42,6 +42,34 @@ test("a placement's statistic is the median of its pairs' changes, B / A - 1", (
   near(p.max, 0.04);
   assert.equal(median([3, 1, 2]), 2);
   assert.equal(median([4, 1, 2, 3]), 2.5);
+});
+
+test("a block averages each side's four costs by repetition before either ratio and then takes the medians", () => {
+  const costs = [
+    [[100, 200, 400], [200, 100, 800]],
+    [[300, 300, 300], [300, 300, 300]],
+    [[100, 100, 100], [100, 100, 100]],
+    [[500, 400, 200], [500, 400, 200]],
+  ];
+  const b = block(costs);
+  assert.deepEqual([b.a, b.b], [250, 275]);
+  near(b.median, 0.1); near(b.swapped, 1000 / 1100 - 1);
+  near(b.min, -0.1); near(b.max, 0.4);
+  assert.throws(() => block(costs.slice(0, 3)), /four placements/);
+  costs[3][1].pop();
+  assert.throws(() => block(costs), /all their pairs/);
+});
+
+test("the phase diagnostic predicts held-out placements and rejects sparse or uninformative cells", () => {
+  const phases = [0, 16, 32, 48];
+  const sample = (delta) => phases.flatMap((a) => phases.flatMap((b) => [-0.001, 0, 0.001].map((e) => ({ a, b, median: delta(a, b, e) }))));
+  const follows = phaseEffect(sample((a, b, e) => (b - a) / 800 + e));
+  assert.equal(follows.followsPhase, true);
+  assert.ok(follows.explained > 0.99);
+  assert.deepEqual(follows.counts, Array(16).fill(3));
+  assert.equal(phaseEffect(sample((a, b, e) => e)).followsPhase, false);
+  assert.equal(phaseEffect(sample(() => 0.013)).explained, null);
+  assert.equal(phaseEffect(sample((a, b, e) => (b - a) / 800 + e).slice(1)).explained, null);
 });
 
 test("across placements: the median of the medians, the j-th smallest and the (K + 1 - j)-th", () => {

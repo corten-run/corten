@@ -174,7 +174,7 @@ export function reading(threshold, workload, { report = null, why = null, expect
   for (const k of ["plan", "base", "head"]) if (typeof report[k] !== "string" || report[k] !== expect[k]) return not(`the report is of another ${k} than this run's`);
   if (report.dry !== Boolean(expect.dry)) return not(report.dry === true ? "the report is a dry run's, and this run is not one" : "the report is not a dry run's, and this run is one");
   const complete = report.exit === 0 && report.complete[`aa-${workload}`] === true && report.complete[`change-${workload}`] === true;
-  const figures = `${fmt(c.lower)} to ${fmt(c.bound)}, median ${fmt(c.median)}, K = ${report.K}`;
+  const figures = `${fmt(c.lower)} to ${fmt(c.bound)}, median ${fmt(c.median)}, K = ${report.K}${report.balancedPhase ? " blocks" : ""}`;
   if (report.dry) return { ...not(`DRY RUN, read for nothing (${figures})`), dry: true, complete };
   if (!complete) return not("the gated part is not complete: a comparison without all its placements has no bound");
   if (!Number.isInteger(report.K) || report.K < K_MIN || report.K > K_MAX || !obj(report.sized) || report.sized.K !== report.K) return not("K was not checked by the kit");

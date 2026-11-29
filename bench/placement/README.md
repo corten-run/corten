@@ -50,7 +50,8 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].seed` | The seed of the order its placements run in. |
 | `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. One a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. |
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
-| `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. |
+| `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. Must be `false` with `balancedPhase`. |
+| `workloads[].balancedPhase` | Optional, `true` or absent. Read this workload in [balanced-phase blocks](#balanced-phase-blocks); K, including the pilot's K, counts blocks for this workload alone. |
 | `workloads[].expect` | Optional: the exact contents of `answers/diff.txt` when base and head differ by design. This is the system `diff` of the masked headers (empty when identical), then one line: `bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>` or `bodies same: <N> bytes, sha256 <its>`, with each SHA-256 in full. The check compares these files byte for byte, binding the header changes and both bodies. A `bodies same` line requires a header difference. Without `expect` the answers must match and `diff.txt` is empty. The kit creates that file once, refusing anything already at its path, and preserves header bytes that are not UTF-8. |
 
 With no method, body or batch specified the original single GET is unchanged: timed turns
@@ -95,6 +96,46 @@ bodies were the same, and `plan.mjs` now refuses both: record it again. Kept res
 the kit they ran under compared their answers, and their `kit-sha256.txt` names that kit's
 files: results of an earlier kit were held to the bodies' lengths, or to no body when the headers
 alone differed, not to the bodies.
+
+## Balanced-phase blocks
+
+An ordinary pilot must already be eligible but size no K on this setup, workload and R. Run
+`node report.mjs --phase-diagnostic <ordinary pilot results dir>` on that complete pilot. The
+report holds out one placement at a time and compares the squared errors of predicting its
+median from its ordered pair of pad phases or from all other medians regardless of phase.
+The diagnostic says the medians follow phase when every one of the 16 cells has at least three
+placements and the phase predictor removes at least half the squared error. It writes nothing.
+Only with the maintainer's approval, add `"balancedPhase": true` to the workload in the new
+plan, cite that pilot, sizing refusal, diagnostic and approval in its declaration, and seal the
+plan before its balanced pilot's first turn. Neither a prior gated reading nor a binding
+single-build miss is changed. An ordinary pilot cannot size blocks or vice versa.
+
+In both the change comparison and the A/A, side A uses p and side B uses q. The generator gives
+A phases 0, 16, 32 and 48 per block and rotates the four B phases by one step from block to
+block, so four blocks cover all 16 ordered combinations. Within each block q - p mod 4096 takes
+one difference from each page quarter. Every 64 blocks use all 256 aligned differences once;
+new cycles vary the pad sizes without reusing one. The plan's seed shuffles the blocks and the
+four placements within each block. A gated run still turns the change and A/A back to back at
+each placement. Neither the pads nor their order depend on their readings.
+
+One observation is four placement pairs. For each repetition, average A's four per-request costs
+and B's four per-request costs separately, then read B / A - 1, and A / B - 1 for the A/A with its
+labels swapped. The median of the R changes is the block median. The existing eligibility checks,
+sizing models and gate use the K block medians. `report.md` and `report.json` also report per-phase
+costs and changes: within a block, match A and B with the same pad phase by repetition, then
+summarize across complete blocks. These phase figures and the placement rows are diagnostics,
+not additional threshold readings or a single-placement spread. A failed placement makes its
+block incomplete and leaves its comparison without a bound; the run still attempts the remaining
+placements in the declared order and retries none. Build and verification failures stop the run
+as before.
+
+K is 5 to 254 blocks, up to 1,016 placements per comparison. At 77 seconds per placement in the
+saved Brotli pilots, a pilot of 100 blocks would take about 8.6 hours; at 254 blocks a pilot would
+take about 21.7 hours, and a gated part (change and A/A) about 43.5, before builds and verification.
+Budget host time before the pilot and decline a sized run that will not fit rather than lowering K.
+Use `pilot.mjs` and `--sized-from` for blocks: the older `size.mjs <comparison>` reader takes
+individual placements and cannot size a balanced-phase run. A balanced gated run requires
+`--sized-from` even when the plan gives a number for K.
 
 ## The commands, in order
 

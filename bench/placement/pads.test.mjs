@@ -2,7 +2,7 @@
 // the seeded order a part's placements run in.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { coverage, pads, problems } from "./pads.mjs";
+import { balancedPads, coverage, pads, problems } from "./pads.mjs";
 import { comparisons, lines, schedule, sides } from "./schedule.mjs";
 
 // The first runs' lists (tags evidence/ee7b0b41 and evidence/request-gzip-1971-placed, plan.env).
@@ -30,6 +30,53 @@ test("every K from 5 to 254 gives lists that meet the rule", () => {
     assert.equal(new Set(diffs).size, K, `K = ${K}: differences`);
     for (let q = 0; q < 4; q++) assert.ok(diffs.filter((d) => Math.floor(d / 1024) === q).length >= Math.floor(K / 8), `K = ${K}: quarter ${q}`);
     assert.deepEqual(c.diffs, diffs);
+  }
+});
+
+test("every balanced K covers both sides' four phases, all ordered pairings and page quarters", () => {
+  for (let K = 5; K <= 254; K++) {
+    const { P, Q } = balancedPads(K), all = [...P, ...Q], differences = new Map(), pairings = new Map();
+    assert.equal(P.length, 4 * K);
+    assert.equal(Q.length, 4 * K);
+    assert.equal(new Set(all).size, 8 * K);
+    assert.ok(all.every((x) => x % 16 === 0 && x >= 16 && x <= 40960));
+    for (let b = 0; b < K; b++) {
+      const phases = [new Set(), new Set()], quarters = new Set();
+      for (let j = 4 * b; j < 4 * b + 4; j++) {
+        const p = P[j] % 64, q = Q[j] % 64, diff = (Q[j] - P[j] + 40960) % 4096;
+        phases[0].add(p); phases[1].add(q); quarters.add(Math.floor(diff / 1024));
+        const key = `${p}/${q}`;
+        pairings.set(key, (pairings.get(key) ?? 0) + 1);
+        differences.set(diff, (differences.get(diff) ?? 0) + 1);
+      }
+      assert.deepEqual(phases.map((p) => [...p].sort((a, b) => a - b)), [[0, 16, 32, 48], [0, 16, 32, 48]]);
+      assert.equal(quarters.size, 4);
+    }
+    assert.equal(pairings.size, 16);
+    assert.ok([...pairings.values()].every((n) => n === Math.floor(K / 4) || n === Math.ceil(K / 4)));
+    assert.equal(differences.size, Math.min(256, 4 * K));
+    assert.ok([...differences.values()].every((n) => n === Math.floor(K / 64) || n === Math.ceil(K / 64)));
+    assert.deepEqual(problems(P, Q, true), []);
+  }
+  const { P, Q } = balancedPads(5);
+  [Q[0], Q[1]] = [Q[1], Q[0]];
+  assert.ok(problems(P, Q, true).some((x) => x.includes("block 1: not all four phases with rotation 0")));
+});
+
+test("the balanced schedule keeps the four pairs together and both comparisons use the same two pad lists", () => {
+  const K = 9, { P, Q } = balancedPads(K), pilot = schedule("pilot", "plain", K, 13, true);
+  const gated = schedule("gated", "plain", K, 13, true);
+  assert.equal(pilot.length, 4 * K);
+  assert.equal(gated.length, 8 * K);
+  assert.deepEqual(pilot.map((x) => x.i).sort((a, b) => a - b), P.map((_, i) => i + 1));
+  assert.notDeepEqual(schedule("pilot", "plain", K, 14, true), pilot);
+  assert.notDeepEqual(pilot.map((x) => x.i % 4).slice(0, 4), pilot.map((x) => x.i % 4).slice(4, 8));
+  for (let j = 0; j < pilot.length; j++) {
+    const { i } = pilot[j];
+    assert.equal(Math.floor((i - 1) / 4), Math.floor((pilot[j - j % 4].i - 1) / 4));
+    assert.deepEqual(gated.slice(2 * j, 2 * j + 2).map((x) => x.i), [i, i]);
+    assert.deepEqual(sides("aa-plain", i, P, Q, true), [`base-p${P[i - 1]}`, `base-p${Q[i - 1]}`]);
+    assert.deepEqual(sides("change-plain", i, P, Q, true), [`base-p${P[i - 1]}`, `head-p${Q[i - 1]}`]);
   }
 });
 

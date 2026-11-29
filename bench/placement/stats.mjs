@@ -50,7 +50,38 @@ export function placement(a, b) {
   return { a: median(a), b: median(b), median: median(changes), swapped: median(swapped), min: Math.min(...changes), max: Math.max(...changes) };
 }
 
-/** Across placements: the K placement medians of one measure. No bound with fewer than 5. */
+/** Four placements' worth of per-request costs, [A, B] per placement, in repetition order. */
+export function block(costs) {
+  const R = costs[0]?.[0].length;
+  if (costs.length !== 4 || !R || costs.some(([a, b]) => a.length !== R || b.length !== R)) throw new Error("a block needs four placements with all their pairs");
+  const means = [0, 1].map((side) => Array.from({ length: R }, (_, i) => costs.reduce((s, p) => s + p[side][i], 0) / 4));
+  return placement(...means);
+}
+
+// Leave each placement out when predicting its median from its ordered phase cell. Compare
+// squared errors to predicting from the other placements regardless of phase. A small cell
+// cannot qualify: a predictor based on one placement would merely repeat its noise.
+export function phaseEffect(placements) {
+  const cells = Array.from({ length: 16 }, () => []);
+  for (const { a, b, median } of placements) cells[a / 16 * 4 + b / 16].push(median);
+  const counts = cells.map((xs) => xs.length);
+  let explained = null;
+  if (counts.every((n) => n >= 3) && placements.some((p) => p.median !== placements[0].median)) {
+    const sum = placements.reduce((s, p) => s + p.median, 0);
+    let baseline = 0, error = 0;
+    for (const xs of cells) {
+      const total = xs.reduce((s, x) => s + x, 0);
+      for (const x of xs) {
+        baseline += (x - (sum - x) / (placements.length - 1)) ** 2;
+        error += (x - (total - x) / (xs.length - 1)) ** 2;
+      }
+    }
+    if (baseline > 0) explained = 1 - error / baseline;
+  }
+  return { counts, explained, followsPhase: explained !== null && explained >= 0.5 };
+}
+
+/** Across observations: the K placement or block medians of one measure. No bound with fewer than 5. */
 export function across(medians) {
   const K = medians.length, s = [...medians].sort((x, y) => x - y), j = upperRank(K);
   const has = K >= 5 && j >= 1 && j <= K;

@@ -246,6 +246,20 @@ test("verify.sh's starts and turns.sh's comparison send the one request, Host an
   assert.match(readFileSync(join(r.work, "verify", "verdicts.txt"), "utf8"), /^base-p1 as base: answers: same; body 2 bytes as received, sha256 [0-9a-f]{16} A and [0-9a-f]{16} B\n$/);
 });
 
+test("verify.sh uses the head pad list from a balanced plan, not the first list or caller environment", LINUX, async (t) => {
+  const r = await verify(t, "head-pads", "/page", {
+    kind: "yielding", pads: "320", env: { ...process.env, PADS_HEAD: "16" },
+    before(work) {
+      const resolved = join(work, "plan", "resolved.sh");
+      writeFileSync(resolved, readFileSync(resolved, "utf8") + "PADS_Q='22848'\nPADS_HEAD='22848'\nSIDES='base head'\n");
+      for (const name of ["base-p22848", "head", "head-p22848"]) copyFileSync(join(work, "bin", "base"), join(work, "bin", name));
+    },
+  });
+  assert.equal(r.status, 0, r.said);
+  const verified = readFileSync(join(r.work, "verify", "verdicts.txt"), "utf8").trim().split("\n");
+  assert.deepEqual(verified.map((l) => l.split(":")[0]), ["base-p320 as base", "base-p22848 as base", "head-p22848 as head"]);
+});
+
 test("verify.sh takes no answer of another status than the plan's as evidence for its mask, though two such answers differ in the masked header", LINUX, async (t) => {
   const r = await verify(t, "unavailable", "/page", { kind: "unavailable", mask: '[{ "header": "x-nonce" }]\n' });
   assert.equal(r.error, undefined, `verify.sh did not end within 60 s (${r.seconds} s): ${r.said}`);
