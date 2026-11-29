@@ -134,7 +134,7 @@ function step(field, by, drawn) {
 
     const native = fits(input);
     const legacy = !hint && (!native || end || places(input.min || input.defaultValue) <= places(input.step)) && legacySpelling(input);
-    if ((!native && !legacy) || (beforeValid && sameEnd(before, input.value))) {
+    if ((!native && !legacy) || (beforeValid && sameEnd(before, input.value, true))) {
       if (input === field && input.value !== before) field.value = before;
       return false;
     }
@@ -182,11 +182,13 @@ function places(text) {
 /** Compare alternative spellings only at a server-supplied ordinary endpoint.
  * Within the fixed grid's range, two different decimals of at most 15 significant
  * digits cannot round to the same double. For a longer spelling, don't infer equality.
- * @param {string} before @param {string} end */
-function sameEnd(before, end) {
+ * The bound disables Increase for either zero; editing must preserve the sign the handler reads.
+ * @param {string} before @param {string} end @param {boolean} signed */
+function sameEnd(before, end, signed = false) {
   if (before === end) return true;
   const number = Number(end);
-  if (Number(before) !== number) return false;
+  const current = Number(before);
+  if (signed ? !Object.is(current, number) : current !== number) return false;
   const digits = (/** @type {string} */ text) => (text.split(/[eE]/, 1)[0] ?? "").replace(/[-.]/g, "").replace(/^0+|0+$/g, "");
   const written = digits(before);
   return number === 0 ? written === "" : written.length <= 15 && digits(end).length <= 15;

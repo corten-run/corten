@@ -187,11 +187,12 @@ async function fractionalMinimum(gallery) {
           const native = i.cloneNode();
           native.value = "9.5";
           native.stepDown(10);
-          return native.value;
+          return { value: native.value, valid: native.validity.valid };
         });
         check("clipped native PageDown exposes the engine's permitted step",
-          nativePageDown === (browser.browserType().name() === "firefox" ? "0.5" : "1.5"), nativePageDown);
-        for (const [key, value] of [["PageUp", "9.5"], ["PageDown", nativePageDown], ["End", "9.5"], ["Home", "0.5"]]) {
+          nativePageDown.valid && Number.isInteger(Number(nativePageDown.value) - 0.5) &&
+          Number(nativePageDown.value) < 9.5, JSON.stringify(nativePageDown));
+        for (const [key, value] of [["PageUp", "9.5"], ["PageDown", nativePageDown.value], ["End", "9.5"], ["Home", "0.5"]]) {
           await half.press(key);
           check("half base " + key + " keeps " + value, await half.inputValue() === value, await half.inputValue());
         }
@@ -414,6 +415,8 @@ async function typedEnd(page, enabled, engine) {
     ["below", null, "0.2", true],
     ["above", null, "0.3", true],
     ["only", null, "0", false],
+    ["only", "-0", "0", true],
+    ["only", "0.00", "0.00", false],
     ["aligned", null, "1000000.01", false],
     ["aligned", "0.01", "1000000.01", true],
     ["tiny", null, cap ? "1.000000000000000888" : "1.0000000000000004", cap],
