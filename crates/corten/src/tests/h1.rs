@@ -2878,8 +2878,8 @@ fn a_browsers_head_is_made_into_the_request_it_was_before() {
 }
 
 /// The names that decide what becomes of a request and its connection are read in any spelling:
-/// `Content-Length`, `Transfer-Encoding` and `Expect` configure the body reader, `Upgrade`
-/// hands off the connection, and `Connection` is read for keep-alive.
+/// `Content-Length`, `Transfer-Encoding` and `Expect` configure the body reader, `Upgrade` is
+/// read as an offer to switch (and hands nothing off), and `Connection` is read for keep-alive.
 #[test]
 fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
     use crate::h1::body::Decoder;
@@ -2902,9 +2902,13 @@ fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
         assert!(feed.expect(&name).reading().expects, "{name}");
     }
     for name in spell("upgrade") {
-        let bytes = format!("GET / HTTP/1.1\r\n{HOST}{name}: 0\r\n\r\n");
-        let scanned = crate::h1::head::scan(bytes.as_bytes(), 64 * 1024, &mut Vec::new()).ok().flatten().expect(&name);
-        assert!(scanned.hypers, "{name}");
+        let bytes = Bytes::from(format!("GET / HTTP/1.1\r\n{HOST}{name}: echo\r\nconnection: upgrade\r\n\r\n"));
+        let mut indices = Vec::new();
+        let scanned = crate::h1::head::scan(&bytes, 64 * 1024, &mut indices).ok().flatten().expect(&name);
+        assert!(!scanned.hypers, "{name}");
+        let mut offered = None;
+        crate::h1::head::build(&bytes, scanned, &indices, &mut None, &mut None, 64 * 1024, &mut offered).expect(&name);
+        assert!(offered.is_some(), "{name}");
     }
     for name in ["connection", "Connection", "CONNECTION", "cOnNeCtIoN"] {
         let closes = built(&format!("GET / HTTP/1.1\r\n{HOST}{name}: close\r\n\r\n")).expect(name);
