@@ -263,7 +263,7 @@ fn typed(body: Body, content_type: &'static str) -> Response {
     let headers = res.headers_mut();
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
     // are: a map made by its first header holds six, and grew when the security headers came.
-    headers.reserve(APP_HEADERS);
+    *headers = HeaderMap::with_capacity(APP_HEADERS);
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     res
 }

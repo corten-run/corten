@@ -79,6 +79,20 @@ test("fleet controller changes keep the harness, Corten build, JSON and evidence
   }
 });
 
+test("the Catalog guide keeps its evidence checks and cannot hide a shared checker or adapter", () => {
+  const guide = "bench/catalog/README.md";
+  assert.deepEqual(selectScope(allApps, [guide]), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence([guide]), true);
+  assert.equal(selectKernel([guide]), true);
+  for (const neighbor of ["bench/catalog/check.mjs", "bench/catalog/new/README.md"]) {
+    for (const paths of [[guide, neighbor], [neighbor, guide]]) {
+      assert.deepEqual(selectScope(allApps, paths), { apps: allApps, json: true });
+    }
+  }
+  assert.deepEqual(selectScope(allApps, [guide, "bench/fullstack/apps/gin/Dockerfile"]),
+    { apps: allApps.filter(app => app === "corten" || app === "gin"), json: true });
+});
+
 test("the workload overview keeps Corten and JSON checks without hiding shared input changes", () => {
   const overview = "bench/workloads/README.md";
   assert.deepEqual(selectScope(allApps, [overview]), { apps: ["corten"], json: true });
@@ -226,6 +240,74 @@ test("only a first direct main push reads the tip, before any heavy work can beg
       assert.ok([job.needs].flat().includes("scope"), name);
       assert.doesNotMatch(job.if, /always\(|failure\(|cancelled\(|success\(/, name);
     }
+  }
+});
+
+const longGateName = "Run the full HTTP/1.1 differential gate";
+const longTestName = "tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike";
+
+function rustWorkflow() {
+  return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
+}
+
+test("required rust includes the unconditionally run long release gate", () => {
+  const { rust, "rust-release": release } = rustWorkflow();
+  assert.ok(rust.needs.includes("rust-release"));
+  assert.match(rust.steps[0].run, /test "\$\{\{ needs\.rust-release\.result \}\}" = success$/m);
+  assert.equal(release["continue-on-error"], undefined);
+  const index = release.steps.findIndex(step => step.name === longGateName);
+  assert.ok(index > 0);
+  assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features");
+  const step = release.steps[index];
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.equal(step.shell, "bash");
+  for (const word of [longTestName, "--exact", "--ignored"]) {
+    assert.ok(step.run.split(/\s+/).includes(word), word);
+  }
+});
+
+test("the long release gate fails closed on missing tests, missing reports and Cargo failures", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-h1-long-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "cargo"), `#!/bin/bash
+for name in H1_FUZZ_ONLY H1_FUZZ_SEED H1_FUZZ_STREAMS; do
+  if [[ -v $name ]]; then
+    printf 'Cargo inherited %s\\n' "$name" >&2
+    exit 97
+  fi
+done
+printf '%s\\n' "$SUMMARY" "$REPORT"
+exit "$STATUS"
+`, { mode: 0o755 });
+  const { rust, "rust-release": release } = rustWorkflow();
+  const gate = release.steps.find(step => step.name === longGateName);
+  const run = (/** @type {string} */ script, /** @type {NodeJS.ProcessEnv} */ env) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+      env: { ...process.env, ...env }, encoding: "utf8", timeout: 10_000,
+    });
+  const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
+  const report = "H1 FUZZ seed=20261124 streams=252454";
+  for (const [SUMMARY, REPORT, STATUS, want] of /** @type {[string, string, string, number][]} */ ([
+    [pass, report, "0", 0],
+    ["test result: ok. 0 passed; 0 failed; 0 ignored;", report, "0", 1],
+    ["test result: ok. 0 passed; 0 failed; 1 ignored;", report, "0", 1],
+    [`${pass}\n${pass}`, report, "0", 1],
+    [pass, "not a gate report", "0", 1],
+    [pass, report, "101", 101],
+  ])) {
+    const result = run(gate.run, {
+      PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY, REPORT, STATUS,
+      H1_FUZZ_ONLY: "0", H1_FUZZ_SEED: "1", H1_FUZZ_STREAMS: "1",
+    });
+    assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
+  }
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    const script = rust.steps[0].run.replaceAll("${{ needs.rust-checks.result }}", "success")
+      .replaceAll("${{ needs.rust-release.result }}", result);
+    assert.equal(run(script, {}).status, result === "success" ? 0 : 1, result);
   }
 });
 
@@ -645,7 +727,8 @@ for (const [name, paths, run] of [
   ["the feed's protocol", ["crates/corten-protocol/src/lib.rs"], true],
   ["a locked version", ["Cargo.lock"], true],
   ["the workspace's manifest", ["Cargo.toml"], true],
-  ["the kit", ["bench/request-cost/probe/src/main.rs"], true],
+  ["the kit's probe", ["bench/request-cost/probe/src/main.rs"], true],
+  ["the kit's request cases", ["bench/request-cost/requests.mjs"], true],
   ["the job", [".github/workflows/request-cost.yml"], true],
   ["the scope script", ["scripts/benchmark-scope.mjs"], true],
   ["the Node pin", [".node-version"], true],

@@ -234,13 +234,17 @@ export function fleetRegion(catalog, reservedRegion, { remainingOnly = false, st
     : `reserved fleet placement not advertised: c-8/${reservedRegion}`);
   return options[0];
 }
+// Only the local approval recheck can mark a peer for the named replacement.
+// A provider response or saved host-state JSON cannot carry this symbol.
+export const retainedDownloadReplacement = Symbol("retained download replacement round");
 export function assertFleetCensus(droplets, plan, remainingRegion, peers = []) {
   validateLaunchFleet(plan); assert.ok(Array.isArray(droplets));
   if (plan.single?.offlineHandoff) assert.deepEqual(peers, [], "offline handoff requires no live peer");
   const peerRows = new Set(peers.map((s) => {
     assert.ok(!s.fleet.single?.offlineHandoff, "offline handoff cannot authorize a parallel host");
     assert.ok(plan.single && s.fleet.single?.indexSha256 === plan.single.indexSha256
-      && s.group !== plan.single.group && s.provider.accountId === plan.provider.accountId,
+      && (s.group !== plan.single.group || s[retainedDownloadReplacement] === plan.round)
+      && s.provider.accountId === plan.provider.accountId,
       "peer belongs to a different reservation or account");
     const d = ownedDroplet(droplets, s, { priorSelection: true });
     assert.equal(d.networks.v4.filter((n) => n.type === "public").length, 1, "ambiguous peer public address");

@@ -140,7 +140,7 @@ async fn catalog_page(Path(id): Path<String>, Query(query): Query<CatalogQuery>,
 
 async fn catalog_json(id: Result<Path<String>, PathRejection>) -> Response {
     let Ok(Path(id)) = id else { return record_http::problem(StatusCode::BAD_REQUEST) };
-    match catalog::source::get(&id).await {
+    match catalog::source::get_native_json(&id).await {
         Ok(Some(record)) => Json(record).into_response(),
         Ok(None) => record_http::problem(StatusCode::NOT_FOUND),
         Err(_) => record_http::problem(StatusCode::BAD_GATEWAY),

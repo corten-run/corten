@@ -95,11 +95,11 @@ pub async fn error_page(failure: Failure, req: Req) -> HtmlResult {
     })
 }
 
-pub fn desk<'a>(lines: &'a [Line<'a>], view: &'a GridQuery, t: Msg) -> impl Render + 'a {
+pub fn desk<'a>(lines: &'a [Line<'a>], view: &'a GridQuery, t: Msg, refused: Option<&'a PriceCell<'a>>) -> impl Render + 'a {
     html! {
         <h1>"Inventory"</h1>
         <div role="status"><StatusLine text="" /></div>
-        <InventoryGrid lines={lines} view={view} t={t} />
+        <InventoryGrid lines={lines} view={view} t={t} refused={refused} />
     }
 }
 

@@ -39,7 +39,7 @@ pages and no API. The `public-page` configuration serves the same document as `p
 same address, but the handler returns `Public<HtmlResult>` and `kept_answers(0)` disables the
 store. Each request therefore measures public-page handling, not a cache hit. All configurations answer
 to the names an app answers to by default (`localhost`, a name under it and IP addresses) but in
-the eight cases with `-any` in their name, where the probe is started with `HOSTS=*` and answers
+the cases with `-any` in their name, where the probe is started with `HOSTS=*` and answers
 to any host. A `HOSTS` in the environment the kit is run in never reaches the probe.
 
 | Case | Configuration | Request | Answer |
@@ -47,6 +47,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
+| `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -62,24 +63,33 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-short` | `api`, `HOSTS=*` | As `unstaged` to `Host: a.test` and the port, a name of 6 bytes | `3` |
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
-| `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post`, which Corten's connection reads (it handed the connection to hyper before that connection read bodies); bodiless `get` requests follow on the same connection | `3` |
+| `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
+| `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
-an app has it unless it asks. Seven of the eight with `-own` in their name repeat switch-off
+an app has it unless it asks. All but `get-handed-own` repeat switch-off
 requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
-of 2,560 bytes. Corten's connection reads request bodies too, so `post-own` counts POSTs it
-reads; before it read them, the first warm-up POST handed the connection to hyper and the count
-was of later POSTs on hyper's. In `get-handed-own`, the initial POST's answer is checked before
-sending any GET, and the 240 warm-up requests and the counted window contain only bodiless GETs.
-Neither case ever counted a handoff itself. The probe is started for the switch-on cases with
+of 2,560 bytes. `post-own` and `post-chunked-own` count POSTs on Corten's connection. In
+`get-handed-own`, the initial POST's answer is checked before sending any GET, and the 240
+warm-up requests and the counted window contain only bodiless GETs. No case counted the old
+handoff itself, and no request hands off to hyper with the switch on now. The probe is
+started for the switch-on cases with
 `PROBE_OWN_HTTP1=1`, read once as it starts; every other case is started without it, whatever
 the environment the kit runs in holds, so the cases without `-own` count what they counted
 before the switch was a case. The probe's `READY` line says which mode it applied. A switch-on
 run requires `own_http1=on` on that line; a probe that omits the mode can only be used for
 switch-off runs.
+
+The split case sends one request at a time. Outside Valgrind, after each nonfinal write the
+client uses Linux `ss -ti` (iproute2) to check the probe's endpoint: it must have received
+all bytes written so far, then a later sample must show its receive queue empty. The two
+fields of one sample are not an atomic snapshot. Under Valgrind the client instead waits for
+actual reads of the accepted socket in Valgrind's syscall log. After the run it checks the
+whole log against the planned cuts, including every request's end. A piece may take several
+reads, but a read across a cut gives no figure. Neither check adds code to the serving thread.
 
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
 `App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate
@@ -106,7 +116,13 @@ inputs on both sides with the new probe; that is not a measurement of a framewor
 
 `get` and `unstaged` differ by more than the stages. The staged handler, which also answers
 `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
-refuses it), so that one reads none.
+refuses it), so that one reads none. The chunked pair uses the same handler: it collects the
+whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
+chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
+per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a
+[placement workload](../placement/README.md#the-plan-file) for the bulk reading. The pair
+adds one answer capture, three depth-one instruction windows and one allocation window per
+case per build, with no new depth-16 or idle runs.
 
 Every request has a `Host` line and nothing else it does not need. An app that answers to any host
 reads its `Host` by itself and not against names, and finds it on a later line by other searches
@@ -127,7 +143,8 @@ which are read in line. Every answer is checked
 against the table: a 200, the encoding or none, and the body, which for the page is the whole of
 it from its doctype to its last row. The compressed page is decompressed (with Node's own zstd)
 and checked as the page is. `count.mjs --depth 16` writes 16
-requests at a time, as a client that pipelines does; the rows read that way have been
+requests at a time, as a client that pipelines does. Without `--cases`, depths above one omit
+split cases; explicitly naming one at those depths is an error. The rows read that way have been
 `pipeline`, `get`, `unstaged` and `text`, and are those four and `pipeline-own`.
 
 ## Running it
@@ -137,7 +154,7 @@ zstd), `git`, `taskset`, `getconf`, valgrind, jemalloc (`libjemalloc.so.2`), `pk
 headers. On Debian 13, or in the `rust:1-trixie` container with Node added:
 
 ```sh
-apt-get update && apt-get install -y valgrind libjemalloc2 pkg-config libzstd-dev
+apt-get update && apt-get install -y iproute2 valgrind libjemalloc2 pkg-config libzstd-dev
 ```
 
 Build the probe against each commit to compare, one after another in one directory outside the
@@ -418,8 +435,8 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
      with the same crates built one after the other in one directory gave the same binary, byte
      for byte. Build every commit of a comparison in one directory.
 2. Not time or cycles, and not the kernel's work: see the table above.
-3. Not HTTP/2, TLS, a streamed or chunked answer, or a request body longer than two bytes: the
-   probe serves none, and the client reads answers by their `Content-Length`.
+3. Not HTTP/2, TLS, or a streamed or chunked answer: the client reads answers by their
+   `Content-Length` even when the request is chunked.
 4. Not an app's runtime, and not what any thread but the first runs. The probe serves on one
    thread; the app `corten new` writes runs a runtime of several. A count says nothing of what
    threads cost each other, and work a commit does on another thread is not in it: the run is
@@ -574,7 +591,10 @@ probe differed from the unedited build when a comment was added at the top of
 `crates/corten/src/app.rs`, moving every line below it. It matched the unedited build when a
 separate edit added a different comment at the end, one build of each version. The line
 numbers a panic's location carries are a likely cause, not checked) and misses is measured,
-by item 2.1 as it stands.
+by item 2.1 as it stands. The job's verdict is of the comparison it ran and nothing earlier:
+whether an older miss still keeps a pull request measured is read in review, by
+[item 2.1](../../CONTRIBUTING.md#pull-requests), which since 2026-11-29 excepts an idle miss
+by resident growth beside unchanged live bytes.
 
 The description is the one the event carried when the run started. A line added afterwards is
 read by the next run a push or a reopening of the pull request starts, not by a rerun, and an

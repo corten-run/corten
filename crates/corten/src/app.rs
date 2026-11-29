@@ -1276,13 +1276,10 @@ impl<M: Middleware> App<M> {
 
     /// Whether [`serve`] reads and answers HTTP/1.1 requests with Corten's own connection code
     /// in the place of hyper's: off unless set. With it on, a connection's requests are read
-    /// and answered by Corten, their bodies too (a `Content-Length` or chunks, with
-    /// `Expect: 100-continue`), up to the first whose head has an `Upgrade` header, whatever
-    /// the header says, or that is a `CONNECT`. Otherwise HTTP/1.0 requests are answered here,
-    /// including when they keep the connection. The answers before a handoff are sent, and
-    /// that request and everything after it on
-    /// the connection are hyper's, as every request is with this off: a WebSocket's handshake
-    /// and a tunnel are read by hyper either way.
+    /// and answered by Corten, including request bodies, HTTP/1.0 keep-alive, WebSocket
+    /// handshakes and relayed protocol switches. Corten does not open `CONNECT` tunnels on
+    /// its own connection: it answers an app's `2xx` with `501 Not Implemented` and closes.
+    /// With this off, hyper serves the whole connection.
     ///
     /// The app is given the same requests, with bodies that say the same of their length and
     /// end, give the same bytes and trailers, and fail on the same framing with the same error,
@@ -1303,10 +1300,11 @@ impl<M: Middleware> App<M> {
     /// hyper reads one piece ahead; behind a long body its handler left unread, a
     /// connection may be kept where hyper would have closed it, or closed where it would
     /// have been kept; a body its handler holds unread while the rest of it arrives in several
-    /// writes keeps its connection where hyper closes it, and is not answered for a client that
-    /// has left by then where hyper answers; a body type of the app's own that panics where it
-    /// is asked its length or whether it has ended, or as it is dropped, takes with its
-    /// connection the answers before it that had not been sent; an answer cut short because its
+    /// writes keeps its connection where hyper closes it; a request whose body is dropped may
+    /// go unanswered for a client that has closed its sending side where hyper answers, depending
+    /// on whether hyper read to the body's end before answering; a body type of the app's own
+    /// that panics where it is asked its length or whether it has ended, or as it is dropped,
+    /// takes with its connection the answers before it that had not been sent; an answer cut short because its
     /// client closed its side while none of it waited, or over a socket that takes little, is
     /// cut after more of it, or less, than hyper sends; and a client that
     /// pipelines requests and reads no answer holds more of the server's memory than it does
@@ -2163,14 +2161,14 @@ where
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
         let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone() };
-        let (alive, mut stop, wrap, http) = (alive.clone(), stop.clone(), wrap.clone(), http.clone());
+        let (alive, mut stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
         if let Some(head) = held.own {
-            let own = OwnConnection { head, watch, bound, permit, alive, stop, http };
-            // With the timer its requests' deadlines wait on, as hyper's connection below has
-            // one: the task's, so a connection handed to hyper keeps the one it had made.
+            let own = OwnConnection { head, watch, bound, permit, alive, stop };
+            // Keep the task's timer for its requests' deadlines, as hyper's connection does.
             tokio::spawn(crate::deadline::Keeps::new(own.serve(async move { wrap(io).await.ok() }, connection)));
             continue;
         }
+        let http = http.clone();
         tokio::spawn(async move {
             // `permit` is held by the task until the step is done, then by the IO (`Watched`).
             // The step, until it is done, the clock expires the connection or shutdown begins.
@@ -2192,6 +2190,8 @@ where
             let io = hyper_util::rt::TokioIo::new(crate::watch::Watched { io, watch, _open: permit });
             // With the timer its requests' deadlines wait on, kept from one to the next.
             let mut conn = std::pin::pin!(crate::deadline::Keeps::new(http.serve_connection(io, service).with_upgrades()));
+            #[cfg(test)]
+            HYPER_CONNECTIONS.set(HYPER_CONNECTIONS.get() + 1);
             // The wait for shutdown has a waker of its own ([`Heard`]) and is polled only when
             // that waker has fired, and at first. So a wake of the task for the connection (every
             // read and write) asks only whether it has, one load, where polling the wait again
@@ -2253,6 +2253,12 @@ where
     cut
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Hyper connection futures constructed on the current test's Tokio executor thread.
+    pub(crate) static HYPER_CONNECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What the task of a connection served by Corten's own HTTP/1.1 connection holds
 /// ([`App::own_http1`]): what `serve_listener` gives the task hyper's connection is served in. A
 /// task of its own kind, so that one holds none of this one's state and is compiled as it is
@@ -2265,7 +2271,6 @@ struct OwnConnection {
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     alive: tokio::sync::mpsc::Sender<()>,
     stop: tokio::sync::watch::Receiver<Option<Closing>>,
-    http: hyper::server::conn::http1::Builder,
 }
 
 impl OwnConnection {
@@ -2278,7 +2283,7 @@ impl OwnConnection {
         D: ConnectionData,
     {
         use std::task::Poll;
-        let OwnConnection { head, watch, bound, permit, alive, mut stop, http } = self;
+        let OwnConnection { head, watch, bound, permit, alive, mut stop } = self;
         // The step, until it is done, the clock expires the connection or shutdown begins.
         let (io, data) = {
             let mut step = std::pin::pin!(step);
@@ -2298,8 +2303,7 @@ impl OwnConnection {
         let ending = std::sync::atomic::AtomicBool::new(false);
         // The IO as a type of this connection's own (`Apart` says why), watched as hyper's is.
         let io = crate::watch::Watched { io: crate::h1::Apart(io), watch, _open: permit };
-        // What the connection gave back, if it stopped at a request that is hyper's.
-        let handed = 'own: {
+        let switched = 'own: {
             let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, &ending));
             let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                 Ok(handed) => break 'own handed,
@@ -2326,11 +2330,8 @@ impl OwnConnection {
                 }
             }
         };
-        if let Some((io, read, service)) = handed {
-            let io = crate::h1::Rewound::new(io, read);
-            // In an allocation of its own, made here: hyper's connection is about a kilobyte,
-            // which every connection's task would otherwise have room for.
-            Box::pin(handed_over::<_, D>(&http, io, service, &mut stop, bound.as_deref(), &alive)).await;
+        if let Some((io, read, offer)) = switched {
+            offer.start(io, read);
         }
     }
 }
@@ -2364,44 +2365,6 @@ async fn until_stopped<C: Future>(
         stopping.as_mut().poll(&mut cx).map(|closing| Err(closing.ok().and_then(|closing| *closing)))
     })
     .await
-}
-
-/// The rest of a connection Corten's own gave back at a request that is hyper's (one that may
-/// have a body or switch protocols; [`crate::h1::Rewound`]: that request's head and what the
-/// client sent behind it are read first). hyper serves it as `serve_listener` has it serve every
-/// connection without [`App::own_http1`], shutdown included.
-async fn handed_over<I, D>(
-    http: &hyper::server::conn::http1::Builder,
-    io: crate::h1::Rewound<I>,
-    service: D::Service,
-    stop: &mut tokio::sync::watch::Receiver<Option<Closing>>,
-    bound: Option<&Bound>,
-    alive: &tokio::sync::mpsc::Sender<()>,
-) where
-    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-    D: ConnectionData,
-{
-    let service = crate::h1::Handed(service);
-    let mut conn = std::pin::pin!(http.serve_connection(hyper_util::rt::TokioIo::new(io), service).with_upgrades());
-    // The connection is polled first: the request it was handed over at has arrived, and is
-    // answered though shutdown began before hyper read it.
-    let Err(closing) = until_stopped(conn.as_mut(), stop).await else { return };
-    conn.as_mut().graceful_shutdown();
-    let Some(closing) = closing else {
-        let _ = tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await;
-        return;
-    };
-    let until = |settled| closing.until(bound, settled);
-    let mut by = until(false);
-    while tokio::time::timeout_at(by, conn.as_mut()).await.is_err() {
-        match until(true) {
-            later if later > by => by = later,
-            _ => {
-                let _ = alive.send(()).await;
-                break;
-            }
-        }
-    }
 }
 
 /// One connection's service: the router, each of whose requests runs with the connection's
@@ -2477,10 +2440,9 @@ impl<T: Clone + Send + Sync + 'static> tower_service::Service<hyper::Request<hyp
 pub(crate) type OwnAnswer =
     crate::watch::Answer<crate::client::WithPeer<crate::h1::Apart<<Router as tower_service::Service<Request>>::Future>>>;
 
-/// The same service for a request of a server with [`App::own_http1`]: one Corten's own
-/// connection read ([`crate::h1`]), which has no body, or one hyper read once the connection was
-/// its ([`crate::h1::Handed`]). A second implementation, with a future of its own type, so the
-/// one hyper calls on a server without is compiled as it is without this one.
+/// The same service for a request Corten's own connection read ([`crate::h1`]). A second
+/// implementation, with a future of its own type, so the one hyper calls with the switch off
+/// is compiled as it is without this one.
 impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<T> {
     type Response = http::Response<crate::watch::Answered>;
     type Error = Infallible;
@@ -2511,7 +2473,7 @@ impl tower_service::Service<Request> for Connection {
         // it alike on both.
         crate::security::mark_unnamed(&mut req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
-        // A `CONNECT` comes here from hyper alone, once the connection is its.
+        // The own connection replaces a successful `CONNECT` before it writes the answer.
         let connect = req.method() == http::Method::CONNECT;
         if let Some(bound) = &self.bound {
             bound.arrived();

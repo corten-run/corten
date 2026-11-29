@@ -41,6 +41,10 @@ keeping or changing the cadence. No schedule is in effect until approved.
    changes as one coherent upgrade, with updated guides and migration steps, not successive
    releases that leave users between APIs. Before 1.0, a release that changes the API bumps the
    minor version; a compatible fix can ship in a patch release.
+4. For a minor release, look among the [open issues](https://github.com/corten-run/corten/issues)
+   for a simplification that would save repeated work. If any need a decision, take the one
+   with the clearest cost. On that issue, name who will do it and when, explain why to keep what
+   exists, or say what would make it worth revisiting. The cleanup need not block the release.
 
 ### Urgent patches
 
@@ -86,7 +90,9 @@ publication. Coordinate disclosure with the fixed release so users know what to 
    Check the new section contains any upgrade instructions. Get the preparation pull request
    independently reviewed and merge after its required checks pass.
 4. Record the resulting commit SHA on `main`. Confirm the release gates against that exact
-   commit, including green CI, the workspace publish dry run in the checks and
+   commit, including green CI, a passing
+   [long HTTP/1.1 differential gate](docs/design.md#choice-own-http1) on that `main` tip,
+   the workspace publish dry run in the checks and
    `node scripts/changelog.mjs --check-release` from a clean checkout of that SHA. The command
    fails if any fragments or inline Unreleased entries remain. The pending-notes link may stay.
    If a fragment or an inline entry lands after collection, rerun preparation from the updated

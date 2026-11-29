@@ -192,6 +192,16 @@ fn app(log: &Log) -> App {
             }),
         )
         .route("/late", any(late))
+        .route(
+            "/late-drop",
+            any(|req: Request<Body>| async move {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    drop(req.into_body());
+                });
+                StatusCode::ACCEPTED
+            }),
+        )
         .route("/panic", any(panics))
         .route(
             "/read-wait",
@@ -473,12 +483,9 @@ async fn a_head_with_a_length_and_chunks_is_refused_where_hyper_reads_the_chunks
     assert_eq!(did(&ours), refused, "{}", brief(&ours));
 }
 
-/// **A head that asks to switch protocols, or is a `CONNECT`, is refused for a `Content-Length`
-/// and a `Transfer-Encoding` before it is handed to hyper**: hyper serves such a head with the
-/// rest of its connection, and would read it by its chunks, so a client could take a head past
-/// the refusal above by asking to switch. Once a connection is hyper's, though, every request
-/// behind on it is read by hyper's rules, which this holds too: behind a request that asked to
-/// switch and was not switched, the two connections read a length and chunks alike.
+/// Both framings are refused even on an HTTP/1.0 keep-alive handoff, an `Upgrade`, or a `CONNECT`.
+/// Behind a declined upgrade the connection still enforces its own framing rules; only a real
+/// HTTP/1.0 handoff leaves the requests that follow to hyper.
 #[tokio::test(start_paused = true)]
 async fn a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper() {
     let pair = pair();
@@ -497,14 +504,20 @@ async fn a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper
         let tunnel = format!("CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n{lines}\r\n{HELLO}");
         let (_, ours) = pair.send(&[&tunnel], false).await;
         assert_eq!(did(&ours), refused, "CONNECT, {lines:?}: {}", brief(&ours));
+        let handed = format!("POST /framing HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n{lines}\r\n{HELLO}");
+        let (_, ours) = pair.send(&[&handed], false).await;
+        assert_eq!(did(&ours), refused, "HTTP/1.0 handoff, {lines:?}: {}", brief(&ours));
     }
-    let behind = format!(
-        "GET / HTTP/1.1\r\nhost: localhost\r\nupgrade: x\r\n\r\nPOST /framing HTTP/1.1\r\nhost: localhost\r\n\
-         content-length: 5\r\ntransfer-encoding: chunked\r\n\r\n{HELLO}"
-    );
+    let next =
+        format!("POST /framing HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n{HELLO}");
+    let declined = format!("GET / HTTP/1.1\r\nhost: localhost\r\nupgrade: x\r\n\r\n{next}");
+    let (theirs, ours) = pair.send(&[&declined], false).await;
+    assert!(find(&theirs.before.0, b"body=5").is_some(), "hyper's: {}", brief(&theirs));
+    assert_eq!(did(&ours), (vec![(200, true), (400, false)], false), "behind a declined upgrade: {}", brief(&ours));
+    let behind = format!("GET / HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n{next}");
     let (theirs, ours) = pair.send(&[&behind], false).await;
     assert!(find(&theirs.before.0, b"body=5").is_some(), "hyper's: {}", brief(&theirs));
-    assert_eq!(ours, theirs, "behind a request handed to hyper");
+    assert_eq!(ours, theirs, "behind an HTTP/1.0 handoff");
 }
 
 /// An HTTP/1.0 request with a body is read as any other, and its connection ends with it.
@@ -911,6 +924,56 @@ async fn the_bytes_behind_a_body_are_the_next_request() {
     }
 }
 
+/// The first bytes behind the last piece of a body may be just the start of a new head. Its
+/// end search finds the last LF across reads at the head limit, whether the app reads the
+/// body or the connection reads past it after the app drops it.
+#[tokio::test(start_paused = true)]
+async fn a_split_head_behind_a_body_is_read_at_the_limit() {
+    use super::h1::several;
+
+    const LIMIT: usize = 700;
+    let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
+    let app = app(&Log::default()).max_request_head(LIMIT);
+    // Leave the connection at the test default, so this runs on either path.
+    tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, app, std::future::pending()));
+
+    let (prefix, suffix) = ("GET /seen HTTP/1.1\r\nhost: localhost\r\nx-padding: ", "\r\n\r\n");
+    let next = format!("{prefix}{}{suffix}", "x".repeat(LIMIT - prefix.len() - suffix.len()));
+    let (start, rest) = next.split_at("GET /".len());
+    let (rest, lf) = rest.split_at(rest.len() - 1);
+    let finish_next = async |client: &mut tokio::io::DuplexStream| {
+        client.write_all(rest.as_bytes()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+        client.write_all(lf.as_bytes()).await.unwrap();
+        let second = several(client, 1).await;
+        assert!(second.starts_with("HTTP/1.1 200 ") && second.ends_with("\r\n\r\nseen"), "{second:?}");
+    };
+    for (framing, part, end) in [("content-length: 5\r\n", "he", "llo"), (CHUNKED, "5\r\nhe", "llo\r\n0\r\n\r\n")] {
+        let (mut client, server) = tokio::io::duplex(WIDE);
+        connect.send(server).expect("the server is listening");
+        let head = format!("POST /read HTTP/1.1\r\nhost: localhost\r\n{framing}expect: 100-continue\r\n\r");
+        client.write_all(head.as_bytes()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+        client.write_all(b"\n").await.unwrap();
+        assert_eq!(several(&mut client, 1).await, "HTTP/1.1 100 Continue\r\n\r\n");
+        client.write_all(part.as_bytes()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+        client.write_all(format!("{end}{start}").as_bytes()).await.unwrap();
+        let first = several(&mut client, 1).await;
+        assert!(first.starts_with("HTTP/1.1 200 ") && first.ends_with("\r\n\r\nread 5"), "{first:?}");
+        finish_next(&mut client).await;
+
+        // The unread body is already available when the handler drops it.
+        let (mut client, server) = tokio::io::duplex(WIDE);
+        let unread = format!("POST /unread HTTP/1.1\r\nhost: localhost\r\n{framing}\r\n{part}{end}{start}");
+        client.write_all(unread.as_bytes()).await.unwrap();
+        connect.send(server).expect("the server is listening");
+        let first = several(&mut client, 1).await;
+        assert!(first.starts_with("HTTP/1.1 200 ") && first.ends_with("\r\n\r\nunread"), "{first:?}");
+        finish_next(&mut client).await;
+    }
+}
+
 /// A client that closes its side with a body unfinished: the app's read fails, its answer is
 /// sent (the client can still read), and the connection is closed, as with hyper; a handler that
 /// did not read answers as it would have. At every byte of a body of each framing.
@@ -1079,6 +1142,20 @@ async fn a_body_is_read_behind_its_answer_by_a_task_that_holds_it() {
         ["body=10 trailers=[]", "body=11 trailers=[\"x-t=1\"]", "failed after 5: error reading a body from connection"];
     assert_eq!(read(&pair.logs[0]), expected, "hyper's");
     assert_eq!(read(&pair.logs[1]), expected);
+}
+
+/// Dropping an unfinished body from another task wakes the idle connection to close it, even
+/// though the client sends no more body bytes after the answer.
+#[tokio::test(start_paused = true)]
+async fn a_body_dropped_behind_its_answer_wakes_the_connection() {
+    let pair = pair();
+    let head = "POST /late-drop HTTP/1.1\r\nhost: localhost\r\ncontent-length: 10\r\n\r\nabc";
+    let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let (theirs, ours) = pair.talk(&[head, get]).await;
+    assert!(theirs.0[0].starts_with("HTTP/1.1 202 "), "hyper's: {theirs:?}");
+    assert!(!theirs.0[0].contains("\r\nconnection: close\r\n"), "the answer was sent before the body was dropped");
+    assert!(theirs.0[1].is_empty() && theirs.1, "hyper's: {theirs:?}");
+    assert_eq!(ours, theirs);
 }
 
 /// An answer whose body is the request's body, read as the answer is written: each piece the

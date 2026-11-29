@@ -633,9 +633,26 @@ report replays each original attempt, checks the successful archives, the
 extracted trees against the pinned archive bytes and confirmed deletion, and
 verifies each group against its original contract and roster. It does not use a
 cached report as evidence. A changed current contract does not invalidate the
-original result or make it eligible to rerun in this root. The report shows the
-measured contract and roster, with `matchesCurrentContract: false` when they
-differ from today's matchup. The measured
+original result. A contract hash change or app reorder alone does not permit
+another host. Only Catalog can launch a higher monitored round for a different
+current app membership beside one indexed result. The original must be
+verified, with confirmed deletion, and its exact indexed archive and extracted
+tree must pass strict replay at its measured commit. Admission replays this
+archive only when selecting Catalog. Approval binds the original host ID,
+state, archive and tree. Before handing off the create, dispatch rechecks
+their hashes, then checks the archive and tree identities, indexed locks and
+intent bytes again without rereading payloads. The complete same-account
+census must fit one response and must not list that ID even if its name or tags
+have changed. Other peer and census checks are unchanged, including those for
+a retained download.
+Do not change the index or the original files. The report keeps the original
+and replacement attempts separate and shows the original result until the
+replacement is verified. The replacement's saved launch approval must bind
+the exact indexed result. A later roster change marks the replacement stale;
+it does not invalidate the pair, block unrelated admission, or permit a
+third launch beside it.
+Each report attempt shows its measured contract and roster, with
+`matchesCurrentContract: false` when they differ from today's matchup. The measured
 commits must be ancestors of the report checkout, but groups need not have the
 same commit, date, framework versions or host. Preserve target failures (including
 comparison-ineligibility) in verified group results; a failed or incomplete
@@ -686,6 +703,49 @@ archive but not deletion, an unrelated group can use that same census. Its
 launch approval includes the stopped host's original ID: even a renamed or
 retagged host still present in the account prevents creation. An active cleanup
 blocks admission. This does not retire or retry the failed group, or publish a result.
+
+If a monitored independent group reached its bound terminal marker and only its
+later read-only archive download lost acknowledgement, keep that attempt, its
+allocation, the operation lock and the original download unchanged. To run a
+different monitored group in the same continuation, stop dispatch while a
+separate reviewer checks the original collection exit, the exact read-only
+request, the absence of further mutation authority from its collector, and the
+original same-account allocation. Save the reviewed record outside the state
+roots and bind its SHA-256 as `operatorProofSha256`. Put exactly
+`{ schema: "benchmark-retained-download/v1", binding, operatorProofSha256 }` in
+the old slot's exclusive `receipts/retained-download.json`. Obtain `binding`
+read-only from `retainedDownloadBinding(readFleet(slot, round, { priorSelection: true }))`.
+
+The binding checks the whole closed monitor journal: the saved registration,
+progress and lease records, and the terminal frame for this round. An audit
+journal is not eligible. It also requires the absent collector PID, the
+retained lock and original zero-byte destination, and only
+the original download outstanding. If the collector saved the original hash in
+`results.tgz.expected.sha256`, keep it unchanged too. The binding pins that file
+when present; it does not treat a recorded hash as a downloaded archive.
+A PID check does not establish process-tree closure. The other group's normal
+preview and launch approval bind this receipt. Its complete provider census must
+still contain the exact original host with unchanged ownership and placement,
+and the host still counts toward capacity. A change to the receipt or local
+custody refuses at the create dispatch fence. Offline handoff, retry of the old group, collection, cleanup
+and publication are not authorized by this receipt.
+
+If the original download cannot be recovered, a separate independent review can
+abandon that attempt for this campaign and name one higher replacement round for
+the same group. Record why the original archive cannot be authenticated, why the
+old collector has no remaining mutation authority, the exact retained receipt
+hash, and the new round. Keep that proof outside the state roots. Under the same
+dispatch stop, publish an exclusive `receipts/retained-download-abandonment.json`
+beside the original receipt, with exactly these fields:
+`{ schema: "benchmark-retained-download-abandonment/v1", retainedReceiptSha256,
+successorRound, operatorProofSha256 }`. The proof hash must differ from the first
+review's. Prepare and approve only the named round, monitored, in the same
+continuation and account. Its approval and dispatch recheck bind both receipts;
+the full census must still see the old allocation and count it toward capacity.
+The old attempt remains `retained-download`, not retired or a result. This does
+not authorize touching it again, running offline, or reserving a second
+replacement. Only the new round's own collected and verified evidence can
+qualify the group.
 
 A monitored attempt that reached native setup but then failed can remain locked
 after audited external deletion. Do not clear its locks or mark it collected.
@@ -776,6 +836,11 @@ includes its prepare and timing phases and the independently reviewed audit
 between them. There is no extra setup host and no `--admit-remaining` action.
 The continuation does not grant approval; the existing exact merged-source,
 native readiness, independent review and operator approval requirements apply.
+
+After publishing terminal, the campaign has up to 30 seconds to verify the
+monitored SSH drain, with the same one-second bound on each probe. A terminal
+result or a closed local monitor is not that proof. An expired wait still
+refuses collection as a qualified result.
 
 If prepare or detach refuses before writing intent, `fleet-operation-failed`
 can name the failing stage: `continuation-admission`, `prepare-reservation`,
@@ -2868,7 +2933,37 @@ not acquire proof from later observations: failed historical r21 stays invalid.
 Collection hashes the remote archive, reserves a download destination, preserves
 interrupted bytes and verifies SHA256 before extraction. A separate synced copy is
 kept as `results.tgz`. The original download remains retained too. A retry never
-replaces an unexplained download/archive. Extraction destinations are fresh private
+replaces an unexplained download/archive. For an ordinary collect of a terminal
+unit with a closed monitor, the controller retains the original boot-bound hash
+observation in `results.tgz.expected.sha256` before reserving the download. An
+existing observation must stay unchanged and match a fresh read-only hash before
+the first download, even if systemd has discarded the unit's terminal history.
+Once an observation exists, the controller will not repack a missing archive.
+Without one, the initial terminal collection can still reconstruct a missing
+archive when its unit history permits. The observation is pinned only after the
+final name is published; a lone `.stage` is discarded, not used as an original
+observation. A hard stop can leave the final observation and its `.stage` as two
+hard links to the same file. Collection refuses that pair. After resolving
+retained-lock custody, verify the links name the same
+regular file, keep a byte copy and the proof outside the state roots, and remove
+only the proved `.stage` alias. Do not continue if the links or bytes cannot be
+accounted for or a download was already reserved.
+The supervised transfer checks its lock and reserved download file even without
+a saved observation. It also checks any saved observation. These checks run
+before SFTP, before saving its acknowledgement and before archive publication;
+the transfer requires its exact pending state at dispatch. The acknowledgement
+replaces that state only through the controller's own synced receipt stage.
+Ordinary collection publishes the verified synced copy by hard link and never
+replaces an existing `results.tgz`; it needs hard-link support in the state
+directory. An unexplained
+final archive or interrupted `.synced` copy stays for custody inspection, not
+automatic adoption. Supervised collection still checks its lock before DELETE.
+This file is not a verified local archive, a transport acknowledgement or an
+authorization to collect again. If the download is unacknowledged, retain the
+original lock, ledger and download without retrying or repacking. Verify the
+original process tree under the retained-lock custody step before any operator
+action. Older attempts without this file do not gain the missing original digest
+from a later hash read. Extraction destinations are fresh private
 directories recorded before writing. Failed partial directories remain retained;
 a retry uses a new one. No evidence is imported into the measured repository.
 

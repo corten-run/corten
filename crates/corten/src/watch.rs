@@ -482,6 +482,12 @@ pub(crate) struct Answered {
     watch: Option<(Arc<Watch>, u64)>,
 }
 
+impl Answered {
+    pub(crate) fn discard(&mut self) {
+        self.body = Body::empty();
+    }
+}
+
 impl http_body::Body for Answered {
     type Data = Bytes;
     type Error = crate::body::BoxError;

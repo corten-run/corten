@@ -32,7 +32,7 @@ async fn page(tag: &str, id: &str, query: Query, form: Option<AlertForm>) -> Res
 }
 pub async fn json(id: Result<Path<String>, PathRejection>) -> Response {
     let Ok(Path(id)) = id else { return crate::record_http::problem(StatusCode::BAD_REQUEST) };
-    match marketplace::source::get(&id).await {
+    match marketplace::source::get_native_json(&id).await {
         Ok(Some(record)) => Json(record).into_response(),
         Ok(None) => crate::record_http::problem(StatusCode::NOT_FOUND),
         Err(_) => crate::record_http::problem(StatusCode::BAD_GATEWAY),

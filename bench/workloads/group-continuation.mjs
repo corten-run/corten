@@ -5,15 +5,16 @@ import { readdirSync } from "node:fs";
 import { isBuiltin, registerHooks } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { roundName, selection, stagedFleet } from "./cloud-contract.mjs";
 import { digest, physical, regular } from "./cloud-local.mjs";
 import { full } from "./cloud-options.mjs";
 import { createContradiction, createErroredCustody, createErroredReceipt, createRecheckLock, failedSetupRetirementFile, verifyCreateErrored,
   exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifyFailedNativeRetirement, verifyHistoricalFailedNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
-import { continuationIndex, continuationIndexSha256, continuationPeer, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, outside, present, readCreateQuarantine, readFleet, readGroup,
+import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, outside, present, readCreateQuarantine, readFleet, readGroup,
   postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
-  replacementQuarantine, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
+  replacementQuarantine, retainedDownloadPeer, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
 export const continuationLock = ".continuation-operation.lock";
 const groups = selection(), names = groups.groups.map(({ group }) => group);
@@ -68,7 +69,7 @@ export function requireSetupRetryCommit(attempts, commit) {
   assert.ok(!attempts.some((row) => row.outcome === externalFailureOutcome && row.commit === commit),
     "retry after external failure requires a different measured commit");
 }
-const acceptable = (row) => ["missing", "prepared", "verified", "running", "quarantined-create"].includes(row.outcome) || retryable(row);
+const acceptable = (row) => ["missing", "prepared", "verified", "running", "quarantined-create", "retained-download"].includes(row.outcome) || retryable(row);
 const unresolved = (row) => row.custodyUnresolved || row.outcome !== "known-result" && !acceptable(row) && !row.cleanupUnconfirmed;
 const manifestOnly = (fleet, entries = readdirSync(fleet.root)) =>
   entries.length === 1 && entries[0] === `fleet-${fleet.manifest.round}.json`;
@@ -85,6 +86,13 @@ function verifyCreateErroredAttempt(saved) {
 }
 const receiptSha256 = (state, file) => file === createErroredReceipt ? state.createErrored?.evidenceSha256 : state.retirement?.evidenceSha256;
 const known = ({ state }) => state?.id && state.status === "collected" && state.validation?.status === "verified";
+function indexedCatalogProof(fleet, saved) {
+  const { group, state, stateSha256 } = saved;
+  if (!known(saved) || !terminal(saved) || !state.collectedAt || !state.deletionIntentAt) return;
+  return { round: fleet.manifest.round, accountId: fleet.manifest.provider.accountId, id: state.id,
+    nameSha256: digest(state.name), tagSha256: digest(state.tag), group, stateSha256,
+    archiveSha256: state.archiveSha256, evidenceSha256: state.evidenceSha256 };
+}
 const retirementFile = (kind) => ({ "native-failed": "failed-native-host.json", "setup-failed": failedSetupRetirementFile, unused: "unused-host.json" })[kind];
 const lockBytes = (root) => { const bytes = fleetBatchLock(root); return bytes && digest(bytes); };
 
@@ -156,7 +164,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     return { name, group, round };
   });
   const attempts = new Map(names.map((group) => [group, []])), slots = new Map(), unlaunched = new Map(), ids = new Set();
-  const indexedCustody = [];
+  const indexedCustody = [], indexedCatalogs = new Map();
   const proofs = [], retryEvidence = [], manifests = [], states = [], peers = [], unconfirmed = [], needsCensus = new Set(), liveIps = new Set();
   // createFailures binds the selected group's own retry to its exact receipt and state.
   // postedCreates is the census fence and the final-gate snapshot: every earlier
@@ -176,14 +184,15 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   const claim = (id) => { assert.ok(!ids.has(id), "duplicate continuation host identity"); ids.add(id); };
   const matchesCurrentContract = (selected) => groups.groups.some((s) => s.group === selected.group
     && s.contractSha256 === selected.contractSha256 && JSON.stringify(s.apps) === JSON.stringify(selected.apps));
-  const addPeer = (fleet) => {
-    const { proof, state } = continuationPeer(fleet), { round, commit } = fleet.manifest;
+  const addPeer = (fleet, { proof, state } = continuationPeer(fleet)) => {
+    const { round, commit } = fleet.manifest;
     assert.ok(!liveIps.has(proof.ip), "duplicate continuation peer address"); liveIps.add(proof.ip);
     claim(proof.id); peers.push({ fleet, proof });
     const selected = fleet.manifest.selection.groups[0];
-    attempts.get(state.group).push({ group: state.group, outcome: "running", round, commit, id: state.id, host: state.host,
+    attempts.get(state.group).push({ group: state.group, outcome: proof.kind ?? "running", round, commit, id: state.id, host: state.host,
       reservationCreatedAt: state.createdAt, manifestSha256: fleet.manifestSha256, selection: selected,
-      matchesCurrentContract: matchesCurrentContract(selected), attemptRoot: fleet.root });
+      matchesCurrentContract: matchesCurrentContract(selected), attemptRoot: fleet.root,
+      ...(proof.replacement ? { replacementRound: proof.replacement.round } : {}) });
   };
   const refuseAdmission = (check, error) => { admissionFailure?.(error, check); throw error; };
   const readAdmission = async (fleet, checkout, archives) => {
@@ -211,11 +220,13 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
         catch (error) { refuseAdmission("batch-owner", error); }
       }
     }
+    const indexedRecord = { root: fleet.root, manifestSha256, lock, launch, remaining, ...(requireDeadOwner ? { requireDeadOwner } : {}) };
     if (single) manifests.push({ ...fleet, lock, launch });
-    else indexedCustody.push({ root: fleet.root, manifestSha256, lock, launch, remaining, ...(requireDeadOwner ? { requireDeadOwner } : {}) });
+    else indexedCustody.push(indexedRecord);
     for (const saved of children) {
       const { group, state, stateSha256 } = saved, selected = group === admittedGroup;
       const pinned = archives && Object.hasOwn(archives, group);
+      const roster = group === "catalog-page" ? manifest.selection.groups.find((row) => row.group === group) : undefined;
       const exitOne = failedExitOneCandidate(saved.local, state);
       if (failedExitOneScope(state) && state.archiveSha256 && !terminal(saved))
         assert.fail("unresolved custody: the bound Client Heavy attempt requires confirmed absence");
@@ -293,14 +304,23 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       }
       states.push({ fleet, group, stateSha256, outcome: saved.outcome, noCreate, retirementFile: receipt });
       const attempt = { group, outcome, round, commit, manifestSha256, stateSha256, launch,
+        ...(roster ? { selection: roster } : {}),
         destroyedAt: state?.destroyedAt, ...(single ? { attemptRoot: fleet.root } : {}),
         ...(single && known(saved) && !terminal(saved) ? { custodyUnresolved: true } : {}),
         ...(censusRequired ? { cleanupUnconfirmed: true } : {}) };
       assert.ok(attempts.has(group) || !unresolved(attempt), "unresolved custody for a historical group");
+      if (pinned && roster) indexedCatalogs.set(attempt, { fleet, checkout, indexedRecord,
+        pin: archives[group], proof: indexedCatalogProof(fleet, saved) });
       attempts.get(group)?.push(attempt);
     }
   };
   const read = async (fleet, checkout, archives) => {
+    const retained = retainedDownloadPeer(fleet);
+    if (retained) {
+      assert.ok(!archives && attempts.has(retained.state.group), "retained download is not retained result evidence");
+      addPeer(fleet, retained);
+      return;
+    }
     const external = readExternalFailedHost(fleet);
     if (external) {
       const { group, round, id, accountId, manifestSha256, stateSha256, launch } = external;
@@ -370,10 +390,13 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
         && saved.state.validation?.status !== "verified");
       if (censusRequired) needsCensus.add(manifest.provider.accountId);
       assert.ok(attempts.has(group) || censusRequired || acceptable(row), "unresolved custody for a historical group");
-      attempts.get(group)?.push({ ...row, outcome, round, commit, manifestSha256, selection: selected, matchesCurrentContract: matchesCurrentContract(selected),
+      const attempt = { ...row, outcome, round, commit, manifestSha256, selection: selected, matchesCurrentContract: matchesCurrentContract(selected),
         ...(manifest.single ? { attemptRoot: fleet.root } : {}),
         ...(censusRequired ? { cleanupUnconfirmed: true } : {}),
-        ...(row.archiveSha256 ? { archive: `${group}/groups-${round}/results.tgz` } : {}) });
+        ...(row.archiveSha256 ? { archive: `${group}/groups-${round}/results.tgz` } : {}) };
+      if (archives && verified && group === "catalog-page")
+        indexedCatalogs.set(attempt, { fleet, pin: archives[group], proof: indexedCatalogProof(fleet, saved) });
+      attempts.get(group)?.push(attempt);
     }
   };
   for (const [saved, entry] of indexed) {
@@ -407,10 +430,26 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       const previous = slots.get(group);
       const replacesUnlaunched = unlaunched.has(previous?.root) && previous.manifest.commit !== fleet.manifest.commit;
       const earlier = attempts.get(group).at(-1);
+      const retained = attempts.get(group).find(({ outcome }) => outcome === "retained-download");
+      const replacesRetained = retained && earlier === retained && retained.replacementRound === round
+        && !fleet.manifest.single.offlineHandoff;
+      assert.ok(!retained || replacesRetained, "retained download permits only its named replacement round");
+      if (replacesRetained) {
+        const { proof } = peers.find(({ fleet }) => fleet.root === retained.attemptRoot);
+        const approved = () => {
+          if (!present(join(slot, "launch-intent.json"))) return;
+          const intent = readLaunchIntent(fleet);
+          const old = intent.subject.continuation?.peers?.filter(({ root }) => root === proof.root);
+          assert.deepEqual(old, [proof], "named replacement launch did not approve this retained receipt");
+          return intent.sha256;
+        };
+        const launch = approved();
+        retainedLocks.push(() => assert.equal(approved(), launch, "named replacement launch intent changed"));
+      }
       const replacesLatest = replacement && replacement.root === previous?.root
         && ["quarantined-create", "quarantined-create-witnessed"].includes(earlier?.outcome);
       assert.ok(previous && Number(previous.manifest.round.slice(1)) < Number(round.slice(1))
-        && (retryable(earlier) || replacesUnlaunched || replacesLatest), "earlier group attempt is not settled; never retry");
+        && (retryable(earlier) || replacesUnlaunched || replacesLatest || replacesRetained), "earlier group attempt is not settled; never retry");
       assert.ok(replacement || quarantinedCreates.every((row) => row.group !== group), "the group's create quarantine must be pinned");
       requireSetupRetryCommit(attempts.get(group), fleet.manifest.commit);
     }
@@ -420,15 +459,60 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     if (row.outcome === "missing") row.outcome = present(join(slot, "launch-intent.json")) ? "attempt-consumed" : "prepared";
     if (row.outcome === "prepared" && manifestOnly(fleet, entries)) unlaunched.set(slot, fleet);
   }
-  const rows = names.map((group) => {
+  assertContinuationPeerGroups(peers.map(({ fleet, proof }) => ({ group: fleet.manifest.single.group, proof })));
+  const rows = [];
+  let catalogCanRun = false, catalogNeedsResult = false;
+  for (const group of names) {
     const history = attempts.get(group), verified = history.filter((row) => row.outcome === (admittedGroup ? "known-result" : "verified"));
-    assert.ok(verified.length < 2, `duplicate verified group: ${group}`);
+    const historical = verified.find((row) => indexedCatalogs.has(row));
+    const primary = verified.find((row) => row !== historical);
+    const catalog = indexedCatalogs.get(historical);
+    if (verified.length > 1) {
+      assert.ok(verified.length === 2 && catalog && primary?.attemptRoot, `duplicate verified group: ${group}`);
+      // The replacement's consumed approval names the exact indexed result.
+      // Today's roster decides freshness, not the validity of that saved pair.
+      const successor = manifests.find(({ root }) => root === primary.attemptRoot);
+      const { proof, pin, fleet } = catalog;
+      assert.ok(proof && proof.archiveSha256 === pin && successor?.manifest.single && !successor.manifest.single.offlineHandoff
+        && successor.manifest.provider.accountId === proof.accountId
+        && Number(primary.round.slice(1)) > Number(historical.round.slice(1))
+        && differsCatalogRoster(primary.selection, historical.selection), "Catalog replacement lineage differs");
+      const intent = readLaunchIntent(successor), approved = intent.subject.continuation;
+      const indexPosition = [...indexed.keys()].indexOf(fleet.root), bound = approved?.indexedCustody?.[indexPosition];
+      assert.ok(intent.sha256 === successor.launch && approved?.indexSha256 === indexSha256
+        && Array.isArray(approved.indexedCustody) && approved.indexedCustody.length === indexed.size
+        && approved.indexedCustody.filter((row) => row?.catalogResult).length === 1
+        && bound?.root === fleet.root && bound.manifestSha256 === fleet.manifestSha256
+        && isDeepStrictEqual(bound.catalogResult, proof), "Catalog replacement lineage differs");
+    }
+    const rosterChanged = historical && !primary && differsCatalogRoster(historical.selection);
+    let result = primary ?? historical;
+    if (admittedGroup === group && rosterChanged) {
+      const { fleet, checkout, indexedRecord, proof, pin } = catalog;
+      try {
+        assert.ok(proof, "historical Catalog result must be verified and deleted");
+        assert.ok(proof.archiveSha256 === pin, "historical Catalog archive pin differs");
+        const { round, commit } = fleet.manifest;
+        const replay = inspect ? { inspect } : await measuredReplay(repo, measuredCheckout(root, checkout, commit), commit);
+        const { row, snapshot } = await verifyCollectedGroup(fleet, group, { ...replay, interrupted, bindArchive: true });
+        assert.ok(row.outcome === "verified" && snapshot.stateSha256 === proof.stateSha256 && snapshot.archiveSha256 === pin
+          && snapshot.evidenceSha256 === proof.evidenceSha256, "historical Catalog result or archive pin changed during replay");
+        indexedRecord.catalogResult = proof;
+        needsCensus.add(proof.accountId);
+        result = undefined;
+      } catch (error) { refuseAdmission("custody-replay", error); }
+    }
     const blocked = history.some(unresolved);
-    const canRetry = !blocked && !verified.length && slots.has(group) && retryable(history.at(-1));
-    return { group, outcome: blocked ? "blocked" : verified.length ? verified[0].outcome : slots.has(group) ? history.at(-1).outcome : "missing",
-      ...(blocked ? { unresolved: true } : {}), ...(verified.length ? admittedGroup ? { knownResult: true } : { result: verified[0] } : {}),
-      ...(canRetry ? { retryable: true } : {}), attempts: history };
-  });
+    const last = history.at(-1), retained = history.find(({ outcome }) => outcome === "retained-download");
+    const canRetry = !retained && !blocked && !result && slots.has(group) && retryable(last);
+    if (!admittedGroup && rosterChanged) {
+      catalogNeedsResult = true;
+      catalogCanRun = !blocked && !retained && (!slots.has(group) || last.outcome === "prepared" || retryable(last));
+    }
+    rows.push({ group, outcome: blocked ? "blocked" : result ? result.outcome : slots.has(group) ? last.outcome : "missing",
+      ...(blocked ? { unresolved: true } : {}), ...(result ? admittedGroup ? { knownResult: true } : { result } : {}),
+      ...(canRetry ? { retryable: true } : {}), ...(retained === last && last?.replacementRound ? { replacementRound: last.replacementRound } : {}), attempts: history });
+  }
   const recheck = (operatingRoot, preparing = false) => {
     assert.ok(!interrupted?.());
     if (admittedGroup) recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
@@ -437,7 +521,8 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     assert.deepEqual(prior(members()), prior(paths), "continuation slots changed");
     for (const { fleet, proof } of peers) {
       const current = readFleet(fleet.root, fleet.manifest.round, { priorSelection: true });
-      assert.deepEqual(continuationPeer(current).proof, proof, "continuation peer changed");
+      const peer = proof.kind === "retained-download" ? retainedDownloadPeer(current) : continuationPeer(current);
+      assert.deepEqual(peer?.proof, proof, "continuation peer changed");
     }
     for (const { root, manifest, manifestSha256, lock, launch } of manifests) {
       const current = readFleet(root, manifest.round, { priorSelection: true });
@@ -477,7 +562,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   recheck();
   for (const { fleet } of peers) needsCensus.add(fleet.manifest.provider.accountId);
   if (admittedGroup) return { root, indexSha256, slots, unlaunched, needsCensus, recheck, rows,
-    subject: { indexSha256, indexedCustody, verified: [], // Launch compatibility field: no publication proofs travel through admission.
+    subject: { indexSha256, indexedCustody, verified: [], // Keep report publication proofs separate from launch custody.
       priorAttempts: attempts.get(admittedGroup).filter((row) => retryable(row)).map(({ round, commit, manifestSha256, stateSha256, launch }) =>
         ({ round, commit, manifestSha256, stateSha256, launch })),
       ...(unconfirmed.length ? { unconfirmed } : {}),
@@ -491,9 +576,10 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     manifestSha256: fleet.manifestSha256, ...snapshot })),
   ...(peers.length ? { peers: peers.map(({ proof }) => proof) } : {}) };
   const eligibleToRun = rows.some((row) => row.unresolved) ? []
-    : rows.filter((row) => ["missing", "prepared"].includes(row.outcome) || row.retryable).map((row) => row.group);
+    : rows.filter((row) => ["missing", "prepared"].includes(row.outcome) || row.retryable || row.replacementRound
+      || row.group === "catalog-page" && catalogCanRun).map((row) => row.group);
   return { root, indexSha256, slots, unlaunched, needsCensus, recheck, recheckUnlaunched, subject,
-    report: { status: rows.every((row) => row.outcome === "verified") ? "complete" : "incomplete",
+    report: { status: !catalogNeedsResult && rows.every((row) => row.outcome === "verified") ? "complete" : "incomplete",
       evidenceMode: inspect ? "synthetic-inspection" : "native-replay", comparisonScope: "within-group-host-only",
       publishableBaseline: false, eligibleToRun, groups: rows } };
 }

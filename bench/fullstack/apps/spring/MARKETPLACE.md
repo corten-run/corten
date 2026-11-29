@@ -16,8 +16,9 @@ and `/api/marketplace/`; other page/form errors retain native handling.
 Error classification uses Spring's parsed request path and native path patterns,
 so percent-encoded and matrix-parameter aliases retain the same JSON behavior as
 the canonical routes. The aliases remain enabled; non-JSON routes stay native.
-Catalog and default-profile marketplace reads have no explicit request/read
-deadline. Matched marketplace reads use the native deadline described below.
+Catalog and Marketplace record JSON reads use the native ten-second deadline in
+every profile. Catalog HTML reads and default-profile Marketplace page and form
+reads have no explicit request/read deadline.
 
 `MARKETPLACE_SOURCE=fixture` loads `MARKETPLACE_FIXTURE_PATH` once at startup
 (default `/fixtures/marketplace.json`). Otherwise each request reads one record
@@ -171,18 +172,21 @@ both profile environment values.
 It captures upstream counters before cleaning up failed probes. Pending work after
 client abort fails the gate. Its twelve-second client guard expiring without a
 native response also fails the gate and establishes only that observation window,
-not absence of every possible later timeout. Default marketplace reads still have
-no explicit request/read deadline. The representative remains unqualified for the
+not absence of every possible later timeout. Default marketplace page and form
+reads still have no explicit request/read deadline. The representative remains unqualified for the
 caller-cancellation gate; eventual timeout cleanup is not disconnect propagation.
 
-## Matched Marketplace Upstream Deadline
+## Marketplace Upstream Deadline
 
-Only `PROFILE=matched` sets `JdkClientHttpRequestFactory.setReadTimeout` to ten
-seconds, adopting the existing reference production budget documented in the
-full-stack README. The same native RestClient source serves GET pages, record
-JSON and POST reads. Redirects remain disabled, fixture reads still bypass HTTP,
-and the controller, native parsing, write validation and trace arguments are unchanged.
-No dependency, worker, MVC stack or benchmark measurement setting changes.
+Marketplace JSON uses `JdkClientHttpRequestFactory.setReadTimeout` at ten seconds,
+the existing reference production budget documented in the full-stack README.
+GET pages and POST reads still use that deadline only under `PROFILE=matched`.
+Redirects remain disabled and fixture reads bypass HTTP. Native parsing, write
+validation and trace forwarding are unchanged.
+
+Catalog uses the same ten-second budget only for `/api/catalog/{id}`, not
+`/catalog/{id}`. Fixture reads bypass HTTP and deadline failures keep the
+Catalog JSON route's 500 Problem Details response.
 
 A native `ResourceAccessException` whose direct cause is `HttpTimeoutException`
 becomes Spring's `ResponseStatusException` with status 504 and no exception reason.
@@ -198,11 +202,14 @@ as JacksonIOException wrapping IOException, so it remains an error, not a claime
 error shape satisfies the mixed deadline status predicate.
 
 `MarketplaceDeadlineTest` uses real sockets and embedded Tomcat to check the
-unchanged defaults beyond ten seconds, matched healthy/fixture reads, exact native
+unchanged default page reads beyond ten seconds, matched healthy/fixture reads, exact native
 header timeout cause and 504 status, all locales' page/JSON/POST deadline responses,
 one fetch per request, upstream cancellation/pending zero, no timed-out alert write,
-trace forwarding, stalled-body cleanup and unchanged non-timeout failures. These
-are focused functional checks, not performance or whole-workload qualification.
+trace forwarding, and default-profile JSON rejection for held headers, partial
+bodies and complete JSON in unfinished bodies. The Catalog control sends a complete
+record but withholds the final HTTP body byte: the JSON route closes its one
+upstream fetch at the deadline, while the HTML route waits for the rest and renders.
+These are focused functional checks, not performance or whole-workload qualification.
 Caller abort while synchronous MVC is blocked still has no pre-response disconnect
 notification: the upstream may remain pending until the independent ten-second
 deadline. The required 500 ms caller-cancellation observation still fails.

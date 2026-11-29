@@ -153,7 +153,8 @@ their absence cannot establish framework or host qualification.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
-The workload overview (`bench/workloads/README.md`), the listed fleet-controller files and
+The Catalog guide (`bench/catalog/README.md`), the workload overview
+(`bench/workloads/README.md`), the listed fleet-controller files and
 the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
 app builds. This includes the listed cloud controller tests, which still run in
@@ -299,6 +300,26 @@ supported Rust floor. `request-cost`, the one job of the `Request Cost` workflow
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
+The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
+after the release suite, with no path filter. It requires one passing test and its report of
+fixed and 250,000 seeded streams. A pull request that changes either connection reports the seed,
+stream counts and listed-difference totals from its candidate's CI log.
+
+Hosted coverage starts when the change adding this step merges. The required `rust` check runs
+the gate on each pull request's candidate merge as of the run and again on tested `main` tips.
+A `rust` result from before the step existed does not cover the long run. If the base advances
+without another PR run, CI can catch a difference after landing when it checks the `main` tip;
+it cannot prevent that merge. A local run does not replace the hosted check.
+
+The long run tests both connections on the tree as it stands. A pass on `main` is evidence about
+the tested tip's tree, not about each change in it: a difference one change brings and a later
+one removes before a tip is tested is never seen. It does not
+cover an untested tip. The pull request making Corten's connection the default must pass the
+long run on its candidate before merging, and the long run on `main` must pass at that exact
+merge commit. If it fails there, turn the default back off before releasing anything from `main`.
+Do not cut a release from `main` without a passing long run on that exact tip
+([Prepare the candidate](RELEASING.md#prepare-the-candidate)).
+
 The three example groups use the pinned Playwright image directly. Two more groups run the
 benchmark checks beside them: `benchmark-checks` runs the `npm-check` part, and
 `benchmark-apparatus` runs the marketplace browser oracle and the native workload group
@@ -755,6 +776,20 @@ establish a general ranking.
       maintainer decides otherwise on that pull request, in the maintainer's own words. The
       description shows the reading as published beside what decides the change now.
 
+      One decided miss keeps no pull request measured, whenever it was published (the
+      maintainer's decision of 2026-11-29;
+      [design Choice 76](docs/design.md#choice-counted-or-measured) has the words): an idle
+      reading that missed by resident growth, which decided before allocator live bytes did, on
+      a pull request whose head has since been counted against its base with live bytes
+      unchanged. Unchanged means every idle reading the hosted job takes was compared, and in
+      each the median of head's three growths of allocator live bytes equals base's. An idle
+      case that still has no valid comparison (not compared, or refused with no run taken in
+      its place) is not an unchanged one, and neither is a rise inside
+      the allowance: those wait for the maintainer's word on that pull request. The miss keeps
+      its verdict, stays published and is shown in the description; it is only no longer a
+      reason for the measured way. Every other reason stands: a kind of change above, a miss of
+      instructions or allocations, a declared plan.
+
       The rest of this point is the measured way's.
 
       For changes exercised by the catalog item page or item JSON, use
@@ -1184,8 +1219,9 @@ establish a general ranking.
    one space. Count code-span contents after Markdown removes a matching pair of leading and
    trailing ASCII padding spaces from a span that is not all spaces.
 4. Commit messages say what changed and why, in plain sentences.
-5. The description says what changed and why, the checks run and their results, and the
-   measurements from 2. It merges after its [review](#review).
+5. The description says what changed and why, with the checks, results and measurements above.
+   For a new public API or default, explain [why it belongs](docs/architecture.md#what-belongs-in-the-framework):
+   say which standard applies, if any, why existing tools fall short, and what it replaces, if anything.
 
 ## Review
 
@@ -1219,6 +1255,9 @@ conflict, the order in the README decides. What to look for:
 - The other values: a dependency or concept a smaller change would avoid, a page that stops
    working without JavaScript, a default that is not production-ready, a guide or changelog
    that no longer matches.
+- Maintenance: link to a rule or procedure rather than copy it. Combine duplicate tests or CI
+   checks when the same failures are still caught at the same boundaries. For a benchmark, ask
+   what decision would lose evidence without it.
 
 Findings come first, the most severe first, each with its file and line and the value it
 breaks. The author fixes each one or answers on the pull request why it stands. The pull

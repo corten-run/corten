@@ -9284,10 +9284,10 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
         ("assets.rs", "NO_FAVICON_CACHE)]).into_response()", 1, "no icon: one 404 for everyone, public for an hour"),
         (
             "h1/head.rs",
-            "let status = if failed { StatusCode::INTERNAL_SERVER_ERROR } else { status };",
+            "return StatusCode::INTERNAL_SERVER_ERROR;",
             1,
-            "the 500 Corten's own connection writes in place of an interim answer, as hyper's connection writes its own: \
-             every header of the answer is dropped first, so none is left to share it \
+            "final_status gives the encoder and access event the same replacement for an interim answer: \
+             the encoder clears every header first, so none is left to share it \
              (`the_500_in_place_of_an_interim_answer_has_none_of_the_answer_s_headers`)",
         ),
         ("lib.rs", "source: error.into(), corten: false }", 1, "Error::new: a handler's own failure"),

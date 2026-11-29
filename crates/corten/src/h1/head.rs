@@ -2,12 +2,13 @@
 //!
 //! The head is read by `httparse`, the parser hyper reads requests with, with the settings hyper's
 //! server gives it (its defaults, at most 100 headers), and what it found is made into the same
-//! `http` types by the same constructors (`proto/h1/role.rs`, `Server::parse`, in hyper 1.12). So
-//! what is refused is what hyper refuses, at the same byte: a folded header line, whitespace
-//! before a header's colon, a bare CR, NUL and other control bytes, a method that is not a token,
-//! a version that is not `HTTP/1.0` or `HTTP/1.1`, more than 100 headers, a target or a header
-//! name longer than `http` has a type for; and what is accepted is what it accepts (empty lines
-//! before the request line, a bare LF for a line end).
+//! `http` types by the same constructors (`proto/h1/role.rs`, `Server::parse`, in hyper 1.12), or,
+//! for the names a browser usually sends, the same `HeaderName` taken by its bytes
+//! ([`field_name`]). So what is refused is what hyper refuses, at the same byte: a folded header
+//! line, whitespace before a header's colon, a bare CR, NUL and other control bytes, a method that
+//! is not a token, a version that is not `HTTP/1.0` or `HTTP/1.1`, more than 100 headers, a target
+//! or a header name longer than `http` has a type for; and what is accepted is what it accepts
+//! (empty lines before the request line, a bare LF for a line end).
 //!
 //! **What a head says about its body** ([`Framing`]) is read as hyper reads it, line for line in
 //! the head's order (`Server::parse` again), so the same heads are refused with the same status
@@ -39,9 +40,9 @@
 //! `Expect: 100-continue`, the whole value in any case, on the last such line, says the client
 //! waits to be told to send its body ([`Said::expects`]).
 //!
-//! A `CONNECT` or a request with an `Upgrade` line is handed to hyper ([`Scanned::hypers`]).
-//! Otherwise an HTTP/1.0 request stays here, and opts in to keeping the connection with an
-//! exact `keep-alive` token. A `close` token in any `Connection` line takes precedence.
+//! An HTTP/1.0 request opts in to keeping the connection with an exact `keep-alive` token.
+//! A `close` token in any `Connection` line takes precedence. Only HTTP/1.1 can offer a
+//! protocol switch, and this connection does not open `CONNECT` tunnels.
 //!
 //! The answer's head is written as hyper 1.12 writes it (`proto/h1/role.rs`, `Server::encode`,
 //! and `proto/h1/conn.rs`, `enforce_version`): names in lower case in the order the map gives
@@ -133,8 +134,6 @@ pub(crate) struct Scanned {
     /// Where the target is in the head's bytes.
     pub target: (usize, usize),
     pub http11: bool,
-    /// The request is hyper's to answer: it is a `CONNECT` or has an `Upgrade` line ([`hypers`]).
-    pub hypers: bool,
 }
 
 /// A fast look for the end of a head in bytes that did not hold one when only `had` of them had
@@ -142,10 +141,14 @@ pub(crate) struct Scanned {
 /// `is_complete_fast`).
 pub(crate) fn may_be_whole(bytes: &[u8], had: usize) -> bool {
     let bytes = &bytes[had.saturating_sub(3)..];
-    bytes.iter().enumerate().any(|(at, byte)| match byte {
-        b'\r' => bytes[at + 1..].starts_with(b"\n\r\n"),
-        b'\n' => bytes[at + 1..].starts_with(b"\n") || bytes[at + 1..].starts_with(b"\r\n"),
-        _ => false,
+    // Select at compile time: neither the SSE2 search nor the portable word search needs a shared dispatch pointer.
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    let lf = memchr::arch::x86_64::sse2::memchr::One::new(b'\n').expect("SSE2 is enabled for this target");
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    let lf = memchr::arch::all::memchr::One::new(b'\n');
+    lf.iter(bytes).any(|at| {
+        let rest = &bytes[at + 1..];
+        rest.starts_with(b"\n") || rest.starts_with(b"\r\n")
     })
 }
 
@@ -155,13 +158,6 @@ pub(crate) fn may_be_whole(bytes: &[u8], had: usize) -> bool {
 pub(crate) fn speaks_h2(bytes: &[u8]) -> bool {
     let lines = bytes.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
     bytes[lines..].starts_with(H2_PREFACE)
-}
-
-/// Whether a header of this name makes its request hyper's: `Upgrade`, which asks to switch
-/// protocols. By the name alone, in any case, whatever its value and however many times it
-/// comes: this connection does not read its value, so it cannot read it differently from hyper.
-fn hypers(name: &[u8]) -> bool {
-    name.len() == 7 && name.eq_ignore_ascii_case(b"upgrade")
 }
 
 /// What `httparse` found in `bytes`, with each header's place in `indices`. `None` when the head
@@ -196,7 +192,6 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
     };
     let target = place(target.as_bytes())?;
     let http11 = version == 1;
-    let mut hyper = method == Method::CONNECT;
     indices.clear();
     for header in req.headers.iter() {
         // As hyper, where it notes each line's place (`record_header_indices`): a name `http`
@@ -204,17 +199,54 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
         if header.name.len() > MAX_NAME {
             return Err(Refusal::TooLarge);
         }
-        hyper |= hypers(header.name.as_bytes());
         let (name, value) = (place(header.name.as_bytes())?, place(header.value)?);
         indices.push((name.0, name.1, value.0, value.1));
     }
-    Ok(Some(Scanned { len, method, target, http11, hypers: hyper }))
+    Ok(Some(Scanned { len, method, target, http11 }))
 }
 
-/// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`], which found
-/// no line that makes it hyper's. `cached` is a header map to fill, emptied by the answer before.
+/// The `HeaderName` of a header line's name, as `HeaderName::from_bytes` makes it. The names a
+/// browser sends with a request that has no body are taken by their bytes in two spellings each:
+/// all in lower case, as a browser writes some and a front end that lowers every name passes on
+/// all, and with each word's first letter a capital, as a browser writes the others and a Go
+/// front end writes all. That spares `http` lowering each byte and, for the names it has no
+/// constant for, an allocation of their own; every other name and spelling is `http`'s to read,
+/// and to refuse (`docs/design.md#choice-own-http1` names who sends each spelling).
+fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
+    let taken = match name {
+        b"host" | b"Host" => header::HOST,
+        b"user-agent" | b"User-Agent" => header::USER_AGENT,
+        b"accept" | b"Accept" => header::ACCEPT,
+        b"accept-language" | b"Accept-Language" => header::ACCEPT_LANGUAGE,
+        b"accept-encoding" | b"Accept-Encoding" => header::ACCEPT_ENCODING,
+        b"connection" | b"Connection" => header::CONNECTION,
+        b"cookie" | b"Cookie" => header::COOKIE,
+        b"referer" | b"Referer" => header::REFERER,
+        b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => header::UPGRADE_INSECURE_REQUESTS,
+        b"if-none-match" | b"If-None-Match" => header::IF_NONE_MATCH,
+        b"sec-fetch-site" | b"Sec-Fetch-Site" => const { HeaderName::from_static("sec-fetch-site") },
+        b"sec-fetch-mode" | b"Sec-Fetch-Mode" => const { HeaderName::from_static("sec-fetch-mode") },
+        b"sec-fetch-dest" | b"Sec-Fetch-Dest" => const { HeaderName::from_static("sec-fetch-dest") },
+        b"sec-fetch-user" | b"Sec-Fetch-User" => const { HeaderName::from_static("sec-fetch-user") },
+        b"sec-ch-ua" | b"Sec-Ch-Ua" => const { HeaderName::from_static("sec-ch-ua") },
+        b"sec-ch-ua-mobile" | b"Sec-Ch-Ua-Mobile" => const { HeaderName::from_static("sec-ch-ua-mobile") },
+        b"sec-ch-ua-platform" | b"Sec-Ch-Ua-Platform" => const { HeaderName::from_static("sec-ch-ua-platform") },
+        b"priority" | b"Priority" => const { HeaderName::from_static("priority") },
+        b"purpose" | b"Purpose" => const { HeaderName::from_static("purpose") },
+        b"corten" | b"Corten" => const { HeaderName::from_static("corten") },
+        _ => return HeaderName::from_bytes(name).map_err(|_| Refusal::Bad),
+    };
+    // Every arm is the name `http` makes of the same bytes, which each debug test holds.
+    debug_assert_eq!(HeaderName::from_bytes(name).ok().as_ref(), Some(&taken), "{name:?}");
+    Ok(taken)
+}
+
+/// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`]. `cached`
+/// is a header map to fill, emptied by the answer before.
 /// `feed`: given the body's reader only where the head frames a body ([`begin`]), with `limit` on
 /// a chunked body's trailers.
+/// Inlined into dispatch so the request's parts go straight to its service.
+#[inline(always)]
 pub(crate) fn build(
     bytes: &Bytes,
     scanned: Scanned,
@@ -222,6 +254,7 @@ pub(crate) fn build(
     cached: &mut Option<HeaderMap>,
     feed: &mut Option<Feed>,
     limit: usize,
+    offered: &mut Option<crate::upgrade::Offered>,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let uri = http::Uri::from_maybe_shared(bytes.slice(target.0..target.1)).map_err(|_| Refusal::Bad)?;
@@ -229,13 +262,14 @@ pub(crate) fn build(
     headers.reserve(indices.len());
     let mut keep_alive = http11;
     let mut closes = false;
+    let mut upgrade = false;
     // The body's framing, as hyper's `Server::parse` finds it, in its order and with its names:
     // the length the lines so far give, whether any line was a `Transfer-Encoding`, and whether
     // the last of those ended in `chunked`.
     let mut length: Option<u64> = None;
     let (mut is_te, mut is_te_chunked, mut expects) = (false, false, false);
     for &(name, name_end, value, value_end) in indices {
-        let name = HeaderName::from_bytes(&bytes[name..name_end]).map_err(|_| Refusal::Bad)?;
+        let name = field_name(&bytes[name..name_end])?;
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
         // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
         let value = HeaderValue::from_maybe_shared(bytes.slice(value..value_end)).map_err(|_| Refusal::Bad)?;
@@ -279,6 +313,7 @@ pub(crate) fn build(
                     keep_alive = has_token(&value, "keep-alive");
                 }
             }
+            header::UPGRADE => upgrade = true,
             header::EXPECT => expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue"),
             _ => {}
         }
@@ -297,6 +332,11 @@ pub(crate) fn build(
         begin(feed, Said { framing, expects: expects && http11 }, bytes.len(), limit);
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
+    if upgrade && http11 && method == Method::GET {
+        *offered = crate::upgrade::Offered::from_upgrade(&headers, &mut parts.extensions, expects && framing != Framing::None);
+    } else if method == Method::CONNECT {
+        parts.extensions.insert(crate::access::NativeConnect);
+    }
     parts.method = method;
     parts.uri = uri;
     parts.version = if http11 {
@@ -324,21 +364,6 @@ fn begin(feed: &mut Option<Feed>, said: Said, head: usize, limit: usize) {
     #[cfg(test)]
     super::BODIES.set(super::BODIES.get() + 1);
     *feed = Some(Feed::new(decoder, said.expects, within));
-}
-
-/// For a head that is hyper's ([`Scanned::hypers`]), whose lines [`build`] does not read: refused
-/// as `build` refuses it where it has both a `Content-Length` and a `Transfer-Encoding` line, by
-/// their names alone, so that asking to switch protocols, or `CONNECT`, does not take a head
-/// past the module's item 1 to hyper, which would read it by its chunks. A head handed over is
-/// read by hyper's rules, and so is every request behind it on that connection.
-#[cold]
-#[inline(never)]
-pub(crate) fn hand_over(bytes: &[u8], indices: &[Indices]) -> Result<(), Refusal> {
-    let named = |wanted: &[u8]| indices.iter().any(|&(name, end, ..)| bytes[name..end].eq_ignore_ascii_case(wanted));
-    if named(b"content-length") && named(b"transfer-encoding") {
-        return Err(both());
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -404,10 +429,9 @@ pub(crate) struct OwnHttp10;
 /// The final status when an HTTP/1 encoder has to substitute an empty `500` for an interim answer.
 pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
     if status.is_informational() && !(sends_101 && status == StatusCode::SWITCHING_PROTOCOLS) {
-        StatusCode::INTERNAL_SERVER_ERROR
-    } else {
-        status
+        return StatusCode::INTERNAL_SERVER_ERROR;
     }
+    status
 }
 
 /// A head that cannot be sent (a `Content-Length` that is not a number, a version HTTP/1.1 cannot
@@ -480,7 +504,7 @@ pub(crate) fn write(
         }
         last = true;
     } else if status == StatusCode::SWITCHING_PROTOCOLS {
-        // To a request that did not ask to switch (one that asks is hyper's): sent, and closed.
+        // A final 101 ends HTTP, with or without a committed switch.
         last = true;
     }
     let status = sent;
@@ -647,8 +671,8 @@ pub(crate) fn write(
     Ok((coding, last))
 }
 
-/// Whether an answer may have a body (hyper's `can_chunked`, without its `CONNECT`, which is
-/// never this connection's to answer).
+/// Whether an answer may have a body (hyper's `can_chunked`). The connection replaces a
+/// successful CONNECT before framing; a non-successful CONNECT can carry a body.
 fn can_chunk(status: StatusCode, asked: Asked) -> bool {
     !(asked.head || status.is_informational()) && !matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
 }
@@ -794,39 +818,41 @@ mod tests {
         assert!(!may_be_whole(b"GET / HTTP/1.1\r\nhost: a\r\n", 3));
     }
 
-    /// The one name, in any case, and nothing near it: the lines that frame a body are read here.
     #[test]
-    fn a_request_is_hypers_by_the_name_of_its_upgrade_line_alone() {
-        for name in ["upgrade", "Upgrade", "uPgRaDe", "UPGRADE"] {
-            assert!(hypers(name.as_bytes()), "{name}");
-        }
-        for name in ["upgrad", "upgrade2", "x-upgrade", "upgrade-insecure-requests", "connection", "te"] {
-            assert!(!hypers(name.as_bytes()), "{name}");
-        }
-        for name in ["content-length", "Content-Length", "transfer-encoding", "Transfer-Encoding", "expect", "Expect"] {
-            assert!(!hypers(name.as_bytes()), "{name}");
+    fn the_end_search_agrees_with_a_byte_search_at_every_split() {
+        for padding in [0, 1, 7, 15, 16, 31, 32, 63, 64, 255] {
+            let mut prefix = b"GET / HTTP/1.1\r\nhost: ".to_vec();
+            prefix.extend(std::iter::repeat_n(b'x', padding));
+            for ending in [b"\r\n\r\n".as_slice(), b"\n\n", b"\r\n\n", b"\n\r\n", b"\n\r", b"\r\r", b"\nx\n", b""] {
+                for (leading, after) in [(b"".as_slice(), b"".as_slice()), (b"", b"GET /next HTTP/1.1\r\n"), (b"\n\r\n", b"")] {
+                    let bytes = [leading, prefix.as_slice(), ending, after].concat();
+                    for had in 0..=bytes.len() {
+                        // The old byte search accepted these endings in the new bytes and the three before them.
+                        let window = &bytes[had.saturating_sub(3)..];
+                        let expected = [b"\r\n\r\n".as_slice(), b"\n\n", b"\n\r\n"]
+                            .iter()
+                            .any(|end| window.windows(end.len()).any(|part| part == *end));
+                        assert_eq!(may_be_whole(&bytes, had), expected, "{padding} {ending:?} {after:?} {had}");
+                    }
+                }
+            }
         }
     }
 
-    /// A head that is hyper's is refused for a length and chunks by the names of its lines alone,
-    /// and for nothing else here: hyper reads the rest of it.
     #[test]
-    fn a_head_that_is_hypers_is_refused_for_a_length_and_chunks_alone() {
-        for (head, refused) in [
-            ("POST / HTTP/1.1\r\nupgrade: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n", true),
-            ("POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\nUPGRADE: x\r\nContent-Length: x\r\n\r\n", true),
-            ("CONNECT a:443 HTTP/1.1\r\ncontent-length: 0\r\ntransfer-encoding: chunked\r\n\r\n", true),
-            ("POST / HTTP/1.1\r\nupgrade: x\r\ncontent-length: 5\r\n\r\n", false),
-            ("POST / HTTP/1.1\r\nupgrade: x\r\ntransfer-encoding: chunked\r\n\r\n", false),
-            ("POST / HTTP/1.1\r\nupgrade: x\r\nx-content-length: 5\r\ntransfer-encoding: chunked\r\n\r\n", false),
-            ("CONNECT a:443 HTTP/1.1\r\ncontent-length: 5\r\ncontent-length: 6\r\n\r\n", false),
-        ] {
-            let mut indices = Vec::new();
-            let scanned = scan(head.as_bytes(), 1 << 16, &mut indices).unwrap().unwrap();
-            assert!(scanned.hypers, "{head:?}");
-            BOTH_FRAMINGS.set(0);
-            assert_eq!(hand_over(head.as_bytes(), &indices).is_err(), refused, "{head:?}");
-            assert_eq!(BOTH_FRAMINGS.get(), usize::from(refused), "{head:?}");
+    fn only_an_http_1_1_get_can_offer_a_switch() {
+        for method in ["GET", "POST", "CONNECT"] {
+            for version in ["HTTP/1.0", "HTTP/1.1"] {
+                for name in ["Upgrade", "UPGRADE", "x-upgrade"] {
+                    let sent = Bytes::from(format!("{method} / {version}\r\n{name}: echo\r\nConnection: upgrade\r\n\r\n"));
+                    let mut indices = Vec::new();
+                    let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
+                    let mut offered = None;
+                    build(&sent, scanned, &indices, &mut None, &mut None, 1024, &mut offered).unwrap();
+                    let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
+                    assert_eq!(offered.is_some(), offers, "{sent:?}");
+                }
+            }
         }
     }
 
@@ -839,7 +865,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut feed = None;
-            build(&head, scanned, &indices, &mut None, &mut feed, 1 << 16).map(|head| {
+            build(&head, scanned, &indices, &mut None, &mut feed, 1 << 16, &mut None).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = feed.as_ref().map_or((Framing::None, false), |feed| {
                     let reading = feed.reading();
