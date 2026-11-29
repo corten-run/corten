@@ -115,6 +115,7 @@ export async function fixture(t, nativePids = [], dockerGroup = false, onFault, 
     t.mock.method(fs, "closeSync", (fd) => { held.delete(fd); return original.closeSync(fd); });
     f.held = held;
     f.proof = () => JSON.parse(original.readFileSync(join(directory, "executables.json")));
+    f.unlinkNextExecutable = () => fs.unlinkSync(nextExecutable);
     f.mutateImage = (which, text = "modified executable") => original.writeFileSync(which === "old" ? executable : nextExecutable, text);
     f.hasTerminal = () => fs.existsSync(join(directory, "terminal.json"));
   }
@@ -214,6 +215,7 @@ export async function fixture(t, nativePids = [], dockerGroup = false, onFault, 
   observer = await beginLifetime({ campaign, binding, invocation, directory, command: 0, pid, signal, onFault, browserDockerGate });
   f.clock += attachGapMs; await observer.attach(pid);
   f.drain = () => observer.drain();
+  f.seal = (request, signal) => observer.sealBrowserExecutables(request, signal);
   f.tick = async () => { f.capture(); await f.drain(); };
   f.samples = () => original.readFileSync(join(directory, "samples.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
   f.records = () => original.readdirSync(join(directory, "processes")).map((name) => JSON.parse(original.readFileSync(join(directory, "processes", name))));

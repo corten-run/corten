@@ -39,8 +39,8 @@ function diagnostics(runs) {
     const rss = JSON.parse(readFileSync(join(runs[side], file.replace("idle-allocator-", "idle-")), "utf8"));
     writeFileSync(join(directory, side, file), JSON.stringify({ ...rss, kind: "idle-allocator", ...observed, ...changes }));
   };
-  const complete = () => {
-    const entries = diagnosticPlan.flatMap(({ file }) => sides.map((side) => {
+  const complete = (plan = diagnosticPlan) => {
+    const entries = plan.flatMap(({ file }) => sides.map((side) => {
       const at = join(directory, side, file);
       const digest = existsSync(at) ? createHash("sha256").update(readFileSync(at)).digest("hex") : "-";
       return `${side} ${file} ${digest}`;
@@ -394,6 +394,24 @@ test("missing or wrong-mode allocator receipts cannot count, even with valid RSS
   const aa = compare(base, head, { description: counting });
   assert.deepEqual([aa.status, aa.holds], [0, false]);
   assert.match(verdict(aa.markdown), /One binary: nothing compared.*would not pass:.*has no figure/);
+});
+
+test("a retained 18-slot diagnostic record reports the older plan, not incomplete current readings", (t) => {
+  const { directory, observer, complete } = diagnostics(builds(t));
+  const earlier = diagnosticPlan.filter(({ expect }) => !cases[expect.case]?.own);
+  assert.equal(earlier.length * 2, 18);
+  for (const { file } of earlier) for (const side of /** @type {const} */ (["base", "head"])) observer(side, file);
+  complete(earlier);
+  const old = allocatorReport(directory);
+  assert.equal(old.status, 1);
+  assert.match(old.markdown, /Diagnostic plan mismatch.*18 receipt slots.*36.*originating kit/);
+  assert.doesNotMatch(old.markdown, /Incomplete diagnostic match|Every diagnostic pair is present/);
+
+  // The same length alone does not identify an earlier plan.
+  complete([earlier[1], earlier[0], ...earlier.slice(2)]);
+  const reordered = allocatorReport(directory);
+  assert.equal(reordered.status, 1);
+  assert.match(reordered.markdown, /Incomplete diagnostic match/);
 });
 
 test("requested diagnostics refuse missing, wrong-mode, mismatched or incomplete probe evidence", (t) => {

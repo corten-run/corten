@@ -25,21 +25,35 @@ if (error.value) throw createError({
 if (!data.value) throw createError({ statusCode: 500, statusMessage: "Missing marketplace record", fatal: true });
 const view = computed(() => marketplaceView(data.value!.record, locale, new URLSearchParams(route.fullPath.split("?")[1] ?? "")));
 const pending = ref(false);
-async function submitAlert(event: Event) {
+const alertForm = useTemplateRef<HTMLFormElement>("alertForm");
+let alertLifetime: AbortController | undefined;
+onMounted(() => {
+  const form = alertForm.value;
+  if (!form) return;
+  const lifetime = new AbortController();
+  alertLifetime = lifetime;
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitAlert(form, lifetime.signal);
+  }, { signal: lifetime.signal });
+});
+onBeforeUnmount(() => alertLifetime?.abort());
+
+async function submitAlert(element: HTMLFormElement, signal: AbortSignal) {
   if (pending.value) return;
   pending.value = true;
   try {
-    const form = new FormData(event.currentTarget as HTMLFormElement);
+    const form = new FormData(element);
     form.set("locale", locale);
     data.value = { ...data.value!, message: "" };
     const result = await $fetch<{ message: string }>(`/api/marketplace/${encodeURIComponent(String(route.params.id))}`, {
-      method: "POST", body: form, retry: 0,
+      method: "POST", body: form, retry: 0, signal,
     });
-    data.value = { ...data.value!, message: result.message };
+    if (!signal.aborted) data.value = { ...data.value!, message: result.message };
   } catch {
-    data.value = { ...data.value!, message: alertErrors[locale] };
+    if (!signal.aborted) data.value = { ...data.value!, message: alertErrors[locale] };
   } finally {
-    pending.value = false;
+    if (!signal.aborted) pending.value = false;
   }
 }
 useHead({ title: "Marketplace | Card Market", htmlAttrs: { lang: locale },
@@ -82,7 +96,7 @@ useHead({ title: "Marketplace | Card Market", htmlAttrs: { lang: locale },
     </section>
     <section class="marketplace__alert">
       <h2>{{ view.words.alert }}</h2>
-      <form method="post" :action="view.path" @submit.prevent="submitAlert">
+      <form ref="alertForm" method="post" :action="view.path">
         <label>{{ view.words.email }} <input type="email" name="email" /></label>
         <label>{{ view.words.target }} <input type="text" inputmode="decimal" name="target_price" /></label>
         <button type="submit" :disabled="pending">{{ view.words.submit }}</button>

@@ -4,7 +4,7 @@
 // steady-report.mjs and report.mjs read what they saved.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpuSettings, inventory, resultSchema, timedProfilesFor } from "./run-contract.mjs";
+import { browserRowsSchema, cpuSettings, inventory, resultSchema, timedProfilesFor } from "./run-contract.mjs";
 import { groupApps, groupNames } from "./groups.mjs";
 
 // v4: summary.json is an allowlist. Every saved field is defined by the checkout (a fixed code or
@@ -1154,7 +1154,7 @@ export const hasReading = (cell) => cell.failure === undefined && !noReading(cel
  * from a saved like-for-like pass. report.mjs states the case with no pass itself, so a report
  * without one never loads this module.
  * Neither side's CPU model text is printed: the pass saves only its digest, and the round's is compared by the same digest.
- * @param {{commit: string, options: {warmup: number, group?: string}, host?: {cpu?: string}, measurement?: {cpus?: object}, apps?: object, split?: object}} round a validated timed summary
+ * @param {{schema?: string, commit: string, options: {warmup: number, group?: string}, host?: {cpu?: string}, measurement?: {cpus?: object}, apps?: object, split?: object}} round a validated timed summary
  * @param {string[]} apps the round's measured adapters
  * @param {object} convergence a saved convergence pass
  */
@@ -1174,10 +1174,14 @@ export function convergenceLines(round, apps, convergence) {
     // with its explanation below, but it is not coverage and is compared on no input.
     (cell.failure !== undefined ? failed : !hasReading(cell) ? none : source === "api" ? api : read).push({ name, cell });
   }
-  const total = apps.length * steadySources.length * steadyTargets.length, complete = read.length === total;
-  lines.push(complete ? `Coverage: the pass has a reading for every one of this round's ${total} measured adapter, source and target cells.`
-    : `Coverage: the pass has a reading for ${read.length} of this round's ${total} measured adapter, source and target cells${read.length ? ` (${read.map((r) => r.name).join(", ")})` : ""}${failed.length ? `; no reading, the cell failed: ${failed.map((f) => f.name).join(", ")}` : ""}${none.length ? `; no reading, the tolerance reading gave none: ${none.map((f) => f.name).join(", ")}` : ""}${api.length ? `; not compared, the pass does not record that the requests of these API-source cells reached the upstream: ${api.map((f) => f.name).join(", ")}` : ""}${missing.length ? `; no convergence pass for: ${missing.join(", ")}` : ""}.`);
-  if (!read.length) lines.push(api.length ? "No cell of this round has a reading in the pass that is compared (an API-source cell's is not), so the pass is not compared with this round on any input."
+  const browserRows = round.schema === browserRowsSchema;
+  const total = apps.length * (browserRows ? timedProfilesFor(round.schema).length : steadySources.length * steadyTargets.length);
+  const complete = read.length === total;
+  const cells = browserRows ? "adapter, source, target and offer cells" : "adapter, source and target cells";
+  lines.push(complete ? `Coverage: the pass has a reading for every one of this round's ${total} measured ${cells}.`
+    : `Coverage: the pass has a reading for ${read.length} of this round's ${total} measured ${cells}${read.length ? ` (${read.map((r) => r.name).join(", ")})` : ""}${failed.length ? `; no reading, the cell failed: ${failed.map((f) => f.name).join(", ")}` : ""}${none.length ? `; no reading, the tolerance reading gave none: ${none.map((f) => f.name).join(", ")}` : ""}${api.length ? `; not compared, the pass does not record that the requests of these API-source cells reached the upstream: ${api.map((f) => f.name).join(", ")}` : ""}${missing.length ? `; no convergence pass for: ${missing.join(", ")}` : ""}.`);
+  if (browserRows) lines.push("This identity-only pass is shown as context. It has no browser-offer readings and is not compared with this v7 round on any input.");
+  else if (!read.length) lines.push(api.length ? "No cell of this round has a reading in the pass that is compared (an API-source cell's is not), so the pass is not compared with this round on any input."
     : "No cell of this round has a reading in the pass, so the pass is not compared with this round on any input.");
   else {
     // Inputs are compared for the cells with a reading only, and the statement says which.

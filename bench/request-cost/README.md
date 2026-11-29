@@ -77,7 +77,9 @@ GET, and the 240 warm-up requests and the counted window contain only bodiless G
 case counts the handoff itself. The probe is started for the switch-on cases with
 `PROBE_OWN_HTTP1=1`, read once as it starts; every other case is started without it, whatever
 the environment the kit runs in holds, so the cases without `-own` count what they counted
-before the switch was a case.
+before the switch was a case. The probe's `READY` line says which mode it applied. A switch-on
+run requires `own_http1=on` on that line; a probe that omits the mode can only be used for
+switch-off runs.
 
 The split case sends one request at a time. After each nonfinal write the client uses Linux
 `ss -ti` (iproute2) to check the probe's endpoint of that connection: it must have received
@@ -86,7 +88,8 @@ alone would not prove the application had read the piece. The client, not the se
 checks the socket; no extra HTTP requests enter the count.
 
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
-`App::own_http1`. It tries without the feature only when Cargo's only compiler error is
+`App::own_http1`. Plain stdout does not invalidate a successful build. The kit tries without the
+feature only when the failed build's output is structured and Cargo's only compiler error is
 that the probe's guarded call in `switched` has no such method. The diagnostic must point to
 that call in the copied source; moving it keeps the match, but changing the guard, signature
 or call requires updating the matcher. The build records `with` or `without` beside the binary.
@@ -242,8 +245,10 @@ or repeating the instruction or allocation counts. The completion record holds t
 and the SHA-256 of each receipt in its base or head run slot. The report checks the exact bytes
 it reads, so moving or substituting a receipt with different bytes refuses the match even if it
 describes the same case. An interrupted collection, a record without the digests, or a missing
-or mismatched diagnostic pair leaves the report incomplete and it exits 1. An older complete
-directory still reports only its own pair, not the current contents of the build directory.
+or mismatched diagnostic pair leaves the report incomplete and it exits 1. Read a retained
+collection with the originating version of the kit. This reader reports a plan mismatch for the
+earlier switch-off-only plan (18 receipt slots), not a current match (36 slots). A report reads
+only the collection's own pair, not the current contents of the build directory.
 The report shows resident growth alongside all three allocator growths for each run. Neither
 the observed RSS nor missing diagnostics can change the verdict from the required observer-on
 runs. The hosted job does not run this optional plan.
@@ -495,9 +500,11 @@ On one runner it does what [Running it](#running-it) says, the first three by
    no figure, and one
    line of verdict. Its exit status is the job's.
 
-The hosted job starts with a fresh directory. When reusing one locally, each `job.sh read`
-appends its `answers` and `readings` times to `seconds`, so that file also holds the times from
-prior invocations. `compare.mjs` does not read it.
+The hosted job starts with a fresh directory. When reusing one locally, `job.sh read` clears
+known readings and case captures from both sides before looking for a probe or checking the
+cutoff. It leaves unrelated captures and the build records alone. It appends its `answers` and
+`readings` times to `seconds`, so that file also holds the times from prior invocations.
+`compare.mjs` does not read it.
 
 `compare.mjs` holds the figures to the rule of
 [CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) (Pull requests, item 2.1, Counted): no

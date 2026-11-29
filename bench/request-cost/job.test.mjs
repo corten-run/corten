@@ -92,7 +92,7 @@ function fixture(t, { merged = true, escapedPath = false } = {}) {
   const [copy, checkout, builds, calls] = ["kit", "checkout", escapedPath ? "builds\\with a backslash" : "builds", "calls"].map((name) => join(at, name));
   mkdirSync(copy);
   mkdirSync(checkout);
-  copyFileSync(join(kit, "job.sh"), join(copy, "job.sh"));
+  for (const file of ["job.sh", "requests.mjs"]) copyFileSync(join(kit, file), join(copy, file));
   for (const [name, lines] of Object.entries(standIns)) writeFileSync(join(copy, name), `${name.endsWith(".sh") ? "#!/bin/sh\n" : ""}${lines.join("\n")}\n`);
   copyFileSync(join(copy, "count.mjs"), join(copy, "idle.mjs"));
   // The caller's GIT_DIR and the like would choose another repository.
@@ -226,7 +226,7 @@ test("a run the kit refuses is taken again, once, with why kept, and a run that 
   assert.deepEqual(readdirSync(join(builds, "base")).sort(), ["answers", "build.log", "commit", "count-get.json", "idle-silent-1.json", "own-http1", "sha256"]);
 });
 
-for (const skipHead of ["without an executable", "with unbuilt", "past the cutoff"]) {
+for (const skipHead of ["without an executable", "with unbuilt", "past the cutoff", "without an executable past the cutoff"]) {
   test(`a second read ${skipHead} leaves no evidence from the first read`, { skip }, (t) => {
     const { builds, base, head, job, called, left } = fixture(t);
     assert.equal(job({}, "build", builds).status, 0);
@@ -241,19 +241,26 @@ for (const skipHead of ["without an executable", "with unbuilt", "past the cutof
     writeFileSync(join(builds, "head/answers/get-own.unsupported"), "an old refusal\n");
     writeFileSync(join(builds, "head/idle-silent-1.json.said"), "an interrupted write\n");
     writeFileSync(join(builds, "head/notes"), "leave unrelated files alone\n");
-    if (skipHead === "without an executable") rmSync(join(builds, "bin", head));
+    for (const side of ["base", "head"]) for (const file of ["control.http", "control.unsupported"]) {
+      writeFileSync(join(builds, side, "answers", file), `keep ${side} ${file}\n`);
+    }
+    const noExecutable = skipHead.startsWith("without an executable");
+    if (noExecutable) rmSync(join(builds, "bin", head));
     if (skipHead === "with unbuilt") writeFileSync(join(builds, "head/unbuilt"), "the probe did not build\n");
-    const cutoff = skipHead === "past the cutoff";
+    const cutoff = skipHead.endsWith("past the cutoff");
     const before = called().length;
     const second = job({ STOP_AT: later(cutoff ? -1 : 3600) }, "read", builds, "3");
     assert.equal(second.status, 0, second.stderr);
     assert.deepEqual(called().slice(before), cutoff ? [] : [`${base} --answers ${join(builds, "base", "answers")}`, `${base} --json --cases get`, `${base} --json --silent`]);
     for (const file of ["answers/get.http", "answers/get-own.unsupported", "count-get.json", "idle-silent-1.json", "idle-silent-1.json.said"]) assert.equal(left(`head/${file}`), null, file);
-    assert.equal(left("head/count-get.json.refused"), cutoff ? "not attempted, the job's time for readings was spent\n" : null);
-    assert.equal(left("head/own-http1"), cutoff ? "with\n" : null);
+    assert.equal(left("head/count-get.json.refused"), cutoff && !noExecutable ? "not attempted, the job's time for readings was spent\n" : null);
+    assert.equal(left("head/own-http1"), cutoff && !noExecutable ? "with\n" : null);
     if (cutoff) {
       assert.equal(left("base/answers/get.http"), null);
       assert.equal(left("base/count-get.json"), null);
+    }
+    for (const side of ["base", "head"]) for (const file of ["control.http", "control.unsupported"]) {
+      assert.equal(left(`${side}/answers/${file}`), `keep ${side} ${file}\n`);
     }
     assert.equal(left("head/notes"), "leave unrelated files alone\n");
     assert.equal(left("head/commit"), `${head}\n`);

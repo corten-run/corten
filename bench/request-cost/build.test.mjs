@@ -34,9 +34,13 @@ function standIn() {
     'echo "$*" >> "$CARGO_TARGET_DIR/cargo-args"',
     '[ -z "${STAND_IN_FAILS:-}" ] || exit 101',
     'if [ "$*" = "build --release --features own-http1 --message-format=json" ]; then',
-    '  if [ "${STAND_IN_RESULT:-}" = "" ]; then',
+    '  if [ "${STAND_IN_RESULT:-}" = "" ] || [ "$STAND_IN_RESULT" = plain-success ]; then',
+    '    if [ "$STAND_IN_RESULT" = plain-success ]; then echo "a macro wrote to stdout"; fi',
     `    echo '{"reason":"build-finished","success":true}'`,
+    '    if [ "$STAND_IN_RESULT" = plain-success ]; then echo "another plain line"; fi',
     '  else',
+    '    if [ "$STAND_IN_RESULT" = plain-failure ]; then echo "an unstructured diagnostic"; fi',
+    '    if [ "$STAND_IN_RESULT" = malformed ]; then printf "{\\n"; fi',
     `    sites=$(awk '$0 == "    Ok(app.own_http1(true))" { print NR }' src/main.rs)`,
     `    site=$(printf '%s\\n' "$sites" | head -n 1)`,
     `    receiver='corten::App<M>'`,
@@ -184,7 +188,7 @@ test("build.sh builds the probe with its own-http1 feature for a commit whose Co
       rmSync(attempts, { force: true });
       return spawnSync("sh", [join(repository, "bench", "request-cost", "build.sh"), at, directory], { cwd: repository, env: { ...process.env, STAND_IN_RESULT: result, PATH: `${join(stand.outside, "bin")}${delimiter}${process.env.PATH}` }, encoding: "utf8" });
     };
-    for (const [at, result, record, calls] of /** @type {const} */ ([[has, "", "with", enabled], [lacks, "missing", "without", `${enabled}build --release\n`]])) {
+    for (const [at, result, record, calls] of /** @type {const} */ ([[has, "", "with", enabled], [has, "plain-success", "with", enabled], [lacks, "missing", "without", `${enabled}build --release\n`]])) {
       const built = build(at, result);
       assert.equal(built.status, 0, built.stderr);
       assert.ok(built.stdout.endsWith(`built ${directory}/bin/${at} (${record} own-http1)\n`), built.stdout);
@@ -192,7 +196,7 @@ test("build.sh builds the probe with its own-http1 feature for a commit whose Co
       assert.equal(readFileSync(join(directory, "bin", `${at}.own-http1`), "utf8"), `${record}\n`);
       assert.ok(existsSync(join(directory, "bin", at)));
     }
-    for (const result of ["extra", "incomplete", "other-status", "missing-and-retry-fails", "wrong-receiver", "wrong-site", "wrong-wording"]) {
+    for (const result of ["extra", "incomplete", "other-status", "missing-and-retry-fails", "wrong-receiver", "wrong-site", "wrong-wording", "plain-failure", "malformed"]) {
       const built = build(lacks, result);
       assert.equal(built.status, result === "other-status" ? 2 : 101, result);
       assert.equal(readFileSync(attempts, "utf8"), result === "missing-and-retry-fails" ? `${enabled}build --release\n` : enabled, result);

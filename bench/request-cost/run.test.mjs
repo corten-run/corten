@@ -181,7 +181,7 @@ test("probe startup leaves no readiness timer after READY or an early child exit
     });
 
     // A real child that stays alive for stop(), with its own bound if the caller fails.
-    writeFileSync(stand.probe, "#!/bin/sh\nprintf 'READY fixture\\n' >&2\nexec sleep 2\n");
+    writeFileSync(stand.probe, "#!/bin/sh\nprintf 'READY api on 0\\n' >&2\nexec sleep 2\n");
     const ready = run();
     assert.ifError(ready.error);
     assert.equal(ready.status, 0, ready.stderr);
@@ -314,6 +314,22 @@ test("a case with own_http1 on starts the probe with PROBE_OWN_HTTP1=1, and the 
     const { started } = await counting(name, 1, { PROBE_OWN_HTTP1: "1" });
     assert.equal(started.PROBE_OWN_HTTP1, cases[name]?.own ? "1" : null, name);
   }
+});
+
+test("switch-on counts require a probe to acknowledge the mode, not just answer HTTP", { skip }, async () => {
+  const legacy = { STAND_IN_READY_MODE: "legacy" };
+  const off = await running("count.mjs", ["--json", "--cases", "get"], legacy);
+  assert.equal(off.status, 0, off.stderr);
+  assert.match(off.stdout, /"median":1001/);
+  for (const mode of ["legacy", "off"]) {
+    const on = await running("count.mjs", ["--json", "--cases", "get-own"], { STAND_IN_READY_MODE: mode });
+    assert.equal(on.status, 1, on.stdout);
+    assert.equal(on.stdout, "");
+    assert.match(on.stderr, /did not acknowledge own_http1=on/);
+  }
+  const wrong = await running("count.mjs", ["--json", "--cases", "get"], { STAND_IN_READY_MODE: "on" });
+  assert.equal(wrong.status, 1, wrong.stdout);
+  assert.match(wrong.stderr, /did not acknowledge own_http1=off/);
 });
 
 test("a probe built without the switch runs no case with own_http1 on, which each script says and goes on, exiting 0", { skip }, async () => {
