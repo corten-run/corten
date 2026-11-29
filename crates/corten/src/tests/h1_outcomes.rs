@@ -235,6 +235,8 @@ enum Fail {
 struct Written {
     bytes: usize,
     failed_at: Option<usize>,
+    writes_after_error: usize,
+    flushes_after_error: usize,
 }
 
 /// Accepts writes until the selected wire offset, or errors at the first flush at or past it.
@@ -255,6 +257,9 @@ impl AsyncWrite for Scripted {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let mut written = this.written.lock().unwrap();
+        if written.failed_at.is_some() {
+            written.writes_after_error += 1;
+        }
         let buf = if let (Some(Fail::Write(at)), None) = (this.fail, written.failed_at) {
             if written.bytes == at {
                 written.failed_at = Some(at);
@@ -272,6 +277,9 @@ impl AsyncWrite for Scripted {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let mut written = this.written.lock().unwrap();
+        if written.failed_at.is_some() {
+            written.flushes_after_error += 1;
+        }
         if let (Some(Fail::Flush(from)), None) = (this.fail, written.failed_at) {
             if written.bytes >= from {
                 written.failed_at = Some(written.bytes);
@@ -322,7 +330,8 @@ async fn write_and_flush_errors_end_the_connection_before_the_request_behind_the
         let from = body_at + 17;
         for fail in [Fail::Write(from), Fail::Flush(from)] {
             let (wire, ran, written) = written_exchange(own, Some(fail)).await;
-            let cut = written.lock().unwrap().failed_at.expect("the operation returned an error");
+            let written = written.lock().unwrap();
+            let cut = written.failed_at.expect("the operation returned an error");
             match fail {
                 Fail::Write(_) => assert_eq!(cut, from, "own: {own}; write failure offset"),
                 Fail::Flush(_) => assert!((from..=body_end).contains(&cut), "own: {own}; flush failure offset: {cut}"),
@@ -330,6 +339,11 @@ async fn write_and_flush_errors_end_the_connection_before_the_request_behind_the
             assert_eq!(wire.len(), cut, "own: {own}, {fail:?}; no bytes after the error");
             assert_eq!(undated(&wire), undated(&complete[..cut]), "own: {own}, {fail:?}; valid prefix");
             assert_eq!(*ran.lock().unwrap(), ["before", "case"], "own: {own}, {fail:?}");
+            assert_eq!(
+                (written.writes_after_error, written.flushes_after_error),
+                (0, 0),
+                "own: {own}, {fail:?}; no write or flush after the error"
+            );
         }
         results.push(undated(&complete));
     }
@@ -337,7 +351,7 @@ async fn write_and_flush_errors_end_the_connection_before_the_request_behind_the
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_large_always_ready_response_to_a_departing_reader_is_a_valid_prefix() {
+async fn a_large_response_to_a_departing_reader_is_a_valid_prefix() {
     const SIZE: usize = 512;
     const PIECES: u32 = 8_192;
     const FULL: usize = SIZE * PIECES as usize;
@@ -350,11 +364,26 @@ async fn a_large_always_ready_response_to_a_departing_reader_is_a_valid_prefix()
     let mut complete = Vec::new();
     for own in BOTH {
         let mut control = None;
-        for leaves in [false, true] {
+        for (leaves, hold_last) in [(false, false), (true, false), (true, true)] {
             let ran = Ledger::default();
-            let case = move || {
-                let pieces = stream::iter((0..PIECES).map(move |index| Ok(Bytes::copy_from_slice(&piece(index)))));
-                sized(unknown(pieces), "4194304")
+            let (at_last, release_last) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            let case = {
+                let (at_last, release_last) = (at_last.clone(), release_last.clone());
+                move || {
+                    let end = PIECES - u32::from(hold_last);
+                    let pieces = stream::iter((0..end).map(move |index| Ok(Bytes::copy_from_slice(&piece(index)))));
+                    let (at_last, release_last) = (at_last.clone(), release_last.clone());
+                    let last = stream::once(async move {
+                        if !hold_last {
+                            return None;
+                        }
+                        at_last.notify_one();
+                        release_last.notified().await;
+                        Some(Ok(Bytes::copy_from_slice(&piece(end))))
+                    })
+                    .filter_map(ready);
+                    sized(unknown(pieces.chain(last)), "4194304")
+                }
             };
             let capacity = 8 * 1024 * 1024;
             let mut client = BufReader::new(connect(app(&ran, case), own, capacity));
@@ -365,15 +394,25 @@ async fn a_large_always_ready_response_to_a_departing_reader_is_a_valid_prefix()
             let large_head = head(&mut client).await;
             assert!(framed(&large_head, "case", ("content-length", b"4194304")).is_empty());
             before.extend(large_head);
-            // The entire answer fits without the client making space. Only cooperative yields
-            // can affect where it is cut, not a write blocked on pipe capacity (docs/design.md#choice-own-http1).
+            // The entire answer fits without the client making space. In the always-ready arm,
+            // the cut depends on when the task yields, not pipe capacity (docs/design.md#choice-own-http1).
             assert!(before.len() + FULL < capacity);
             let mut data = vec![0; FIRST];
             tokio::time::timeout(SOON, client.read_exact(&mut data)).await.unwrap().unwrap();
             assert!(data.len() < FULL && data.starts_with(&piece(0)), "own: {own}; read part of the body before closing");
             if leaves {
+                if hold_last {
+                    tokio::time::timeout(SOON, at_last.notified()).await.expect("the last piece is held");
+                }
                 client.get_mut().shutdown().await.unwrap();
+                if hold_last {
+                    // Both EOF and the last piece are ready when the server is polled again.
+                    release_last.notify_one();
+                }
                 data.extend(eof(&mut client).await);
+                if hold_last {
+                    assert!(data.len() < FULL, "own: {own}; finished the reply after the reader's end was observable");
+                }
                 let (heads, whole): &(Vec<u8>, Vec<u8>) = control.as_ref().unwrap();
                 assert_eq!(&undated(&before), heads, "own: {own}");
                 assert!(whole.starts_with(&data), "own: {own}; invalid prefix of {} bytes", data.len());
