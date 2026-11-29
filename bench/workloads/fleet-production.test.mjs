@@ -123,6 +123,18 @@ function fixture(t, mode = "success", fakeRoleGroup, dispatch) {
       assert.equal(source.split(before).length, 2, "review validation checkout seam");
       source = source.replace(before, `const checkout = ${JSON.stringify(checkout)};`);
     }
+    if (file === "bench/workloads/fleet-verify.mjs" && dispatch?.invalidateGroup) {
+      const afterSnapshot = "last = snapshot();";
+      assert.equal(source.split(afterSnapshot).length, 2, "retained monitor final snapshot seam");
+      source = source.replace(afterSnapshot, afterSnapshot + `
+  if (revocationWorker?.args?.[revocationWorker.args.indexOf('--group') + 1] === ${JSON.stringify(dispatch.invalidateGroup)}) {
+    const successor = join(revocationWorker.args[revocationWorker.args.indexOf('--state-dir') + 1], 'groups-r21', 'state.json');
+    const invalid = join(local, 'monitor-invalid.json');
+    if (present(successor) && JSON.parse(regular(successor)).createIntentAt && !present(invalid))
+      writeRevocation(invalid, '{}', { flag: 'wx' });
+  }
+`) + "\nimport { workerData as revocationWorker } from 'node:worker_threads';\nimport { writeFileSync as writeRevocation } from 'node:fs';\n";
+    }
     if (file === "bench/workloads/cloud-production.mjs") {
       // Change defaults only. The actual productionMain body, approval gates,
       // transport, controller and worker protocol remain the production code.
@@ -956,7 +968,9 @@ test("continuation child refuses a historical staged lock acquired after parent 
 
 test("a retained terminal download only allows a different monitored group beside the exact owned host", { timeout: 90000 }, async (t) => {
   const first = "json-api", second = "localized-marketplace", denied = "hardening", changed = "live-delivery",
-    p = fixture(t, "success", undefined, { path: [first, "receipts", "retained-download.json"], retainedReceipt: true, group: changed });
+    revoked = "recoverable-live", p = fixture(t, "success", undefined, {
+      path: [first, "receipts", "retained-download.json"], retainedReceipt: true, group: changed, invalidateGroup: revoked,
+    });
   fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
   p.deps.inspect = () => assert.fail("no result to inspect");
   const args = (group, round = "r21") => [round, "--continuation-root", p.h.base, "--group", group];
@@ -997,6 +1011,7 @@ test("a retained terminal download only allows a different monitored group besid
   assert.equal(await prepare(second), 3);
   assert.equal(await prepare(denied), 3);
   assert.equal(await prepare(changed), 3);
+  assert.equal(await prepare(revoked), 3);
   const reject = await approve(denied), report = await inspectContinuation(p.h.base, p.deps);
   assert.equal(report.report.status, "incomplete");
   const prior = report.report.groups.find((row) => row.group === first);
@@ -1019,6 +1034,15 @@ test("a retained terminal download only allows a different monitored group besid
     assert.equal(p.events().filter((row) => row.method === "POST").length, 1);
     assert.ok(protectedFiles.slice(0, -1).every((file, i) => fs.readFileSync(file).equals(before[i])), "original collector files unchanged");
   } finally { fs.writeFileSync(record, before.at(-1)); }
+  const invalid = path.join(local, "monitor-invalid.json");
+  try {
+    assert.equal(await fleetMain(await approve(revoked), p.deps), 2, "a revocation after the final snapshot blocks dispatch");
+    assert.ok(fs.existsSync(invalid), "fixture revoked the old monitor after intent");
+    const refused = p.saved(path.join(revoked, revoked));
+    assert.equal(refused.status, "reserved"); assert.equal(refused.createIntentAt, undefined);
+    assert.equal(p.events().filter((row) => row.method === "POST").length, 1);
+    assert.ok(protectedFiles.every((file, i) => fs.readFileSync(file).equals(before[i])), "prior custody unchanged");
+  } finally { if (fs.existsSync(invalid)) fs.unlinkSync(invalid); }
   assert.equal(await fleetMain(await approve(second), p.deps), 3);
   assert.deepEqual(p.events().filter((row) => row.method === "POST").map(({ group }) => group), [first, second]);
   assert.deepEqual(p.events().filter((row) => row.group === first), original);
