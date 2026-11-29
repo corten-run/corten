@@ -2911,7 +2911,37 @@ not acquire proof from later observations: failed historical r21 stays invalid.
 Collection hashes the remote archive, reserves a download destination, preserves
 interrupted bytes and verifies SHA256 before extraction. A separate synced copy is
 kept as `results.tgz`. The original download remains retained too. A retry never
-replaces an unexplained download/archive. Extraction destinations are fresh private
+replaces an unexplained download/archive. For an ordinary collect of a terminal
+unit with a closed monitor, the controller retains the original boot-bound hash
+observation in `results.tgz.expected.sha256` before reserving the download. An
+existing observation must stay unchanged and match a fresh read-only hash before
+the first download, even if systemd has discarded the unit's terminal history.
+Once an observation exists, the controller will not repack a missing archive.
+Without one, the initial terminal collection can still reconstruct a missing
+archive when its unit history permits. The observation is pinned only after the
+final name is published; a lone `.stage` is discarded, not used as an original
+observation. A hard stop can leave the final observation and its `.stage` as two
+hard links to the same file. Collection refuses that pair. After resolving
+retained-lock custody, verify the links name the same
+regular file, keep a byte copy and the proof outside the state roots, and remove
+only the proved `.stage` alias. Do not continue if the links or bytes cannot be
+accounted for or a download was already reserved.
+The supervised transfer checks its lock and reserved download file even without
+a saved observation. It also checks any saved observation. These checks run
+before SFTP, before saving its acknowledgement and before archive publication;
+the transfer requires its exact pending state at dispatch. The acknowledgement
+replaces that state only through the controller's own synced receipt stage.
+Ordinary collection publishes the verified synced copy by hard link and never
+replaces an existing `results.tgz`; it needs hard-link support in the state
+directory. An unexplained
+final archive or interrupted `.synced` copy stays for custody inspection, not
+automatic adoption. Supervised collection still checks its lock before DELETE.
+This file is not a verified local archive, a transport acknowledgement or an
+authorization to collect again. If the download is unacknowledged, retain the
+original lock, ledger and download without retrying or repacking. Verify the
+original process tree under the retained-lock custody step before any operator
+action. Older attempts without this file do not gain the missing original digest
+from a later hash read. Extraction destinations are fresh private
 directories recorded before writing. Failed partial directories remain retained;
 a retry uses a new one. No evidence is imported into the measured repository.
 
