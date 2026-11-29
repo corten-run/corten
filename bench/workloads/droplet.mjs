@@ -1950,6 +1950,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           assert.fail("offline handoff not acknowledged; preserve host");
         }
         const sealed = state.control?.monitor?.phase === "closed" || offlineAck;
+        const expected = !state.archiveSha256 && state.control?.monitor?.phase === "closed" && !options.r21MeasuredCheckout
+          ? `${archive}.expected.sha256` : undefined;
+        const savedObservation = expected && lstatSync(expected, { throwIfNoEntry: false }) ? regular(expected, 128) : undefined;
         const groupedCandidate = !options.r21MeasuredCheckout && state.status === "running" && groupedFailureCandidate(state);
         if (groupedCandidate && failedMonitorRecovery) assert.ok(state.launchHostKeySha256, "no launch-established host key; preserve host");
         const grouped = groupedCandidate && state.launchHostKeySha256
@@ -2054,16 +2057,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
 test -f /bench/results.tgz && test ! -L /bench/results.tgz && test "$(stat -c '%s' -- /bench/results.tgz)" -le ${archiveLimit}
 else ${pack}; fi` : pack, 11 * 60000);
           const terminal = unitState === "terminal" && !options.r21MeasuredCheckout;
-          const expected = state.control?.monitor?.phase === "closed" && terminal ? `${archive}.expected.sha256` : undefined;
-          const savedObservation = expected && lstatSync(expected, { throwIfNoEntry: false });
           const { hash } = await remoteHash(sealed && terminal && !savedObservation), download = `${archive}.download`;
           let beforeTransfer;
-          if (expected) {
+          if (expected && (terminal || savedObservation)) {
             // Keep the original remote digest even if SFTP never acknowledges.
             const bytes = Buffer.from(`${hash}  results.tgz\n`);
             heldLock.own();
-            if (lstatSync(expected, { throwIfNoEntry: false }))
-              assert.ok(regular(expected, bytes.length).equals(bytes), "original archive hash observation differs; preserve host");
+            if (savedObservation) assert.ok(savedObservation.equals(bytes), "original archive hash observation differs; preserve host");
             else durableNew(expected, bytes, heldLock.own);
             beforeTransfer = () => {
               heldLock.own();

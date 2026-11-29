@@ -1,6 +1,6 @@
 // Real controller with fake argv transport/provider responses. No host operations.
 import assert from "node:assert/strict";
-import fs, { existsSync, linkSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import fs, { existsSync, linkSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
 import test from "node:test";
@@ -427,33 +427,37 @@ test("an unacknowledged terminal archive download retains custody and refuses a 
   assert.equal(readFileSync(download).length, 0); assert.equal(h.calls.length, calls); assert.equal(h.deletes, 0);
 });
 
-test("a saved terminal archive observation must agree before any download is reserved", async t => {
-  for (const agrees of [true, false]) {
+for (const observation of ["same", "different", "rewritten", "removed", "expired unit"]) {
+  test(`a saved terminal archive observation still governs transfer: ${observation}`, async t => {
     const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
     const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
     closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
     const expected = join(h.local, "results.tgz.expected.sha256");
-    let record;
+    const hash = h.run("ssh", [`root@${h.saved().ip}`, "CORTEN_IDLE sha256sum <&3"], 1000).stdout.slice(0, 64);
+    const other = (hash[0] === "0" ? "1" : "0") + hash.slice(1);
+    const line = value => `${value}  results.tgz\n`;
+    const record = line(observation === "same" ? hash : other);
+    writeFileSync(expected, record, { flag: "wx" });
+    if (observation === "expired unit") h.flags.expired = true;
     const task = h.task({ run(...args) {
       const result = h.run(...args);
-      if (!record && args[0] === "ssh" && args[1].at(-1).includes("sha256sum <&3")) {
-        const hash = result.stdout.slice(0, 64);
-        const other = (hash[0] === "0" ? "1" : "0") + hash.slice(1);
-        record = `${agrees ? hash : other}  results.tgz\n`;
-        writeFileSync(expected, record, { flag: "wx" });
+      if (args[0] === "ssh" && args[1].at(-1).includes("sha256sum <&3")) {
+        if (observation === "rewritten") writeFileSync(expected, line(hash));
+        if (observation === "removed") unlinkSync(expected);
       }
       return result;
     } });
-    if (agrees) {
+    if (observation === "same") {
       assert.equal(await task.collect(), 1); assert.equal(h.deletes, 1);
     } else {
       await assert.rejects(task.collect(), /original archive hash observation differs/);
       assert.ok(!existsSync(join(h.local, "results.tgz.download")));
       assert.equal(h.saved().archiveSha256, undefined); assert.equal(h.deletes, 0);
     }
-    assert.equal(readFileSync(expected, "utf8"), record);
-  }
-});
+    if (observation === "removed") assert.ok(!existsSync(expected));
+    else assert.equal(readFileSync(expected, "utf8"), observation === "rewritten" ? line(hash) : record);
+  });
+}
 
 test("losing the operation lock during the archive hash does not publish or download", async t => {
   const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
