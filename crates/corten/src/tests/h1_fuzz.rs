@@ -609,16 +609,19 @@ fn bare_lf_among_trailers(body: &[u8]) -> bool {
 
 /// Whether the request behind the first `answered` of `sent` ([`unanswered_from`]) has a head
 /// with a `Content-Length` line and a `Transfer-Encoding` line, and, for a head with the second
-/// alone, whether its chunked body has a bare LF among its trailers.
-fn framings_of(sent: &[u8], answered: usize) -> Option<(bool, bool)> {
+/// alone, whether its chunked body has a bare LF among its trailers; and whether it is a `HEAD`.
+fn framings_of(sent: &[u8], answered: usize) -> Option<(bool, bool, bool)> {
     let from = unanswered_from(sent, answered)?;
     let mut headers = [httparse::EMPTY_HEADER; 100];
     let mut request = httparse::Request::new(&mut headers);
     let httparse::Status::Complete(head) = request.parse(&sent[from..]).ok()? else { return None };
     let named = |name: &str| request.headers.iter().any(|header| header.name.eq_ignore_ascii_case(name));
     let (length, chunks) = (named("content-length"), named("transfer-encoding"));
-    Some((length && chunks, !length && chunks && bare_lf_among_trailers(&sent[from + head..])))
+    Some((length && chunks, !length && chunks && bare_lf_among_trailers(&sent[from + head..]), request.method == Some("HEAD")))
 }
+
+/// A stricter class, the index of the request refused by it, and whether that request is a `HEAD`.
+type Refused = (&'static str, usize, bool);
 
 /// The stricter class, [`BARE_LF`] or [`BOTH_FRAMINGS`], that the bytes of the request Corten's
 /// connection refused describe, where they describe one: that request is found behind the ones
@@ -627,20 +630,21 @@ fn framings_of(sent: &[u8], answered: usize) -> Option<(bool, bool)> {
 /// the request answered last, with a 400 of the connection's own, and its head has a line of each
 /// name. A bare LF: it is the request answered last, or the one behind it where the connection
 /// sent no answer to it, and its head is chunked, with no length, and its trailers have one.
-/// The result includes the refused request's index, which is the number of answers before it.
-fn class_by_bytes(sent: &[u8], own: &Outcome) -> Option<(&'static str, usize)> {
+/// The result includes the refused request's index, which is the number of answers before it,
+/// and whether it is a `HEAD`, whose answer has no body whatever its head says.
+fn class_by_bytes(sent: &[u8], own: &Outcome) -> Option<Refused> {
     let ours = all(own);
     if let Some(last) = ours.len().checked_sub(1) {
-        if let Some((both, bare_lf)) = framings_of(sent, last) {
+        if let Some((both, bare_lf, head)) = framings_of(sent, last) {
             if both && ours[last] == (Answer { status: 400, apps: false }) {
-                return Some((BOTH_FRAMINGS, last));
+                return Some((BOTH_FRAMINGS, last, head));
             }
             if bare_lf {
-                return Some((BARE_LF, last));
+                return Some((BARE_LF, last, head));
             }
         }
     }
-    framings_of(sent, ours.len()).filter(|&(_, bare_lf)| bare_lf).map(|_| (BARE_LF, ours.len()))
+    framings_of(sent, ours.len()).filter(|&(_, bare_lf, _)| bare_lf).map(|(_, _, head)| (BARE_LF, ours.len(), head))
 }
 
 /// Every answer a server sent, to the stream and to the last request.
@@ -677,16 +681,16 @@ fn chunked_or_cut(body: &[u8]) -> bool {
     let mut at = 0;
     loop {
         let rest = &body[at..];
-        let digits = rest.iter().take_while(|byte| byte.is_ascii_hexdigit()).count();
-        if rest.len() == digits {
+        if rest.is_empty() {
             return true;
         }
-        if digits == 0 || !line_end(&rest[digits..]) {
-            return false;
-        }
+        let digits = rest.iter().take_while(|byte| byte.is_ascii_hexdigit()).count();
         let Some(size) = std::str::from_utf8(&rest[..digits]).ok().and_then(|size| usize::from_str_radix(size, 16).ok()) else {
             return false;
         };
+        if !line_end(&rest[digits..]) {
+            return false;
+        }
         let Some(data) = rest.get(digits + 2..) else { return true };
         if size == 0 {
             return data.len() <= 2 && line_end(data);
@@ -704,10 +708,10 @@ fn chunked_or_cut(body: &[u8]) -> bool {
 
 /// The end of the captured final response, or zero when none began. A streaming body can be
 /// cut short when the app was already writing, but the head must be complete and use CRLF, and
-/// nothing may be behind the body the head frames: more than its length (fewer is a cut, or the
-/// answer to a `HEAD`, whose method the judge does not see), anything behind the last chunk, or
-/// any byte behind a status that has no body. A body with neither framing runs to the close.
-fn bare_lf_reply(wire: &[u8]) -> Option<usize> {
+/// nothing may be behind the body the head frames: any byte behind the answer to a `HEAD`
+/// (`head`) or a status that has no body, whatever lengths its head gives; more than its length
+/// (fewer is a cut); anything behind the last chunk. A body with neither framing runs to the close.
+fn bare_lf_reply(wire: &[u8], head: bool) -> Option<usize> {
     let final_reply = wire.strip_prefix(CONTINUE).unwrap_or(wire);
     if final_reply.is_empty() {
         return Some(0);
@@ -717,12 +721,14 @@ fn bare_lf_reply(wire: &[u8]) -> Option<usize> {
     let body = &final_reply[response_head(final_reply, &mut response)?..];
     let code = response.code.filter(|code| *code >= 200)?;
     let value = |name: &str| response.headers.iter().find(|field| field.name.eq_ignore_ascii_case(name)).map(|field| field.value);
-    let framed = if value("transfer-encoding").is_some() {
+    let framed = if head || matches!(code, 204 | 304) {
+        body.is_empty()
+    } else if value("transfer-encoding").is_some() {
         chunked_or_cut(body)
     } else if let Some(length) = value("content-length") {
         std::str::from_utf8(length).ok().and_then(|length| length.parse().ok()).is_some_and(|length: usize| body.len() <= length)
     } else {
-        body.is_empty() || !matches!(code, 204 | 304)
+        true
     };
     framed.then_some(wire.len())
 }
@@ -731,9 +737,9 @@ fn bare_lf_reply(wire: &[u8]) -> Option<usize> {
 /// longer ([`refused_head_reaches`]). `stricter`: the class and index of the refused request,
 /// where the stream's bytes describe it ([`class_by_bytes`]) and Corten's own count of the
 /// rule's refusals says it refused by it: either alone lists nothing.
-fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<(&'static str, usize)>) -> Verdict {
+fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<Refused>) -> Verdict {
     match (differs(hyper, own, reaches_limit), stricter) {
-        (verdict @ Verdict::Unlisted(_), Some((class, index))) => {
+        (verdict @ Verdict::Unlisted(_), Some((class, index, head))) => {
             let (theirs, ours) = (hyper.wire(), own.wire());
             let (Some(theirs), Some(earlier)) = (before_answer(&theirs, index), before_answer(&ours, index)) else {
                 return Verdict::Unlisted("the bytes before the refused answer differ");
@@ -744,7 +750,7 @@ fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<(
             let reply = &ours[earlier.len()..];
             let end = match class {
                 BOTH_FRAMINGS => empty_refusal(reply, 400).then_some(reply.len()),
-                BARE_LF => bare_lf_reply(reply),
+                BARE_LF => bare_lf_reply(reply, head),
                 _ => unreachable!("not a stricter class: {class}"),
             };
             let Some(end) = end else { return Verdict::Unlisted("the refused answer is incomplete or misframed") };
@@ -1671,7 +1677,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         if !(theirs.after.0.is_empty() && ours.after.0.is_empty()) {
             sent.extend_from_slice(last_request(index).as_bytes());
         }
-        let stricter = counted.and_then(|counted| class_by_bytes(&sent, &ours).filter(|(class, _)| *class == counted));
+        let stricter = counted.and_then(|counted| class_by_bytes(&sent, &ours).filter(|(class, ..)| *class == counted));
         let verdict = judge(&theirs, &ours, refused_head_reaches(&sent, &theirs, limits[index % 2]), stricter);
         let verdict = match verdict {
             Verdict::Unlisted(_) | Verdict::Laxer(_) => {
@@ -2141,19 +2147,19 @@ fn the_judge_names_each_kind_of_difference() {
         (outcome(&two, true, ""), outcome(&(one.clone() + &refusal), true, ""), BOTH_FRAMINGS, 1),
     ]);
     for (hyper, own, class, index) in listed {
-        assert_eq!(stricter(&hyper, &own, Some((class, index))), Verdict::Listed(class), "{hyper:?} against {own:?}");
+        assert_eq!(stricter(&hyper, &own, Some((class, index, false))), Verdict::Listed(class), "{hyper:?} against {own:?}");
         // Not of a stream in which no request was refused for one.
         assert!(matches!(stricter(&hyper, &own, None), Verdict::Unlisted(_)), "{hyper:?} against {own:?}");
     }
     // Not where Corten's connection is the laxer, kept its connection, or answered a request
     // before that one otherwise than hyper's; and the same is the same.
     for name in [BARE_LF, BOTH_FRAMINGS] {
-        let class = Some((name, 0));
+        let class = Some((name, 0, false));
         assert!(matches!(stricter(&outcome(&one, true, ""), &outcome(&two, true, ""), class), Verdict::Laxer(_)));
         assert!(matches!(stricter(&outcome(&refusal, true, ""), &outcome(&one, true, ""), class), Verdict::Laxer(_)));
         assert!(matches!(stricter(&outcome(&one, false, &one), &outcome(&failed, false, ""), class), Verdict::Unlisted(_)));
         assert_eq!(stricter(&outcome(&one, true, ""), &outcome(&one, true, ""), class), Verdict::Same);
-        let class = Some((name, 1));
+        let class = Some((name, 1, false));
         let hyper = outcome(&one, false, &two);
         for earlier in [app(404, ""), app(200, "ho"), one.replace("date: -", "x-other: yes\r\ndate: -")] {
             let own = outcome(&(earlier + &failed), true, "");
@@ -2166,7 +2172,7 @@ fn the_judge_names_each_kind_of_difference() {
     // where hyper's answer before it differs.
     let theirs = outcome(&one, false, &app(400, "Bad request."));
     let refused = outcome(&one, false, &refusal);
-    let both = Some((BOTH_FRAMINGS, 1));
+    let both = Some((BOTH_FRAMINGS, 1, false));
     assert_eq!(stricter(&theirs, &refused, both), Verdict::Listed(BOTH_FRAMINGS));
     let kept = Outcome { before: one.as_str().into(), closed: false, after: refusal.as_str().into(), closed_after: false };
     assert!(matches!(stricter(&theirs, &kept, both), Verdict::Unlisted(_)), "{kept:?}");
@@ -2180,14 +2186,14 @@ fn the_judge_names_each_kind_of_difference() {
             &outcome("HTTP/1.1 400 Bad Request\r\n", true, ""),
             &outcome("HTTP/1.1 431 Request Header Fields Too Large\r\n", true, ""),
         ),
-        stricter(&theirs, &outcome(&one, false, "HTTP/1.1 200 X\r\n"), Some((BARE_LF, 1))),
+        stricter(&theirs, &outcome(&one, false, "HTTP/1.1 200 X\r\n"), Some((BARE_LF, 1, false))),
     ];
     assert!(truncated.iter().all(|verdict| matches!(verdict, Verdict::Unlisted(_))), "incomplete responses: {truncated:?}");
     // A bare-LF refusal without a final answer must still match every answer before it. An
     // interim response belongs to the request being answered, not the preceding one.
     let go_on = "HTTP/1.1 100 Continue\r\n\r\n";
     let hyper = outcome(&one, false, &format!("{go_on}{one}"));
-    let class = Some((BARE_LF, 1));
+    let class = Some((BARE_LF, 1, false));
     assert_eq!(stricter(&hyper, &outcome(&one, true, ""), class), Verdict::Listed(BARE_LF));
     assert!(matches!(stricter(&hyper, &outcome(&app(200, "ho"), true, ""), class), Verdict::Unlisted(_)));
     assert!(matches!(stricter(&hyper, &outcome(&format!("{go_on}{one}"), true, ""), class), Verdict::Unlisted(_)));
@@ -2237,7 +2243,7 @@ fn judge_does_not_list_trailing_bytes_or_moved_headers_on_a_split_head_limit_ref
 fn judge_uses_the_close_behind_a_split_final_reply() {
     let hyper = split_reply("", OK_REPLY);
     let mut own = split_reply(BAD_REQUEST, EMPTY_REFUSAL_HEAD);
-    let class = Some((BOTH_FRAMINGS, 0));
+    let class = Some((BOTH_FRAMINGS, 0, false));
     assert_eq!(judge(&hyper, &own, false, class), Verdict::Listed(BOTH_FRAMINGS));
     own.closed_after = false;
     assert!(matches!(judge(&hyper, &own, false, class), Verdict::Unlisted(_)));
@@ -2255,7 +2261,7 @@ fn judge_does_not_list_bare_line_ends_in_a_final_reply_head() {
     for (bad, long) in malformed(BAD_REQUEST).into_iter().zip(malformed(LONG_HEAD)) {
         let own = split_reply("", &bad);
         for class in [BARE_LF, BOTH_FRAMINGS] {
-            let verdict = judge(&hyper, &own, false, Some((class, 0)));
+            let verdict = judge(&hyper, &own, false, Some((class, 0, false)));
             assert!(matches!(verdict, Verdict::Unlisted(_)), "{class}: {verdict:?}");
         }
         let verdict = judge(&split_reply("", &long), &own, true, None);
@@ -2268,11 +2274,18 @@ fn judge_lists_a_bare_lf_refusal_with_an_interrupted_streaming_reply() {
     let head = "HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\ntransfer-encoding: chunked\r\n\r\n";
     let hyper = split_reply("", &format!("{head}4\r\na\nbc\r\n0\r\n\r\n"));
     let own = split_reply(head, "4\r\na\n");
-    assert_eq!(judge(&hyper, &own, false, Some((BARE_LF, 0))), Verdict::Listed(BARE_LF));
+    assert_eq!(judge(&hyper, &own, false, Some((BARE_LF, 0, false))), Verdict::Listed(BARE_LF));
     // Cut anywhere.
     for cut in ["4", "4\r", "4\r\na\nbc", "4\r\na\nbc\r", "4\r\na\nbc\r\n0\r\n", "4\r\na\nbc\r\n0\r\n\r"] {
         let own = split_reply(head, cut);
-        assert_eq!(judge(&hyper, &own, false, Some((BARE_LF, 0))), Verdict::Listed(BARE_LF), "{cut:?}");
+        assert_eq!(judge(&hyper, &own, false, Some((BARE_LF, 0, false))), Verdict::Listed(BARE_LF), "{cut:?}");
+    }
+    // At every byte of a body whose size has two digits, in capitals.
+    let body = format!("1A\r\n{}\r\n0\r\n\r\n", "a".repeat(0x1a));
+    let hyper = split_reply("", &format!("{head}{body}"));
+    for cut in 1..body.len() {
+        let own = split_reply(head, &body[..cut]);
+        assert_eq!(judge(&hyper, &own, false, Some((BARE_LF, 0, false))), Verdict::Listed(BARE_LF), "{cut}");
     }
 }
 
@@ -2281,7 +2294,7 @@ fn judge_lists_a_bare_lf_refusal_with_an_interrupted_streaming_reply() {
 #[test]
 fn judge_does_not_list_bytes_behind_a_framed_bare_lf_reply() {
     let hyper = split_reply("", OK_REPLY);
-    let class = Some((BARE_LF, 0));
+    let class = Some((BARE_LF, 0, false));
     let chunked = "HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\ntransfer-encoding: chunked\r\n\r\n";
     let replies = [
         format!("{BAD_REQUEST}{EMPTY_REFUSAL_HEAD}"),
@@ -2298,9 +2311,23 @@ fn judge_does_not_list_bytes_behind_a_framed_bare_lf_reply() {
         let verdict = judge(&hyper, &split_reply(&reply, "x"), false, class);
         assert!(matches!(verdict, Verdict::Unlisted(_)), "{reply:?}: {verdict:?}");
     }
-    for misframed in ["x\r\n", "\r\n", "2\r\nhix", "2;a\r\nhi\r\n", "0\r\nx"] {
+    // A size no server writes is not a body cut short in its size line.
+    for misframed in ["x\r\n", "\r\n", "2\r\nhix", "2;a\r\nhi\r\n", "0\r\nx", "FFFFFFFFFFFFFFFFF"] {
         let verdict = judge(&hyper, &split_reply(chunked, misframed), false, class);
         assert!(matches!(verdict, Verdict::Unlisted(_)), "{misframed:?}: {verdict:?}");
+    }
+    // An answer without a body has none whatever lengths its head gives: the answer to a `HEAD`,
+    // and a 304.
+    let length = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n";
+    let unchanged = "HTTP/1.1 304 Not Modified\r\ncontent-length: 2\r\n\r\n";
+    for (reply, class) in [(length, Some((BARE_LF, 0, true))), (chunked, Some((BARE_LF, 0, true))), (unchanged, class)] {
+        let mut own = split_reply(reply, "");
+        own.closed = true;
+        assert_eq!(judge(&hyper, &own, false, class), Verdict::Listed(BARE_LF), "{reply:?}");
+        for stray in ["x", "hi", "0\r\n\r\n"] {
+            let verdict = judge(&hyper, &split_reply(reply, stray), false, class);
+            assert!(matches!(verdict, Verdict::Unlisted(_)), "{reply:?} then {stray:?}: {verdict:?}");
+        }
     }
 }
 
@@ -2335,17 +2362,20 @@ fn a_stricter_class_is_read_from_the_bytes_of_the_refused_request() {
     let after = |first: &str, second: &str| format!("{first}{second}");
     let cases = [
         // A head with both, refused by the connection itself, alone or behind an answered one.
-        (both.to_owned(), own(refusal), Some((BOTH_FRAMINGS, 0))),
-        (after(get, both), own(&after(app, refusal)), Some((BOTH_FRAMINGS, 1))),
+        (both.to_owned(), own(refusal), Some((BOTH_FRAMINGS, 0, false))),
+        (after(get, both), own(&after(app, refusal)), Some((BOTH_FRAMINGS, 1, false))),
         // Not answered by the connection's own 400, or not the request it refused.
         (both.to_owned(), own(app), None),
         (after(both, get), own(&after(app, refusal)), None),
         (after(get, &both.replace("content-length", "x-content-length")), own(&after(app, refusal)), None),
         // A bare LF among the trailers of the request answered last, or of the one behind it
         // where it was not answered.
-        (lf.to_owned(), own(app), Some((BARE_LF, 0))),
-        (after(get, lf), own(app), Some((BARE_LF, 1))),
-        (after(get, lf), own(&after(app, app)), Some((BARE_LF, 1))),
+        (lf.to_owned(), own(app), Some((BARE_LF, 0, false))),
+        (after(get, lf), own(app), Some((BARE_LF, 1, false))),
+        (after(get, lf), own(&after(app, app)), Some((BARE_LF, 1, false))),
+        // Its method is read with it: the answer to a `HEAD` has no body.
+        (lf.replace("POST", "HEAD"), own(app), Some((BARE_LF, 0, true))),
+        (after(get, &both.replace("POST", "HEAD")), own(&after(app, refusal)), Some((BOTH_FRAMINGS, 1, true))),
         // Not with each trailer ended by a CRLF, or a bare LF in a chunk's data.
         (crlf.clone(), own(app), None),
         (crlf.replace("hello", "he\nlo"), own(app), None),
