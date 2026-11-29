@@ -13721,8 +13721,14 @@ rules something out.
     for this change's cycles sends no browser header lines (as described above). Until such a
     reading is made a saving on a browser's request is claimed in instructions alone.
 
-    The long run tests both connections on the tree as it stands. A pass on a `main` tip
-    covers every change merged through that tip, whether or not each had its own run. A tip
+    The long run tests both connections on the tree as it stands, so a pass is evidence about
+    that tree and not about each change in it: a difference one change brings and a later one
+    removes before a tip is tested is never seen. This condition used to ask that the gate had
+    run on every change to either connection. The repository's branch rules stay as they are
+    (the maintainer's decision, 2026-11-29: no requirement that a branch be up to date and no
+    merge queue), and under them a candidate's run can be on an older base, so a run of every
+    change as it lands cannot be promised. The condition is therefore restated on trees, which
+    is narrower in that one respect and is what an app is given. A tip
     the gate did not run on is not covered. The pull request that makes the connection the
     default must pass the long run on its candidate merge before it merges, and the long
     run on `main` must pass at that exact merge commit. If that run fails, turn the default

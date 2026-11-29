@@ -311,8 +311,9 @@ A `rust` result from before the step existed does not cover the long run. If the
 without another PR run, CI can catch a difference after landing when it checks the `main` tip;
 it cannot prevent that merge. A local run does not replace the hosted check.
 
-The long run tests both connections on the tree as it stands. A pass on `main` covers every
-change merged through the tested tip, including changes without their own run. It does not
+The long run tests both connections on the tree as it stands. A pass on `main` is evidence about
+the tested tip's tree, not about each change in it: a difference one change brings and a later
+one removes before a tip is tested is never seen. It does not
 cover an untested tip. The pull request making Corten's connection the default must pass the
 long run on its candidate before merging, and the long run on `main` must pass at that exact
 merge commit. If it fails there, turn the default back off before releasing anything from `main`.
