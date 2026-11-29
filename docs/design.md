@@ -1510,7 +1510,10 @@ rules something out.
     matchit: a connection loop, stages, a router, handlers and the readers they take. axum left
     it in four steps, each measured, and tower's traits stay only at its edges: `App::layer`
     takes a tower layer, and the whole router is a tower `Service` for a server of the app's
-    own.** Each part is one of these, and each is built on the one before it:
+    own.** Keep the layer available by default for work that must surround the final response,
+    including an error page. Matched-route middleware cannot surround that work. Keeping the
+    router a service separately lets an app drive it from its own server or test.
+    Each part of the request path is built on the one before it:
 
     1. Transport: tokio's TCP listeners, and the app's own (`corten::Listener`, a TLS step in
        `serve_wrapped`). UDP is only HTTP/3's, which [Limit 14](#limit-http1) leaves to the proxy.
@@ -2168,11 +2171,17 @@ rules something out.
     such a reader until the send timeout's wait started over at each report of room, and a
     slower reader that takes its bytes in bursts is still cut at a 2-second timeout
     (Protocol, item 2 above));
+    reasoned (the examples and starter do not install a tower layer, but the Chase Sets pilot
+    starts a tracing span in one, names it in matched-route middleware and records the final
+    status in the layer; separately, [card-market's tests](../examples/card-market/src/app.rs)
+    drive the router as a service);
     value (fast and proven fast, Value 1; small surface, deliberate dependencies, Value 6; correctness before speed,
     which is why the dispatch suite comes first and an opt-in protocol must not silently
     weaken a security bound even though the no-proxy live app already fails).
 
-    Revisit when: a router of Corten's cannot pass the dispatch suite without changing a case
+    Revisit when: ordinary middleware can cover the whole-request uses above or a breaking
+    change in tower's traits would reach apps (revisit the tower edge); a router of Corten's
+    cannot pass the dispatch suite without changing a case
     (other than the deliberate `501` and empty-segment changes migration step 1 records), or
     counts more than axum's on any request measured in step 2 (that step then waits, and this
     Choice says why); a `Response<Body>` grows past 128 bytes (step 4); Corten's own
@@ -2310,7 +2319,10 @@ rules something out.
     not change its path; 2026-11-25, the
     answer head Corten's own HTTP/1.1 connection writes read against hyper 1.12.0's encoder, and
     `tests::the_server_writes_an_answer_s_length_from_its_body` passed on hyper's connection and
-    on Corten's own, at `596a8a353`.
+    on Corten's own, at `596a8a353`; 2026-11-29, the examples and starter at `dfc2ea497` and
+    the [pilot's trace implementation](https://github.com/chase-sets/chase-sets/blob/df07713193ddf8c6bc54d3933e892ccd07111ed3/deployables/corten-pilot/platform/src/telemetry.rs#L218-L291)
+    and [app that installs it](https://github.com/chase-sets/chase-sets/blob/df07713193ddf8c6bc54d3933e892ccd07111ed3/deployables/corten-pilot/marketplace/src/app.rs#L1998-L2003)
+    at `chase-sets/chase-sets@df0771319`.
 
 26. <a id="choice-derived-deserialize"></a>**`#[derive(Fields)]`, `#[derive(UrlValue)]` and `#[derive(FromJson)]`
     write serde's `Deserialize` themselves, as serde's derive writes it.** Each already reads a
