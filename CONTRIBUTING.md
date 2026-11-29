@@ -208,6 +208,11 @@ the code does not have. The folder name must be one Docker accepts in a volume n
 digits, `_`, `.` and `-`). The registry volume, `corten-cargo`, holds only downloaded crates and
 is shared. When you remove a checkout, remove its two volumes too.
 
+For a new contributor-tool test that runs on any checkout without extra setup, put a
+`*.test.mjs` file directly in `scripts/contributor/`. `npm run check` runs those files
+without a change to `package.json`. Keep tests that need a browser, Docker, a particular
+platform or a benchmark fixture in the suite that provides it.
+
 `npm run check` fails on a commit the Markdown cites that is not on the checkout's history or
 under `refs/tags/evidence/` (`scripts/design-refs.mjs`), so it needs the whole history and those
 tags, which keep cited commits no branch has. A plain `git clone` of corten-run/corten has both,
