@@ -248,6 +248,10 @@ it at the most and no more than 24 KiB; otherwise the connection is closed behin
 and the rest of the body is not read. That is hyper's rule, drawn in one place a little
 differently (item 5 below).
 
+The [request-cost kit](../../bench/request-cost/README.md#the-cases) has switch-on cases to
+help evaluate the connection. Its `post-own` row is a request with a body, and `get-handed-own`
+the requests without one behind such a request, each read on Corten's connection.
+
 The app is given the same requests, and its clients are answered in correct HTTP with the head
 hyper writes: the same lines in the same order. This is not a promise of hyper's bytes for every
 answer. A test sends both connections the same streams of bytes, well formed and not, and

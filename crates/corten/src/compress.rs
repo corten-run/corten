@@ -324,31 +324,23 @@ pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
     {
         return res;
     }
-    let (mut parts, body) = res.into_parts();
+    let (mut parts, mut body) = res.into_parts();
     vary(&mut parts.headers);
     let size = body.size_hint().exact();
     let Some(coding) = coding.filter(|_| size.is_some_and(|n| n >= MIN_SIZE)) else {
         return Response::from_parts(parts, body);
     };
-    // Exact size: a buffered page or JSON body, never a stream, so collecting it does not wait
-    // (one held `Bytes` comes back as it is, with no copy).
-    let Ok(bytes) = crate::body::to_bytes(body, usize::MAX).await else {
-        return crate::cache::unread(parts);
-    };
-    // A held value's stored form, only while the body is still its bytes: a handler or a
-    // middleware that replaced the body keeps the extension, not the bytes it stood for.
-    let stored = parts.extensions.get::<Stored>().and_then(|Stored(held)| {
-        let identity = held.identity();
-        let same = identity.as_ptr() == bytes.as_ptr() && identity.len() == bytes.len();
-        Precompressed::stored_held(held, accepts.stored().filter(|_| same)?)
-    });
-    let (encoded, coding) = match stored {
-        Some(made) => made,
-        // A kept answer's bytes in this coding are made once ([`crate::kept`]).
-        None => {
-            let encode = || Bytes::from(encode(coding, &bytes, Level::Fast));
-            (crate::kept::Kept::coded(&parts.extensions, &bytes, coding, encode), coding)
-        }
+    let (body, coding) = if let Some(bytes) = body.held_mut() {
+        let (encoded, coding) = encode_buffered(&parts.extensions, bytes, accepts, coding);
+        *bytes = encoded;
+        (body, coding)
+    } else {
+        // A body may say its size without holding its bytes whole.
+        let Ok(bytes) = crate::body::to_bytes(body, usize::MAX).await else {
+            return crate::cache::unread(parts);
+        };
+        let (encoded, coding) = encode_buffered(&parts.extensions, &bytes, accepts, coding);
+        (Body::from(encoded), coding)
     };
     parts.headers.insert(header::CONTENT_ENCODING, coding.header());
     parts.headers.remove(header::CONTENT_LENGTH);
@@ -359,7 +351,25 @@ pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
             parts.headers.insert(header::ETAG, weak);
         }
     }
-    Response::from_parts(parts, Body::from(encoded))
+    Response::from_parts(parts, body)
+}
+
+fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accepts, coding: Coding) -> (Bytes, Coding) {
+    // A held value's stored form, only while the body is still its bytes: a handler or a
+    // middleware that replaced the body keeps the extension, not the bytes it stood for.
+    let stored = extensions.get::<Stored>().and_then(|Stored(held)| {
+        let identity = held.identity();
+        let same = identity.as_ptr() == bytes.as_ptr() && identity.len() == bytes.len();
+        Precompressed::stored_held(held, accepts.stored().filter(|_| same)?)
+    });
+    match stored {
+        Some(made) => made,
+        // A kept answer's bytes in this coding are made once ([`crate::kept`]).
+        None => {
+            let encode = || Bytes::from(encode(coding, bytes, Level::Fast));
+            (crate::kept::Kept::coded(extensions, bytes, coding, encode), coding)
+        }
+    }
 }
 
 /// An event stream, compressed one event at a time with the context kept between them, or a

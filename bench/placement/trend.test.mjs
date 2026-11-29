@@ -61,6 +61,7 @@ test("the trend's plan is usable, and each field that is not is named", () => {
   bad((t) => { t.plan.head = HEAD; }, "plan.head: the run gives it");
   bad((t) => { t.plan.workloads[1].seed = 7; }, "workload unstaged: seed: the run gives it, from its date");
   bad((t) => { t.plan.workloads[0].expect = "expect.txt"; }, "workload plain: expect: the run records how the release and main answer differently");
+  bad((t) => { Object.assign(t.plan.workloads[0], { balancedPhase: true, phaseFrom: "1".repeat(64) }); }, "workload plain: trend does not run balanced blocks");
   bad((t) => { t.plan.workloads[0].K = 69; t.plan.workloads[0].sizedFrom = "last week's run"; }, 'workload plain: K: "pilot", since every run sizes K from its own pilot');
   bad((t) => { t.plan.probe.dir = "/srv/probe"; }, "plan.probe.dir: a path from this file to the probe's crate");
   bad((t) => { delete t.plan.probe; }, "plan.probe.dir");

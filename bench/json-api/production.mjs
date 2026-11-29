@@ -56,11 +56,11 @@ export function successfulUpstream(snapshot, requests) {
 export function deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, native, priorTailUnobserved = false } = {}) {
   same(raw.captureErrors, [], "timed capture recorded apparatus errors");
   assert.equal(raw.priorTailUnobserved, priorTailUnobserved, "prior server-tail observation differs");
-  const observed = deriveTimedObservation(raw, phase, options, { stream });
+  const observed = deriveTimedObservation(raw, phase, options, { stream, source: expected.source });
   if (phase !== "fixed") assert.equal(raw.command.stdoutBytes, 0, "unexpected closed native stdout");
   same(raw.identity, expected, "wrong timed phase identity");
   same(raw.tools, { nodeImageId: tools.node.imageId, k6ImageId: tools.k6.imageId }, "timed tool identity differs");
-  context = { ...context, timed: true, load: loadConfig(options, phase) };
+  context = { ...context, timed: true, load: loadConfig(options, phase, expected.source) };
   const start = raw.command.clock.startedAt, end = raw.command.clock.finishedAt;
   assert.ok(start >= Date.parse(context.runStartedAt), "timed phase precedes run");
   if (context.runFinishedAt !== undefined) assert.ok(end <= Date.parse(context.runFinishedAt), "timed phase outside terminal run clock");

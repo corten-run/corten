@@ -9,12 +9,13 @@
 # else), and refused, perf-preflight-failed, verify-failed, killed, unexpected-exit (nothing or
 # not all was turned).
 #
-# Comparisons (A is the CSV's base rows, B its head rows), placement i = 1..K of workload <w>:
+# Comparisons (A is the CSV's base rows, B its head rows), placement i of workload <w>.
+# There are K placements (4*K in balanced-phase mode) per comparison:
 #   pilot-<w>    (part pilot) base-p<p_i> against base-p<q_i>: an A/A read only for the spread of
 #                its placement medians
 #   aa-<w>       (part gated) base-p<p_i> against base-p<q_i>: the change's base against itself
 #   change-<w>   (part gated) base-p<p_i> against head-p<p_i>: the change, each side moved by the
-#                same pad
+#                same pad (q_i for head in balanced-phase mode)
 # In order:
 #   host         the plan's CPU model, when it names one, the CPU model of the A/A the K was
 #                checked from, when it was, and the plan's CPUs; then the plan's counters counted
@@ -53,7 +54,10 @@ trap 'st=$?; finish $st "unexpected-exit: run.sh stopped with status $st before 
 trap 'finish 130 "killed: run.sh got INT"' INT
 trap 'finish 143 "killed: run.sh got TERM"' TERM
 [ $# -eq 1 ] && [ -f "$1/plan/resolved.sh" ] || finish 2 "refused: usage: run.sh <work dir>   (after plan.mjs and build.sh)"
+unset PADS_HEAD PHASE_MODEL PHASE_SHA
 . "$1/plan/resolved.sh"
+K_LABEL="$K placements"
+[ -z "${PADS_HEAD:-}" ] || K_LABEL="$K balanced-phase blocks ($((4 * K)) placements per comparison)"
 B=$WORK/bin; PL=$WORK/plan
 [ -z "$(ls -A "$WORK/results" 2>/dev/null)" ] || finish 1 "refused: $WORK/results already holds a run's results, and a part is run once: no placement is rerun, replaced or dropped for its result. Keep them; only results whose progress.log has no 'turns start' line turned nothing"
 [ "$(cat "$B/built-for.txt" 2>/dev/null)" = "plan $PLAN_SHA inputs $INPUTS_SHA part $PART workload $W K $K dry $DRY" ] || finish 1 "refused: bin/ was built for '$(cat "$B/built-for.txt" 2>/dev/null)', not this plan's part $PART, workload $W, K $K and inputs: run build.sh"
@@ -63,6 +67,10 @@ command -v timeout >/dev/null || finish 1 "refused: no timeout command (coreutil
 model=$(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo)
 [ -z "$CPU_MODEL" ] || case "$model" in *"$CPU_MODEL"*) ;; *) finish 1 "refused: this host's CPU is '$model', not the plan's '$CPU_MODEL'" ;; esac
 [ -z "$SIZED_MODEL" ] || [ "$model" = "$SIZED_MODEL" ] || finish 1 "refused: this host's CPU is '$model', and K was checked from an A/A read on '$SIZED_MODEL': an A/A sizes a run on its own setup"
+if [ "$DRY" = 0 ] && [ -n "${PADS_HEAD:-}" ]; then
+    [ -n "${PHASE_SHA:-}" ] && [ "$(sha256sum "$PL/resolved.json" | cut -d' ' -f1)" = "$PHASE_SHA" ] || finish 1 "refused: no unchanged balanced-phase admission from plan.mjs"
+    [ "$model" = "${PHASE_MODEL:-}" ] || finish 1 "refused: this host's CPU is '$model', not the qualifying ordinary pilot's '${PHASE_MODEL:-}'"
+fi
 for c in $CPU_SERVER $(echo "$CPU_LOAD" | tr ',' ' ') $CPU_DRIVER; do taskset -c "$c" true 2>/dev/null || finish 1 "refused: no CPU $c to pin to"; done
 RES=$WORK/results
 mkdir -p "$RES"
@@ -114,7 +122,7 @@ cargo_configs() { # the files cargo reads from the directories above the probe's
   echo "started as: $START"
   echo "every server's environment is PATH=$PATH, HOME=$HOME, PORT and BIN alone (env -i), with what that command sets (verify/server-env.txt); each build's is build-<side>.env"
   echo "cargo's config files outside the probe, as they are now (cargo reads them in a build; the kit neither lists nor checks them): $(cargo_configs | paste -sd' ' - | sed 's/^$/none/')"
-  echo "plan $PLAN_SHA, inputs $INPUTS_SHA: part $PART, workload $W, K=$K placements, R=$R recorded pairs each after 1 unrecorded, $TURN s turns, wrk -t$WRK_T -c$WRK_C, $EVENTS"
+  echo "plan $PLAN_SHA, inputs $INPUTS_SHA: part $PART, workload $W, K=$K_LABEL, R=$R recorded pairs each after 1 unrecorded, $TURN s turns, wrk -t$WRK_T -c$WRK_C, $EVENTS"
   echo "every turn on a fresh start; server CPU $CPU_SERVER, wrk CPUs $CPU_LOAD, driver and perf CPU $CPU_DRIVER; a placement's time limit $PLACEMENT_SECONDS s"
   echo "run $RUN_ID"
   [ "$DRY" = 0 ] || echo "DRY RUN: read for nothing"; } >"$RES/host.txt" 2>&1
@@ -136,7 +144,7 @@ one() {
     p=$(nth "$2" "$PADS_P"); q=$(nth "$2" "$PADS_Q")
     case $1 in
         pilot-$W|aa-$W) A=base-p$p; Bn=base-p$q; expect= ;;
-        change-$W) A=base-p$p; Bn=head-p$p; expect=$EXPECT ;;
+        change-$W) hp=${PADS_HEAD:+$q}; A=base-p$p; Bn=head-p${hp:-$p}; expect=$EXPECT ;;
         *) echo "no comparison $1" >&2; return 1 ;;
     esac
     mkdir -p "$3"
