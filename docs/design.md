@@ -2171,7 +2171,7 @@ rules something out.
     such a reader until the send timeout's wait started over at each report of room, and a
     slower reader that takes its bytes in bursts is still cut at a 2-second timeout
     (Protocol, item 2 above));
-    app use (the examples and starter do not install a tower layer, but the Chase Sets pilot
+    reasoned (the examples and starter do not install a tower layer, but the Chase Sets pilot
     starts a tracing span in one, names it in matched-route middleware and records the final
     status in the layer; separately, [card-market's tests](../examples/card-market/src/app.rs)
     drive the router as a service);
