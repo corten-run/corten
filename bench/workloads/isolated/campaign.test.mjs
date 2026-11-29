@@ -199,6 +199,8 @@ function expectedDockerGate(argv) {
   return process.platform === "linux" && (argv[0] === "bench/fullstack-browser/run.mjs"
     || ["bench/live/run.mjs", "bench/recoverable-live/run.mjs"].includes(argv[0]) && argv.includes("--measure"));
 }
+const browserSealProbe = { type: "browser-executable-seal", task: "browser-01234567-abc",
+  images: ["sha256:" + "a".repeat(64)], containers: ["b".repeat(64)] };
 function lateLiveDockerObservation(observer, directory) {
   return { ...observer, finish(...args) {
     observer.finish(...args);
@@ -239,7 +241,11 @@ mock.module("./host-lifetime.mjs", { exports: {
     const { directory, command, startupSignal } = args;
     const startup = lifetimeStartup;
     mkdirSync(directory); writeFileSync(join(directory, "raw.json"), "{}");
-    const observer = { attach() { if (startup) { startup.attached++; startup.onAttach?.(); } }, dispose() {
+    const observer = { sealBrowserExecutables(request, signal) {
+      assert.equal(gated && args.invocation.argv[0] === "bench/fullstack-browser/run.mjs", true);
+      assert.deepEqual(request, browserSealProbe);
+      assert.ok(signal instanceof AbortSignal && !signal.aborted);
+    }, attach() { if (startup) { startup.attached++; startup.onAttach?.(); } }, dispose() {
       if (startup) { startup.disposed++; startup.onDispose?.(); }
     }, finish(result, retainTerminalClock, settled) {
       const checks = { accounting: true, terminal: result.terminal, empty: true, observer: true,
@@ -333,6 +339,8 @@ mock.method(childProcess, "spawn", (binary, args, options) => {
     }));
     child.close(workloadEnd ? 0 : 1);
   });
+  const sealsBrowser = gated && invocation[0] === "bench/fullstack-browser/run.mjs";
+  let finishAfterSeal;
   const child = fakeChild((child) => {
     if (lifetimeRun) { lifetimeRun.started = true; lifetimeRun.start(); return; }
     const native = !invocation[0].endsWith("fixtures.mjs");
@@ -370,8 +378,24 @@ mock.method(childProcess, "spawn", (binary, args, options) => {
         : mode === "udev-settle" && settleNativeFails && native ? 1
         : liveOutput && native ? liveOutput.exit : mode === "complete" && group === "client-heavy" ? 2 : mode === "complete" && group === "live-delivery" ? 1 : 0);
     };
-    if (mode === "pending") { release = finish; pendingStarted(); } else finish();
+    const complete = () => {
+      if (!sealsBrowser) return finish();
+      finishAfterSeal = finish;
+      child.emit("message", structuredClone(browserSealProbe));
+    };
+    if (mode === "pending") { release = complete; pendingStarted(); } else complete();
   });
+  if (sealsBrowser) {
+    const send = child.send.bind(child);
+    child.send = (message, callback) => {
+      if (message.type !== "browser-executable-seal-ack") return send(message, callback);
+      assert.equal(message.ok, true);
+      assert.equal(typeof finishAfterSeal, "function");
+      const finish = finishAfterSeal; finishAfterSeal = undefined;
+      callback?.(null);
+      queueMicrotask(finish);
+    };
+  }
   if (lifetimeRun) {
     const run = lifetimeRun, send = child.send.bind(child);
     child.pid = 4242; run.child = child;
