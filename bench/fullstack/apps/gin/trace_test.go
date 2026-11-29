@@ -88,7 +88,7 @@ func TestMarketplaceTraceDelayedSnapshot(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(sampleMarketplace())
 	}))
 	defer upstream.Close()
-	client := newRecordHTTPClient()
+	client := newRecordHTTPClient(false)
 	defer client.CloseIdleConnections()
 	source := &marketplaceSource{base: upstream.URL, client: client}
 	request := httptest.NewRequest("GET", "/", nil)

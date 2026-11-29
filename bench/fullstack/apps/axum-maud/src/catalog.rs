@@ -39,7 +39,7 @@ pub mod source {
 
     enum Source {
         Fixture(HashMap<String, Arc<Record>>),
-        Api { client: reqwest::Client, base: reqwest::Url },
+        Api { clients: crate::record_http::Clients, base: reqwest::Url },
     }
 
     static SOURCE: OnceLock<Source> = OnceLock::new();
@@ -56,15 +56,23 @@ pub mod source {
                 return Source::Fixture(serde_json::from_str(&text).expect("catalog fixture JSON"));
             }
             let base = std::env::var("API_BASE").unwrap_or_else(|_| "http://localhost:8080".into());
-            Source::Api { client: crate::record_http::client(), base: base.parse().expect("API_BASE is a URL") }
+            Source::Api { clients: crate::record_http::clients(), base: base.parse().expect("API_BASE is a URL") }
         })
     }
 
-    /// Exactly one fetch and typed parse per call, with no record or response cache.
     pub async fn get(id: &str) -> Result<Option<Arc<Record>>, String> {
+        fetch(id, false).await
+    }
+
+    pub async fn get_native_json(id: &str) -> Result<Option<Arc<Record>>, String> {
+        fetch(id, true).await
+    }
+
+    /// Exactly one fetch and typed parse per call, with no record or response cache.
+    async fn fetch(id: &str, native_json: bool) -> Result<Option<Arc<Record>>, String> {
         let (client, base) = match source() {
             Source::Fixture(records) => return Ok(records.get(id).cloned()),
-            Source::Api { client, base } => (client, base),
+            Source::Api { clients, base } => (clients.for_record(native_json), base),
         };
         let mut url = base.clone();
         url.path_segments_mut().map_err(|()| "API_BASE cannot be a base URL")?.pop_if_empty().extend(["catalog", "records", id]);

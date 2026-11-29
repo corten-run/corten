@@ -536,7 +536,29 @@ fn serve_until_idle(
     }
 }
 
-/// A catalog page, a marketplace item and an item page whose upstream connections sat idle past
+#[tokio::test]
+async fn native_json_does_not_reuse_upstream_connections() {
+    let upstream = ClosingUpstream::start(
+        vec![("/catalog/", expected("catalog").to_string()), ("/marketplace/", expected("marketplace").to_string())],
+        FIXTURE_KEEP_ALIVE,
+    );
+    let app = App::start(Some(&upstream.at)).await;
+    for path in ["/api/catalog/record_1", "/api/marketplace/item_1"] {
+        for method in [reqwest::Method::GET, reqwest::Method::HEAD] {
+            let response = app.request(method, path).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            response.bytes().await.unwrap();
+        }
+    }
+    let seen = upstream.stop();
+    let requests = ["GET /catalog/records/record_1 HTTP/1.1", "GET /marketplace/records/item_1 HTTP/1.1"];
+    for (i, line) in requests.into_iter().enumerate() {
+        assert_eq!(connections(&seen, line), [2 * i, 2 * i + 1], "{seen:?}");
+    }
+    assert_eq!(seen.iter().filter(|(_, _, event)| matches!(event, Seen::Answered(_))).count(), 4, "{seen:?}");
+}
+
+/// A catalog page, a marketplace page and an item page whose upstream connections sat idle past
 /// the upstreams' keep-alive are answered from new connections with one upstream request each, not
 /// failed with a 502 (#1570). The item API (`bench/fullstack/item-api/server.mjs`) is Node's HTTP
 /// server too, with the same 5 s. The control runs the same binary, handlers and clients against
@@ -560,7 +582,7 @@ async fn api_reads_after_the_upstream_s_keep_alive_do_not_reuse_its_closed_conne
     let (app, unsafe_app) = (App::start(Some(&upstream.at)).await, App::start(Some(&short.at)).await);
     let reads = [
         ("/catalog/record_1", "GET /catalog/records/record_1 HTTP/1.1"),
-        ("/api/marketplace/item_1", "GET /marketplace/records/item_1 HTTP/1.1"),
+        ("/marketplace/en-US/item_1", "GET /marketplace/records/item_1 HTTP/1.1"),
         ("/items/item_1", "GET /api/discovery/items/item_1 HTTP/1.1"),
     ];
     let read_all = async |app: &App| {

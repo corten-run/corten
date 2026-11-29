@@ -42,8 +42,13 @@ answers 504, through Corten's native HTML or JSON error response. It covers both
 waiting for upstream headers and consuming the body. Other upstream/parse errors
 retain their previous error contract. Fixture reads have no upstream timer.
 Client disconnect still drops the handler's awaited reqwest future; no spawned
-fetch, retry, shared renderer or framework change is involved. The app's existing
+fetch, shared renderer or framework change is involved. The app's existing
 request deadline and matched connection limit remain unchanged.
+
+With the API source, the native record JSON route opens a fresh connection per read and
+disables Reqwest retries. The fresh connection also rules out Hyper's separate
+canceled-request retry on a pooled connection. Page and alert reads keep their
+existing upstream pool.
 
 `tests/lifetime.mjs` exercises real native production images for Corten, ASP.NET
 and Express. Build each app with its existing Dockerfile, then run from the root:
