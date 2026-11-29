@@ -2176,9 +2176,9 @@ rules something out.
     which is why the dispatch suite comes first and an opt-in protocol must not silently
     weaken a security bound even though the no-proxy live app already fails).
 
-    Revisit the tower edge if the ordinary middleware stage can cover these whole-request uses
-    or a breaking change in tower's traits would reach apps.
-    Revisit when: a router of Corten's cannot pass the dispatch suite without changing a case
+    Revisit when: ordinary middleware can cover the whole-request uses above or a breaking
+    change in tower's traits would reach apps (revisit the tower edge); a router of Corten's
+    cannot pass the dispatch suite without changing a case
     (other than the deliberate `501` and empty-segment changes migration step 1 records), or
     counts more than axum's on any request measured in step 2 (that step then waits, and this
     Choice says why); a `Response<Body>` grows past 128 bytes (step 4); Corten's own
