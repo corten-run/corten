@@ -554,9 +554,10 @@ test("packed timing evidence replays the same original receipts and refuses chan
     packTimingEvidence(folder);
     const gzPath = `${path}.gz`, gzip = readFileSync(gzPath);
     assert.deepEqual(await verify(), unpacked);
-    writeFileSync(path, raw);
+    const alias = path.replace(/request_(\d+)\.json$/, "Request_$1.json"); assert.notEqual(alias, path);
+    writeFileSync(alias, raw);
     failed(await verify());
-    rmSync(path);
+    rmSync(alias);
     const changed = JSON.parse(raw); changed.operation.primaryMs = 900;
     writeFileSync(gzPath, gzipSync(JSON.stringify(changed) + " ".repeat(16 * 1024)));
     failed(await verify());

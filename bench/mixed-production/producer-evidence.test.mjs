@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, isAbsolute } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -11,7 +11,7 @@ import { boundedQualificationProbes, qualificationProbes } from "../marketplace/
 import { boundedFeatureProfile, featureProfile, produceBoundedQualification, qualification,
   validateActiveQualification } from "../marketplace/feature-contract.mjs";
 import { checkNativeEvidenceStorage, cpuBoundary, nativeEvidenceStorage, replayCpuBoundary, participantEvidence,
-  packTimingEvidence, unpackTimingJson } from "./producer-evidence.mjs";
+  packTimingEvidence, timingJsonMax, unpackTimingJson } from "./producer-evidence.mjs";
 import { pageProjection, probeProjection, producerEvidenceFiles, qualificationEvidence, replayQualificationEvidence } from "./qualification-evidence.mjs";
 import { runQualificationWorker } from "./qualify-worker.mjs";
 
@@ -58,6 +58,16 @@ test("packing can clear the stored-byte budget but cannot clear the entry budget
   packTimingEvidence(dir);
   checkNativeEvidenceStorage(dir, limits);
   assert.throws(() => checkNativeEvidenceStorage(dir, { ...limits, files: 5 }), /artifact count exceeded/);
+}));
+
+test("an oversized plain timing receipt stays intact but blocks finalization", () => temporary((dir) => {
+  const path = join(dir, "measurement/corten/fixture/steady-1/settings.json");
+  mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, "{}");
+  truncateSync(path, timingJsonMax + 1);
+  packTimingEvidence(dir);
+  assert.throws(() => checkNativeEvidenceStorage(dir), /timing JSON exceeds replay limit/);
+  assert.equal(statSync(path).size, timingJsonMax + 1);
+  assert.equal(existsSync(`${path}.gz`), false);
 }));
 
 test("CPU sidecars retain original ID-bound bytes and replay both boundaries from real files", () => temporary(async (dir) => {

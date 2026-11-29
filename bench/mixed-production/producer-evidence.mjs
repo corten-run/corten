@@ -75,19 +75,21 @@ export function packTimingEvidence(root) {
 // Report a count or size overflow before the runner seals an apparently successful native round.
 export function checkNativeEvidenceStorage(folder, limits = nativeEvidenceStorage) {
   let entries = 0, bytes = 0;
-  const visit = (directory, depth) => {
+  const visit = (directory, relative, depth) => {
     assert.ok(depth <= limits.depth);
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       assert.ok(++entries <= limits.files, "artifact count exceeded");
-      const path = join(directory, entry.name), stat = lstatSync(path);
-      if (stat.isDirectory()) visit(path, depth + 1);
+      const path = join(directory, entry.name), stat = lstatSync(path), logical = relative ? `${relative}/${entry.name}` : entry.name;
+      if (stat.isDirectory()) visit(path, logical, depth + 1);
       else {
         assert.ok(stat.isFile() && stat.nlink === 1 && stat.size <= limits.fileBytes, "unsafe/oversized artifact");
+        if (logical.startsWith("measurement/") && logical.endsWith(".json"))
+          assert.ok(stat.size <= timingJsonMax, "timing JSON exceeds replay limit");
         bytes += stat.size; assert.ok(bytes <= limits.bytes, "artifact bytes exceeded");
       }
     }
   };
-  visit(folder, 0);
+  visit(folder, "", 0);
 }
 
 // Persist the original response before parsing it, including unsuccessful reads.

@@ -154,16 +154,17 @@ function savedFolder(folder) {
     visit(); return files;
   };
   const original = scan();
-  const packed = new Map();
+  const packed = new Map(), storedNames = new Set(Array.from(original.keys(), (path) => path.toLowerCase()));
   let decodeRemaining = timingJsonExpandedMax;
   const decode = (stored, remaining) => {
     const file = original.get(stored), bytes = readTimingFile(join(root, stored), { ...file, nlink: 1 });
     assert.equal(sha256(bytes), file.sha256, "packed timing evidence changed");
     return unpackTimingJson(bytes, remaining);
   };
-  for (const path of original.keys()) if (path.endsWith(".gz") && packedTimingPath(path.slice(0, -3))) {
+  for (const path of original.keys()) if (path.toLowerCase().endsWith(".gz") && packedTimingPath(path.slice(0, -3).toLowerCase())) {
     const logical = path.slice(0, -3);
-    assert.ok(!original.has(logical), "raw and packed timing evidence overlap");
+    assert.ok(path.endsWith(".gz") && packedTimingPath(logical), "packed timing evidence path is not canonical");
+    assert.ok(!storedNames.has(logical.toLowerCase()), "raw and packed timing evidence overlap");
     const bytes = decode(path, decodeRemaining);
     decodeRemaining -= bytes.length;
     packed.set(logical, { path, size: bytes.length, sha256: sha256(bytes) });
