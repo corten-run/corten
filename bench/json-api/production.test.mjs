@@ -235,8 +235,9 @@ test('paced warmup enforces its maximum request count in the native reader and s
   assert.equal(derive(withRequests(160)).requests, 160); // 32 immediate starts plus four paced starts each.
   const tooMany = withRequests(161);
   assert.throws(() => derive(tooMany), { message: 'paced warmup exceeded its request bound' });
-  assert.equal(derive(withRequests(160, 1648)).requests, 160);
-  const drainTooMany = withRequests(225, 1648);
+  assert.equal(derive(withRequests(225, 1648)).requests, 225); // No recorded stop separates execution from drain.
+  assert.equal(derive(withRequests(256, 1648)).requests, 256);
+  const drainTooMany = withRequests(257, 1648);
   assert.throws(() => derive(drainTooMany), { message: 'paced warmup exceeded its request bound' });
   const legacy = structuredClone(tooMany);
   delete legacy.config.minIterationDuration;

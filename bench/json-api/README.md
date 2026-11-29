@@ -206,6 +206,8 @@ The official timing command on this checkout passes `--pace-api-warmup`. It keep
 the 32 API warmup users but
 sets a 214 ms minimum iteration duration, about 150 iterations/s after the initial
 burst. The runner records and replays the setting against the inspected load container.
+The count check uses the whole observed k6 interval; it cannot distinguish starts
+before the actual stop from time spent draining, and does not validate a nominal rate.
 Fixture warmup, all three measured phases and both upstream CPU checks are unchanged.
 Standalone runs without the flag retain the unpaced warmup. Replay older official
 groups at their measured checkout; a change to warmup does not establish steady state.

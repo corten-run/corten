@@ -84,8 +84,8 @@ export function deriveTimedObservation(raw, phase, options, { stream, source } =
   assert.ok(end - start + 1 >= duration && end - start <= duration + 10000, "timed host/k6 clock differs");
   const fixed = phase === "fixed", metrics = readMetrics(raw.k6, clock, { fixed });
   if (config.minIterationDuration !== undefined) {
-    // Allow one immediate start per VU. Graceful drain can complete iterations but cannot start them.
-    const maxStarts = config.vus * (1 + Math.floor(config.seconds * 1000 / apiWarmupMinIterationMs));
+    // Stock k6 does not record actual admission stop. Use its whole observed interval, not the nominal deadline.
+    const maxStarts = config.vus * (1 + Math.floor(duration / apiWarmupMinIterationMs));
     assert.ok(metrics.started <= maxStarts, "paced warmup exceeded its request bound");
   }
   const loadOutcome = metrics.failed || metrics.dropped ? "failed" : "passed";
