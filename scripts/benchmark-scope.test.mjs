@@ -79,6 +79,15 @@ test("fleet controller changes keep the harness, Corten build, JSON and evidence
   }
 });
 
+test("the workload overview keeps Corten and JSON checks without hiding shared input changes", () => {
+  const overview = "bench/workloads/README.md";
+  assert.deepEqual(selectScope(allApps, [overview]), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence([overview]), true);
+  assert.equal(selectKernel([overview]), true);
+  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/new/README.md"])
+    assert.deepEqual(selectScope(allApps, [overview, shared]), { apps: allApps, json: true });
+});
+
 test("known cloud controller tests keep their workload checks without building unrelated Catalog apps", () => {
   const tests = ["account-diagnostics", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
     "preplan-archive", "production", "provider-worker", "public-errors", "recovery", "setup-recovery"]

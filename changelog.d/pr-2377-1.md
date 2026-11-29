@@ -1,0 +1,1 @@
+- The patch release guide now links to the framework package, `corten-run`, when checking which version to patch. [#2376 The patch release guide checks the unrelated corten crate for the newest published version](https://github.com/corten-run/corten/issues/2376).
