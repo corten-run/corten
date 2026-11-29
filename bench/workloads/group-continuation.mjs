@@ -533,7 +533,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   recheck();
   for (const { fleet } of peers) needsCensus.add(fleet.manifest.provider.accountId);
   if (admittedGroup) return { root, indexSha256, slots, unlaunched, needsCensus, recheck, rows,
-    subject: { indexSha256, indexedCustody, verified: [], // Launch compatibility field: no publication proofs travel through admission.
+    subject: { indexSha256, indexedCustody, verified: [], // Keep report publication proofs separate from launch custody.
       priorAttempts: attempts.get(admittedGroup).filter((row) => retryable(row)).map(({ round, commit, manifestSha256, stateSha256, launch }) =>
         ({ round, commit, manifestSha256, stateSha256, launch })),
       ...(unconfirmed.length ? { unconfirmed } : {}),

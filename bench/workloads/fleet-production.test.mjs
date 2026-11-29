@@ -586,6 +586,24 @@ test("unrelated admission never replays the changed indexed Catalog roster", asy
   assert.deepEqual(p.events(), []);
 });
 
+test("two verified indexed Catalog results cannot open a current roster slot", async (t) => {
+  const p = fixture(t), catalog = "catalog-page";
+  const { index, retained, oldArchive, before } = retainCatalogFixture(p, (apps) => apps.filter((app) => app !== "proa"));
+  const duplicate = path.join(p.h.temp, "second-retained");
+  fs.cpSync(retained, duplicate, { recursive: true });
+  const entries = JSON.parse(fs.readFileSync(index));
+  entries.push({ ...entries[0], root: duplicate });
+  fs.writeFileSync(index, JSON.stringify(entries));
+  const statePath = path.join(duplicate, path.relative(retained, path.dirname(oldArchive)), "state.json");
+  const state = JSON.parse(fs.readFileSync(statePath));
+  fs.writeFileSync(statePath, JSON.stringify({ ...state, id: "901", ip: "192.0.2.201" }));
+  const [folder, replay] = before.entries().next().value;
+  before.set(path.join(duplicate, path.relative(retained, folder)), replay);
+  await assert.rejects(continuationAdmission(p.h.base, catalog, p.deps), /duplicate verified group: catalog-page/);
+  await assert.rejects(inspectContinuation(p.h.base, p.deps), /duplicate verified group: catalog-page/);
+  assert.deepEqual(p.events(), []);
+});
+
 test("continuation schedules around pinned catalog and retired JSON without replaying either", { timeout: 60000 }, async (t) => {
   const p = fixture(t), catalog = "catalog-page", json = "json-api", next = "localized-marketplace";
   const { before, retained, index, history, oldFleet, saved, oldArchive, oldBytes, oldTree, collected, at } = retainCatalogFixture(p);
