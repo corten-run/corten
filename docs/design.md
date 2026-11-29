@@ -13609,9 +13609,10 @@ rules something out.
     until it is flushed, which is not TLS:
     `a_connection_over_a_wrapped_io_is_handed_to_hyper_as_a_plain_one_is`); shutdown (fixed
     tests begin it while an answer streams, before a handoff, and while an answer waits for
-    its client); several connections at once (a fixed comparison verifies that a client with
-    a pending write does not hold up a second client on the same server, and that both get all
-    their answers once the first client reads again);
+    its client); several connections at once (a fixed comparison verifies that a client that has
+    sent its requests and reads nothing, so that the server's write to it waits, does not hold
+    up a second client on the same server, and that both get all their answers once the first
+    client begins to read);
     and anything in real time, which the tests of the timeouts cover on a socket. It is taken out again if a difference from hyper
     is found that the gate cannot be made to hold, if hyper's own connection comes within the
     counts above (its server gains a flush rule that is safe for pipelines, or stops allocating
