@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import zlib from "node:zlib";
-import { Answers, OWN, cases, masked, named, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, OWN, cases, countCases, masked, named, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+
+test("pipelined counts default to non-split cases and reject explicit splits", () => {
+  assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
+  assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split")));
+  for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
+    assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
+  }
+});
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
 
@@ -70,9 +78,10 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-any-short": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: a.test:8123\r\n\r\n", "*"],
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
+    "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
-  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long"];
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split"];
   assert.deepEqual(OWN, own);
   const all = {
     ...expected,
@@ -178,6 +187,8 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "get-browser-own": "3",
     "unstaged-any-long-own": "3",
     "get-handed-own": "3",
+    "unstaged-any-long-split": "3",
+    "unstaged-any-long-split-own": "3",
   })) {
     assert.equal(unexpected(name, answer(body)), null, name);
     assert.match(String(unexpected(name, answer(body, "", "404 Not Found"))), /^not a 200: HTTP\/1\.1 404 Not Found$/, name);

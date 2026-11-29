@@ -2,7 +2,13 @@ ARG PLAYWRIGHT_IMAGE
 FROM ${PLAYWRIGHT_IMAGE} AS playwright
 FROM playwright AS build
 
-RUN apt-get -o Acquire::Retries=5 update -qq --error-on=any \
+# Use the base image's Ubuntu mirror for signed security updates too.
+RUN sed -i 's|^URIs: http://security\.ubuntu\.com/ubuntu/$|URIs: https://azure.archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources \
+    && targets="$(apt-get --print-uris update)" \
+    && security="$(printf '%s\n' "$targets" | awk -F"'" '$2 ~ /\/dists\/noble-security\/InRelease$/ { print $2 }')" \
+    && { test "$security" = 'https://azure.archive.ubuntu.com/ubuntu/dists/noble-security/InRelease' \
+         || { echo 'Unexpected noble-security source in benchmark CI image' >&2; exit 1; }; } \
+    && apt-get -o Acquire::Retries=5 update -qq --error-on=any \
     && apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends \
       build-essential ca-certificates curl gpg gpgv libcurl4-gnutls-dev libexpat1-dev \
       libpcre2-dev libssl-dev perl pkg-config xz-utils zlib1g-dev
