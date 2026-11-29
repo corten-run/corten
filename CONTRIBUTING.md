@@ -105,6 +105,14 @@ Revisit `deny` when the Rust floor reaches 1.100.
 
 ## Checks
 
+Reproduce a bug locally when feasible and run the focused checks that exercise the change.
+Before merge, cover every applicable check below. A successful hosted run for the current PR
+head (or its test merge) counts for the commands it actually ran: link the run rather than
+repeating those commands locally. Run applicable checks that CI does not cover separately and
+report their results. A skipped step, a scoped no-op, or a run for another head is not evidence
+for that check. Local results do not replace required GitHub checks. This changes neither the
+review nor the release checks.
+
 Grouped benchmark replay and observer controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:core`,
 `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
@@ -147,12 +155,15 @@ their absence cannot establish framework or host qualification.
 changes run the harness and the affected apps, including consumers of shared drivers.
 The listed fleet-controller files and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
-app builds. Other files beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
+app builds. This includes the listed cloud controller tests, which still run in
+`check:workloads`. Unlisted workload files can be shared parity inputs. Other files
+beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
 also select everything. An `aspnet-aot` change runs the JSON jobs.
 Run `node --test scripts/benchmark-scope.test.mjs` to check both selectors, including
-the imports of the Catalog parity commands for each app.
+the imports of the Catalog parity commands for each app. The test also works when a
+worktree links its root and benchmark installs to their counterparts in another checkout.
 Both scope jobs compare a pull request merge commit with its first parent, using the full Git
 diff rather than GitHub's path-filter file list. Newer pull request runs still cancel earlier
 runs of the same workflow. Pushes to `main` have separate groups: GitHub can admit them out of
@@ -182,7 +193,7 @@ its exact commit and supplies a base for **later** pushes, not a rerun at the sa
 failed push after a transient lookup error only when an eligible ancestor exists. These CI
 checks establish no Catalog or Evidence coverage.
 
-All of these must pass before a pull request is ready. Run each command separately (shown for
+These are the local commands for the checks above. When running one locally, run it separately (shown for
 PowerShell from the repository root; in another shell use `$PWD` for `${PWD}`,
 `checkout=$(basename "$PWD")` for the first line, and, for the three lines from `$env:SITE_HELD` to
 `Remove-Item`, the one line
@@ -446,6 +457,23 @@ holds the field module's response, verifies that the control is not inserted whi
 then checks the first change and that the document stayed the same. Its five-second output
 bound is unchanged.
 
+### Building the CI image locally
+
+When you need a local replay with the Git-capable CI image, run `npm ci` at the repository
+root, then:
+
+```sh
+version=$(node -p 'require("@playwright/test/package.json").version') &&
+  docker build --build-arg PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v${version}-noble" \
+    -f bench/workloads/test-tools.Dockerfile -t corten-evidence-tools .
+```
+
+The [Dockerfile](bench/workloads/test-tools.Dockerfile) has no default base. It uses the
+signed upstream Git verifier; update both the source pin and final image version check
+together. The compiler and source stay in the build stage. The final partial-clone check
+proves that a missing blob cannot be fetched with `--no-lazy-fetch` but can without it,
+using neither a network nor a Docker socket.
+
 ## Cluster integration tests
 
 `corten-cluster`'s tests run against real Postgres and NATS JetStream when two variables are
@@ -677,6 +705,26 @@ establish a general ranking.
       not one of them). A count that sends a change here stays in the
       description. A pull request that declares a plan once this paragraph is on `main` is
       measured and stays so: it does not go from measured to counted.
+
+      **Accepting a correctness cost.** A maintainer may accept the cost of fixing incorrect
+      behavior or a privacy failure confined to an exceptional request path without a dedicated
+      cycle study. Keep `Request path: measured`. Show a regression test that fails on base and
+      passes on head. On base and head, verify the replies and measure equivalent requests:
+      the affected case, its nearest unaffected counterpart, and ordinary requests through
+      the same machinery up to the branch. Say which ordinary paths those controls cover.
+      Report the tool, runs, costs, and what they do not measure. Keep the ordinary-path
+      instruction, allocation and idle-memory budgets above; a missing relevant measurement
+      is not a pass. Keep all readings, including any miss.
+      An independent reviewer checks the fix, its scope and the evidence. Before merge, record
+      the maintainer's decision on the PR for the exact head: what cost is accepted, on which
+      path, why it is necessary, and what remains unmeasured. Without that decision the usual
+      measured rules apply. This is not a pass against a cycle margin or evidence of a speedup.
+
+      Do not use this exception for a shared hot-path change, a change to synchronization,
+      scheduling, I/O, data layout, allocator, toolchain or build profile, a material ordinary-path
+      regression, or a performance claim. Reading an existing request-local flag on the
+      exceptional path is not a change to synchronization if its writers, ordering and
+      coordination are unchanged. Required checks, release evidence and the trend are unchanged.
 
       **Trend.** `main` is to be read across placements against the last release, weekly and
       before each release, so that costs that each passed do not add up unseen
