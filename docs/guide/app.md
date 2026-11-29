@@ -332,7 +332,10 @@ which names it accepts or how an app reads them. With the switch on in both buil
 `a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per request (5.64%
 fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from 211,055 to
 209,734 instructions (0.63% fewer) and 23 to 20 allocations. Requests handed to hyper do not
-use this path.
+use this path. The two earlier idle-memory misses stand as published in
+[Choice 78](../design.md#choice-own-http1); the current allocator live-byte medians were unchanged.
+The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
+decides the counted lane for this change without reclassifying either reading.
 
 ## Access logs
 

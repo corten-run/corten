@@ -13647,7 +13647,7 @@ rules something out.
     each name with `HeaderName::from_bytes`, which lowers each byte through a table, looks the
     name up among those it has a constant for, and copies any other into an allocation of its own. A
     navigation from Chromium has seven names of that kind (four `Sec-Fetch-` lines and three
-    client hints), and every fetch Corten's runtime makes has an eighth, `corten`. So
+    client hints). Runtime requests that set `corten` add another name of that kind. So
     `field_name` (`crates/corten/src/h1/head.rs`) matches twenty names by their bytes first, each
     in two spellings, and gives `http`'s constant for it or the same `HeaderName` made once when
     the crate compiles; a debug build checks each against what `from_bytes` makes of the same
@@ -13655,14 +13655,19 @@ rules something out.
     and without it). A `HeaderName` compares and hashes
     by its lower-case text, so each is equal to what `from_bytes` makes of the same bytes, which
     every name in another spelling and every other name still goes to, to be read and refused as
-    it was; a name with a byte `from_bytes` refuses is equal to none of the twenty. The names
-    that frame a request (`Content-Length`, `Transfer-Encoding`, `Expect`, `Upgrade`) are read
+    it was; a name with a byte `from_bytes` refuses is equal to none of the twenty. A socket
+    test on both connections checks the app's names and duplicate value order in these and
+    other spellings, with one `Host` per request, and the refusal of space or tab before the
+    colon. The names that frame a request (`Content-Length`, `Transfer-Encoding`, `Expect`, `Upgrade`) are read
     from their bytes by `scan`, in any spelling, and are not touched, and `Connection`, which
     `build` reads for keep-alive by the `HeaderName` made of it, is the same name whichever way it
     came. The twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
-    27.2 had over HTTP/1.1 on requests with no body (`node scripts/request-heads.mjs` drives them
-    through Playwright 1.65.1 over a navigation, a link followed, a reload, a stylesheet, an
-    image and the runtime's fetches, and prints each name as it came): `Host`, which every
+    27.2 had over HTTP/1.1 in a manual sample of requests without a body. Through Playwright
+    1.65.1, `node scripts/request-heads.mjs` captures a navigation, a link followed, a reload,
+    a stylesheet, an image and handwritten fetches that mirror selected runtime requests, and
+    prints each name as it came. It does not load the runtime and does not run in CI. No check
+    detects drift automatically; the Revisit when conditions say when to sample again. The
+    names are: `Host`, which every
     HTTP/1.1 request has (RFC 9112 3.2); `User-Agent`, `Accept`, `Accept-Encoding`,
     `Connection`, `Upgrade-Insecure-Requests`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and
     `Sec-Fetch-Dest`, from all three; `Referer` and `Cookie`, from all three once there is one to
@@ -13671,12 +13676,14 @@ rules something out.
     from all three again for what came with an `ETag`, which Corten writes for its assets;
     `sec-ch-ua`, `sec-ch-ua-mobile` and `sec-ch-ua-platform`, from Chromium on every request;
     `Priority`, from Firefox on every request; `corten`, which the runtime
-    (`crates/corten/js/corten.js`) gives every fetch it makes; and `purpose`, which it gives a
-    prefetch of a link the pointer rests on, with `corten`. Each is taken in the spelling the
-    browsers wrote and in one other. The browsers wrote every name with each word's first letter
-    a capital but the client hints, `corten` and `purpose`, which Chromium wrote in lower case
-    (WebKit wrote `Purpose`), and Chromium wrote `accept` so on the runtime's fetch of a feed,
-    whose header the runtime writes so. Front ends can send the other spelling. A browser that
+    (`crates/corten/js/corten.js`) sets to `nav` or `page` on visits, and to `action` on action
+    submissions and their follow-up reads; and `purpose`, sent as `prefetch` on a hover prefetch
+    alongside `corten: nav`. The feed's GET (`corten.js`) and the JSON read helper (`read.js`) set
+    `accept: application/json`, not `corten`. Each listed name is taken in the spelling the browsers
+    wrote and in one other. The browsers wrote every name with each word's first letter a capital
+    but the client hints, `corten` and `purpose`, which Chromium wrote in lower case (WebKit wrote
+    `Purpose`); Chromium also wrote `accept` in lower case in the sample's feed GET. Front ends can
+    send the other spelling. A browser that
     speaks HTTP/2 or HTTP/3 to a front end sends every name in lower case (RFC 9113 8.2, RFC
     9114 4.2). nginx preserves the spelling of the fields it passes through
     (`ngx_http_proxy_create_request`), but by default rewrites `Host` and `Connection` with
@@ -13744,8 +13751,10 @@ rules something out.
     against `2f8984ddc`, which ran with the switch off. Local readings after requests read no
     rise either. Before a byte, they read 278,528 more bytes at `53c46ce23` with the switch off
     against 86,016 allowed, and 49,152 more at `bb900a05f` with it on against 40,960 allowed.
-    Neither reading exercised the change. The extra readings after the first rise do not
-    replace it, and these older readings do not decide the current comparison.
+    Neither reading exercised the change, and both misses stand as published. The extra
+    readings after the first rise do not replace it. The current allocator live-byte medians
+    were unchanged. The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
+    decides the counted lane for this pull request without reclassifying either earlier reading.
 
     What is left of a browser's head is the map and the values. Each value is checked again by
     `HeaderValue` after `httparse` has checked the same bytes, which only an `unsafe` constructor
@@ -13915,7 +13924,9 @@ rules something out.
     measured (the gate on `a68bf1b5c`, seed 20261124: the standard run sent 5,454 streams,
     of which 5,452 answered alike, the app answering in 4,018, with two listed and none
     failed; the long release run sent 252,454, with 252,272 alike, the app answering in
-    178,556, with 182 listed and none failed; one run each);
+    178,556, with 182 in the one listed class and none failed; one run each. The extra random
+    draws for browser lines change the corpus at the same seed: the earlier run without those
+    draws had 178 listed, and the old parser with the new generator also had 182);
     platform (the names Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2 send over HTTP/1.1
     on requests without a body, each in its case, as `scripts/request-heads.mjs` reads them
     through Playwright 1.65.1, one capture; that a browser on HTTP/2 or HTTP/3 sends names in
@@ -14082,7 +14093,8 @@ rules something out.
     2026-11-27, http 1.5.0's `HeaderName` as `Cargo.lock` has it read against `field_name`;
     2026-11-29, the committed request-cost kit, with switch-off and switch-on cases, answers
     and allocator live-byte idle readings on `dfc2ea497` and `a68bf1b5c`, and the standard
-    and long differential gate runs at `a68bf1b5c`.
+    and long differential gate runs at `a68bf1b5c`; 2026-11-29, the maintainer's lane ruling
+    linked above and the socket matrix at `55241de26`, run with both test defaults.
 
 ## Rules
 

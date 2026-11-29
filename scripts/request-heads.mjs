@@ -1,11 +1,9 @@
-// The header names each browser sends over HTTP/1.1 with a request that has no body, the
-// evidence for the names Corten's own connection takes by their bytes
-// (docs/design.md#choice-own-http1, `field_name` in crates/corten/src/h1/head.rs). A socket of its
-// own reads each head as the browser wrote it, every name in its own case: a navigation, a link
-// the user follows, a reload, a stylesheet and an image (each sent again for what came with an
-// `ETag` and a `Last-Modified`), and the fetches Corten's runtime makes for a request without a
-// body, with the headers it gives them (crates/corten/js/corten.js: a visit's `corten`, a prefetch's
-// `corten` and `purpose`, a feed's `accept`, a read after an action's `corten`).
+// A manual sample of the header names browsers send over HTTP/1.1 on requests without a body,
+// for docs/design.md#choice-own-http1 and `field_name` in crates/corten/src/h1/head.rs. A socket
+// reads each head as the browser wrote it: a navigation, a link followed, a reload, a stylesheet,
+// an image, and handwritten copies of selected fetches from crates/corten/js/corten.js (a visit's
+// `corten`, a prefetch's `corten` and `purpose`, a feed's `accept`, a read after an action's
+// `corten`). This does not load the runtime or run in CI; no check detects drift automatically.
 //
 // Run from a checkout after `npm ci` and `npx playwright install chromium firefox webkit`:
 // node scripts/request-heads.mjs [--heads]. It prints each engine's version, then every name in
