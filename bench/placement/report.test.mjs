@@ -171,14 +171,14 @@ const MAP = (align, late = ".text.crc") => [row(0x1000, 0x400, 64, ".text"), row
 let made = 0;
 const PROBE = "fn main() {}\n";
 const numbered = (edit = () => {}) => (p) => { p.R = 2; p.workloads[0].K = 5; p.workloads[0].sizedFrom = "an A/A made up for a test"; p.pilot = { K: 30, why: "made up for a test" }; edit(p); };
-function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, dry = null, model = "Made-up CPU" } = {}) {
+function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, dry = null, model = "Made-up CPU" } = {}) {
   const dir = join(tmp, `run-${++made}`), work = join(dir, "work"), res = join(work, "results");
   mkdirSync(join(dir, "probe", "src"), { recursive: true });
   writeFileSync(join(dir, "probe", "src", "main.rs"), PROBE);
   writeFileSync(join(dir, "plan.json"), JSON.stringify(plan(numbered(edit)), null, 1));
   const env = { ...process.env, ...(dry ? { DRYRUN: "1", ...dry } : {}) };
   if (!dry) delete env.DRYRUN;
-  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, "plain", work, ...(sizedFrom ? ["--sized-from", sizedFrom] : [])], { encoding: "utf8", env });
+  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, "plain", work, ...(sizedFrom ? ["--sized-from", sizedFrom] : []), ...(phaseFrom ? ["--phase-from", phaseFrom] : [])], { encoding: "utf8", env });
   assert.equal(made_.status, 0, made_.stderr);
   const r = JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")), second = align > 16;
   cpSync(join(work, "plan"), join(res, "plan"), { recursive: true });
@@ -525,15 +525,31 @@ test("a pilot is read for its spread and sizes a K only when it is eligible", ()
 
 const balanced = (p) => { p.workloads[0].balancedPhase = true; };
 const phase = (bin) => Number(bin.split("-p")[1]) % 64;
+let ordinary;
+function phaseSource() {
+  return ordinary ??= results({ part: "pilot", edit: (p) => { p.pilot = { K: 100 }; }, change: (_c, _i, A, B) => (phase(B) - phase(A)) / 200 });
+}
+// Recreate the declared digest from the saved input bytes, without calling the diagnostic.
+function phaseHash(dir) {
+  const read = (...p) => readFileSync(join(dir, ...p)), sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const { K } = JSON.parse(read("plan", "resolved.json"));
+  const host = Object.fromEntries(read("host-id.txt").toString().trimEnd().split("\n").map((l) => l.split(/ (.*)/).slice(0, 2)));
+  const records = Array.from({ length: K }, (_, i) => {
+    const place = ["pilot-plain", `p${String(i + 1).padStart(3, "0")}`];
+    return [sha(read(...place, "placement.txt")), sha(read(...place, "counts-plain.csv"))];
+  });
+  return sha(JSON.stringify(["phase-pilot/v1", sha(read("plan", "plan.json")), sha(read("plan", "inputs.sha256")), read("run-id").toString().trim(), host, records]));
+}
 
 test("balanced-phase is per workload and its gated reading is sized from a block pilot", () => {
   has(problems(plan((p) => { p.workloads[0].balancedPhase = false; })), "balancedPhase: true or absent");
   has(problems(plan((p) => { balanced(p); p.workloads[0].recordsSpread = true; })), "cannot record the spread of individual placements");
   const two = plan((p) => { p.workloads.push({ ...p.workloads[0], name: "other" }); balanced(p); });
   assert.deepEqual(resolve(two, "pilot", "other").P, pads(100).P);
-  assert.equal(resolve(two, "pilot", "plain").P.length, 400);
-
-  const pilot = results({ part: "pilot", edit: balanced, change: (c, i, A, B) => even()(c, Math.ceil(i / 4)) + (phase(B) - phase(A)) / 500 });
+  assert.throws(() => resolve(two, "pilot", "plain"), /requires phaseFrom/);
+  const phaseFrom = phaseSource(), digest = phaseHash(phaseFrom);
+  const admitted = (p) => { balanced(p); p.workloads[0].phaseFrom = digest; };
+  const pilot = results({ part: "pilot", edit: admitted, phaseFrom, change: (c, i, A, B) => even()(c, Math.ceil(i / 4)) + (phase(B) - phase(A)) / 500 });
   const z = sizing(pilot, 6);
   assert.equal(z.ok, true, z.lines.join("\n"));
   assert.match(z.lines[0], /30 of 30 blocks read/);
@@ -542,9 +558,20 @@ test("balanced-phase is per workload and its gated reading is sized from a block
   const pilotPage = report(pilot);
   assert.deepEqual([pilotPage.json.K, pilotPage.json["pilot-plain"].blocks.length, pilotPage.json["pilot-plain"].placements.length], [30, 30, 120]);
   near(pilotPage.json.pilot.sd, Math.sqrt(30 * 31 / 12) / 10000);
+  assert.deepEqual(pilotPage.json.phaseAdmission, {
+    record: digest, run: RUN, plan: JSON.parse(readFileSync(join(phaseFrom, "plan", "resolved.json"))).plan,
+    cpuModel: "Made-up CPU", eligible: true, noSizeThrough: 254,
+    counts: [7, 6, 6, 6, 7, 6, 6, 6, 7, 6, 6, 6, 7, 6, 6, 6], explained: 1,
+    review: pilotPage.json.phaseAdmission.review,
+  });
+  for (const text of [/maintainer approved/, /published before.*first turn/, /no prior binding/]) assert.match(pilotPage.md, text);
+  const saved = join(pilot, "plan", "resolved.json"), original = readFileSync(saved), without = JSON.parse(original);
+  delete without.phaseAdmission;
+  writeFileSync(saved, JSON.stringify(without));
+  try { has(report(pilot).json.refused, "no verified ordinary pilot admission"); } finally { writeFileSync(saved, original); }
 
-  const edit = (p) => { balanced(p); p.workloads[0].K = 6; };
-  const run = (touch) => results({ edit, sizedFrom: pilot, touch, change: (c, i, A, B) => (phase(B) - phase(A)) / 500 + (c === "change-plain" ? Math.ceil(i / 4) / 1000 : 0) });
+  const edit = (p) => { admitted(p); p.workloads[0].K = 6; };
+  const run = (touch) => results({ edit, phaseFrom, sizedFrom: pilot, touch, change: (c, i, A, B) => (phase(B) - phase(A)) / 500 + (c === "change-plain" ? Math.ceil(i / 4) / 1000 : 0) });
   const dir = run(), got = report(dir);
   assert.equal(got.exit, 0, got.md);
   assert.deepEqual([got.json.balancedPhase, got.json.K, got.json.gated.reading], [true, 6, "pass"]);
@@ -560,25 +587,66 @@ test("balanced-phase is per workload and its gated reading is sized from a block
   // (rotations 0), two to A at 48 (rotation 1), and one each to A at 32 and 16.
   near(phaseZero.median, (-0.061 - 0.028) / 2);
   assert.match(readFileSync(join(dir, "plan", "resolved.sh"), "utf8"), /PADS_HEAD='/);
-  const incomplete = report(run((res) => rmSync(join(res, "aa-plain", "p005"), { recursive: true })));
+  rmSync(join(dir, "aa-plain", "p005"), { recursive: true });
+  const incomplete = report(dir);
   assert.equal(incomplete.exit, 1);
   has(incomplete.json.problems["aa-plain"], "block 2: incomplete (missing valid placements 5)");
   assert.deepEqual([incomplete.json["aa-plain"].blocks.length, incomplete.json.gated.aaBound, incomplete.json.gated.aaBoundSwapped, incomplete.json.gated.resolution, incomplete.json.gated.reading], [5, null, null, "no bound", "no bound"]);
-  const missingPilot = results({ part: "pilot", edit: balanced, touch: (res) => rmSync(join(res, "pilot-plain", "p005"), { recursive: true }) });
-  assert.equal(sizing(missingPilot, 6).ok, false);
-  assert.equal(report(missingPilot).json["pilot-plain"].blocks.length, 29);
   assert.throws(() => phaseDiagnostic(pilot), /ordinary non-dry pilot/);
   const s = spawnSync(process.execPath, [join(here, "size.mjs"), join(pilot, "pilot-plain")], { encoding: "utf8" });
   assert.equal(s.status, 1);
   assert.match(s.stderr, /use pilot\.mjs on the balanced-phase results directory/);
+  rmSync(join(pilot, "pilot-plain", "p005"), { recursive: true });
+  assert.equal(sizing(pilot, 6).ok, false);
+  assert.equal(report(pilot).json["pilot-plain"].blocks.length, 29);
 });
 
-test("the explicit phase diagnostic reads an ordinary pilot and does not rewrite results", () => {
-  const pilot = results({ part: "pilot", edit: (p) => { p.pilot = { K: 100 }; }, change: (_c, _i, A, B) => (phase(B) - phase(A)) / 800 });
+test("balanced-phase admission binds the actual eligible, unsizeable ordinary pilot", () => {
+  const pilot = phaseSource(), digest = phaseHash(pilot);
   const ran = spawnSync(process.execPath, [join(here, "report.mjs"), "--phase-diagnostic", pilot], { encoding: "utf8" });
   assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /eligible ordinary pilot, no K through 254/);
   assert.match(ran.stdout, /100\.00%; follows phase: yes/);
+  assert.ok(ran.stdout.includes(`record SHA-256: ${digest}`));
   assert.equal(existsSync(join(pilot, "report.json")), false);
+
+  const dir = join(tmp, "phase-admission"), file = join(dir, "plan.json"), work = join(dir, "work");
+  mkdirSync(join(dir, "probe", "src"), { recursive: true });
+  writeFileSync(join(dir, "probe", "src", "main.rs"), PROBE);
+  const env = { ...process.env }; delete env.DRYRUN;
+  const refuse = (expected, { from = pilot, hash = digest, edit = () => {}, name = "plain" } = {}) => {
+    writeFileSync(file, JSON.stringify(plan(numbered((p) => { balanced(p); if (hash !== null) p.workloads[0].phaseFrom = hash; edit(p); }))));
+    const r = spawnSync(process.execPath, [join(here, "plan.mjs"), file, "pilot", name, work, ...(from ? ["--phase-from", from] : [])], { encoding: "utf8", env });
+    assert.equal(r.status, 1, r.stderr || r.stdout);
+    assert.match(r.stderr, expected);
+    assert.ok(!existsSync(join(work, "plan")));
+  };
+  refuse(/needs the ordinary pilot record/, { from: null, hash: null });
+  refuse(/needs the ordinary pilot record/, { from: null });
+  refuse(/does not match phaseFrom/, { hash: "a".repeat(64) });
+  refuse(/workload plain, R = 2, not plain, R = 3/, { edit: (p) => { p.R = 3; } });
+  refuse(/workload plain, R = 2, not other, R = 2/, { name: "other", edit: (p) => { p.workloads[0].name = "other"; } });
+  refuse(/different setup: request, load/, { edit: (p) => { p.load.connections = 128; p.workloads[0].request.path = "/other"; } });
+  const csv = join(pilot, "pilot-plain", "p001", "counts-plain.csv"), original = readFileSync(csv);
+  writeFileSync(csv, original.toString().replace("3000000000", "3000000001"));
+  try { refuse(/does not match phaseFrom/); } finally { writeFileSync(csv, original); }
+  for (const [change, why] of [[DRIFT, /not eligible/], [even(), /sizes K = 5/], [even(250), /does not meet the positive line-phase screen/]]) {
+    const from = results({ part: "pilot", change });
+    refuse(why, { from, hash: phaseHash(from) });
+  }
+});
+
+test("a passing balanced block keeps the verdict and warns about a phase above margin", () => {
+  const dir = results({ edit: balanced, dry: { DRY_K: "5" }, change: (c, _i, _A, B) => c === "aa-plain" ? 0 : phase(B) === 0 ? 0.05 : -0.02 });
+  const got = report(dir);
+  assert.equal(got.exit, 0, got.md);
+  assert.equal(got.json.phaseAdmission, undefined);
+  assert.equal(got.json.gated.margin, "meets +1%");
+  near(got.json.gated.changeBound, -0.0025);
+  const [warning] = got.json.gated.phasesAtOrAboveMargin;
+  assert.equal(warning.phase, 0);
+  near(warning.median, 0.05);
+  assert.match(got.md, /The margin, `plain`:.*\n- \*\*Phase diagnostic:\*\* the block meets \+1%.*0 bytes \(\+5\.00%\)/);
 });
 
 test("a K passes only under each model kept: one model's count over the limit refuses it", () => {

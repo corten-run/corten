@@ -63,6 +63,19 @@ test("every balanced K covers both sides' four phases, all ordered pairings and 
   assert.ok(problems(P, Q, true).some((x) => x.includes("block 1: not all four phases with rotation 0")));
 });
 
+test("rotation and reuse guarantees apply to pad-list order, not shuffled prefixes", () => {
+  const { P, Q } = balancedPads(65), indices = P.map((_, i) => i);
+  const shuffled = schedule("pilot", "plain", 65, 2337, true).map(({ i }) => i - 1);
+  const combinations = (xs) => new Set(xs.map((i) => `${P[i] % 64}/${Q[i] % 64}`)).size;
+  const differences = (xs) => new Set(xs.map((i) => (Q[i] - P[i] + 40960) % 4096)).size;
+  assert.equal(combinations(indices.slice(0, 16)), 16);
+  assert.equal(differences(indices.slice(0, 256)), 256);
+  assert.ok(combinations(shuffled.slice(0, 16)) < 16);
+  assert.ok(differences(shuffled.slice(0, 256)) < 256);
+  assert.equal(combinations(shuffled), 16);
+  assert.equal(differences(shuffled), 256);
+});
+
 test("the balanced schedule keeps the four pairs together and both comparisons use the same two pad lists", () => {
   const K = 9, { P, Q } = balancedPads(K), pilot = schedule("pilot", "plain", K, 13, true);
   const gated = schedule("gated", "plain", K, 13, true);

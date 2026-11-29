@@ -54,7 +54,7 @@ trap 'st=$?; finish $st "unexpected-exit: run.sh stopped with status $st before 
 trap 'finish 130 "killed: run.sh got INT"' INT
 trap 'finish 143 "killed: run.sh got TERM"' TERM
 [ $# -eq 1 ] && [ -f "$1/plan/resolved.sh" ] || finish 2 "refused: usage: run.sh <work dir>   (after plan.mjs and build.sh)"
-unset PADS_HEAD
+unset PADS_HEAD PHASE_MODEL PHASE_SHA
 . "$1/plan/resolved.sh"
 K_LABEL="$K placements"
 [ -z "${PADS_HEAD:-}" ] || K_LABEL="$K balanced-phase blocks ($((4 * K)) placements per comparison)"
@@ -67,6 +67,10 @@ command -v timeout >/dev/null || finish 1 "refused: no timeout command (coreutil
 model=$(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo)
 [ -z "$CPU_MODEL" ] || case "$model" in *"$CPU_MODEL"*) ;; *) finish 1 "refused: this host's CPU is '$model', not the plan's '$CPU_MODEL'" ;; esac
 [ -z "$SIZED_MODEL" ] || [ "$model" = "$SIZED_MODEL" ] || finish 1 "refused: this host's CPU is '$model', and K was checked from an A/A read on '$SIZED_MODEL': an A/A sizes a run on its own setup"
+if [ "$DRY" = 0 ] && [ -n "${PADS_HEAD:-}" ]; then
+    [ -n "${PHASE_SHA:-}" ] && [ "$(sha256sum "$PL/resolved.json" | cut -d' ' -f1)" = "$PHASE_SHA" ] || finish 1 "refused: no unchanged balanced-phase admission from plan.mjs"
+    [ "$model" = "${PHASE_MODEL:-}" ] || finish 1 "refused: this host's CPU is '$model', not the qualifying ordinary pilot's '${PHASE_MODEL:-}'"
+fi
 for c in $CPU_SERVER $(echo "$CPU_LOAD" | tr ',' ' ') $CPU_DRIVER; do taskset -c "$c" true 2>/dev/null || finish 1 "refused: no CPU $c to pin to"; done
 RES=$WORK/results
 mkdir -p "$RES"

@@ -64,9 +64,9 @@ export function pads(K = 100) {
   return { P, Q };
 }
 
-// A block is indexed by its rotation and its round through the four rotations. In each
-// rotation, the four differences are one per page quarter; 16 rounds exhaust all 256
-// aligned page differences. Whole-page moves to avoid reusing a size keep both phases.
+// In pad-list order, a block is indexed by its rotation and round. Each block's four
+// differences are one per page quarter; 16 rounds exhaust all 256 aligned page differences
+// before reuse. Whole-page moves to avoid reusing a size keep both phases.
 export function balancedPads(K) {
   const P = [], Q = [], place = padAllocator();
   for (let b = 0; b < K; b++) {
@@ -113,7 +113,7 @@ export function problems(P, Q, balancedPhase = false) {
     }
     for (let i = 0; i < K; i += 256) {
       const ds = c.diffs.slice(i, i + 256);
-      if (new Set(ds).size !== ds.length) why.push(`page differences repeat before all 256 have been used (starting at placement ${i + 1})`);
+      if (new Set(ds).size !== ds.length) why.push(`page differences repeat before all 256 have been used in pad-list order (starting at placement ${i + 1})`);
     }
   } else {
     if (c.distinctDiffs !== K) why.push(`q - p mod 4096 takes ${c.distinctDiffs} values, not ${K}`);

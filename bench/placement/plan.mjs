@@ -49,7 +49,7 @@ const FIELDS = {
   plan: ["plan", "name", "base", "head", "probe", "host", "load", "R", "placementSeconds", "pilot", "workloads"],
   probe: ["dir", "tree", "toolchain", "env", "build", "binary", "start"],
   host: ["cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
-  workload: ["name", "declared", "request", "status", "mask", "K", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "start", "expect"],
+  workload: ["name", "declared", "request", "status", "mask", "K", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "expect"],
   request: ["path", "headers", "method", "body", "batch", "script"],
 };
 const unknown = (o, kind, at) => (o !== null && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).filter((k) => !FIELDS[kind].includes(k)).map((k) => `${at}: "${k}" is not a field of a plan`) : []);
@@ -108,6 +108,7 @@ export function problems(plan, { historical = false } = {}) {
     if (typeof w.recordsSpread !== "boolean") bad(`${at}: recordsSpread, whether the plan declares that the run's A/A records a placement spread for the workload: true or false`);
     if (w.balancedPhase !== undefined && w.balancedPhase !== true) bad(`${at}: balancedPhase: true or absent`);
     if (w.balancedPhase && w.recordsSpread) bad(`${at}: balancedPhase cannot record the spread of individual placements`);
+    if (w.phaseFrom !== undefined && (w.balancedPhase !== true || typeof w.phaseFrom !== "string" || !/^[0-9a-f]{64}$/.test(w.phaseFrom))) bad(`${at}: phaseFrom must be the ordinary pilot record's SHA-256, and only with balancedPhase`);
     if (w.start !== undefined && !startOk(w.start)) bad(`${at}: start`);
     if (w.expect !== undefined && !relative(w.expect)) bad(`${at}: expect, a path from the plan file`);
   }
@@ -126,13 +127,14 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
   const declared = part === "pilot" ? plan.pilot.K : w.K;
   const K = dry ? dry.K : declared === "pilot" ? given : declared;
   if (!int(K, K_MIN) || K > K_MAX) throw new Error(`${workload}: K is ${K}: ${declared === "pilot" ? "a workload sized from its pilot needs that pilot's results (--sized-from)" : `not from ${K_MIN} to ${K_MAX}`}`);
-  const { balancedPhase } = w;
+  const { balancedPhase, phaseFrom } = w;
+  if (balancedPhase && !dry && !phaseFrom) throw new Error(`${workload}: balancedPhase requires phaseFrom, the ordinary pilot record's SHA-256`);
   const { P, Q } = (lists ?? (balancedPhase ? balancedPads : pads))(K), rule = padProblems(P, Q, balancedPhase), rank = upperRank(K);
   if (rule.length || P.length !== (balancedPhase ? 4 * K : K)) throw new Error(`${workload}: the pad lists for K = ${K} miss the fourth point's rule: ${rule.join("; ") || "wrong number of placements"}`);
   const R = dry ? dry.R : plan.R, seconds = dry ? dry.seconds : plan.load.seconds;
   return {
     name: plan.name, part, workload, dry, K, declaredK: declared, sizedFrom: w.sizedFrom ?? null, R, seconds, seed: w.seed, rank, lowerRank: K + 1 - rank, P, Q, coverage: coverage(P, Q),
-    ...(balancedPhase ? { balancedPhase } : {}),
+    ...(balancedPhase ? { balancedPhase, ...(phaseFrom ? { phaseFrom } : {}) } : {}),
     sides: part === "pilot" ? ["base"] : ["base", "head"], comparisons: comparisons(part, workload), schedule: schedule(part, workload, K, w.seed, balancedPhase),
     base: plan.base, head: plan.head, reduction: w.reduction, reads: w.reads, recordsSpread: w.recordsSpread, declared: w.declared,
   };
@@ -156,6 +158,7 @@ export function declaration(r) {
     `pads q (${r.balancedPhase ? "the second side of both comparisons" : "the A/A's second side"}): ${r.Q.join(" ")}`,
     `${2 * r.P.length} distinct sizes from ${Math.min(...r.P, ...r.Q)} to ${Math.max(...r.P, ...r.Q)} bytes; p by 64-byte-line phase (0, 16, 32, 48): ${c.P.line.join(", ")}, by quarter of a page: ${c.P.pageQuarters.join(", ")}; q: ${c.Q.line.join(", ")} and ${c.Q.pageQuarters.join(", ")}`,
     `the pairs: ${c.linePairCombos} ordered combinations of the line phases of p and q; q - p mod 4096 takes ${c.distinctDiffs} distinct values, ${c.diffQuarters.join(", ")} by quarter of a page (${r.balancedPhase ? "one per quarter per block" : `at least ${Math.floor(r.K / 8)} asked in each`})`,
+    ...(r.phaseFrom ? [`ordinary pilot record SHA-256: ${r.phaseFrom}`] : []),
   ];
 }
 
@@ -226,9 +229,16 @@ function dryRun(env) {
 }
 
 async function main(argv) {
-  const at = argv.indexOf("--sized-from"), sizedFrom = at < 0 ? null : argv.splice(at, 2)[1];
+  const option = (name) => {
+    const at = argv.indexOf(name);
+    if (at < 0) return null;
+    const [, value] = argv.splice(at, 2);
+    if (!value || value.startsWith("--") || argv.includes(name)) throw new Error(`${name} needs one results directory`);
+    return value;
+  };
+  const sizedFrom = option("--sized-from"), phaseFrom = option("--phase-from");
   const [file, part, workload, work] = argv;
-  if (!file || (argv.length !== 1 && argv.length !== 4) || (at >= 0 && !sizedFrom)) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>]]");
+  if (!file || (argv.length !== 4 && (argv.length !== 1 || sizedFrom || phaseFrom))) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>] [--phase-from <ordinary pilot results dir>]]");
   const bytes = readFileSync(file), plan = JSON.parse(bytes.toString("utf8")), why = problems(plan);
   if (why.length) throw new Error(`${file} is not a usable plan:\n  ${why.join("\n  ")}`);
   const sha = createHash("sha256").update(bytes).digest("hex"), dry = dryRun(process.env);
@@ -259,6 +269,13 @@ async function main(argv) {
   if (sizedFrom !== null && part !== "gated") throw new Error("--sized-from names what a gated part's K is sized from; a pilot is sized from nothing");
   if (w.balancedPhase && !dry && part === "gated" && sizedFrom === null) throw new Error("a balanced-phase gated run needs --sized-from with results of a balanced-phase A/A");
   const src = named(w), list = src.list;
+  let admitted;
+  if (w.balancedPhase && !dry) {
+    if (!w.phaseFrom || !phaseFrom) throw new Error("balancedPhase needs the ordinary pilot record's SHA-256 in phaseFrom and its results directory in --phase-from");
+    const { admitPhase } = await import("./report.mjs");
+    admitted = admitPhase(phaseFrom, plan, w, list);
+    console.log(`balanced-phase admission: ordinary pilot ${admitted.run}, record SHA-256 ${admitted.record}`);
+  } else if (phaseFrom) throw new Error("--phase-from is only for a non-dry balanced-phase part");
   let K, sized = null;
   if (sizedFrom !== null && !dry) {
     const { sizing } = await import("./report.mjs");
@@ -291,7 +308,7 @@ async function main(argv) {
   if (src.expect) copyFileSync(src.expect, join(out, "expect.txt"));
   writeFileSync(join(out, "inputs.sha256"), list.text);
   writeFileSync(join(out, "build-env.sh"), Object.entries(plan.probe.env).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(""));
-  writeFileSync(join(out, "resolved.json"), JSON.stringify({ ...r, plan: sha, inputs: list.sha256, sized: sized && { from: sized.run, K: sized.K, models: sized.models, counts: sized.counts, model: sized.model, ...(r.balancedPhase ? { balancedPhase: true } : {}) }, ...setup(plan, w), host: plan.host, status: w.status, placementSeconds: plan.placementSeconds }, null, 1) + "\n");
+  writeFileSync(join(out, "resolved.json"), JSON.stringify({ ...r, plan: sha, inputs: list.sha256, sized: sized && { from: sized.run, K: sized.K, models: sized.models, counts: sized.counts, model: sized.model, ...(r.balancedPhase ? { balancedPhase: true } : {}) }, ...setup(plan, w), host: plan.host, status: w.status, placementSeconds: plan.placementSeconds, phaseAdmission: admitted }, null, 1) + "\n");
   const c = plan.host.cpus, vars = {
     KIT: here, REPO: repo, WORK: path(work), PLAN_SHA: sha, INPUTS_SHA: list.sha256, SIZED_MODEL: sized?.model ?? "", NAME: plan.name, PART: part, W: workload, DRY: dry ? 1 : 0, K: r.K, R: r.R, TURN: r.seconds, SEED: r.seed,
     PADS_P: r.P.join(" "), PADS_Q: r.Q.join(" "), SIDES: r.sides.join(" "), CMPS: r.comparisons.join(" "), BASE: plan.base, HEAD: plan.head,
@@ -301,6 +318,7 @@ async function main(argv) {
     // The host's, not the plan's (README.md, What is this host's alone): turns.sh's two servers' ports.
     PORT_A: 18081, PORT_B: 18082,
     ...(r.balancedPhase ? { PADS_HEAD: r.Q.join(" ") } : {}),
+    ...(admitted ? { PHASE_MODEL: admitted.cpuModel, PHASE_SHA: createHash("sha256").update(readFileSync(join(out, "resolved.json"))).digest("hex") } : {}),
   };
   writeFileSync(join(out, "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}=${quote(v)}\n`).join(""));
   console.log(declaration(r).join("\n"));

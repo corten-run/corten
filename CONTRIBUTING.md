@@ -1006,21 +1006,25 @@ establish a general ranking.
          and each side's list in the pull request shows which functions the limit covers.
 
       **Balanced-phase blocks.** A workload's new plan may declare `"balancedPhase": true` before
-      its pilot's first turn, with a link in the declaration to the same setup, workload and R's
-      earlier eligible ordinary pilot that sized no K, its positive line-phase diagnostic, and
-      the maintainer's approval ([design Choice 72](docs/design.md#choice-placement-runs)). A
-      changed plan cannot turn a decided miss into a pass. K is 5 to 254 **blocks** per
+      its pilot's first turn, with a link to the earlier ordinary pilot and its diagnostic and the
+      pilot record's SHA-256 in `phaseFrom`. With `--phase-from`, the kit verifies the same setup,
+      workload and R, eligibility, no K through 254 and a positive descriptive line-phase screen
+      ([design Choice 72](docs/design.md#choice-placement-runs)). The author cites the maintainer's
+      approval; reviewers check approval, publication before the first turn and no earlier binding
+      miss. A changed plan cannot turn a decided miss into a pass. K is 5 to 254 **blocks** per
       comparison, each four placement pairs. The base uses list p, and the head and the A/A's
       second side use list q. Each side visits phases 0, 16, 32 and 48 once per block; the offset
-      difference visits each page quarter once; the line-phase pairing rotates through all 16
-      ordered combinations every four blocks. Page differences may repeat only after all 256
-      have been used; pad sizes never repeat. The seed orders blocks and placements within them.
+      difference visits each page quarter once. In pad-list order, each four-block rotation covers
+      all 16 ordered combinations and each 64-block cycle uses all 256 aligned differences once.
+      These cycles are not prefixes of seeded execution order; pad sizes never repeat in either order.
       For each of the R recorded repetitions, average each side's four costs per request before
       taking their ratio, then take the median of those R changes per block. Use block medians
       for the unchanged sizing and bounds, including the same-run A/A in both directions. Size
       only from a balanced-phase A/A checked by the kit; report the four phases separately as
-      diagnostics, not as bounds or alternate readings. An incomplete block gives its comparison
-      no bound. Do not declare a block A/A as recording a single-placement spread.
+      diagnostics, not as bounds or alternate readings. If a block verdict passes, identify any
+      same-phase cycle median at or above +1% beside that verdict without changing the verdict.
+      An incomplete block gives its comparison no bound. Do not declare a block A/A as recording
+      a single-placement spread.
 
       The margin stays +1% with no floor: the workload meets it when the change's bound across
       placements is under +1% and its A/A resolves. A placement that fails a check above, or has

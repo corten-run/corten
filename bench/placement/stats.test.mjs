@@ -175,6 +175,11 @@ test("the sizing check gives the counts the Choice quotes from the fourth run's 
   // (the 55th), and the smoothed resample in 9,996 at 69 and 12,134 at 70."
   assert.deepEqual(failing(pilot, ["normal"], 91), [{ model: "normal", failing: 9037, rank: 54 }]);
   assert.deepEqual(failing(pilot, ["normal"], 92), [{ model: "normal", failing: 10823, rank: 55 }]);
+  // Admission stops a model when the count cannot pass, but keeps the exact count on a pass.
+  for (const [model, k, count] of [["normal", 91, 9037], ["normal", 92, LIMIT + 1], ["smoothed", 69, 9996], ["smoothed", 70, LIMIT + 1]]) {
+    const [bounded] = failing(pilot, [model], k, LIMIT);
+    assert.deepEqual(bounded, { model, failing: count, rank: upperRank(k) });
+  }
   // The rule over those two K's: 69 passes; a larger K, 70, does not.
   const s = sizeByRule(pilot, e.models, { from: 69, to: 70 });
   assert.equal(s.K, 69);

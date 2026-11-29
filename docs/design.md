@@ -10365,8 +10365,10 @@ rules something out.
     fast pads or subtract a fitted correction. A block reads the change's cost with the four
     sampled placements on each side weighted equally by phase, not its cost in one linked
     binary. The change and the same-run A/A use the same pad pairs and order: each side visits
-    all four phases per block, the ordered phase pairing rotates across blocks, and page offsets
-    vary. Average each side's four per-request costs for each repetition before taking the
+    all four phases per block, and each block visits all four page-difference quarters. In pad-list
+    order, each four-block rotation covers all 16 ordered phase pairs and each 64-block cycle
+    uses all 256 aligned differences once. These are not guarantees about prefixes of the seeded
+    execution order. Average each side's four per-request costs for each repetition before taking the
     ratio, then take the median of the R ratios. Block medians replace placement medians for
     eligibility, sizing and the gate, in both directions of the A/A. The +1% margin, models,
     counts, ranks and K limit are unchanged. Phase readings are shown separately and decide
@@ -10375,21 +10377,28 @@ rules something out.
     of the spread of single placements and cannot replace one recorded here or alter the band.
 
     The declaration is for a particular workload, not an alternative offered after seeing
-    which reading passes. Before the new plan's first pilot turn, name the earlier eligible
-    ordinary pilot on the same setup, workload and R that sized no K, its diagnostic, and the
-    maintainer's approval. `report.mjs --phase-diagnostic` tests phase association on that complete
-    ordinary pilot: each placement's median is predicted by the mean of the *other* medians in
-    its ordered pair of 64-byte pad phases. Each of the 16 cells must have at least three
-    placements, and the phase prediction must remove at least half the squared error of
-    predicting each median by the mean of all the other medians ignoring phase. This is a
-    descriptive test against a fixed bar, not an independent causality test. A prior gated reading
-    or binding single-build miss stands. Only a fresh balanced-phase pilot (or eligible A/A
-    already run under that protocol) can size blocks; never turn a candidate to choose the reading.
+    which reading passes. Before the new plan's first pilot turn, cite the earlier ordinary pilot
+    and its diagnostic and record its SHA-256 in `phaseFrom`. The kit replays the named record
+    at resolution, matching setup, workload and R and checking that the complete ordinary pilot
+    was eligible but sized no K through 254. Only then does `report.mjs --phase-diagnostic` give
+    a phase score: each placement's median is predicted by the mean of the *other* medians in
+    its ordered pair of 64-byte pad phases. To admit a balanced plan, each of the 16 cells must
+    have at least three placements, and phase prediction must remove at least half the squared
+    error of predicting each median by the mean of all the other medians ignoring phase. This
+    is a descriptive screen, not a test of significance or causality. Chance or a schedule effect
+    that follows phase can pass it. The fresh predeclared pilot measures whether blocks reduce
+    spread; only a balanced pilot or an eligible A/A under that protocol may size blocks.
+    The report records what the kit verified. Reviewers check the cited maintainer approval,
+    publication before the first turn and the absence of a prior binding miss. A prior gated
+    reading or binding single-build miss stands; never turn a candidate to choose the reading.
 
     The maintainer approved the protocol on 2026-11-28 in
     [#2337 A Brotli answer's cycles spread 4.6% across placements on two CPU models, so no change to that path can be read under the placement rule](https://github.com/corten-run/corten/issues/2337).
     The [four saved pilots](https://github.com/corten-run/corten/tree/evidence/placement-balanced-phase-2337/placement-balanced-phase-evidence)
-    read base `9fb04bdfa` against itself, 100 placements of R = 8 each. Both pilots of the
+    read base `9fb04bdfa` against itself, 100 placements of R = 8 each. Their
+    [original collection manifests](https://github.com/corten-run/corten/tree/evidence/placement-balanced-phase-2337-manifests/placement-balanced-phase-evidence/original-manifests)
+    match the manifest SHA-256s in the saved record and all 1,642 entries in its published subset.
+    Both pilots of the
     gzip/Brotli request served Brotli, not the proposed gzip encoder. Their placement medians
     had sample standard deviations of 4.61% and 4.64%, and they sized no K. The phase predictor
     removed 90.94% and 85.27% of held-out squared error, versus -13.99% and -3.35% on the sibling
@@ -11541,8 +11550,9 @@ rules something out.
 
     Revisit when: the first predeclared balanced-phase pilot is read, whether it sizes K or not;
     a balanced-phase pilot shows dependence, drift or no eligible size, a gated A/A at a sized K
-    fails to resolve, or material changes of opposite signs across the phases make the equally
-    weighted reading a poor account of what ships; a run's A/A on a workload does not resolve +1% at a K sized by the rule above
+    fails to resolve, or a same-phase cost at or above +1% recurs in independent declared runs
+    whose block verdict passes, reopening whether the equal-weight average represents the costs
+    that ship; a run's A/A on a workload does not resolve +1% at a K sized by the rule above
     (`size.mjs`, tag `evidence/placement-sizing-1999`), or, for a run planned before that rule,
     at one for which `resolve-sim.mjs` (tag `evidence/c448780e`) gives under 5% of draws at the
     standard deviation an earlier A/A on its setup and workload measured, which asks for another

@@ -52,6 +52,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
 | `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. Must be `false` with `balancedPhase`. |
 | `workloads[].balancedPhase` | Optional, `true` or absent. Read this workload in [balanced-phase blocks](#balanced-phase-blocks); K, including the pilot's K, counts blocks for this workload alone. |
+| `workloads[].phaseFrom` | The qualifying ordinary pilot record's SHA-256, lowercase hex. Required for a non-dry balanced-phase part; not used by ordinary workloads. |
 | `workloads[].expect` | Optional: the exact contents of `answers/diff.txt` when base and head differ by design. This is the system `diff` of the masked headers (empty when identical), then one line: `bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>` or `bodies same: <N> bytes, sha256 <its>`, with each SHA-256 in full. The check compares these files byte for byte, binding the header changes and both bodies. A `bodies same` line requires a header difference. Without `expect` the answers must match and `diff.txt` is empty. The kit creates that file once, refusing anything already at its path, and preserves header bytes that are not UTF-8. |
 
 With no method, body or batch specified the original single GET is unchanged: timed turns
@@ -101,30 +102,40 @@ alone differed, not to the bodies.
 
 An ordinary pilot must already be eligible but size no K on this setup, workload and R. Run
 `node report.mjs --phase-diagnostic <ordinary pilot results dir>` on that complete pilot. The
-report holds out one placement at a time and compares the squared errors of predicting its
-median from its ordered pair of pad phases or from all other medians regardless of phase.
-The diagnostic says the medians follow phase when every one of the 16 cells has at least three
-placements and the phase predictor removes at least half the squared error. It writes nothing.
-Only with the maintainer's approval, add `"balancedPhase": true` to the workload in the new
-plan, cite that pilot, sizing refusal, diagnostic and approval in its declaration, and seal the
-plan before its balanced pilot's first turn. Neither a prior gated reading nor a binding
-single-build miss is changed. An ordinary pilot cannot size blocks or vice versa.
+report replays the ordinary pilot, checks its eligibility and that it sized no K through 254,
+then holds out one placement at a time. It compares the squared errors of predicting its median
+from the other medians in its ordered pad-phase pair or from all other medians regardless of phase.
+The screen is positive when all 16 cells have at least three placements and the phase predictor
+removes at least half the squared error. Chance or an execution effect that follows phase can
+pass this descriptive screen. Only the new, predeclared balanced pilot measures spread under
+this protocol. The diagnostic writes nothing; it prints the source record's SHA-256.
+
+With the maintainer's approval, add `"balancedPhase": true` and that SHA-256 as `phaseFrom`.
+Supply `--phase-from <ordinary pilot results dir>` when resolving each non-dry balanced part.
+The kit checks the declared digest against the source plan, inputs, run and host record, and
+placement receipts and counter CSVs. It checks matching setup, workload and R, eligibility,
+no K through 254 and a positive screen, and carries the verified admission into the reports.
+Cite the pilot, its sizing refusal and diagnostic, and the approval in the declaration before
+the balanced pilot's first turn. Reviewers check approval, publication before that turn and no
+prior binding miss. Neither a prior gated reading nor a binding single-build miss is changed.
+An ordinary pilot cannot size blocks or vice versa; a dry run needs no admission evidence.
 
 In both the change comparison and the A/A, side A uses p and side B uses q. The generator gives
-A phases 0, 16, 32 and 48 per block and rotates the four B phases by one step from block to
-block, so four blocks cover all 16 ordered combinations. Within each block q - p mod 4096 takes
-one difference from each page quarter. Every 64 blocks use all 256 aligned differences once;
-new cycles vary the pad sizes without reusing one. The plan's seed shuffles the blocks and the
-four placements within each block. A gated run still turns the change and A/A back to back at
-each placement. Neither the pads nor their order depend on their readings.
+A phases 0, 16, 32 and 48 per block. Within each block q - p mod 4096 takes one difference from
+ each page quarter. In pad-list order, B rotates by one phase per block, each four-block rotation
+covers all 16 ordered pairs, and each 64-block cycle uses all 256 aligned differences once before
+any are reused. Pad sizes never repeat. The seed shuffles the blocks and their placements; the
+four- and 64-block cycles do not describe prefixes in execution order. A gated run still turns
+the change and A/A back to back at each placement. Neither the pads nor their order depend on their readings.
 
 One observation is four placement pairs. For each repetition, average A's four per-request costs
 and B's four per-request costs separately, then read B / A - 1, and A / B - 1 for the A/A with its
 labels swapped. The median of the R changes is the block median. The existing eligibility checks,
 sizing models and gate use the K block medians. `report.md` and `report.json` also report per-phase
 costs and changes: within a block, match A and B with the same pad phase by repetition, then
-summarize across complete blocks. These phase figures and the placement rows are diagnostics,
-not additional threshold readings or a single-placement spread. A failed placement makes its
+summarize across complete blocks. A passing block verdict flags any same-phase cycle median at
+or above +1% without changing the verdict. These phase figures and the placement rows are
+diagnostics, not additional threshold readings or a single-placement spread. A failed placement makes its
 block incomplete and leaves its comparison without a bound; the run still attempts the remaining
 placements in the declared order and retries none. Build and verification failures stop the run
 as before.
