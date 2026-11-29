@@ -1984,6 +1984,7 @@ fn a_stricter_class_is_read_from_the_bytes_of_the_refused_request() {
         (after(get, lf), own(&after(app, app)), Some((BARE_LF, 1, false))),
         // Its method is read with it: the answer to a `HEAD` has no body.
         (lf.replace("POST", "HEAD"), own(app), Some((BARE_LF, 0, true))),
+        (after(get, &lf.replace("POST", "HEAD")), own(app), Some((BARE_LF, 1, true))),
         (after(get, &both.replace("POST", "HEAD")), own(&after(app, refusal)), Some((BOTH_FRAMINGS, 1, true))),
         // Not with each trailer ended by a CRLF, or a bare LF in a chunk's data.
         (crlf.clone(), own(app), None),
