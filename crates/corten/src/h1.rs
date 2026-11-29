@@ -582,8 +582,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             return Ok(None);
         };
         self.partial = None;
-        // Before anything is taken: hyper is given the bytes as they were read.
+        // Before anything is taken: hyper is given the bytes as they were read, unless they frame
+        // a body twice, which is refused here as for a head of this connection's own.
         if scanned.hypers {
+            head::hand_over(bytes, &self.indices)?;
             return Err(Instead::Hypers);
         }
         let bytes = self.inbox.take(scanned.len);

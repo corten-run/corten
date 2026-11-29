@@ -318,6 +318,21 @@ pub(crate) fn build(
     Ok(Head { parts, keep_alive })
 }
 
+/// For a head that is hyper's ([`Scanned::hypers`]), whose lines [`build`] does not read: refused
+/// as `build` refuses it where it has both a `Content-Length` and a `Transfer-Encoding` line, by
+/// their names alone, so that asking to switch protocols, or `CONNECT`, does not take a head
+/// past the module's item 1 to hyper, which would read it by its chunks. A head handed over is
+/// read by hyper's rules, and so is every request behind it on that connection.
+#[cold]
+#[inline(never)]
+pub(crate) fn hand_over(bytes: &[u8], indices: &[Indices]) -> Result<(), Refusal> {
+    let named = |wanted: &[u8]| indices.iter().any(|&(name, end, ..)| bytes[name..end].eq_ignore_ascii_case(wanted));
+    if named(b"content-length") && named(b"transfer-encoding") {
+        return Err(both());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// How many heads of this thread's connections were refused for a `Content-Length` and a
@@ -759,6 +774,28 @@ mod tests {
         }
         for name in ["content-length", "Content-Length", "transfer-encoding", "Transfer-Encoding", "expect", "Expect"] {
             assert!(!hypers(name.as_bytes()), "{name}");
+        }
+    }
+
+    /// A head that is hyper's is refused for a length and chunks by the names of its lines alone,
+    /// and for nothing else here: hyper reads the rest of it.
+    #[test]
+    fn a_head_that_is_hypers_is_refused_for_a_length_and_chunks_alone() {
+        for (head, refused) in [
+            ("POST / HTTP/1.1\r\nupgrade: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n", true),
+            ("POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\nUPGRADE: x\r\nContent-Length: x\r\n\r\n", true),
+            ("CONNECT a:443 HTTP/1.1\r\ncontent-length: 0\r\ntransfer-encoding: chunked\r\n\r\n", true),
+            ("POST / HTTP/1.1\r\nupgrade: x\r\ncontent-length: 5\r\n\r\n", false),
+            ("POST / HTTP/1.1\r\nupgrade: x\r\ntransfer-encoding: chunked\r\n\r\n", false),
+            ("POST / HTTP/1.1\r\nupgrade: x\r\nx-content-length: 5\r\ntransfer-encoding: chunked\r\n\r\n", false),
+            ("CONNECT a:443 HTTP/1.1\r\ncontent-length: 5\r\ncontent-length: 6\r\n\r\n", false),
+        ] {
+            let mut indices = Vec::new();
+            let scanned = scan(head.as_bytes(), 1 << 16, &mut indices).unwrap().unwrap();
+            assert!(scanned.hypers, "{head:?}");
+            BOTH_FRAMINGS.set(0);
+            assert_eq!(hand_over(head.as_bytes(), &indices).is_err(), refused, "{head:?}");
+            assert_eq!(BOTH_FRAMINGS.get(), usize::from(refused), "{head:?}");
         }
     }
 

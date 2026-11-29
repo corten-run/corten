@@ -473,6 +473,40 @@ async fn a_head_with_a_length_and_chunks_is_refused_where_hyper_reads_the_chunks
     assert_eq!(did(&ours), refused, "{}", brief(&ours));
 }
 
+/// **A head that asks to switch protocols, or is a `CONNECT`, is refused for a `Content-Length`
+/// and a `Transfer-Encoding` before it is handed to hyper**: hyper serves such a head with the
+/// rest of its connection, and would read it by its chunks, so a client could take a head past
+/// the refusal above by asking to switch. Once a connection is hyper's, though, every request
+/// behind on it is read by hyper's rules, which this holds too: behind a request that asked to
+/// switch and was not switched, the two connections read a length and chunks alike.
+#[tokio::test(start_paused = true)]
+async fn a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper() {
+    let pair = pair();
+    let refused = (vec![(400, false)], false);
+    for lines in [
+        "content-length: 5\r\ntransfer-encoding: chunked\r\n",
+        "transfer-encoding: chunked\r\ncontent-length: 5\r\n",
+        "transfer-encoding: chunked\r\ncontent-length: x\r\n",
+        "content-length: 0\r\ntransfer-encoding: chunked\r\n",
+    ] {
+        let asks = format!("POST /framing HTTP/1.1\r\nhost: localhost\r\nupgrade: x\r\n{lines}\r\n{HELLO}");
+        let (theirs, ours) = pair.send(&[&asks], false).await;
+        assert_eq!(did(&theirs), Does::AnswersAndCloses.did(), "hyper's, {lines:?}: {}", brief(&theirs));
+        assert!(find(&theirs.before.0, b"body=5").is_some(), "hyper's, {lines:?}: {}", brief(&theirs));
+        assert_eq!(did(&ours), refused, "{lines:?}: {}", brief(&ours));
+        let tunnel = format!("CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n{lines}\r\n{HELLO}");
+        let (_, ours) = pair.send(&[&tunnel], false).await;
+        assert_eq!(did(&ours), refused, "CONNECT, {lines:?}: {}", brief(&ours));
+    }
+    let behind = format!(
+        "GET / HTTP/1.1\r\nhost: localhost\r\nupgrade: x\r\n\r\nPOST /framing HTTP/1.1\r\nhost: localhost\r\n\
+         content-length: 5\r\ntransfer-encoding: chunked\r\n\r\n{HELLO}"
+    );
+    let (theirs, ours) = pair.send(&[&behind], false).await;
+    assert!(find(&theirs.before.0, b"body=5").is_some(), "hyper's: {}", brief(&theirs));
+    assert_eq!(ours, theirs, "behind a request handed to hyper");
+}
+
 /// An HTTP/1.0 request with a body is read as any other, and its connection ends with it.
 #[tokio::test(start_paused = true)]
 async fn an_http_1_0_request_with_a_body_is_read_and_ends_its_connection() {
