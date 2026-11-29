@@ -13099,8 +13099,9 @@ rules something out.
     writes its own with. Both crates were in the tree through hyper and are now dependencies by
     name; the connection has no parser and no calendar of its own. Before waiting for the rest of
     a head, a handler or the next piece of a body, it tries to send and flush what it has written.
-    It waits for delivery when the buffer reaches 16 KiB, before yielding after 16 ready requests,
-    and before starting another request after 16 answers since the last full drain and flush.
+    It sends when the buffer holds 16 KiB of unsent bytes, and adds no more to it while that much
+    is unsent. It waits for delivery to complete before yielding after 16 ready requests, and
+    before starting another request after 16 answers since the last full drain and flush.
     Small, ready answers to a pipeline can share a write. Nothing looks at the input to decide whether
     to flush: hyper's experimental `pipeline_flush` reports a flush complete without writing
     whenever unread input is buffered, even if all it holds is an incomplete head.
