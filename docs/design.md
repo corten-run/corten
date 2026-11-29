@@ -14222,7 +14222,10 @@ rules something out.
     431, which hyper refused with 400 and cut over the narrow pipe behind an unused `upgrade:`
     line); neither class judged the two together. Its wide replay now holds the cut exact, and
     the head-limit class judges that replay, as it judges an uncut refusal. No class was added
-    or widened, and no bound changed.
+    or widened, and no bound changed. With the bodies branch's later judge changes merged
+    (`7b2d1fbc9`: the bare-LF answer read by its framing, a cut kept in the shared start of the
+    two limit statuses, no body behind an answer that has none), the run at `d10bc730f` gave
+    the same figures.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -14862,8 +14865,11 @@ rules something out.
     sent 255,174, 254,423 alike, 751 listed (244 / 12 / 41 / 349 / 105), none failed, 973 separate
     switches committed alike, and 38 refusals were corroborated by replay. The both-framings
     corpus sent 274, 87 alike, 187 listed in class three, none failed;
-    2026-11-29, the switches branch merged with the bodies branch at `46e9e7b1e`: the canonical
-    long release run at `621106262` (738 listed, none failed, above), stream 28203 reduced and
+    2026-11-29, the switches branch merged with the bodies branch at `46e9e7b1e`, `cf91a9e45`
+    and `7b2d1fbc9`: the canonical
+    long release run at `621106262` and again at `d10bc730f` after merging `7b2d1fbc9` (738
+    listed, none failed, above), the standard gate at `d10bc730f` (8,174 streams, 8,160 alike,
+    14 listed, none failed), stream 28203 reduced and
     judged by the head-limit and cut-refusal classes above, and a switch whose client closes its side
     behind it compared on both connections.
 
