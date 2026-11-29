@@ -1139,7 +1139,9 @@ fn field_value<'a>(first: &'a HeaderValue, mut rest: impl Iterator<Item = &'a He
 pub(crate) fn no_transform<'a>(mut lines: impl Iterator<Item = &'a HeaderValue>) -> bool {
     let opted_out = |value: &[u8]| directives(value).any(|d| directive_name(d).eq_ignore_ascii_case(b"no-transform"));
     while let Some(line) = lines.next() {
-        if *line == PRIVATE {
+        // A line without either spelling of the f in no-transform or a quote can neither
+        // name the directive nor open a quoted continuation on the next line.
+        if *line == PRIVATE || memchr::memchr3(b'f', b'F', b'"', line.as_bytes()).is_none() {
             continue;
         }
         if line.as_bytes().contains(&b'"') {

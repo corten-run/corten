@@ -300,6 +300,9 @@ pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
     // Read once: every answer passes here, and the checks below ask about the same type.
     let essence = crate::api::media_type(content_type);
     if essence == "text/event-stream" {
+        if headers.contains_key(header::CONTENT_ENCODING) || no_transform(headers.get_all(header::CACHE_CONTROL).iter()) {
+            return res;
+        }
         return stream(res, accepts.streamed());
     }
     // A `Media::stream`: a chunk at a time as it comes, never collected, when its type is worth
@@ -377,10 +380,6 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
 /// a body that ends ends its coding too (zstd's frame, gzip's trailer), so a decoder that checks
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
 fn stream(res: Response, coding: Option<Coding>) -> Response {
-    let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING) || no_transform(headers.get_all(header::CACHE_CONTROL).iter()) {
-        return res;
-    }
     let (mut parts, body) = res.into_parts();
     vary(&mut parts.headers);
     let Some(coder) = coding.and_then(StreamCoder::new) else {
@@ -1143,18 +1142,22 @@ mod tests {
             (vec![r#"note="mentions, no-transform", x-no-transform"#], true),
             (vec!["public, max-age=60"], true),
         ] {
-            let answer = |kind, body| {
-                let mut res = Response::new(body);
-                res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+            let policy = |mut res: Response| {
                 for line in &lines {
                     res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(line));
                 }
                 res
             };
+            let answer = |kind, body| {
+                let mut res = Response::new(body);
+                res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+                policy(res)
+            };
             let payload = bytes::Bytes::from("data: price\n\n".repeat(256));
             let buffered = || answer("text/plain", Body::from(payload.clone()));
-            let stream = Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>(payload.clone())]));
-            for res in [buffered(), answer("text/event-stream", stream)] {
+            let chunks = || futures_util::stream::iter([Ok::<_, std::io::Error>(payload.clone())]);
+            let media = crate::response::IntoResponse::into_response(crate::Media::stream("text/csv", chunks()));
+            for res in [buffered(), answer("text/event-stream", Body::from_stream(chunks())), policy(media)] {
                 let res = finish(res, negotiate(&accept("gzip"))).await;
                 assert_eq!(
                     res.headers().get(header::CONTENT_ENCODING).map(|v| v.as_bytes()),
