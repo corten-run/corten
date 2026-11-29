@@ -9,10 +9,8 @@
 //! itself (an HTTP/1.0 request that asks to keep the connection) it stops, and the rest of the
 //! connection is hyper's ([`handoff`]). A final 101 with the current request's switch takes the
 //! watched IO and unread bytes instead, once the request has ended and the answer is flushed.
-//! Everything
-//! around it is unchanged: the service ([`crate::app::Connection`]), the IO it reads and writes
-//! ([`crate::watch::Watched`], and so both timeouts and the connection's place under the cap)
-//! and shutdown.
+//! The service ([`crate::app::Connection`]), watched IO ([`crate::watch::Watched`]),
+//! connection cap and HTTP timeouts and shutdown are shared with the hyper path.
 //!
 //! **A request's body.** Where it ends is said by its head, read as hyper's server reads one
 //! ([`head::Framing`]), and found in the bytes by [`body::Decoder`]. The app is given what
@@ -1114,7 +1112,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     fn final_switch(&mut self, cx: &mut Context<'_>, answer: &mut http::Response<Answered>) {
         let status = answer.status();
         let switching = status == StatusCode::SWITCHING_PROTOCOLS;
-        if !switching && !(self.connect && status.is_success()) {
+        if !(switching || self.connect && status.is_success()) {
             self.offered = None;
             return;
         }
