@@ -1309,7 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn a_coarser_prefill_is_kept_when_no_grid_repair_exists_or_the_minimum_is_only_padded() {
+    fn deferring_a_coarse_prefill_preserves_the_unrepairable_and_padded_cases() {
         let no_point = Bounds::new(0.001_f32, 10.0).step(1.0);
         let mut attr = String::new();
         no_point.input_value(&Entry::from(2.5)).write_attr(" value", &mut attr);
@@ -1318,7 +1318,7 @@ mod tests {
 
         let value = 1_000_000.0_f32 + 0.125;
         let padded = value.shown_from(0.5, 2e6, 0.01, Some(["0.5000", "0.01"]));
-        assert_eq!(padded, "1000000.12");
+        assert_eq!(padded, "1000000.1000");
         assert_eq!(padded.parse::<f32>().unwrap().to_bits(), value.to_bits());
     }
 
