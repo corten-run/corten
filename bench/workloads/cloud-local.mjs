@@ -16,6 +16,7 @@ export const { compressed: archiveLimit, content: expandedLimit, tar: tarLimit, 
 const depthLimit = 64, pathLimit = 4096, smallLimit = 16 * 1024 ** 2;
 export const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const same = (a, b) => ["dev", "ino", "size", "mtimeNs", "ctimeNs", "nlink"].every((key) => a[key] === b[key]);
+const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 const identity = (stat) => [stat.dev, stat.ino, stat.size, stat.mode, stat.nlink, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs].join(":");
 export function evidenceFileIdentity(path) {
   physical(dirname(path));
@@ -106,15 +107,26 @@ export function syncDirectory(path) {
   if (process.platform === "win32") return;
   const fd = openSync(path, "r"); try { fsyncSync(fd); } finally { closeSync(fd); }
 }
-export function durable(path, bytes, identify = false) {
+export function durable(path, bytes) {
   physical(dirname(path)); const fd = openSync(path, "wx", 0o600);
-  let authored;
-  try {
-    writeFileSync(fd, bytes); fsyncSync(fd);
-    if (identify) authored = identity(fstatSync(fd, { bigint: true }));
-  } finally { closeSync(fd); }
+  try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
   syncDirectory(dirname(path));
-  return authored;
+}
+export async function withReservedDownload(path, action) {
+  physical(dirname(path));
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    fsyncSync(fd); syncDirectory(dirname(path));
+    const reserved = fstatSync(fd, { bigint: true });
+    // Keep the original descriptor open during SFTP: the size and times can change,
+    // but a replaced name cannot recycle the original file identity.
+    return await action((empty = false) => {
+      physical(dirname(path));
+      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      assert.ok(current?.isFile() && current.nlink === 1n && sameFile(current, reserved)
+        && (!empty || same(current, reserved)), "archive download destination changed; preserve host");
+    });
+  } finally { closeSync(fd); }
 }
 // A file published whole or not at all: written and synced under its own stage name in
 // the same directory, then hard-linked to its final name, which fails rather than
@@ -172,13 +184,28 @@ export function durableNew(path, bytes, beforePublish = () => {}) {
     unlinkSync(stage); syncDirectory(dirname(path));
   } finally { closeSync(fd); }
 }
-export function durableCopy(source, destination, expected) {
+export function durableCopy(source, destination, expected, publication) {
   const file = opened(source, archiveLimit), hash = createHash("sha256");
   let fd;
   try {
     physical(dirname(destination)); fd = openSync(destination, "wx", 0o600);
     chunks(file, (bytes) => { hash.update(bytes); writeAll(fd, bytes); });
     assert.equal(hash.digest("hex"), expected, "download hash differs"); fsyncSync(fd);
+    if (publication) {
+      const { archive, check } = publication;
+      assert.equal(destination, `${archive}.synced`);
+      const written = fstatSync(fd, { bigint: true });
+      check?.();
+      assert.ok(same(written, lstatSync(destination, { bigint: true })), "archive copy stage changed; preserve host");
+      linkSync(destination, archive); // Publish without replacing an unexplained file.
+      const linked = (name) => {
+        const current = lstatSync(name, { bigint: true });
+        return current.isFile() && sameFile(current, written) && current.nlink === 2n
+          && current.size === written.size && current.mtimeNs === written.mtimeNs;
+      };
+      assert.ok(linked(archive) && linked(destination), "archive copy publication changed; preserve host");
+      unlinkSync(destination);
+    }
   } finally { if (fd !== undefined) closeSync(fd); closeSync(file.fd); }
   syncDirectory(dirname(destination));
 }

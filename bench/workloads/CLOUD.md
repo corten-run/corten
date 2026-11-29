@@ -2875,13 +2875,20 @@ existing observation must stay unchanged and match a fresh read-only hash before
 the first download, even if systemd has discarded the unit's terminal history.
 Once an observation exists, the controller will not repack a missing archive.
 Without one, the initial terminal collection can still reconstruct a missing
-archive when its unit history permits. The fetch checks that the empty destination
-is still the file the controller reserved before it starts SFTP. A hard stop can leave the final
-observation and its `.stage` as two hard links to the same file. Collection refuses
-that pair. After resolving retained-lock custody, verify the links name the same
+archive when its unit history permits. The observation is pinned only after the
+final name is published; a lone `.stage` is discarded, not used as an original
+observation. A hard stop can leave the final observation and its `.stage` as two
+hard links to the same file. Collection refuses that pair. After resolving
+retained-lock custody, verify the links name the same
 regular file, keep a byte copy and the proof outside the state roots, and remove
 only the proved `.stage` alias. Do not continue if the links or bytes cannot be
 accounted for or a download was already reserved.
+The supervised transfer checks its lock, observation and reserved download file
+both before SFTP and again before archive publication. Ordinary collection
+publishes the verified synced copy by hard link and never replaces an existing
+`results.tgz`; it needs hard-link support in the state directory. An unexplained
+final archive or interrupted `.synced` copy stays for custody inspection, not
+automatic adoption. Supervised collection still checks its lock before DELETE.
 This file is not a verified local archive, a transport acknowledgement or an
 authorization to collect again. If the download is unacknowledged, retain the
 original lock, ledger and download without retrying or repacking. Verify the

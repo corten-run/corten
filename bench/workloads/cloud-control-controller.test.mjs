@@ -542,6 +542,61 @@ test("two links left by interrupted archive hash publication remain untouched", 
   for (const path of [expected, stage]) assert.equal(readFileSync(path, "utf8"), observed);
 });
 
+for (const target of ["lock", "download", "archive"]) test(`archive publication refuses a changed ${target} after the production SFTP transfer`, async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+  const lock = join(h.local, "operation.lock"), download = join(h.local, "results.tgz.download"), final = join(h.local, "results.tgz");
+  let transfers = 0;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
+    processRun(...args) {
+      const result = h.run(...args);
+      if (args[0] === "scp") {
+        transfers++;
+        if (target === "lock") writeFileSync(lock, "replaced lock\n");
+        if (target === "download") {
+          renameSync(download, `${download}.held`);
+          writeFileSync(download, readFileSync(`${download}.held`), { flag: "wx" });
+        }
+        if (target === "archive") writeFileSync(final, "unexplained archive\n", { flag: "wx" });
+      }
+      return result;
+    }, interrupted: () => false });
+  const error = await h.task({ run }).collect().then(() => null, cause => cause);
+  assert.equal(transfers, 1); assert.equal(h.deletes, 0);
+  assert.equal(h.saved().archiveSha256, undefined); assert.equal(h.saved().deletionIntentAt, undefined);
+  if (target === "archive") {
+    assert.equal(error?.code, "EEXIST");
+    assert.equal(readFileSync(final, "utf8"), "unexplained archive\n");
+  } else {
+    assert.match(error?.message ?? "", target === "lock" ? /operation\.lock (?:changed|was replaced)/ : /archive download destination changed/);
+    assert.ok(!existsSync(final));
+  }
+  if (target === "download") assert.deepEqual(readFileSync(download), readFileSync(`${download}.held`));
+  if (target === "lock") assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+});
+
+test("a published terminal archive does not authorize DELETE after a production checkpoint loses the lock", async t => {
+  const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
+  const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+  const lock = join(h.local, "operation.lock");
+  let replaced = false;
+  const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args), processRun: h.run, interrupted() {
+    if (!replaced && h.saved().deletionIntentAt) {
+      replaced = true;
+      writeFileSync(lock, "replaced lock\n");
+    }
+    return false;
+  } });
+  await assert.rejects(h.task({ run }).collect(), /operation\.lock (?:changed|was replaced)/);
+  assert.ok(replaced);
+  assert.ok(h.saved().archiveSha256 && h.saved().deletionIntentAt && !h.saved().destroyedAt);
+  assert.equal(h.deletes, 0);
+  assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+  assert.ok(!existsSync(join(h.local, "results.tgz.synced")));
+});
+
 test("ordinary collection can reconstruct an absent archive only with retained exit history", async t => {
   for (const expired of [false, true]) {
     const h = harness(t, { active: true }); await h.launch().launch();
