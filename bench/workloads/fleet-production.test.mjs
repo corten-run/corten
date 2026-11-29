@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, fork, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -116,6 +116,19 @@ function fixture(t, mode = "success", fakeRoleGroup, dispatch) {
   const sources = fleetWorkerPaths.map((file) => {
     const target = path.join(repo, file); fs.mkdirSync(path.dirname(target), { recursive: true });
     let source = committed.get(file);
+    if (file === "bench/workloads/cloud-local.mjs" && dispatch?.onArchiveOpen) {
+      const archive = path.join(h.temp, "retained", "catalog-page", "groups-r20", "results.tgz");
+      const state = path.join(h.base, "catalog-page", "catalog-page", "groups-r21", "state.json");
+      const target = path.join(h.temp, "retained", dispatch.onArchiveOpen);
+      const open = "const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));";
+      assert.equal(source.split(open).length, 2, "review historical archive-open seam");
+      source = source.replace(open, open + `
+  if (!raceWon && path === ${JSON.stringify(archive)} && raceFs.existsSync(${JSON.stringify(state)})
+      && JSON.parse(raceFs.readFileSync(${JSON.stringify(state)})).createIntentAt) {
+    raceFs.writeFileSync(${JSON.stringify(target)}, JSON.stringify({ pid: process.pid, approvalSha256: '0'.repeat(64) }), { flag: 'wx' });
+    raceWon = true;
+  }`) + "\nimport * as raceFs from 'node:fs';\nlet raceWon = false;\n";
+    }
     if (file === "bench/workloads/cloud-validation-snapshot.mjs") {
       // The synthetic controller tree has no Git repository. Use the same real
       // validation checkout (and commit) as the parent-side role check.
@@ -407,11 +420,11 @@ function syntheticCollected(root, fleet, group, state, date) {
   return { file, folder, report };
 }
 
-function retainCatalogFixture(p, changeApps = (apps) => apps) {
+function retainCatalogFixture(p, changeApps = (apps) => apps, stagedPlacement = false) {
   const before = new Map(), catalog = "catalog-page", json = "json-api";
   const retained = path.join(p.h.temp, "retained"), index = path.join(p.h.base, "index.json");
   const history = fleetPlan({ round: "r20", commit: "b".repeat(40), token: "f".repeat(16), sshKey: "42", provider: { accountId, context },
-    tokens: Object.fromEntries(groupNames.map((group, i) => [group, String(i + 1).repeat(16)])) });
+    tokens: Object.fromEntries(groupNames.map((group, i) => [group, String(i + 1).repeat(16)])) }, undefined, undefined, { stagedPlacement });
   const { fleetSha256, ...oldBody } = structuredClone(history);
   oldBody.selection.groups.find(({ group }) => group === json).contractSha256 = "0".repeat(64);
   const oldCatalog = oldBody.selection.groups.find(({ group }) => group === catalog);
@@ -454,12 +467,47 @@ function interruptDownload(slot, group, round) {
   return { local, savePath, state, download, lock };
 }
 
-for (const scenario of ["current roster", "missing peer", "renamed old host", "unstable census", "archive changed at dispatch"]) test(`indexed Catalog roster change: ${scenario}`, { timeout: 90000 }, async (t) => {
+async function futureCatalogController() {
+  const files = ["group-continuation.mjs", "fleet-verify.mjs", "cloud-contract.mjs", "fleet.mjs"];
+  const aliases = new Map(files.map((file) => {
+    const original = new URL(file, import.meta.url).href;
+    return [original, original + "?future-catalog-roster"];
+  }));
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.endsWith("?future-catalog-roster") && specifier.startsWith(".")) {
+        const alias = aliases.get(new URL(specifier, context.parentURL).href);
+        if (alias) return { url: alias, shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (!url.endsWith("?future-catalog-roster")) return next(url, context);
+      let source = fs.readFileSync(new URL(url), "utf8");
+      if (url === aliases.get(new URL("cloud-contract.mjs", import.meta.url).href)) {
+        const roster = "group, contractSha256: contractSha256(group), apps: selectedApps(group),";
+        assert.equal(source.split(roster).length, 2);
+        source = source.replace(roster, `group, contractSha256: group === "catalog-page" ? "9".repeat(64) : contractSha256(group),
+    apps: group === "catalog-page" ? [...selectedApps(group), "topcoat"] : selectedApps(group),`);
+      }
+      return { format: "module", source, shortCircuit: true };
+    },
+  });
+  // Fleet's continuation import happens on demand, so the test owns the hook.
+  return { controller: await import(aliases.get(new URL("group-continuation.mjs", import.meta.url).href)),
+    fleet: await import(aliases.get(new URL("fleet.mjs", import.meta.url).href)), close: () => hook.deregister() };
+}
+
+const archiveOpenRaces = { "indexed lock acquired during archive read": ".fleet-operation.lock",
+  "indexed intent acquired during archive read": "launch-intent.json" };
+for (const scenario of ["current roster", "missing peer", "renamed old host", "unstable census", "archive changed at dispatch", ...Object.keys(archiveOpenRaces)]) test(`indexed Catalog roster change: ${scenario}`, { timeout: 90000 }, async (t) => {
   const catalog = "catalog-page", peer = "recoverable-live", withPeer = ["current roster", "missing peer"].includes(scenario);
+  const onArchiveOpen = archiveOpenRaces[scenario];
   const p = fixture(t, "success", undefined, scenario === "archive changed at dispatch" ? {
     path: ["..", "retained", catalog, "groups-r20", "results.tgz"], group: catalog, changeArchive: true,
-  } : undefined);
-  const { index, retained, oldTree, oldArchive, oldBytes, collected } = retainCatalogFixture(p, (apps) => apps.filter((app) => app !== "proa"));
+  } : onArchiveOpen ? { path: [], onArchiveOpen } : undefined);
+  const { index, retained, oldTree, oldArchive, oldBytes, collected } = retainCatalogFixture(p,
+    (apps) => apps.filter((app) => app !== "proa"), !!onArchiveOpen);
   const indexBytes = fs.readFileSync(index);
   const args = (group, round = "r21") => [round, "--continuation-root", p.h.base, "--group", group];
   const prepare = (group, round, extra = []) => fleetMain([...args(group, round), "--prepare", "--commit", commit,
@@ -523,18 +571,52 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "u
       [["r20", "verified", false], ["r21", "verified", true]]);
     assert.ok(!after.eligibleToRun.includes(catalog));
     await assert.rejects(prepare(catalog, "r22"), /already verified|already reserved/);
+    const future = await futureCatalogController();
+    try {
+      const later = await future.controller.continuationAdmission(p.h.base, "mixed-production", {
+        ...p.deps, inspect: () => assert.fail("unrelated admission must not replay Catalog evidence"),
+      });
+      assert.equal(later.rows.find(({ group }) => group === catalog).knownResult, true);
+      const laterReport = (await future.controller.inspectContinuation(p.h.base, p.deps)).report;
+      assert.equal(reportCatalog(laterReport).result.round, "r21");
+      assert.deepEqual(reportCatalog(laterReport).attempts.map(({ round, outcome, matchesCurrentContract }) =>
+        [round, outcome, matchesCurrentContract]), [["r20", "verified", false], ["r21", "verified", false]]);
+      assert.ok(!laterReport.eligibleToRun.includes(catalog));
+      await assert.rejects(future.fleet.fleetMain([...args(catalog, "r22"), "--prepare", "--commit", commit,
+        "--ssh-key", "42", "--account-id", accountId, "--context", context], p.deps), /already verified|already reserved/);
+      const intentPath = path.join(current, "launch-intent.json"), original = fs.readFileSync(intentPath);
+      for (const forge of [
+        (indexed) => { delete indexed.catalogResult; },
+        (indexed) => { indexed.catalogResult.stateSha256 = "0".repeat(64); },
+        (indexed) => { indexed.root = peerSlot; },
+      ]) {
+        const intent = JSON.parse(original);
+        forge(intent.subject.continuation.indexedCustody[0]);
+        intent.approvalSha256 = digest(JSON.stringify(intent.subject));
+        fs.writeFileSync(intentPath, JSON.stringify(intent));
+        try { await assert.rejects(future.controller.continuationAdmission(p.h.base, "mixed-production", p.deps), /duplicate verified group|Catalog.*lineage/); }
+        finally { fs.writeFileSync(intentPath, original); }
+      }
+    } finally { future.close(); }
   } else {
     assert.equal(result, 2);
     assert.equal(trace.some(({ method }) => method === "POST" || method === "DELETE"), false);
     assert.equal(state.createIntentAt, undefined);
     const refusal = { "missing peer": /owned droplet missing/, "renamed old host": /deleted historical Catalog host is listed/,
-      "unstable census": /pre-create census incomplete/, "archive changed at dispatch": /local custody or cancellation refused create before dispatch/ }[scenario];
+      "unstable census": /pre-create census incomplete/, "archive changed at dispatch": /local custody or cancellation refused create before dispatch/,
+      ...Object.fromEntries(Object.keys(archiveOpenRaces).map((key) => [key, /local custody or cancellation refused create before dispatch/])) }[scenario];
     assert.match(p.refusals().flat().join("\n"), refusal);
     if (scenario === "unstable census")
       assert.equal(trace.filter(({ path }) => path?.startsWith("/v2/droplets?")).length, 1, "do not retake the census");
     if (scenario === "archive changed at dispatch") {
       assert.ok(!fs.readFileSync(oldArchive).equals(oldBytes), "fault happened only after create intent");
       fs.writeFileSync(oldArchive, oldBytes);
+    }
+    if (onArchiveOpen) {
+      const target = path.join(retained, onArchiveOpen);
+      assert.equal(JSON.parse(fs.readFileSync(target)).approvalSha256, "0".repeat(64), "competing custody was not removed");
+      assert.equal(state.status, "reserved", "positively unsent create returned to reserved");
+      fs.unlinkSync(target);
     }
   }
   assert.equal(trace.some(({ group }) => group === peer), false);
