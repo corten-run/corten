@@ -41,6 +41,10 @@ keeping or changing the cadence. No schedule is in effect until approved.
    changes as one coherent upgrade, with updated guides and migration steps, not successive
    releases that leave users between APIs. Before 1.0, a release that changes the API bumps the
    minor version; a compatible fix can ship in a patch release.
+4. For a minor release, look among the [open issues](https://github.com/corten-run/corten/issues)
+   for a simplification that would save repeated work. If any need a decision, take the one
+   with the clearest cost. On that issue, name who will do it and when, explain why to keep what
+   exists, or say what would make it worth revisiting. The cleanup need not block the release.
 
 ### Urgent patches
 

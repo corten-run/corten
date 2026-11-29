@@ -69,6 +69,11 @@ class TraceContextHttpTest {
             return super.get(id, traceparent);
         }
 
+        @Override public MarketplaceRecord getJson(String id, String traceparent) {
+            pause(traceparent);
+            return super.getJson(id, traceparent);
+        }
+
         @Override public MarketplaceRecord getForWrite(String id, String traceparent) {
             pause(traceparent);
             return super.getForWrite(id, traceparent);

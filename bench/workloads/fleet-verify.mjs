@@ -9,7 +9,7 @@ import { fleetCreateMode, retainedDownloadReplacement, roundName, selection, sta
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
 import { livePeerLease, requireOrphanedAuditMonitor, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
-import { digest, durable, fileHash, physical, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
+import { digest, durable, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
@@ -548,11 +548,17 @@ export function recheckContinuationPeers(root, indexSha256, provider, group, pee
   return states;
 }
 
-function evidenceSnapshot(job) {
+function evidenceSnapshot(job, retainPins) {
   physical(job.local);
-  const s = job.state, extracted = join(job.local, s.evidence);
-  assert.equal(fileHash(join(job.local, "results.tgz")), s.archiveSha256);
-  assert.equal(treeHash(extracted), s.evidenceSha256);
+  const s = job.state, extracted = join(job.local, s.evidence), archive = join(job.local, "results.tgz");
+  const archiveIdentity = retainPins && evidenceFileIdentity(archive);
+  assert.equal(fileHash(archive), s.archiveSha256);
+  if (retainPins) {
+    const archiveUnchanged = () => assert.ok(evidenceFileIdentity(archive) === archiveIdentity, "historical Catalog archive changed");
+    archiveUnchanged();
+    const treeUnchanged = pinEvidenceTree(extracted, s.evidenceSha256, "historical Catalog extraction changed");
+    retainPins({ archiveUnchanged, treeUnchanged });
+  } else assert.equal(treeHash(extracted), s.evidenceSha256);
   assert.equal(digest(regular(join(job.local, "state.json"), 1024 * 1024)), job.stateSha256);
   return { stateSha256: job.stateSha256, archiveSha256: s.archiveSha256, evidenceSha256: s.evidenceSha256 };
 }
@@ -747,12 +753,12 @@ export function recheckExternalFailedHost(root, row, successor) {
 
 // Read-only per-group replay, shared by final inspection and staged admission.
 // It does not inspect/ignore a root operation lock: its caller owns that policy.
-export function recheckCollectedGroup(fleet, snapshot) {
+export function recheckCollectedGroup(fleet, snapshot, retainPins) {
   const job = readGroup(fleet, snapshot.group);
   assert.equal(job.outcome, "available");
   assert.ok(!present(join(job.stateRoot, ".groups-launch.lock")), "group-launch-active");
   const { group, ...hashes } = snapshot;
-  assert.deepEqual(evidenceSnapshot(job), hashes, "group-evidence-changed");
+  assert.deepEqual(evidenceSnapshot(job, retainPins), hashes, "group-evidence-changed");
 }
 // A prior provider-errored attempt of the admitted group, rechecked at the successor's
 // final create gate: the same manifest and state bytes, its receipt, and no launch,
@@ -818,28 +824,72 @@ export function recheckPostedCreate(row) {
   assert.ok(!contradicted || saved.state.status === "retired" && !!saved.state.destroyedAt,
     "an earlier provider-errored create on this account is contradicted and not retired; never create beside it; preserve reservation");
 }
-// Launch custody is ordered by the exact index, separate from replay evidence.
+export function differsCatalogRoster(selected, from = selection().groups.find(({ group }) => group === "catalog-page")) {
+  return selected?.group === "catalog-page" && from?.group === "catalog-page"
+    && !isDeepStrictEqual([...selected.apps].sort(), [...from.apps].sort());
+}
+
+// Launch custody is ordered by the exact index. Only the historical Catalog
+// result that permits a changed roster carries a replay snapshot.
 // In particular the worker must see a newly acquired staged batch lock even
 // after the independent parent has consumed its own launch intent.
 export function recheckIndexedLaunchCustody(root, indexSha256, custody) {
-  const bytes = continuationIndex(root);
-  assert.equal(digest(bytes), indexSha256, "continuation index changed");
-  const entries = JSON.parse(bytes);
-  assert.ok(Array.isArray(entries) && entries.length <= 64 && Array.isArray(custody) && entries.length === custody.length,
-    "indexed launch custody must cover the continuation index");
-  for (const [i, entry] of entries.entries()) {
-    const { root: saved, manifestSha256, lock, launch, remaining, requireDeadOwner } = custody[i];
-    const fleet = readFleet(fleetRoot(entry.root), entry.round, { priorSelection: true });
-    assert.equal(fleet.root, saved, "continuation source root changed");
-    assert.ok(!fleet.manifest.single && fleet.manifest.commit === entry.commit);
-    assert.equal(fleet.manifestSha256, manifestSha256, "continuation manifest changed");
-    if (lock !== null) full(lock, /[a-f0-9]{64}/, "indexed fleet lock digest");
-    const batch = requireDeadOwner ? undefined : fleetBatchLock(saved);
-    assert.equal(requireDeadOwner ? fleetLockSnapshot(saved) : batch && digest(batch), lock, "continuation source lock changed");
-    const intent = (file, read) => stagedFleet(fleet.manifest) && present(join(saved, file)) ? read(fleet).sha256 : undefined;
-    assert.equal(intent("launch-intent.json", readLaunchIntent), launch, "historical launch intent changed");
-    assert.equal(intent("remaining-intent.json", readRemainingIntent), remaining, "historical remaining intent changed");
+  const checkCustody = () => {
+    const bytes = continuationIndex(root);
+    assert.equal(digest(bytes), indexSha256, "continuation index changed");
+    const entries = JSON.parse(bytes);
+    assert.ok(Array.isArray(entries) && entries.length <= 64 && Array.isArray(custody) && entries.length === custody.length,
+      "indexed launch custody must cover the continuation index");
+    return entries.map((entry, i) => {
+      const { root: saved, manifestSha256, lock, launch, remaining, requireDeadOwner } = custody[i];
+      const fleet = readFleet(fleetRoot(entry.root), entry.round, { priorSelection: true });
+      assert.equal(fleet.root, saved, "continuation source root changed");
+      assert.ok(!fleet.manifest.single && fleet.manifest.commit === entry.commit);
+      assert.equal(fleet.manifestSha256, manifestSha256, "continuation manifest changed");
+      if (lock !== null) full(lock, /[a-f0-9]{64}/, "indexed fleet lock digest");
+      const batch = requireDeadOwner ? undefined : fleetBatchLock(saved);
+      assert.equal(requireDeadOwner ? fleetLockSnapshot(saved) : batch && digest(batch), lock, "continuation source lock changed");
+      const intent = (file, read) => stagedFleet(fleet.manifest) && present(join(saved, file)) ? read(fleet).sha256 : undefined;
+      assert.equal(intent("launch-intent.json", readLaunchIntent), launch, "historical launch intent changed");
+      assert.equal(intent("remaining-intent.json", readRemainingIntent), remaining, "historical remaining intent changed");
+      return { entry, fleet };
+    });
+  };
+  const fleets = checkCustody();
+  const pinned = [];
+  for (const [i, { catalogResult }] of custody.entries()) {
+    if (!catalogResult) continue;
+    const { entry, fleet } = fleets[i];
+    const { round, accountId, id, nameSha256, tagSha256, ...snapshot } = catalogResult;
+    assert.ok(round === entry.round && snapshot.group === "catalog-page"
+      && differsCatalogRoster(fleet.manifest.selection.groups.find(({ group }) => group === snapshot.group))
+      && Object.hasOwn(entry.archives, snapshot.group) && snapshot.archiveSha256 === entry.archives[snapshot.group]
+      && accountId === fleet.manifest.provider.accountId, "historical Catalog pin changed");
+    const checkState = () => {
+      const { state, stateSha256, outcome, stateRoot } = readGroup(fleet, snapshot.group);
+      assert.ok(outcome === "available" && stateSha256 === snapshot.stateSha256
+        && state.id === id && state.status === "collected" && state.collectedAt && state.validation?.status === "verified"
+        && state.deletionIntentAt && state.destroyedAt && nameSha256 === digest(state.name) && tagSha256 === digest(state.tag)
+        && !present(join(stateRoot, ".groups-launch.lock")), "historical Catalog deletion or result changed");
+    };
+    recheckCollectedGroup(fleet, snapshot, (pins) => pinned.push({ ...pins, checkState }));
   }
+  if (!pinned.length) return checkCustody;
+  const recheck = () => {
+    for (const { archiveUnchanged, treeUnchanged } of pinned) {
+      archiveUnchanged();
+      treeUnchanged();
+    }
+    // Repeat indexed custody after the tree walk. Both this check and its
+    // final dispatch call use the original identities, without rereading payloads.
+    checkCustody();
+    for (const { archiveUnchanged, checkState } of pinned) {
+      checkState();
+      archiveUnchanged();
+    }
+  };
+  recheck();
+  return recheck;
 }
 export async function verifyCollectedGroup(fleet, group, { inspect, start, details, bindArchive, interrupted = () => false } = {}) {
   const job = readGroup(fleet, group), { round, commit } = fleet.manifest;

@@ -48,9 +48,10 @@ func (r *catalogRecord) matchingFields(prefix string) []catalogField {
 }
 
 type catalogSource struct {
-	fixture map[string]*catalogRecord
-	client  *http.Client
-	base    string
+	fixture    map[string]*catalogRecord
+	client     *http.Client
+	jsonClient *http.Client
+	base       string
 }
 
 func newCatalogSource() (*catalogSource, error) {
@@ -73,12 +74,17 @@ func newCatalogSource() (*catalogSource, error) {
 			}
 		}
 	} else {
-		s.client = newRecordHTTPClient()
+		s.client = newRecordHTTPClient(false)
+		s.jsonClient = newRecordHTTPClient(true)
 	}
 	return s, nil
 }
 
 func (s *catalogSource) get(ctx context.Context, id string) (*catalogRecord, error) {
+	return s.load(ctx, id, recordPage)
+}
+
+func (s *catalogSource) load(ctx context.Context, id string, mode recordReadMode) (*catalogRecord, error) {
 	if s.fixture != nil {
 		return s.fixture[id], nil
 	}
@@ -86,7 +92,11 @@ func (s *catalogSource) get(ctx context.Context, id string) (*catalogRecord, err
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.client.Do(req)
+	client := s.client
+	if mode == recordJSON {
+		client = s.jsonClient
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -98,8 +108,14 @@ func (s *catalogSource) get(ctx context.Context, id string) (*catalogRecord, err
 		return nil, fmt.Errorf("catalog API: %s", res.Status)
 	}
 	var record catalogRecord
-	if err := json.NewDecoder(res.Body).Decode(&record); err != nil {
+	decoder := json.NewDecoder(res.Body)
+	if err := decoder.Decode(&record); err != nil {
 		return nil, err
+	}
+	if mode == recordJSON {
+		if err := recordJSONEnd(decoder); err != nil {
+			return nil, err
+		}
 	}
 	if err := record.validate(); err != nil {
 		return nil, err
@@ -128,7 +144,7 @@ func (s *catalogSource) routes(r *gin.Engine) {
 	recordJSONMethods(r)
 	r.Match([]string{http.MethodGet, http.MethodHead}, "/api/catalog/:id", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		record, err := s.get(c.Request.Context(), c.Param("id"))
+		record, err := s.load(c.Request.Context(), c.Param("id"), recordJSON)
 		if err != nil {
 			c.AbortWithStatusJSON(recordSourceStatus(err), gin.H{"error": "catalog source unavailable"})
 			return

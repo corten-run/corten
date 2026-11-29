@@ -366,6 +366,11 @@ export async function fleetMain(args, deps = {}, preIntentFailures) {
     assert.ok(!continuation.rows.some((r) => r.unresolved), "continuation has unresolved custody or invalid evidence");
     preIntentStage = "continuation-admission; group-selection";
     const slot = continuation.slots.get(options.group);
+    const indexedCatalog = continuation.subject.indexedCustody.find((row) => row.catalogResult)?.catalogResult;
+    if (indexedCatalog) {
+      assert.ok(Number(options.round.slice(1)) > Number(indexedCatalog.round.slice(1)), "current Catalog requires a higher round than its historical pin");
+      assert.ok(!options["offline-handoff"] && !slot?.manifest.single.offlineHandoff, "current Catalog beside its historical pin must be monitored");
+    }
     if (options.prepare) {
       if (options["offline-handoff"]) assert.ok(!continuation.subject.peers?.length, "offline handoff requires no live peer");
       const superseding = continuation.unlaunched.has(slot?.root) && options.commit !== slot.manifest.commit;

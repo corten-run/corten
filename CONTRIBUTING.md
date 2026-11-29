@@ -1219,8 +1219,9 @@ establish a general ranking.
    one space. Count code-span contents after Markdown removes a matching pair of leading and
    trailing ASCII padding spaces from a span that is not all spaces.
 4. Commit messages say what changed and why, in plain sentences.
-5. The description says what changed and why, the checks run and their results, and the
-   measurements from 2. It merges after its [review](#review).
+5. The description says what changed and why, with the checks, results and measurements above.
+   For a new public API or default, explain [why it belongs](docs/architecture.md#what-belongs-in-the-framework):
+   say which standard applies, if any, why existing tools fall short, and what it replaces, if anything.
 
 ## Review
 
@@ -1254,6 +1255,9 @@ conflict, the order in the README decides. What to look for:
 - The other values: a dependency or concept a smaller change would avoid, a page that stops
    working without JavaScript, a default that is not production-ready, a guide or changelog
    that no longer matches.
+- Maintenance: link to a rule or procedure rather than copy it. Combine duplicate tests or CI
+   checks when the same failures are still caught at the same boundaries. For a benchmark, ask
+   what decision would lose evidence without it.
 
 Findings come first, the most severe first, each with its file and line and the value it
 breaks. The author fixes each one or answers on the pull request why it stands. The pull

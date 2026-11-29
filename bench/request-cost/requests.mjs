@@ -23,6 +23,25 @@ const post = (path, type, body, absolute = false) => (port) => {
   return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
 };
 
+/** Frame a body whose validated positive chunk sizes add up to its byte length.
+ * @param {Buffer} body @param {number[]} sizes */
+export function chunkedBody(body, sizes) {
+  const wire = Buffer.alloc(body.length + sizes.reduce((total, size) => total + size.toString(16).length + 4, 5));
+  let at = 0, from = 0;
+  for (const size of sizes) {
+    at += wire.write(`${size.toString(16)}\r\n`, at, "ascii");
+    at += body.copy(wire, at, from, from + size);
+    at += wire.write("\r\n", at, "ascii");
+    from += size;
+  }
+  wire.write("0\r\n\r\n", at, "ascii");
+  return wire;
+}
+
+// This counts per-chunk handling: 18 size lines and their line ends, with one nonzero digit
+// per chunk so losing any chunk changes the parsed value. Bulk bytes belong in a placement workload.
+const chunkedPost = chunkedBody(Buffer.from("123456789123456789"), Array(18).fill(1));
+
 /**
  * A name of 40 bytes, as a site's host on a CDN is, one of 4,096 that ends in `_`, one of
  * 4,096 that ends in a percent-encoded byte, and one of 6, shorter than the eight bytes a name
@@ -90,6 +109,13 @@ const off = {
   // `.localhost`, `seller-desk`, is read as a name, where `localhost` itself is matched alone.
   "unstaged-subdomain": { configuration: "api", request: hosted("/unstaged11?a=1&b=2", SUBDOMAIN), body: "3" },
   "screen-json": { configuration: "screen", request: get("/listing", ["Accept: application/json"]), type: "application/json", body: '{"title":"Listing","data":{"name":"Ashen"}}' },
+  "post-chunked": {
+    configuration: "api", body: "123456789123456792",
+    request: (port) => Buffer.concat([
+      Buffer.from(`POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n`),
+      chunkedPost,
+    ]),
+  },
 };
 
 off["unstaged-any-long-split"] = { .../** @type {Case} */ (off["unstaged-any-long"]), split: true };
@@ -98,9 +124,9 @@ off["unstaged-any-long-split"] = { .../** @type {Case} */ (off["unstaged-any-lon
  * The cases also sent with `App::own_http1` on, each as `<case>-own`, with the same request and
  * answer: those Corten's own connection changes most, the bare `get`, `unstaged` and `pipeline`
  * and the two with a browser's lines, the head longer than its first read of 2,560 bytes, and
- * `post`, whose body sends its connection to hyper.
+ * both body framings, `post` and `post-chunked`.
  */
-export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split"];
+export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked"];
 
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
 export const cases = {
