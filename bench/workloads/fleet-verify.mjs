@@ -818,7 +818,14 @@ export function recheckPostedCreate(row) {
   assert.ok(!contradicted || saved.state.status === "retired" && !!saved.state.destroyedAt,
     "an earlier provider-errored create on this account is contradicted and not retired; never create beside it; preserve reservation");
 }
-// Launch custody is ordered by the exact index, separate from replay evidence.
+export function differsCatalogRoster(selected) {
+  if (selected?.group !== "catalog-page") return false;
+  const current = selection().groups.find(({ group }) => group === "catalog-page");
+  return !isDeepStrictEqual([...selected.apps].sort(), [...current.apps].sort());
+}
+
+// Launch custody is ordered by the exact index. Only the historical Catalog
+// result that permits a changed roster carries a replay snapshot.
 // In particular the worker must see a newly acquired staged batch lock even
 // after the independent parent has consumed its own launch intent.
 export function recheckIndexedLaunchCustody(root, indexSha256, custody) {
@@ -828,7 +835,7 @@ export function recheckIndexedLaunchCustody(root, indexSha256, custody) {
   assert.ok(Array.isArray(entries) && entries.length <= 64 && Array.isArray(custody) && entries.length === custody.length,
     "indexed launch custody must cover the continuation index");
   for (const [i, entry] of entries.entries()) {
-    const { root: saved, manifestSha256, lock, launch, remaining, requireDeadOwner } = custody[i];
+    const { root: saved, manifestSha256, lock, launch, remaining, requireDeadOwner, catalogResult } = custody[i];
     const fleet = readFleet(fleetRoot(entry.root), entry.round, { priorSelection: true });
     assert.equal(fleet.root, saved, "continuation source root changed");
     assert.ok(!fleet.manifest.single && fleet.manifest.commit === entry.commit);
@@ -839,6 +846,17 @@ export function recheckIndexedLaunchCustody(root, indexSha256, custody) {
     const intent = (file, read) => stagedFleet(fleet.manifest) && present(join(saved, file)) ? read(fleet).sha256 : undefined;
     assert.equal(intent("launch-intent.json", readLaunchIntent), launch, "historical launch intent changed");
     assert.equal(intent("remaining-intent.json", readRemainingIntent), remaining, "historical remaining intent changed");
+    if (catalogResult) {
+      const { round, accountId, id, ...snapshot } = catalogResult;
+      assert.ok(round === entry.round && snapshot.group === "catalog-page"
+        && differsCatalogRoster(fleet.manifest.selection.groups.find(({ group }) => group === snapshot.group))
+        && Object.hasOwn(entry.archives, snapshot.group) && snapshot.archiveSha256 === entry.archives[snapshot.group]
+        && accountId === fleet.manifest.provider.accountId, "historical Catalog pin changed");
+      const { state } = readGroup(fleet, snapshot.group);
+      assert.ok(state?.id === id && state.status === "collected" && state.collectedAt && state.validation?.status === "verified"
+        && state.deletionIntentAt && state.destroyedAt, "historical Catalog deletion or result changed");
+      recheckCollectedGroup(fleet, snapshot);
+    }
   }
 }
 export async function verifyCollectedGroup(fleet, group, { inspect, start, details, bindArchive, interrupted = () => false } = {}) {

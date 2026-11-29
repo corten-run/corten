@@ -11,7 +11,7 @@ import { full } from "./cloud-options.mjs";
 import { createContradiction, createErroredCustody, createErroredReceipt, createRecheckLock, failedSetupRetirementFile, verifyCreateErrored,
   exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifyFailedNativeRetirement, verifyHistoricalFailedNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
-import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, outside, present, readCreateQuarantine, readFleet, readGroup,
+import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, outside, present, readCreateQuarantine, readFleet, readGroup,
   postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
   replacementQuarantine, retainedDownloadPeer, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
@@ -156,7 +156,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     return { name, group, round };
   });
   const attempts = new Map(names.map((group) => [group, []])), slots = new Map(), unlaunched = new Map(), ids = new Set();
-  const indexedCustody = [];
+  const indexedCustody = [], historicalCatalog = new Set();
   const proofs = [], retryEvidence = [], manifests = [], states = [], peers = [], unconfirmed = [], needsCensus = new Set(), liveIps = new Set();
   // createFailures binds the selected group's own retry to its exact receipt and state.
   // postedCreates is the census fence and the final-gate snapshot: every earlier
@@ -212,11 +212,15 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
         catch (error) { refuseAdmission("batch-owner", error); }
       }
     }
+    const indexedRecord = { root: fleet.root, manifestSha256, lock, launch, remaining, ...(requireDeadOwner ? { requireDeadOwner } : {}) };
     if (single) manifests.push({ ...fleet, lock, launch });
-    else indexedCustody.push({ root: fleet.root, manifestSha256, lock, launch, remaining, ...(requireDeadOwner ? { requireDeadOwner } : {}) });
+    else indexedCustody.push(indexedRecord);
     for (const saved of children) {
       const { group, state, stateSha256 } = saved, selected = group === admittedGroup;
       const pinned = archives && Object.hasOwn(archives, group);
+      const roster = group === "catalog-page" ? manifest.selection.groups.find((row) => row.group === group) : undefined;
+      const differentPinnedCatalog = pinned && differsCatalogRoster(roster);
+      const deletedCatalogResult = differentPinnedCatalog && known(saved) && terminal(saved) && state.deletionIntentAt;
       const exitOne = failedExitOneCandidate(saved.local, state);
       if (failedExitOneScope(state) && state.archiveSha256 && !terminal(saved))
         assert.fail("unresolved custody: the bound Client Heavy attempt requires confirmed absence");
@@ -240,6 +244,19 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
         catch (cause) { refuseAdmission("posted-custody", new Error("unresolved custody: an earlier provider-errored create still holds a lock", { cause })); }
         postedCreates.push({ root: fleet.root, round, group, manifestSha256, stateSha256, outcome: saved.outcome,
           contradicted: postedContradiction(saved), accountId: manifest.provider.accountId, dropletId: postedId });
+      }
+      if (differentPinnedCatalog && selected) {
+        try {
+          assert.ok(deletedCatalogResult, "historical Catalog result must be verified and deleted");
+          assert.ok(state.archiveSha256 === archives[group], "historical Catalog archive pin differs");
+          const replay = inspect ? { inspect } : await measuredReplay(repo, measuredCheckout(root, checkout, commit), commit);
+          const { row, snapshot } = await verifyCollectedGroup(fleet, group, { ...replay, interrupted, bindArchive: true });
+          assert.ok(row.outcome === "verified" && snapshot.stateSha256 === stateSha256 && snapshot.archiveSha256 === archives[group],
+            "historical Catalog result or archive pin changed during replay");
+          const { accountId } = manifest.provider;
+          indexedRecord.catalogResult = { round, accountId, id: state.id, ...snapshot };
+          needsCensus.add(accountId);
+        } catch (error) { refuseAdmission("custody-replay", error); }
       }
       if (pinned || known(saved)) outcome = "known-result";
       else if (createErrored(saved)) {
@@ -294,10 +311,12 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       }
       states.push({ fleet, group, stateSha256, outcome: saved.outcome, noCreate, retirementFile: receipt });
       const attempt = { group, outcome, round, commit, manifestSha256, stateSha256, launch,
+        ...(roster ? { selection: roster } : {}),
         destroyedAt: state?.destroyedAt, ...(single ? { attemptRoot: fleet.root } : {}),
         ...(single && known(saved) && !terminal(saved) ? { custodyUnresolved: true } : {}),
         ...(censusRequired ? { cleanupUnconfirmed: true } : {}) };
       assert.ok(attempts.has(group) || !unresolved(attempt), "unresolved custody for a historical group");
+      if (deletedCatalogResult) historicalCatalog.add(attempt);
       attempts.get(group)?.push(attempt);
     }
   };
@@ -377,10 +396,12 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
         && saved.state.validation?.status !== "verified");
       if (censusRequired) needsCensus.add(manifest.provider.accountId);
       assert.ok(attempts.has(group) || censusRequired || acceptable(row), "unresolved custody for a historical group");
-      attempts.get(group)?.push({ ...row, outcome, round, commit, manifestSha256, selection: selected, matchesCurrentContract: matchesCurrentContract(selected),
+      const attempt = { ...row, outcome, round, commit, manifestSha256, selection: selected, matchesCurrentContract: matchesCurrentContract(selected),
         ...(manifest.single ? { attemptRoot: fleet.root } : {}),
         ...(censusRequired ? { cleanupUnconfirmed: true } : {}),
-        ...(row.archiveSha256 ? { archive: `${group}/groups-${round}/results.tgz` } : {}) });
+        ...(row.archiveSha256 ? { archive: `${group}/groups-${round}/results.tgz` } : {}) };
+      if (archives && verified && differsCatalogRoster(selected)) historicalCatalog.add(attempt);
+      attempts.get(group)?.push(attempt);
     }
   };
   for (const [saved, entry] of indexed) {
@@ -444,14 +465,23 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     if (row.outcome === "prepared" && manifestOnly(fleet, entries)) unlaunched.set(slot, fleet);
   }
   assertContinuationPeerGroups(peers.map(({ fleet, proof }) => ({ group: fleet.manifest.single.group, proof })));
+  let catalogCanRun = false, catalogNeedsResult = false;
   const rows = names.map((group) => {
     const history = attempts.get(group), verified = history.filter((row) => row.outcome === (admittedGroup ? "known-result" : "verified"));
-    assert.ok(verified.length < 2, `duplicate verified group: ${group}`);
+    const historical = verified.find((row) => historicalCatalog.has(row));
+    const primary = verified.find((row) => row !== historical);
+    assert.ok(verified.length < 2 || (verified.length === 2 && historical && primary?.attemptRoot && !differsCatalogRoster(primary.selection)),
+      `duplicate verified group: ${group}`);
+    const result = admittedGroup === group && indexedCustody.some((row) => row.catalogResult) ? primary : primary ?? historical;
     const blocked = history.some(unresolved);
     const last = history.at(-1), retained = history.find(({ outcome }) => outcome === "retained-download");
-    const canRetry = !retained && !blocked && !verified.length && slots.has(group) && retryable(last);
-    return { group, outcome: blocked ? "blocked" : verified.length ? verified[0].outcome : slots.has(group) ? history.at(-1).outcome : "missing",
-      ...(blocked ? { unresolved: true } : {}), ...(verified.length ? admittedGroup ? { knownResult: true } : { result: verified[0] } : {}),
+    const canRetry = !retained && !blocked && !result && slots.has(group) && retryable(last);
+    if (!admittedGroup && historical && !primary) {
+      catalogNeedsResult = true;
+      catalogCanRun = !blocked && !retained && (!slots.has(group) || last.outcome === "prepared" || retryable(last));
+    }
+    return { group, outcome: blocked ? "blocked" : result ? result.outcome : slots.has(group) ? last.outcome : "missing",
+      ...(blocked ? { unresolved: true } : {}), ...(result ? admittedGroup ? { knownResult: true } : { result } : {}),
       ...(canRetry ? { retryable: true } : {}), ...(retained === last && last?.replacementRound ? { replacementRound: last.replacementRound } : {}), attempts: history };
   });
   const recheck = (operatingRoot, preparing = false) => {
@@ -517,9 +547,10 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     manifestSha256: fleet.manifestSha256, ...snapshot })),
   ...(peers.length ? { peers: peers.map(({ proof }) => proof) } : {}) };
   const eligibleToRun = rows.some((row) => row.unresolved) ? []
-    : rows.filter((row) => ["missing", "prepared"].includes(row.outcome) || row.retryable || row.replacementRound).map((row) => row.group);
+    : rows.filter((row) => ["missing", "prepared"].includes(row.outcome) || row.retryable || row.replacementRound
+      || row.group === "catalog-page" && catalogCanRun).map((row) => row.group);
   return { root, indexSha256, slots, unlaunched, needsCensus, recheck, recheckUnlaunched, subject,
-    report: { status: rows.every((row) => row.outcome === "verified") ? "complete" : "incomplete",
+    report: { status: !catalogNeedsResult && rows.every((row) => row.outcome === "verified") ? "complete" : "incomplete",
       evidenceMode: inspect ? "synthetic-inspection" : "native-replay", comparisonScope: "within-group-host-only",
       publishableBaseline: false, eligibleToRun, groups: rows } };
 }

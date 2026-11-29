@@ -181,7 +181,7 @@ const synthetic = (${syntheticDependencies.toString()})({
       source = source.replace(entry, "async function syntheticProductionMain(") + `
 export async function productionMain(...args) {
   const dispatch = ${JSON.stringify(dispatch ? { path: path.join(h.base, ...dispatch.path), cancel: dispatch.cancel,
-    quarantine: dispatch.quarantine, rewriteIntent: dispatch.rewriteIntent, retainedReceipt: dispatch.retainedReceipt,
+    quarantine: dispatch.quarantine, rewriteIntent: dispatch.rewriteIntent, retainedReceipt: dispatch.retainedReceipt, changeArchive: dispatch.changeArchive,
     group: dispatch.group, round: dispatch.round } : undefined)};
   if (dispatch && (!dispatch.group || dispatch.group === syntheticGroup) && (!dispatch.round || dispatch.round === syntheticArgs[0])) {
     const previous = args[1].interrupted;
@@ -190,7 +190,9 @@ export async function productionMain(...args) {
       const target = syntheticPath.join(syntheticArgs[syntheticArgs.indexOf('--state-dir') + 1], 'groups-' + syntheticArgs[0], 'state.json');
       if (syntheticFs.existsSync(target) && JSON.parse(syntheticFs.readFileSync(target, 'utf8')).createIntentAt
           && ++afterIntent >= (dispatch.cancel || 1)) {
-        if (dispatch.retainedReceipt && afterIntent === 1) {
+        if (dispatch.changeArchive && afterIntent === 1) {
+          syntheticFs.appendFileSync(dispatch.path, 'changed');
+        } else if (dispatch.retainedReceipt && afterIntent === 1) {
           const record = JSON.parse(syntheticFs.readFileSync(dispatch.path, 'utf8'));
           record.operatorProofSha256 = '0'.repeat(64);
           syntheticFs.writeFileSync(dispatch.path, JSON.stringify(record));
@@ -377,7 +379,11 @@ function syntheticCollected(root, fleet, group, state, date) {
   Object.assign(report, { schema: "benchmark-isolated-group-campaign-inspection/v1", round: fleet.round, commit: fleet.commit, campaign,
     selection: state.selection, groups: report.groups.filter((entry) => entry.group === group) });
   if (savedLoadLayout(state)) report.loadLayout = savedLoadLayout(state);
-  if (group === "catalog-page") Object.assign(report.groups[0].appOutcomes.find((app) => app.app === "express"), { outcome: "failed", comparisonEligible: false });
+  if (group === "catalog-page") {
+    const outcomes = report.groups[0].appOutcomes;
+    report.groups[0].appOutcomes = state.selection.groups[0].apps.map((app) => outcomes.find((row) => row.app === app));
+    Object.assign(report.groups[0].appOutcomes.find((app) => app.app === "express"), { outcome: "failed", comparisonEligible: false });
+  }
   if (state.control?.monitor) {
     const terminal = JSON.parse(fs.readFileSync(path.join(local, "monitor-terminal.json")));
     report.supervisedTerminal = { registrationSha256: state.control.monitor.registrationSha256, sealSha256: terminal.sealSha256 };
@@ -401,7 +407,7 @@ function syntheticCollected(root, fleet, group, state, date) {
   return { file, folder, report };
 }
 
-function retainCatalogFixture(p) {
+function retainCatalogFixture(p, changeApps = (apps) => apps) {
   const before = new Map(), catalog = "catalog-page", json = "json-api";
   const retained = path.join(p.h.temp, "retained"), index = path.join(p.h.base, "index.json");
   const history = fleetPlan({ round: "r20", commit: "b".repeat(40), token: "f".repeat(16), sshKey: "42", provider: { accountId, context },
@@ -410,6 +416,7 @@ function retainCatalogFixture(p) {
   oldBody.selection.groups.find(({ group }) => group === json).contractSha256 = "0".repeat(64);
   const oldCatalog = oldBody.selection.groups.find(({ group }) => group === catalog);
   oldCatalog.contractSha256 = "1".repeat(64);
+  oldCatalog.apps = changeApps(oldCatalog.apps);
   const oldFleet = { ...oldBody, fleetSha256: digest(JSON.stringify(oldBody)) };
   fs.mkdirSync(retained); fs.writeFileSync(path.join(retained, "fleet-r20.json"), JSON.stringify(oldFleet));
   function collected(...args) {
@@ -429,6 +436,135 @@ function retainCatalogFixture(p) {
   };
   return { before, retained, index, history, oldFleet, saved, oldArchive, oldBytes, oldTree, collected, at };
 }
+
+function interruptDownload(slot, group, round) {
+  const local = path.join(slot, group, `groups-${round}`);
+  const savePath = path.join(local, "state.json"), state = JSON.parse(fs.readFileSync(savePath));
+  assert.equal(state.control.monitor.phase, "closed");
+  const closedPath = path.join(local, "monitor-local-closed.json"), closed = JSON.parse(fs.readFileSync(closedPath));
+  closed.recoverAfterMs = Date.now() - 1;
+  closed.closedAtMs = closed.recoverAfterMs - 2 * streamLimits.leaseMs;
+  fs.writeFileSync(closedPath, JSON.stringify(closed));
+  const download = path.join(local, "results.tgz.download"), lock = path.join(local, "operation.lock");
+  fs.writeFileSync(download, "", { flag: "wx" });
+  const stoppedPid = Number(execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }));
+  fs.writeFileSync(lock, JSON.stringify({ pid: stoppedPid, at: new Date().toISOString() }), { flag: "wx" });
+  state.control.ledger.push({ request: controlRequest(state, "scp", [`root@${state.ip}:/bench/results.tgz`, download], 60000, "collection"), localTerminal: false });
+  fs.writeFileSync(savePath, JSON.stringify(state));
+  return { local, savePath, state, download, lock };
+}
+
+for (const scenario of ["current roster", "missing peer", "renamed old host", "archive changed at dispatch"]) test(`indexed Catalog roster change: ${scenario}`, { timeout: 90000 }, async (t) => {
+  const catalog = "catalog-page", peer = "recoverable-live", withPeer = ["current roster", "missing peer"].includes(scenario);
+  const p = fixture(t, "success", undefined, scenario === "archive changed at dispatch" ? {
+    path: ["..", "retained", catalog, "groups-r20", "results.tgz"], group: catalog, changeArchive: true,
+  } : undefined);
+  const { index, retained, oldTree, oldArchive, oldBytes, collected } = retainCatalogFixture(p, (apps) => apps.filter((app) => app !== "proa"));
+  const indexBytes = fs.readFileSync(index);
+  const args = (group, round = "r21") => [round, "--continuation-root", p.h.base, "--group", group];
+  const prepare = (group, round, extra = []) => fleetMain([...args(group, round), "--prepare", "--commit", commit,
+    "--ssh-key", "42", "--account-id", accountId, "--context", context, ...extra], p.deps);
+  const preview = async (group) => {
+    assert.equal(await fleetMain([...args(group), "--detach", "--print-approval"], p.deps), 3);
+    return p.output.at(-1);
+  };
+  const launch = (group, approval) => fleetMain([...args(group), "--detach", "--approve-reviewed-merged-ready", approval], p.deps);
+  const report = async () => (await inspectContinuation(p.h.base, p.deps)).report;
+  const reportCatalog = (value) => value.groups.find(({ group }) => group === catalog);
+  const initial = await report();
+  assert.equal(reportCatalog(initial).result.round, "r20");
+  assert.ok(initial.eligibleToRun.includes(catalog));
+  const peerSlot = path.join(p.h.base, peer);
+  let peerTree;
+  if (withPeer) {
+    assert.equal(await prepare(peer), 3);
+    assert.equal(await launch(peer, (await preview(peer)).approvalSha256), 3);
+    interruptDownload(peerSlot, peer, "r21");
+    fs.writeFileSync(path.join(peerSlot, "receipts", "retained-download.json"), JSON.stringify({
+      schema: "benchmark-retained-download/v1", binding: retainedDownloadBinding(readFleet(peerSlot, "r21")),
+      operatorProofSha256: "e".repeat(64),
+    }), { flag: "wx" });
+    peerTree = treeHash(peerSlot);
+  }
+  const before = p.events().length;
+  if (scenario === "current roster") {
+    await assert.rejects(prepare(catalog, "r20"), /higher/);
+    await assert.rejects(prepare(catalog, "r21", ["--offline-handoff"]), /offline|monitored/);
+  }
+  assert.equal(await prepare(catalog), 3);
+  const { subject, approvalSha256 } = await preview(catalog);
+  assert.ok(subject.fleet.selection.groups[0].apps.includes("proa"));
+  const { indexedCustody: [{ catalogResult }], peers } = subject.continuation;
+  assert.equal(catalogResult.id, "900");
+  assert.equal(catalogResult.archiveSha256, fileHash(oldArchive));
+  if (withPeer) assert.deepEqual(peers.map(({ kind }) => kind), ["retained-download"]);
+  assert.equal(p.saved(path.join(catalog, catalog)).createIntentAt, undefined);
+  assert.equal(p.events().length, before);
+  if (scenario === "missing peer") fs.writeFileSync(p.hosts, "[]");
+  if (scenario === "renamed old host")
+    fs.writeFileSync(p.hosts, JSON.stringify([{ id: 900, name: "renamed-catalog", tags: [], size_slug: "c-8",
+      region: { slug: "sfo3" }, networks: { v4: [{ type: "public", ip_address: "192.0.2.200" }] } }]));
+  const result = await launch(catalog, approvalSha256);
+  const trace = p.events().slice(before), state = p.saved(path.join(catalog, catalog));
+  if (scenario === "current roster") {
+    assert.equal(result, 3, JSON.stringify(p.output.at(-1)));
+    assert.deepEqual(trace.filter(({ method }) => method === "POST").map(({ group }) => group), [catalog]);
+    assert.equal(trace.some(({ method }) => method === "DELETE"), false);
+    const current = path.join(p.h.base, catalog);
+    collected(current, readFleet(current, "r21").manifest, catalog, state, new Date().toISOString());
+    const after = await report(), row = reportCatalog(after);
+    assert.equal(row.result.round, "r21");
+    assert.deepEqual(row.attempts.map(({ round, outcome, matchesCurrentContract }) => [round, outcome, matchesCurrentContract]),
+      [["r20", "verified", false], ["r21", "verified", true]]);
+    assert.ok(!after.eligibleToRun.includes(catalog));
+    await assert.rejects(prepare(catalog, "r22"), /already verified|already reserved/);
+  } else {
+    assert.equal(result, 2);
+    assert.equal(trace.some(({ method }) => method === "POST" || method === "DELETE"), false);
+    assert.equal(state.createIntentAt, undefined);
+    const refusal = { "missing peer": /owned droplet missing/, "renamed old host": /deleted historical Catalog host is listed/,
+      "archive changed at dispatch": /local custody or cancellation refused create before dispatch/ }[scenario];
+    assert.match(p.refusals().flat().join("\n"), refusal);
+    if (scenario === "archive changed at dispatch") {
+      assert.ok(!fs.readFileSync(oldArchive).equals(oldBytes), "fault happened only after create intent");
+      fs.writeFileSync(oldArchive, oldBytes);
+    }
+  }
+  assert.equal(trace.some(({ group }) => group === peer), false);
+  if (withPeer) assert.equal(treeHash(peerSlot), peerTree);
+  assert.deepEqual(fs.readFileSync(index), indexBytes);
+  assert.equal(treeHash(retained), oldTree);
+});
+
+for (const scenario of ["hash only", "reorder only", "not deleted", "wrong pin", "changed tree", "missing archive", "missing measured checkout"]) test(`indexed Catalog refuses ${scenario}`, { timeout: 30000 }, async (t) => {
+  const p = fixture(t), catalog = "catalog-page";
+  const { index, oldArchive } = retainCatalogFixture(p, (apps) => {
+    if (scenario === "hash only") return apps;
+    if (scenario === "reorder only") return [...apps].reverse();
+    return apps.filter((app) => app !== "proa");
+  });
+  const local = path.dirname(oldArchive), statePath = path.join(local, "state.json");
+  if (scenario === "not deleted") {
+    const state = JSON.parse(fs.readFileSync(statePath));
+    delete state.destroyedAt;
+    fs.writeFileSync(statePath, JSON.stringify(state));
+  }
+  if (scenario === "wrong pin") {
+    const entries = JSON.parse(fs.readFileSync(index));
+    entries[0].archives[catalog] = "0".repeat(64);
+    fs.writeFileSync(index, JSON.stringify(entries));
+  }
+  if (scenario === "changed tree") fs.appendFileSync(path.join(local, "evidence-Synthetic/run.log"), "changed");
+  if (scenario === "missing archive") fs.unlinkSync(oldArchive);
+  if (scenario === "missing measured checkout") delete p.deps.inspect;
+  const error = { "hash only": /already verified/, "reorder only": /already verified/, "not deleted": /must be verified and deleted/,
+    "wrong pin": /archive pin differs/, "changed tree": /strictly equal/, "missing archive": /ENOENT/,
+    "missing measured checkout": /ENOENT|measured checkout/ }[scenario];
+  await assert.rejects(fleetMain(["r21", "--continuation-root", p.h.base, "--group", catalog, "--prepare",
+    "--commit", commit, "--ssh-key", "42", "--account-id", accountId, "--context", context], p.deps), error);
+  assert.ok(!fs.existsSync(path.join(p.h.base, catalog)));
+  assert.deepEqual(p.events(), []);
+});
 
 test("continuation schedules around pinned catalog and retired JSON without replaying either", { timeout: 60000 }, async (t) => {
   const p = fixture(t), catalog = "catalog-page", json = "json-api", next = "localized-marketplace";
@@ -989,23 +1125,7 @@ for (const scenario of ["different group", "named replacement", "named replaceme
   };
   assert.equal(await prepare(first), 3);
   assert.equal(await fleetMain(await approve(first), p.deps), 3);
-  function interruptDownload(slot, round) {
-    const local = path.join(slot, first, `groups-${round}`);
-    const savePath = path.join(local, "state.json"), state = JSON.parse(fs.readFileSync(savePath));
-    assert.equal(state.control.monitor.phase, "closed");
-    const closedPath = path.join(local, "monitor-local-closed.json"), closed = JSON.parse(fs.readFileSync(closedPath));
-    closed.recoverAfterMs = Date.now() - 1;
-    closed.closedAtMs = closed.recoverAfterMs - 2 * streamLimits.leaseMs;
-    fs.writeFileSync(closedPath, JSON.stringify(closed));
-    const download = path.join(local, "results.tgz.download"), lock = path.join(local, "operation.lock");
-    fs.writeFileSync(download, "", { flag: "wx" });
-    const stoppedPid = Number(execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }));
-    fs.writeFileSync(lock, JSON.stringify({ pid: stoppedPid, at: new Date().toISOString() }), { flag: "wx" });
-    state.control.ledger.push({ request: controlRequest(state, "scp", [`root@${state.ip}:/bench/results.tgz`, download], 60000, "collection"), localTerminal: false });
-    fs.writeFileSync(savePath, JSON.stringify(state));
-    return { local, savePath, state, download, lock };
-  }
-  const slot = path.join(p.h.base, first), { local, savePath, state, download, lock } = interruptDownload(slot, "r21");
+  const slot = path.join(p.h.base, first), { local, savePath, state, download, lock } = interruptDownload(slot, first, "r21");
   await assert.rejects(prepare(second), /unresolved custody/);
   const observationName = "results.tgz.expected.sha256", observation = path.join(local, observationName);
   const observed = scenario === "named replacement after guarded download";
@@ -1075,7 +1195,7 @@ for (const scenario of ["different group", "named replacement", "named replaceme
     assert.deepEqual(p.events().filter((row) => row.method === "POST").map(({ group }) => group), [first, first]);
     assert.equal(p.events().some(({ method }) => method === "DELETE"), false);
     if (scenario === "duplicate abandonment") {
-      interruptDownload(successor, "r22");
+      interruptDownload(successor, first, "r22");
       const nextRecord = path.join(successor, "receipts", "retained-download.json");
       fs.writeFileSync(nextRecord, JSON.stringify({ schema: "benchmark-retained-download/v1",
         binding: retainedDownloadBinding(readFleet(successor, "r22")), operatorProofSha256: "c".repeat(64) }), { flag: "wx" });
