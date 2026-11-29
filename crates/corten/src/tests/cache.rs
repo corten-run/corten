@@ -713,6 +713,59 @@ async fn a_page_setting_a_cookie_keeps_no_transform_but_not_a_shared_lifetime() 
     assert!(bytes.len() > 4096 && bytes.windows(10).any(|part| part == b"unchanged "));
 }
 
+#[cfg(feature = "compress")]
+mod no_store_coding {
+    use super::*;
+
+    fn answer(req: Req, opt_out: bool) -> HtmlResult {
+        let mut page = req.test_page("Cart", html! { <p>{ "cart ".repeat(1024) }</p> })?;
+        page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=600"));
+        let directive = if opt_out { "NO-TRANSFORM" } else { r#"note="no-transform""# };
+        page.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(directive));
+        Ok(page)
+    }
+
+    async fn wrapped(crate::Params(at): crate::Params<url::Wrapped<'_>>, req: Req) -> NoStore<HtmlResult> {
+        NoStore(answer(req, at.coding == "identity"))
+    }
+
+    async fn attributed(crate::Params(at): crate::Params<url::Attribute<'_>>, req: Req) -> HtmlResult {
+        answer(req, at.coding == "identity")
+    }
+
+    #[crate::routes]
+    mod url {
+        #[route("/wrapped/{coding}", get = wrapped)]
+        pub struct Wrapped<'a> {
+            pub coding: &'a str,
+        }
+        #[route("/attribute/{coding}", get = attributed, no_store)]
+        pub struct Attribute<'a> {
+            pub coding: &'a str,
+        }
+    }
+
+    #[tokio::test]
+    async fn no_store_on_a_handler_or_route_keeps_the_bodys_own_compression_opt_out() {
+        let router = App::new(url::router()).router();
+        for path in ["/wrapped", "/attribute"] {
+            for opt_out in [false, true] {
+                let coding = if opt_out { "identity" } else { "gzip" };
+                let req = Request::get(format!("{path}/{coding}")).header(header::ACCEPT_ENCODING, "gzip");
+                let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(res.status(), StatusCode::OK);
+                let policy = if opt_out { "private, no-store, no-transform" } else { "private, no-store" };
+                assert_eq!(res.headers()[header::CACHE_CONTROL], policy, "{path}");
+                assert_eq!(
+                    res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()),
+                    (!opt_out).then_some("gzip"),
+                    "{path}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_public_page_is_shared_only_when_nothing_makes_it_personal() {
     let router = app(cached_routes(), None);

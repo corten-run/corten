@@ -195,13 +195,17 @@ impl Cache {
 const LONGEST: usize = "public, max-age=, s-maxage=, stale-while-revalidate=, stale-if-error=".len() + 4 * 20;
 
 impl Cache {
-    /// Sets the response's `Cache-Control` to this, as [`settle`] reads it.
-    pub(crate) fn apply(self, res: &mut Response) {
-        res.headers_mut().insert(header::CACHE_CONTROL, self.header());
-        self.mark(res);
+    fn write_header(self, headers: &mut HeaderMap) {
+        if self.kind == Kind::NoStore {
+            restrict(headers, PRIVATE_NEVER);
+        } else {
+            headers.insert(header::CACHE_CONTROL, self.header());
+        }
     }
 
-    fn mark(self, res: &mut Response) {
+    /// Sets the response's `Cache-Control` to this, as [`settle`] reads it.
+    pub(crate) fn apply(self, res: &mut Response) {
+        self.write_header(res.headers_mut());
         res.extensions_mut().insert(Typed {
             named: self.kind == Kind::Immutable,
             no_store: self.kind == Kind::NoStore,
@@ -214,7 +218,7 @@ impl IntoResponseParts for Cache {
     type Error = std::convert::Infallible;
 
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
-        res.headers_mut().insert(header::CACHE_CONTROL, self.header());
+        self.write_header(res.headers_mut());
         res.extensions_mut().insert(Typed { named: false, no_store: self.kind == Kind::NoStore, lifetime: self.lifetime() });
         Ok(res)
     }
@@ -733,8 +737,7 @@ impl Marks {
             res.extensions_mut().insert(Unshared);
         }
         if self.no_store {
-            restrict(res.headers_mut(), PRIVATE_NEVER);
-            Cache::no_store().mark(res);
+            Cache::no_store().apply(res);
         }
     }
 }
