@@ -344,9 +344,28 @@ pub(super) fn last_request(index: usize) -> String {
     format!("GET /seen?last={index} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
 }
 
+pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Outcome {
+    observed_exchange(connect, stream).await.outcome
+}
+
+struct Exchange {
+    outcome: Outcome,
+    submitted: Vec<u8>,
+}
+
 /// Sends a stream to a server, each write once the server has done all it will with the one
 /// before, then the last request if the connection is still open and the client's side of it is.
-pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Outcome {
+/// Keep the input the pipe accepted, not the planned writes after an error.
+async fn observed_exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Exchange {
+    async fn submit(client: &mut (impl tokio::io::AsyncWrite + Unpin), mut rest: &[u8], sent: &mut Vec<u8>) -> bool {
+        while !rest.is_empty() {
+            let Ok(n @ 1..) = client.write(rest).await else { return false };
+            sent.extend_from_slice(&rest[..n]);
+            rest = &rest[n..];
+        }
+        true
+    }
+
     let (client, server) = tokio::io::duplex(stream.pipe);
     connect.send(server).expect("the server is listening");
     let (mut reading, mut client) = tokio::io::split(client);
@@ -365,8 +384,9 @@ pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<Duplex
             }
         })
     };
+    let mut submitted = Vec::new();
     for write in &stream.writes {
-        if client.write_all(write).await.is_err() {
+        if !submit(&mut client, write, &mut submitted).await {
             break;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -377,13 +397,13 @@ pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<Duplex
     let (first, closed) = Received::quiet(&received).await;
     let cut = first.len();
     let (all, closed_after) =
-        if !closed && !stream.closes && client.write_all(last_request(stream.index).as_bytes()).await.is_ok() {
+        if !closed && !stream.closes && submit(&mut client, last_request(stream.index).as_bytes(), &mut submitted).await {
             Received::quiet(&received).await
         } else {
             (first, closed)
         };
     reader.abort();
-    capture(cut, &all, closed, closed_after)
+    Exchange { outcome: capture(cut, &all, closed, closed_after), submitted }
 }
 
 /// Mask `Date` on the whole wire once, then split it at the mapped snapshot offset so that
@@ -462,6 +482,10 @@ fn empty_refusal(wire: &[u8], status: u16) -> bool {
 /// where that answer is the server's own refusal of a head as malformed (400) or as too long
 /// (431). `None` where its last answer is not one of those.
 fn refusal_alike(outcome: &Outcome) -> Option<Outcome> {
+    refusal_with_code(outcome).map(|(outcome, _)| outcome)
+}
+
+fn refusal_with_code(outcome: &Outcome) -> Option<(Outcome, u16)> {
     const MASK: &[u8] = b" 4xx";
     let sent = outcome.wire();
     let at = sent.windows(7).rposition(|window| window == b"HTTP/1.")?;
@@ -487,7 +511,7 @@ fn refusal_alike(outcome: &Outcome) -> Option<Outcome> {
     };
     let mut before = [&sent[..status], MASK, &sent[end..]].concat();
     let after = before.split_off(cut);
-    Some(Outcome { before: Sent(before), closed: outcome.closed, after: Sent(after), closed_after: outcome.closed_after })
+    Some((Outcome { before: Sent(before), closed: outcome.closed, after: Sent(after), closed_after: outcome.closed_after }, code))
 }
 
 /// How long a chunked body at the start of `body` is, with its last chunk and its trailers:
@@ -571,16 +595,29 @@ fn refused_head_reaches<'a>(sent: &'a [u8], hyper: &Outcome, limit: usize) -> Op
 /// a 400. For syntax the common parser is enough; for a syntactically complete head let hyper
 /// check the target and framing under a larger limit, with no body or later request to refuse.
 async fn limit_and_grammar(
-    sent: &[u8],
-    hyper: &Outcome,
-    own: &Outcome,
+    (hyper, hyper_sent): (&Outcome, &[u8]),
+    (own, own_sent): (&Outcome, &[u8]),
     limit: usize,
     wide_hyper: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
 ) -> bool {
-    if hyper == own || !refusal_alike(hyper).is_some_and(|hyper| Some(hyper) == refusal_alike(own)) {
+    if hyper == own {
         return false;
     }
-    let Some(head) = refused_head_reaches(sent, hyper, limit) else { return false };
+    let (Some((masked_hyper, hyper_status)), Some((masked_own, own_status))) = (refusal_with_code(hyper), refusal_with_code(own))
+    else {
+        return false;
+    };
+    if masked_hyper != masked_own {
+        return false;
+    }
+    // Only the connection that answered 400 can supply evidence that the refused head it
+    // received was malformed. A planned write or bytes accepted only on replay cannot.
+    let (refusal, submitted) = match (hyper_status, own_status) {
+        (400, 431) => (hyper, hyper_sent),
+        (431, 400) => (own, own_sent),
+        _ => return false,
+    };
+    let Some(head) = refused_head_reaches(submitted, refusal, limit) else { return false };
     let mut fields = [httparse::EMPTY_HEADER; 100];
     match httparse::Request::new(&mut fields).parse(head) {
         Ok(httparse::Status::Complete(end)) => {
@@ -1693,7 +1730,10 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         // Both servers are on this thread, and only Corten's connection counts here.
         let counts = || (crate::h1::body::BARE_LFS.get(), crate::h1::head::BOTH_FRAMINGS.get());
         let (bare_lfs, both) = counts();
-        let (theirs, ours) = (exchange(hyper, &stream).await, exchange(own, &stream).await);
+        let theirs = observed_exchange(hyper, &stream).await;
+        let ours = observed_exchange(own, &stream).await;
+        let (hyper_sent, own_sent) = (&theirs.submitted[..], &ours.submitted[..]);
+        let (theirs, ours) = (theirs.outcome, ours.outcome);
         let counted = match counts() {
             (now, _) if now != bare_lfs => Some(BARE_LF),
             (_, now) if now != both => Some(BOTH_FRAMINGS),
@@ -1707,7 +1747,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         }
         let stricter = counted.and_then(|counted| class_by_bytes(&sent, &ours).filter(|(class, ..)| *class == counted));
         let limit = limits[index % 2];
-        let long_and_malformed = limit_and_grammar(&sent, &theirs, &ours, limit, &wide_hyper).await;
+        let long_and_malformed = limit_and_grammar((&theirs, hyper_sent), (&ours, own_sent), limit, &wide_hyper).await;
         let verdict = judge(&theirs, &ours, long_and_malformed, stricter);
         let verdict = match verdict {
             Verdict::Unlisted(_) | Verdict::Laxer(_) => {
@@ -1718,18 +1758,19 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                     );
                     let replay = if replays && stream.pipe != WIDE {
                         let wide = Stream { pipe: WIDE, ..stream.clone() };
-                        Some(exchange(hyper, &wide).await)
+                        Some(observed_exchange(hyper, &wide).await)
                     } else {
                         None
                     };
-                    if replay.as_ref() == Some(&ours) {
+                    let replay_outcome = replay.as_ref().map(|replay| &replay.outcome);
+                    if replay_outcome == Some(&ours) {
                         found.replayed_refusals += 1;
                     }
                     let long_and_malformed = match &replay {
-                        Some(replay) => limit_and_grammar(&sent, replay, &ours, limit, &wide_hyper).await,
+                        Some(replay) => limit_and_grammar((&replay.outcome, &replay.submitted), (&ours, own_sent), limit, &wide_hyper).await,
                         None => false,
                     };
-                    let listed = candidate.listed(&theirs, replay.as_ref(), &ours, long_and_malformed);
+                    let listed = candidate.listed(&theirs, replay_outcome, &ours, long_and_malformed);
                     found.replayed_limits += usize::from(listed == Some(LIMIT_OR_GRAMMAR));
                     listed.map_or(verdict, Verdict::Listed)
                 } else {
@@ -2018,7 +2059,7 @@ async fn long_refusals(replayed: bool) {
         let long_head = format!("GET / HTTP/1.1\r\nhost: localhost\r\nx-long: {}\r\n{field}\r\n\r\n", "a".repeat(limit));
         let sent = [if replayed { offer.as_slice() } else { b"" }, long_head.as_bytes()].concat();
         assert!(refused_head_reaches(&sent, &hyper, limit).is_some());
-        let evidence = limit_and_grammar(&sent, &hyper, &own, limit, &wide_hyper).await;
+        let evidence = limit_and_grammar((&hyper, &sent), (&own, &sent), limit, &wide_hyper).await;
         assert_eq!(evidence, malformed, "{field}");
         if replayed {
             let cut = outcome(&format!("{prior}HTTP/1.1 431 Request Header"));
@@ -2033,6 +2074,41 @@ async fn long_refusals(replayed: bool) {
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsent_header_cannot_justify_a_400() {
+    const LIMIT: usize = 700;
+    const START: &str = "GET / HTTP/1.1\r\nhost: localhost\r\nx-long: ";
+    let first = format!("{START}{}\r\n", "a".repeat(LIMIT - START.len() - 2)).into_bytes();
+    let stream = Stream { index: 0, writes: vec![first.clone(), b"bad name: no\r\n\r\n".to_vec()], closes: false, pipe: WIDE };
+    let planned = stream.bytes();
+    let refuse = |read, status| {
+        let (send, mut accept) = tokio::sync::mpsc::unbounded_channel::<DuplexStream>();
+        tokio::spawn(async move {
+            let mut conn = accept.recv().await.unwrap();
+            conn.read_exact(&mut vec![0; read]).await.unwrap();
+            conn.write_all(format!("HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+        });
+        send
+    };
+    let hyper = observed_exchange(&refuse(LIMIT, "431 Request Header Fields Too Large"), &stream).await;
+    let own = observed_exchange(&refuse(LIMIT, "400 Bad Request"), &stream).await;
+    assert_eq!(hyper.submitted, first);
+    assert_eq!(own.submitted, first);
+    let wide_hyper = serve(false, 32 * 1024);
+    // The old evidence path used all planned writes, even though both connections were closed.
+    assert!(limit_and_grammar((&hyper.outcome, &planned), (&own.outcome, &planned), LIMIT, &wide_hyper).await);
+    let ours = (&own.outcome, own.submitted.as_slice());
+    let evidence = limit_and_grammar((&hyper.outcome, &hyper.submitted), ours, LIMIT, &wide_hyper).await;
+    assert!(matches!(judge(&hyper.outcome, &own.outcome, evidence, None), Verdict::Unlisted(_)));
+
+    let replay = observed_exchange(&refuse(planned.len(), "431 Request Header Fields Too Large"), &stream).await;
+    assert_eq!(replay.submitted, planned);
+    let evidence = limit_and_grammar((&replay.outcome, &replay.submitted), ours, LIMIT, &wide_hyper).await;
+    assert!(!evidence, "the 431 replay cannot supply the 400's grammar evidence");
 }
 
 #[tokio::test(start_paused = true)]
