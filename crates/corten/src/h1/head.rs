@@ -793,15 +793,16 @@ mod tests {
     /// and for nothing else here: hyper reads the rest of it.
     #[test]
     fn a_head_that_is_hypers_is_refused_for_a_length_and_chunks_alone() {
-        for (head, refused) in [
-            ("POST / HTTP/1.1\r\nupgrade: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n", true),
-            ("POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\nUPGRADE: x\r\nContent-Length: x\r\n\r\n", true),
-            ("CONNECT a:443 HTTP/1.1\r\ncontent-length: 0\r\ntransfer-encoding: chunked\r\n\r\n", true),
-            ("POST / HTTP/1.1\r\nupgrade: x\r\ncontent-length: 5\r\n\r\n", false),
-            ("POST / HTTP/1.1\r\nupgrade: x\r\ntransfer-encoding: chunked\r\n\r\n", false),
-            ("POST / HTTP/1.1\r\nupgrade: x\r\nx-content-length: 5\r\ntransfer-encoding: chunked\r\n\r\n", false),
-            ("CONNECT a:443 HTTP/1.1\r\ncontent-length: 5\r\ncontent-length: 6\r\n\r\n", false),
+        for (lines, refused) in [
+            ("content-length: 5\r\ntransfer-encoding: chunked", true),
+            ("Transfer-Encoding: gzip\r\nContent-Length: x", true),
+            ("content-length: 0\r\ntransfer-encoding: chunked", true),
+            ("content-length: 5", false),
+            ("transfer-encoding: chunked", false),
+            ("x-content-length: 5\r\ntransfer-encoding: chunked", false),
+            ("content-length: 5\r\ncontent-length: 6", false),
         ] {
+            let head = format!("POST / HTTP/1.0\r\nconnection: keep-alive\r\n{lines}\r\n\r\n");
             let mut indices = Vec::new();
             let scanned = scan(head.as_bytes(), 1 << 16, &mut indices).unwrap().unwrap();
             assert!(scanned.hypers, "{head:?}");
