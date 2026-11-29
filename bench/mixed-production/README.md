@@ -385,9 +385,11 @@ owned by its containers. The logical paths, original bytes and receipt digests a
 The runner and verifier check the original 1 GiB and 100,000-entry limits on the stored tree;
 packing saves bytes, not entries. The verifier accepts either plain or packed receipts (never
 both at one path), with up to 32 MiB per decoded receipt and 4 GiB across the distinct packed
-receipts. These checks still apply if a faster or differently configured run produces more
-cycles. If packing fails or is interrupted, preserve the output as failed; do not edit it to
-qualify it. A pack or storage limit failure is apparatus failure, not a measured outcome.
+receipts. The runner also refuses a plain JSON receipt over 32 MiB under `measurement/` and
+keeps its original bytes; other evidence retains its existing replay rules. These checks
+still apply if a faster or differently configured run produces more cycles. If packing fails
+or is interrupted, preserve the output as failed; do not edit it to qualify it. A pack or
+storage limit failure is apparatus failure, not a measured outcome.
 Rates count actual complete-cycle operations over actual elapsed time including drain, so the
 reported mix stays exact. Primary HTTP latency and full client journey latency are separate;
 the latter includes native discovery, CSRF, readbacks, parsing and observation overhead.
