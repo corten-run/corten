@@ -11,6 +11,8 @@ pub(super) struct Inputs {
     double: Entry<f64>,
     below: Entry<f64>,
     above: Entry<f64>,
+    only: Entry<f64>,
+    aligned: Entry<f64>,
     tiny: Entry<f64>,
 }
 
@@ -22,6 +24,8 @@ const SINGLE: Bounds<f32> = Bounds::new(0.01, 2_000_000.0).step(1_000_000.0);
 const DOUBLE: Bounds<f64> = Bounds::new(0.01, 2_000_000.0).step(1_000_000.0);
 const BELOW: Bounds<f64> = Bounds::new(0.0, 0.29999999999999993).step(0.1);
 const ABOVE: Bounds<f64> = Bounds::new(0.0, 0.30000000000000004).step(0.1);
+const ONLY: Bounds<f64> = Bounds::new(0.0, 999_999.99).step(1_000_000.0);
+const ALIGNED: Bounds<f64> = Bounds::new(0.01, 1_000_000.01).step(1_000_000.0);
 const TINY: Bounds<f64> = Bounds::new(1.0000000000000004, 1.0000000000000009).step(3e-18);
 
 pub(super) async fn page(req: Req) -> HtmlResult {
@@ -43,6 +47,8 @@ pub(super) async fn accept(req: Req, Form(input): Form<Inputs>) -> HtmlResult {
     check!(double, DOUBLE);
     check!(below, BELOW);
     check!(above, ABOVE);
+    check!(only, ONLY);
+    check!(aligned, ALIGNED);
     check!(tiny, TINY);
     if errors.is_empty() { document(&req) } else { req.invalid(&errors, html! {}, || async { document(&req) }).await }
 }
@@ -63,6 +69,8 @@ fn document(req: &Req) -> HtmlResult {
                     <EndForm name={f.double} bounds={DOUBLE} value={0.01.into()} />
                     <EndForm name={f.below} bounds={BELOW} value={0.1.into()} />
                     <EndForm name={f.above} bounds={ABOVE} value={0.1.into()} />
+                    <EndForm name={f.only} bounds={ONLY} value={0.0.into()} />
+                    <EndForm name={f.aligned} bounds={ALIGNED} value={1_000_000.01.into()} />
                     <EndForm name={f.tiny} bounds={TINY} value={Entry::typed("1.0000000000000004")} />
                 </main>
             </body>

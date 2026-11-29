@@ -662,27 +662,16 @@ macro_rules! float {
                     return None;
                 }
                 let last = cap_units - (cap_units - base) % gap;
-                if exact_cap == Some(last) {
-                    return None;
-                }
                 let end = Decimal { digits: last, exponent: scale }.fixed();
                 // All three hints are whole units at this scale. If they fit well inside the
-                // type's decimal round-trip precision, adjacent units round to distinct floats:
-                // the computed last step reads back on the grid and the off-grid cap cannot
-                // be a spelling of a neighboring step. Leave an extra digit for that neighbor.
+                // type's decimal round-trip precision, adjacent units round to distinct floats.
+                // An aligned cap needs its exact spelling too: rounding to just the step's
+                // precision can turn it into a different number. Leave a digit for its neighbor.
                 let limit = 10u128.pow(<$t>::DIGITS - 1);
                 if finer_min && exact_cap.is_some() && [base, gap, cap_units].iter().all(|v| v.unsigned_abs() < limit) {
-                    return Some((end, false));
+                    return Some((end, exact_cap == Some(last)));
                 }
                 let value = <Self as Numeric>::read(&end)?;
-                if !finer_min {
-                    // Only extend the ordinary finer-minimum rule to a cap one float away
-                    // from a grid point, not to arbitrary misaligned or precision-heavy grids.
-                    let next = || format!("{}e{scale}", last + gap).parse::<Self>().ok();
-                    if value != self.next_down() && next() != Some(self.next_up()) {
-                        return None;
-                    }
-                }
                 if !(min <= value && value <= self) {
                     return None;
                 }

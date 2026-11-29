@@ -387,6 +387,9 @@ async function typedEnd(page, enabled, engine) {
     ["double", "2000000.00", "1000000.01", true],
     ["below", null, "0.2", true],
     ["above", null, "0.3", true],
+    ["only", null, "0", false],
+    ["aligned", null, "1000000.01", false],
+    ["aligned", "0.01", "1000000.01", true],
     ["tiny", null, cap ? "1.000000000000000888" : "1.0000000000000004", cap],
   ])) {
     await page.goto(url);

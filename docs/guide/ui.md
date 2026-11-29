@@ -36,11 +36,12 @@ Steps start at the minimum. A minimum of `0.5` with a step of `1` gives `0.5`, `
 server uses the finer minimum for an ordinary programmatic prefill when the resulting
 decimal is on the grid and reads back as the same number. Submitted text is not reformatted.
 On these finer-minimum grids, the buttons and Page Up and Down keep the browser's valid
-native step and pad without rounding. Home selects the minimum. On ordinary finer-minimum
-grids, End checks the decimal grid as well as browser validity. If the maximum and its prior
-spelling both fail those checks, it tries one native step down from the maximum, with the
-same checks. If none works, the current value stays. This does not search for decimal
-aliases, extend native precision, or change when the handler accepts a value.
+native step and pad without rounding. Home selects the minimum. When the server can identify
+the last step on an ordinary fixed-decimal grid whose minimum or maximum is finer than the
+step, it sends that value to the widget. End tries the maximum first only if the handler
+accepts it; otherwise it tries the last step. Each must also pass the browser's number checks.
+If neither fits, End leaves the edit alone. Without a server hint, End uses the native
+maximum and the widget's prior step-based formatting; it does not search for a lower step.
 
 `NumberField` is for counts and measures, not money: a number input takes only the browser's
 own decimal syntax (`$1,299.99` and a French `1 299,99` never reach the server), and the
