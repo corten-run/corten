@@ -12292,7 +12292,23 @@ rules something out.
     the change, and no longer keeps its pull request from being counted. A decided miss keeps
     its pull request measured: item 2 says a placement run declared after such a miss does not
     clear it, and a count must not clear what that cannot. The maintainer may decide otherwise
-    on one pull request, in the maintainer's own words, as for any reading. Where the required
+    on one pull request, in the maintainer's own words, as for any reading. One kind of
+    decided miss no longer keeps a pull request measured at all: an idle reading that missed by
+    resident growth, where the head's growths of allocator live bytes are unchanged from
+    base's (equal medians of three, in every reading). On 2026-11-29 the maintainer answered
+    "Approved for all recommendations" to recommendations that included this one, as it was
+    put: "a miss under the old resident-memory rule does not hold any pull request to the
+    measured lane when its live-bytes reading is unchanged"
+    ([the decision as recorded on #2233 Take the header names a browser usually sends by their bytes on Corten's own HTTP/1.1 connection](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178),
+    the pull request it was first applied to, whose two misses by resident growth were at
+    heads whose live bytes, read since, are the same on both sides). Resident growth stopped
+    deciding because it read a rise between two builds of one binary (The idle floor, above),
+    so such a miss with live bytes that did not move is a reading of what the rule no longer
+    trusts, and holding its pull request to a cycles run asks for cycles on no evidence of a
+    cost. The reading stays published and shown. This is taken narrowly, as the words were: a
+    miss by resident growth whose live bytes moved, even inside the allowance, stays a decided
+    miss until the maintainer says otherwise on that pull request, and so does every miss of
+    instructions or allocations. Where the required
     check is red, that decision shows as a bypass of the ruleset with the maintainer's reason
     written on the pull request, so the check keeps meaning one thing (the fourth ruling below).
 
@@ -12393,7 +12409,10 @@ rules something out.
     twice the four pages, so the floor still sees a field a connection keeps, which is
     arithmetic no run has read, resident memory moving by the allocator's size classes and
     not by a field's bytes; and a count attributes a cost to one pull request where a reading of `main` against
-    a release cannot, so the count gates and the trend reports); value (Fast, and proven
+    a release cannot, so the count gates and the trend reports);
+    bet (the maintainer's decision of 2026-11-29: a pull request whose only decided miss is an
+    idle reading by resident growth, and whose live bytes are unchanged, costs a connection
+    nothing a cycles run would find, which no run has read); value (Fast, and proven
     fast: a claim has the number that can see it behind it, instructions where a count sees
     the change and cycles where only cycles do, README Values).
 
@@ -12454,7 +12473,9 @@ rules something out.
     across placements comes to cost what a count does, so cycles can be asked of every change;
     or `App::own_http1` becomes the default, so the kit's cases without `-own` no longer count
     the connection an app has unless it asks, or the kit's cases with the switch on are taken
-    out, so a change to that connection is of the fifth kind again.
+    out, so a change to that connection is of the fifth kind again; or a pull request counted
+    under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
+    costs a request more than the margin.
 
     Last checked: 2026-11-28, the measured-way rules at `d3630d9d9` compared with the affected
     refusal and ordinary control evidence reported in
@@ -12534,7 +12555,12 @@ rules something out.
     With it on, it was 62,812,160, 62,812,160 and 62,816,256 bytes. That is 1 to 3 pages lower
     (8,192 bytes by the medians), not evidence that the shift is equal across builds;
     2026-11-28, for the live-byte floor, the [hosted calibration log](https://github.com/corten-run/corten/actions/runs/46129076580/job/140930069470) at `60f95c44b`:
-    both builds had the same binary checksum and the job recorded all 18 readings.
+    both builds had the same binary checksum and the job recorded all 18 readings;
+    2026-11-29, for misses by resident growth, the maintainer's decision as recorded on #2233
+    and that pull request's readings, each named with its head in that record: 278,528 bytes
+    of resident growth against 86,016 allowed and 49,152 against 40,960 at two earlier heads,
+    under the rule then in force, and the hosted count of its later head against `371e7aea5`,
+    whose three idle readings grew by the same allocator live bytes on both sides.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits

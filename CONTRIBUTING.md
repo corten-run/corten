@@ -753,7 +753,14 @@ establish a general ranking.
       published, is never withdrawn and is read by the rule it was made under. One that was not
       decided (inside the spread or the band, or an A/A not resolved) does not keep its pull
       request from being counted. A decided miss keeps its pull request measured, unless the
-      maintainer decides otherwise on that pull request, in the maintainer's own words. The
+      maintainer decides otherwise on that pull request, in the maintainer's own words. One kind
+      of decided miss does not, by the maintainer's decision of 2026-11-29
+      ([design Choice 76](docs/design.md#choice-counted-or-measured) has the words): an idle
+      reading that missed by resident growth, which decided before allocator live bytes did,
+      where the idle readings of the pull request's head by the rule above are unchanged from
+      base's, the median of head's three growths of allocator live bytes equal to base's in
+      every reading. Such a miss whose live bytes moved at all, and a miss of instructions or
+      allocations, keep their pull requests measured as before. The
       description shows the reading as published beside what decides the change now.
 
       The rest of this point is the measured way's.
