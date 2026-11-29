@@ -85,10 +85,13 @@ export async function start(binary, configuration, { cpu, port, hosts, own, call
     late = setTimeout(() => reject(new Error(`the probe did not say READY in 120 s:\n${said}`)), 120_000);
     child.stderr.on("data", (text) => {
       said += text;
-      if (/^READY /m.test(said)) {
-        if (without) reject(new Error("the probe said READY with own_http1 on, but its build record says without"));
-        else resolve(undefined);
-      }
+      const announced = /^READY ([^\r\n]*)\n/m.exec(said)?.[1];
+      if (announced === undefined) return;
+      const address = `${configuration} on ${port}`;
+      const mode = `own_http1=${own ? "on" : "off"}`;
+      if (without) reject(new Error("the probe said READY when asked for own_http1 on, but its build record says without"));
+      else if (announced === `${address} ${mode}` || (!own && announced === address)) resolve(undefined);
+      else reject(new Error(`the probe did not acknowledge ${mode}: ${announced}`));
     });
     child.on("error", reject);
     // Once its output has closed, so that what it said is all there.

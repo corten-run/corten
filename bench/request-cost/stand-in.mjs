@@ -30,6 +30,7 @@
 //   STAND_IN_DEAF_AFTER=<n>      after its nth run the control exits 0 and asks for nothing
 //   STAND_IN_NO_OWN=1            started with PROBE_OWN_HTTP1, it refuses as a probe built without
 //                                the switch does, and serves nothing
+//   STAND_IN_READY_MODE         announce this mode instead, or omit it with `legacy`
 //   STAND_IN_REFUSES_OFF=1       refuse even if the switch was not asked for
 //   STAND_IN_REFUSAL, STAND_IN_EXIT: replace the refusal line or its status
 //   STAND_IN_CLOSE_ON_SWEEP=<n>  close one held connection before replying to the nth sweep
@@ -253,7 +254,8 @@ function serve() {
   server.listen(Number(port), "127.0.0.1", () => {
     control.listen(0, "127.0.0.1", () => {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
-      process.stderr.write(`READY ${configuration} on ${port}\n`);
+      const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
+      process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}\n`);
     });
   });
 }

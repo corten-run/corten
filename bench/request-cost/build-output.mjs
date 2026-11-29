@@ -20,11 +20,18 @@ function switchedCall(span) {
 
 let errors = 0;
 let onlyMissing = true;
+let unstructured = false;
 let finished;
 try {
   for (const line of readFileSync(process.argv[2], "utf8").trimEnd().split("\n")) {
-    const event = JSON.parse(line);
-    if (finished !== undefined) throw new Error("output after build-finished");
+    let event;
+    try { event = JSON.parse(line); } catch { /* Cargo does not control all stdout. */ }
+    if (typeof event?.reason !== "string") {
+      process.stderr.write(`${line}\n`);
+      unstructured = true;
+      continue;
+    }
+    if (finished !== undefined) throw new Error("Cargo message after build-finished");
     if (event.reason === "build-finished") {
       if (typeof event.success !== "boolean") throw new Error("invalid build-finished");
       finished = event.success;
@@ -43,4 +50,4 @@ try {
   console.error(`build.sh: invalid Cargo output: ${/** @type {Error} */ (error).message}`);
   process.exit(1);
 }
-process.exitCode = finished === true && errors === 0 ? 0 : finished === false && errors === 1 && onlyMissing ? 10 : 1;
+process.exitCode = finished === true && errors === 0 ? 0 : finished === false && !unstructured && errors === 1 && onlyMissing ? 10 : 1;

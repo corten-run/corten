@@ -12010,8 +12010,8 @@ rules something out.
     the switch off (one run, three readings a build): head's median was 13,295,616 bytes over
     5,000 connections against base's 13,275,136, 20,480 more, over that branch's 4,096-byte
     allowance (one page). The rise also exceeds the 16,384 bytes of `main`'s later four-page
-    floor. This met the hosted idle revisit condition, below. The run establishes no cause
-    and changes no floor. The maintainer accepted both figures, this budget
+    floor. This met the resident-memory revisit condition that stood then. The run establishes
+    no cause and changes no floor. The maintainer accepted both figures, this budget
     and the 2% between releases (Revisit when, below), as proposals on 2026-11-25, told that
     neither is measured: they are bets still, and the description of
     [#2116 Name three ways a change around the handler is decided: counted, measured and the trend](https://github.com/corten-run/corten/pull/2116)
@@ -12336,15 +12336,15 @@ rules something out.
     of instructions between two commits are worth; the hosted job counts one binary more than
     a quarter of the budget apart in a case, which fails no job and means its count no longer
     resolves the budget there (two binaries of the same crates that differ so are where the
-    code was placed, which a count cannot tell from a change); the hosted job reads idle
-    memory to rise between two builds of the same crates, which since the first of the required
-    check's rulings fails no job where they are one binary, the verdict saying what the rule
-    would have read, and so shows the runner reading more than the floor allows, which a change
-    of two binaries is held to (the first run of
+    code was placed, which a count cannot tell from a change); the hosted job reads a rise in
+    idle allocator live growth between two builds of the same crates, which since the first of
+    the required check's rulings fails no job where they are one binary, the verdict saying what
+    the rule would have read, and so shows the runner reading more than the floor allows, which
+    a change of two binaries is held to (under the earlier resident-memory rule, the first run of
     [#2245 Say the request-cost check is required on main, pass one binary uncompared, and report ambiguous build exits](https://github.com/corten-run/corten/pull/2245),
-    of one binary, read before any byte 16,384 bytes over base's with 16,384 allowed, at the
-    floor and not over it, so it did not meet this; three runs a build drawn from one
-    distribution read a rise in about one comparison in twelve by unrounded figures and base's span alone, in about one in seventeen by
+    of one binary, read before any byte 16,384 resident bytes over base's with 16,384 allowed, at
+    the floor and not over it; in the resident-memory simulations, three runs a build drawn from
+    one distribution read a rise in about one comparison in twelve by unrounded figures and base's span alone, in about one in seventeen by
     growths in 4,096-byte pages and base's span alone, in about one in nineteen by those
     growths with one page allowed, and in about one in 260 with the four pages now allowed,
     on the same draws, at a spread of 1.5 bytes a

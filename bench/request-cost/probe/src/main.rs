@@ -183,7 +183,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("screen") => App::new(screens::router()),
         _ => return Err(usage.into()),
     };
-    let app = if own_http1()? { switched(app)? } else { app };
+    let own = own_http1()?;
+    let app = if own { switched(app)? } else { app };
+    let mode = if own { "on" } else { "off" };
     check_allocator()?;
     if std::env::var_os("PROBE_IDLE_MEMORY").is_some() {
         idle_memory::start()?;
@@ -194,7 +196,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     socket.set_reuseaddr(true)?;
     socket.bind(([127, 0, 0, 1], port).into())?;
     let listener = socket.listen(4096)?;
-    eprintln!("READY {} on {port}", args[2]);
+    eprintln!("READY {} on {port} own_http1={mode}", args[2]);
     corten::serve_on(vec![listener], app).await?;
     Ok(())
 }

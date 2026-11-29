@@ -108,11 +108,15 @@ read|diagnose)
   if [ "$mode" = read ]; then
     plan=readings
     node "$kit/compare.mjs" --readings > "$output/$plan"
-    # Clear both sides before looking for a probe or checking the cutoff. These filenames belong
-    # to the readings, not the builds; keep commits, checksums and build logs.
+    cases=$(node -p 'Object.keys(require(process.argv[1]).cases).join("\n")' "$kit/requests.mjs")
+    # Clear both sides before looking for a probe or checking the cutoff. Keep unrelated captures,
+    # commits, checksums and build logs.
     for side in base head; do
       at=$builds/$side
-      evidence=("$at/own-http1" "$at/answers/"*.http "$at/answers/"*.unsupported)
+      evidence=("$at/own-http1")
+      while read -r name; do
+        evidence+=("$at/answers/$name.http" "$at/answers/$name.unsupported")
+      done <<< "$cases"
       while read -r file _; do
         evidence+=("$at/$file" "$at/$file.refused" "$at/$file.said")
       done < "$output/$plan"

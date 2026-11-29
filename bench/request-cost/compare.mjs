@@ -310,14 +310,22 @@ export function allocatorReport(directory) {
   } catch { /* missing or unreadable completion record */ }
   const [base, head, ...entries] = record;
   const plan = idleReadings(true);
-  const digests = plan.map(({ file }, run) => SIDES.map((side, at) => {
-    const prefix = `${side} ${file} `;
-    const entry = entries[run * SIDES.length + at];
-    return entry?.startsWith(prefix) ? entry.slice(prefix.length) : "";
-  }));
-  if (![base, head].every((commit) => /^[0-9a-f]{40}$/.test(commit)) ||
-      entries.length !== plan.length * SIDES.length + 1 || entries.at(-1) !== "" ||
-      !digests.flat().every((digest) => /^(?:[0-9a-f]{64}|-)$/.test(digest))) {
+  const slots = (/** @type {typeof plan} */ runs) => {
+    if (![base, head].every((commit) => /^[0-9a-f]{40}$/.test(commit)) ||
+        entries.length !== runs.length * SIDES.length + 1 || entries.at(-1) !== "") return null;
+    const digests = runs.map(({ file }, run) => SIDES.map((side, at) => {
+      const prefix = `${side} ${file} `;
+      const entry = entries[run * SIDES.length + at];
+      return entry.startsWith(prefix) ? entry.slice(prefix.length) : "";
+    }));
+    return digests.flat().every((digest) => /^(?:[0-9a-f]{64}|-)$/.test(digest)) ? digests : null;
+  };
+  const digests = slots(plan);
+  if (!digests) {
+    const earlier = plan.filter(({ expect }) => !cases[expect.case]?.own);
+    if (slots(earlier)) {
+      return { markdown: `**Diagnostic plan mismatch.** The record lists the earlier switch-off plan (${entries.length - 1} receipt slots); this kit expects ${plan.length * SIDES.length}. Read it with the originating kit.\n`, status: 1 };
+    }
     return { markdown: "**Incomplete diagnostic match.** No valid completion record from job.sh diagnose.\n", status: 1 };
   }
   const rows = [];
