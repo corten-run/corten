@@ -755,7 +755,8 @@ fn stored_f32_step(value: f32, min: f32, max: f32, step: f32, hints: Option<[&st
     }
 
     let grid = FloatSteps::from_decimals(base, gap)?;
-    let near = grid.nearest(Decimal::of(value)?)?;
+    let decimal = Decimal::of(value)?;
+    let near = grid.nearest(decimal)?;
     let point = [Some(near), near.checked_sub(1), near.checked_add(1)].into_iter().flatten().find_map(|k| {
         let point = grid.point(k)?;
         if point.digits.unsigned_abs() >= 1_000_000_000_000_000_000 || !within_cap(point) {
@@ -766,7 +767,9 @@ fn stored_f32_step(value: f32, min: f32, max: f32, step: f32, hints: Option<[&st
     })?;
     // These are the native hints. A shortest-decimal tie may differ from the handler's
     // canonical grid, so require the unchanged handler to admit the stored float too.
-    value.on_step(min, step).then_some(point)
+    FloatSteps::new(min, step)?
+        .holds_decimal(value, decimal, || (f64::from(value) - f64::from(min)) / f64::from(step))
+        .then_some(point)
 }
 
 /// A float as the shortest decimal that reads back as it (what `Display` writes): `digits` times
@@ -882,7 +885,15 @@ impl FloatSteps {
         value: T,
         estimate: impl FnOnce() -> f64,
     ) -> bool {
-        let Some(decimal) = Decimal::of(value) else { return false };
+        Decimal::of(value).is_some_and(|decimal| self.holds_decimal(value, decimal, estimate))
+    }
+
+    fn holds_decimal<T: std::str::FromStr + PartialEq + Copy>(
+        &self,
+        value: T,
+        decimal: Decimal,
+        estimate: impl FnOnce() -> f64,
+    ) -> bool {
         let near = match self.nearest(decimal) {
             Some(near) => near,
             None => {
@@ -1250,6 +1261,19 @@ mod tests {
         }
         // 0.300000000001 reads as this cap but is above the native max hint.
         assert_f32_prefill(Bounds::new(1e-12, 0.3).step(0.01), 0.3, "0.30");
+    }
+
+    #[test]
+    fn f32_prefills_choose_from_the_shortest_decimal_then_check_the_native_cap() {
+        let value = 312_985.0_f32 + 0.125;
+        assert_f32_prefill(Bounds::new(0.017, 1e6).step(0.02), value, "312985.137");
+        assert_f32_prefill(Bounds::new(0.017, value).step(0.02), value, "312985.117");
+        // Aligning a subnormal's decimal with the native step would overflow i128.
+        let bounds = Bounds::new(-0.25, 1.0).step(0.5);
+        let entry = Entry::from(f32::from_bits(1));
+        let mut out = String::new();
+        bounds.input_value(&entry).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="0.0""#);
     }
 
     #[test]
