@@ -7753,7 +7753,11 @@ rules something out.
     submitted text on redisplay. Standalone `Entry` attributes and any-step formatting are
     unchanged by the finer-minimum rule for stepped fields: for an ordinary fixed-decimal
     grid, a programmatic prefill can use the minimum's extra places when that keeps the value
-    on the grid and reads back as the same float. For an ordinary fixed-decimal grid whose
+    on the grid and reads back as the same float. When rounding a stored `f32` misses that
+    grid, the formatter can try the nearest step and its two neighbors. It substitutes a
+    spelling only within the drawn bounds, for the same float bits, and when the handler
+    accepts the value. It does not snap an invalid value to a different one.
+    For an ordinary fixed-decimal grid whose
     minimum or cap has more decimal places than its step, `NumberField` can draw a
     handler-checked End candidate alongside the unchanged native hints. If the handler also
     admits the cap as its declared number type, the browser can use it first; otherwise it

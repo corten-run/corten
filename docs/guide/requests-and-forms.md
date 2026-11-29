@@ -515,7 +515,10 @@ existing formatting. See [Choice 64](../design.md#choice-exclusive-ends) for whe
 
 Bounds with a step stay off an end by starting a step inside it: above 0 in tenths is
 `Bounds::new(0.1, 16.0).step(0.1)`. Ordinary stepped prefills can use a finer minimum's
-decimals when the spelling is on the grid and preserves the stored value. Integers cannot
+decimals when the spelling is on the grid and preserves the stored value. For example, on
+an `f32` field starting at zero in steps of `0.05`, the stored float nearest `335545.10`
+would round to `335545.09` at two places. The form writes `335545.10`: it is on the
+input's grid and submits as the same `f32`. Redisplaying submitted text does not change it. Integers cannot
 opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the

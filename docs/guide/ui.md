@@ -34,7 +34,9 @@ html! { <div class={Field}><label for={QtyId}>{t.quantity()}</label><NumberField
 Steps start at the minimum. A minimum of `0.5` with a step of `1` gives `0.5`, `1.5` and
 `2.5`; a minimum of `0.25` with a step of `0.5` gives `0.25`, `0.75` and `1.25`. The
 server uses the finer minimum for an ordinary programmatic prefill when the resulting
-decimal is on the grid and reads back as the same number. Submitted text is not reformatted.
+decimal is on the grid and reads back as the same number. For a stored `f32`, two decimal
+spellings can denote the same float; on an ordinary fixed-decimal grid the server can draw
+the nearby step instead of an off-step rounded value. Submitted text is not reformatted.
 On these finer-minimum grids, the buttons and Page Up and Down keep the browser's valid
 native step and pad without rounding. Home selects the minimum. When the server can identify
 the last step on an ordinary fixed-decimal grid whose minimum or maximum is finer than the
