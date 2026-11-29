@@ -32,7 +32,7 @@ catalog.execution.effectiveOptions = catalogOptions(["c77", "--group", "catalog-
 catalog.resources = { expectedCpus: cpuSettings({ CATALOG_APP_CPUS: "1", CATALOG_API_CPUS: "2-3", CATALOG_LOAD_CPUS: "4-7" }) };
 function jsonPhase(p, phase) {
   const binding = structuredClone(p.bindings[1]);
-  binding.execution.invocation.argv.push(...(phase === "prepare" ? ["--build", "--check-only"] : ["--receipts", `/bench/campaign/${id}/json-native-audits.json`]));
+  binding.execution.invocation.argv.push(...(phase === "prepare" ? ["--build", "--check-only"] : ["--pace-api-warmup", "--receipts", `/bench/campaign/${id}/json-native-audits.json`]));
   binding.validation.artifactRoot += `-${phase}`; return binding;
 }
 mock.module("./campaign-contract.mjs", { namedExports: { ...contracts, jsonPhase,

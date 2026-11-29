@@ -90,7 +90,7 @@ export const jsonPreparationInvocation = (round) => ({
   executable: "node", argv: ["bench/json-api/run.mjs", jsonPreparationRound(round), "--group", "json-api", "--build", "--check-only"],
 });
 export const jsonTimingInvocation = (round, receiptPath) => ({
-  executable: "node", argv: ["bench/json-api/run.mjs", round, "--group", "json-api", "--receipts", receiptPath],
+  executable: "node", argv: ["bench/json-api/run.mjs", round, "--group", "json-api", "--pace-api-warmup", "--receipts", receiptPath],
 });
 export function nativeArtifactRoot(group, round) {
   const directory = group === "catalog-page" ? "catalog" : group === "localized-marketplace" ? "marketplace" : group;

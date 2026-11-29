@@ -213,6 +213,8 @@ test("full campaign binds real committed procedures, all groups, exact native de
   const prep = jsonPhase(plan, "prepare"), timing = jsonPhase(plan, "timing", "/bench/campaign/owned/json-native-audits.json");
   assert.equal(prep.request.round, "j34"); assert.equal(prep.execution.effectiveOptions.build, true); assert.equal(prep.execution.effectiveOptions.checkOnly, true);
   assert.equal(timing.request.round, "j35"); assert.equal(timing.execution.effectiveOptions.build, false); assert.equal(timing.execution.effectiveOptions.checkOnly, false);
+  assert.ok(!Object.hasOwn(prep.execution.effectiveOptions, "paceApiWarmup"));
+  assert.equal(timing.execution.effectiveOptions.paceApiWarmup, true);
   assert.equal(timing.execution.effectiveOptions.receipts, "/bench/campaign/owned/json-native-audits.json");
   for (const key of ["passes", "duration", "warmup", "rate", "startupTimeout"]) assert.equal(prep.execution.effectiveOptions[key], timing.execution.effectiveOptions[key]);
   const bad = structuredClone(plan); bad.bindings[0].execution.invocation.argv.push("--apps", "corten");
