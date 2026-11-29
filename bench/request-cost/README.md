@@ -39,7 +39,7 @@ pages and no API. The `public-page` configuration serves the same document as `p
 same address, but the handler returns `Public<HtmlResult>` and `kept_answers(0)` disables the
 store. Each request therefore measures public-page handling, not a cache hit. All configurations answer
 to the names an app answers to by default (`localhost`, a name under it and IP addresses) but in
-the eight cases with `-any` in their name, where the probe is started with `HOSTS=*` and answers
+the cases with `-any` in their name, where the probe is started with `HOSTS=*` and answers
 to any host. A `HOSTS` in the environment the kit is run in never reaches the probe.
 
 | Case | Configuration | Request | Answer |
@@ -62,10 +62,11 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-short` | `api`, `HOSTS=*` | As `unstaged` to `Host: a.test` and the port, a name of 6 bytes | `3` |
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
+| `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` hands the connection to hyper; bodiless `get` requests follow on the same connection | `3` |
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
-an app has it unless it asks. Seven of the eight with `-own` in their name repeat switch-off
+an app has it unless it asks. All but `get-handed-own` repeat switch-off
 requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
@@ -77,6 +78,12 @@ case counts the handoff itself. The probe is started for the switch-on cases wit
 `PROBE_OWN_HTTP1=1`, read once as it starts; every other case is started without it, whatever
 the environment the kit runs in holds, so the cases without `-own` count what they counted
 before the switch was a case.
+
+The split case sends one request at a time. After each nonfinal write the client uses Linux
+`ss -ti` (iproute2) to check the probe's endpoint of that connection: it must have received
+all bytes written so far and its receive queue must be empty. A delay or a TCP acknowledgement
+alone would not prove the application had read the piece. The client, not the serving thread,
+checks the socket; no extra HTTP requests enter the count.
 
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
 `App::own_http1`. It tries without the feature only when Cargo's only compiler error is

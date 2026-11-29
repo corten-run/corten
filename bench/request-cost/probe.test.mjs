@@ -5,6 +5,7 @@ import { once } from "node:events";
 import net from "node:net";
 import test from "node:test";
 import { Connection, send } from "./probe.mjs";
+import { cases } from "./requests.mjs";
 
 const ok = (/** @type {string} */ body, more = "", status = "200 OK") => `HTTP/1.1 ${status}\r\ncontent-length: ${body.length}\r\ndate: now\r\n${more}\r\n${body}`;
 
@@ -62,6 +63,25 @@ test("send writes whole batches of the depth, each after the answers to the one 
   const { reads } = await sending(() => ok("ok"), "pipeline", 10, 4);
   assert.equal(total(reads), 8);
   assert.ok(Math.max(...reads) <= 4, `a read brought ${Math.max(...reads)} requests`);
+});
+
+test("the long head in pieces waits for a read before each next write", async () => {
+  for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
+    const connection = new Connection(new net.Socket(), 8123);
+    const writes = /** @type {Buffer[]} */ ([]);
+    const readAt = /** @type {number[]} */ ([]);
+    connection.write = (bytes) => { writes.push(bytes); };
+    connection.waitForRead = async () => { readAt.push(Buffer.concat(writes).length); };
+    connection.answer = async () => Buffer.from(ok("3"));
+    await send(connection, name, 1);
+    const whole = /** @type {typeof cases[string]} */ (cases["unstaged-any-long"]).request(8123);
+    assert.deepEqual(Buffer.concat(writes), whole);
+    assert.deepEqual(readAt, [37, 2048, whole.length - 2]);
+    assert.deepEqual(writes.map((piece) => piece.length), [37, 2011, whole.length - 2050, 2]);
+    assert.equal(writes[3]?.latin1Slice(), "\r\n");
+    await assert.rejects(send(connection, name, 2, 2), /one split head at a time/);
+    connection.socket.destroy();
+  }
 });
 
 test("send refuses an answer that is not the case's", async () => {

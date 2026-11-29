@@ -1,9 +1,10 @@
 // Starts the probe held to one CPU, under callgrind or not, and talks HTTP/1.1 to it.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { instructions } from "./allocations.mjs";
 import { COUNTED, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
@@ -17,6 +18,7 @@ import { Answers, cases, masked, unexpected } from "./requests.mjs";
  */
 const ALLOCATOR = { LD_PRELOAD: "libjemalloc.so.2", MALLOC_CONF: "background_thread:false,tcache_max:524288", PROBE_ALLOCATOR: "jemalloc" };
 const IDLE_FRAME = "IDLE_ALLOCATOR";
+const socketStats = promisify(execFile);
 
 /** @param {import("node:stream").Readable} stdout */
 function idleFrames(stdout) {
@@ -194,6 +196,17 @@ export class Connection {
     this.socket.write(bytes);
   }
 
+  /** Do not write the next piece until the probe has read all bytes through this one. */
+  async waitForRead() {
+    const until = performance.now() + this.patience;
+    do {
+      const { stdout } = await socketStats("ss", ["-HntiO", `src 127.0.0.1:${this.port} and dst 127.0.0.1:${this.socket.localPort}`], { timeout: this.patience });
+      // A TCP ACK alone means the kernel received it. Recv-Q counts bytes the probe has not read.
+      if (/^ESTAB\s+0\s/.test(stdout) && Number(/\bbytes_received:(\d+)/.exec(stdout)?.[1]) === this.socket.bytesWritten) return;
+    } while (!this.closed && performance.now() < until);
+    throw new Error("the probe did not read the previous piece of the request head");
+  }
+
   /**
    * The next answer, or an error when nothing has come for `patience`: a request sent on a
    * connection the probe has not accepted is never answered. @returns {Promise<Buffer>}
@@ -250,7 +263,16 @@ export async function send(connection, name, count, depth = 1) {
   /** @type {Buffer | undefined} */
   let first;
   for (let written = 0; written + depth <= count; written += depth) {
-    connection.write(batch);
+    if (cases[name]?.split) {
+      if (depth !== 1) throw new Error(`${name} sends one split head at a time`);
+      let from = 0;
+      for (const cut of [37, 2048, request.length - 2]) {
+        connection.write(request.subarray(from, cut));
+        await connection.waitForRead();
+        from = cut;
+      }
+      connection.write(request.subarray(from));
+    } else connection.write(batch);
     for (let read = 0; read < depth; read += 1) {
       const answer = await connection.answer();
       const wrong = unexpected(name, answer);
