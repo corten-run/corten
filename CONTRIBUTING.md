@@ -720,7 +720,8 @@ establish a general ranking.
       accepts. To get the original hosted table for the description, run
       `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
       It prints the table whether it passed or missed, without editing the PR, after checking
-      its bytes against the job summary's checksum. For older jobs without a checksum or
+      its bytes against the runner's local summary file before GitHub processes it for
+      display. For older jobs without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
       If there are multiple runs or attempts, report them individually rather than picking one.
       No run is taken again for its result. A run the kit refuses gave no figure, so
