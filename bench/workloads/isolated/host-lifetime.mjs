@@ -9,10 +9,10 @@ import { durable, readRegular, syncDirectory, tree } from "./evidence.mjs";
 import { hostDurableWriter } from "./host-durable-writer.mjs";
 import { hostTerminalClock, processIdentity, processRecordKey, terminalClockPolicy } from "./host-observation.mjs";
 import { deploymentSha256 } from "../deployments.mjs";
-import { browserOverlay, executableIdentity, executableProofFailure, executableProofFailureMessage, executableReference, hashExecutableDescriptor, onBrowserImageMount, participantExecutables } from "./participant-executables.mjs";
+import { executableIdentity, executableProofFailure, executableProofFailureMessage, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
 import { browserContainers } from "../../fullstack-browser/contract.mjs";
 import { commandCpuSet as boundCommandCpuSet, cpuRanges, cpuSetWithin, liveApplication, liveGroup, nativeControlPartition } from "./native-roles.mjs";
-import { browserSealRefusal, browserSealTask, validBrowserSeal } from "./process.mjs";
+import { browserSealRefusal, validBrowserSeal } from "./process.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const serial = (v) => `${JSON.stringify(v)}\n`;
@@ -26,8 +26,6 @@ const executableRecheckReasons = new WeakMap();
 const executableSuccessors = new WeakMap();
 const inlineImages = new WeakMap();
 const dockerExecutableOwners = new WeakMap();
-const dockerImageOverlays = new WeakMap(), dockerImageEpochs = new WeakMap();
-const dockerImageExecutables = new WeakSet();
 const censusImage = (record) => record.executableRef ?? inlineImages.get(record);
 function observing(operation, action) {
   try { return action(); }
@@ -278,7 +276,6 @@ function captureCensusProcess(pid, current, executables, pending, inline, previo
     else observing("executable-recheck", () => recheckExecutable(opening, executableLookup(at, executables)));
     if (censusRename) observing(recheckOperation, () => assert.deepEqual(rechecked, identity));
     const record = { stat, cgroup, ...executable, type }; // No environment or arbitrary arguments.
-    if (pending?.imageObservation?.(executable)) dockerImageExecutables.add(record);
     if (openingInline) inlineImages.set(record, openingInline.image);
     return record;
   } finally { openingInline?.close(); }
@@ -538,11 +535,8 @@ function readBrowserParticipant(id, executables, pending, exitRecheckBegan, dead
     assert.equal(infos.length, 1);
     assert.equal(infos[0].Id, id);
     const state = containerState(infos[0]), labels = infos[0].Config?.Labels;
-    if (trackOwnership) {
-      const task = labels?.["agent.owner"] === "codex" ? labels["agent.task"] : null;
-      dockerExecutableOwners.set(state, task);
-      if (browserSealTask(task) && state.state.Running) dockerImageOverlays.set(state, browserOverlay(infos[0].GraphDriver));
-    }
+    if (trackOwnership)
+      dockerExecutableOwners.set(state, labels?.["agent.owner"] === "codex" ? labels["agent.task"] : null);
     return state;
   };
   let stage = "inspect-open", container, stat, identity;
@@ -573,17 +567,7 @@ function readBrowserParticipant(id, executables, pending, exitRecheckBegan, dead
     const directories = exitRecheckBegan === undefined ? undefined : [];
     const ancestors = parents(posix.dirname(path), directories);
     let observed;
-    const overlay = dockerImageOverlays.get(container);
-    const epoch = overlay && serial([container.imageId, dockerExecutableOwners.get(container),
-      container.state.StartedAt, container.restartCount, pid, identity.startTicks, path, overlay]);
-    const sameInit = () => {
-      const now = processIdentity(readFileSync(`${at}/stat`, "utf8"));
-      return now.pid === pid && now.startTicks === identity.startTicks && readFileSync(`${at}/cgroup`, "utf8") === cgroup;
-    };
-    const proveImage = (ref, mount) => trackOwnership.committedMount(ref, id, epoch) ?? onBrowserImageMount(mount, pid, overlay, sameInit);
-    const capture = epoch && pending
-      ? { ...pending, capture: (pid) => pending.capture(pid, proveImage), imageObservation: pending.isImageMounted } : pending;
-    try { observed = snapshot(path, executables, capture, null, undefined, undefined, undefined, deadline); }
+    try { observed = snapshot(path, executables, pending, null, undefined, undefined, undefined, deadline); }
     catch (error) {
       const scope = join(root, path);
       // Only the first opening scope miss can be confirmed as a stop. A
@@ -624,7 +608,6 @@ function readBrowserParticipant(id, executables, pending, exitRecheckBegan, dead
     }
     assert.deepEqual(closingContainer, container, "Docker participant changed during kernel observation");
     if (trackOwnership) assert.ok(dockerExecutableOwners.get(closingContainer) === dockerExecutableOwners.get(container));
-    if (epoch && dockerImageOverlays.get(closingContainer) === overlay) dockerImageEpochs.set(container, epoch);
     stage = "boot-id";
     return { startedAt, endedAt: Date.now(), container,
       kernel: { bootId: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), stat, cgroup, ancestors, ...observed } };
@@ -746,33 +729,15 @@ export function browserExecutableOrigins() {
     }
   }
   return {
-    committedMount(ref, id, epoch) {
-      const seen = origins.get(ref), origin = participants.get(id);
-      if (seen === null || (origin && (!origin.task || (!origin.preStart && origin.epoch !== epoch)))) return false;
-      return seen?.has(id) ? true : undefined;
-    },
-    observe(common, docker, owner = (container) => dockerExecutableOwners.get(container),
-      imageMounted = (p, container) => dockerImageEpochs.has(container) && dockerImageExecutables.has(p)) {
+    observe(common, docker, owner = (container) => dockerExecutableOwners.get(container)) {
       latest = docker; commonProcesses = common;
       for (const { executableRef } of common) origins.set(executableRef, null);
       for (const { container, kernel } of docker.participants) {
         const { id, imageId } = container, task = owner(container) ?? null, before = participants.get(id);
-        const epoch = dockerImageEpochs.get(container);
-        const state = container.state;
-        const preStart = kernel === null && state.Status === "created" && state.Pid === 0 && container.restartCount === 0
-          && ["Running", "Paused", "Restarting", "Dead", "OOMKilled"].every((key) => state[key] === false)
-          && state.ExitCode === 0
-          && ["StartedAt", "FinishedAt"].every((key) => /^0001-01-01T00:00:00(?:\.0+)?Z$/.test(state[key]));
-        if (!before) participants.set(id, { imageId, task, epoch, preStart });
+        if (!before) participants.set(id, { imageId, task });
         else if (before.imageId !== imageId || before.task !== task) before.task = null;
-        else if (before.preStart && !preStart) {
-          before.preStart = false;
-          if (kernel && epoch && container.restartCount === 0) before.epoch = epoch;
-          else before.task = null;
-        } else if (kernel && before.epoch !== epoch) before.task = null;
         for (const process of kernel?.processes ?? []) {
           const { executableRef } = process;
-          if (!imageMounted(process, container)) { origins.set(executableRef, null); continue; }
           if (!origins.has(executableRef)) origins.set(executableRef, new Set());
           origins.get(executableRef)?.add(id);
         }

@@ -108,7 +108,6 @@ export async function fixture(t, nativePids = [], dockerGroup = false, onFault, 
   if (deferred || inline) {
     t.mock.method(fs, "openSync", (path, ...args) => {
       if (f.failProofWrite && path === join(directory, "executables.json") && args[0] === "wx") throw missing("ENOSPC");
-      if (f.imageMounted && [`/proc/${f.nextPid}/root`, `/proc/${f.nextPid}/ns/mnt`].includes(path)) return original.openSync(temporary, ...args);
       if (!/^\/proc\/\d+\/exe$/.test(String(path))) return original.openSync(path, ...args);
       f.override(String(path), "open");
       const fd = original.openSync(executableFor(path), ...args); held.add(fd); return fd;
@@ -169,7 +168,6 @@ export async function fixture(t, nativePids = [], dockerGroup = false, onFault, 
     };
   });
   t.mock.method(fs, "statSync", (path, ...args) => {
-    if (f.imageMounted && path === `/proc/${f.nextPid}/ns/mnt`) return original.statSync(f.namespaceChanged ? executable : temporary, ...args);
     if (!/^\/proc\/\d+\/exe$/.test(String(path)) || nativePids.includes(Number(String(path).split("/")[2]))) return original.statSync(path, ...args);
     if (!deferred && !inline) return { dev: 1, ino: 1, size: 10, mtimeMs: 1, ctimeMs: 1 };
     if (inline) f.override(String(path), "stat");
@@ -193,9 +191,6 @@ export async function fixture(t, nativePids = [], dockerGroup = false, onFault, 
     const text = String(path).replaceAll("\\", "/");
     if (!text.startsWith("/sys/fs/cgroup") && !text.startsWith("/proc/")) return original.readFileSync(path, ...args);
     f.reads.push(text); const value = f.override(text); if (value !== undefined) return value;
-    if (f.imageMounted && /^\/proc\/self\/fdinfo\/\d+$/.test(text)) return "mnt_id:\t123\n";
-    if (f.imageMounted && text === `/proc/${f.nextPid}/mountinfo`)
-      return "123 1 0:2 / / rw - overlay overlay rw,lowerdir=/docker/l/old,upperdir=/docker/layer/diff,workdir=/docker/layer/work\n";
     if (text === "/proc/self/cgroup") return `0::${parent}/supervisor\n`;
     if (text === "/proc/sys/kernel/random/boot_id") return "boot\n";
     if (browser && text === "/proc/uptime") return `${(f.clock / 1000).toFixed(2)} 0.00\n`;

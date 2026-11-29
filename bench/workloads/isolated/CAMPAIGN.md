@@ -391,23 +391,25 @@ The official Fullstack Browser command has one bounded cleanup checkpoint after 
 journeys, Chromium and owned containers have closed, before removing original built
 images. A fresh ordinary census must show those participants absent and only the command
 leader in its scope. The observer checks original image IDs and run-owner labels against
-Docker. Only references seen exclusively on a verified Docker-managed `overlay2` root
-mount in this run's registered create IDs from those exact images can be sealed early.
-Common-process, borrowed, separately mounted, retained and mixed-origin pins keep the
-strict final seal, as do unverified mounts or other storage drivers. Mount classification
-can add metadata reads to ordinary sampling; the hash helper runs without holding the
-Docker gate or pausing the sampler. It inherits the pinned descriptors and checks the
-complete sampled identity before and after hashing and on return. Recurrence of a
-retired participant or inode refuses proof. A refused checkpoint, or one that times out
-waiting for acknowledgement while still connected, blocks qualification. The runner still
-attempts owned cleanup when it reaches its cleanup path. Disconnect retains the existing
-watchdog and can stop the runner before that path completes.
+Docker. Only references seen exclusively in this run's registered create IDs from those
+exact original images can be sealed at this boundary. Common-process pins and pins seen
+in a foreign, retained or unidentified participant keep the strict final seal. This
+attributes a sampled process to its container, not an inode to an image layer, and
+does not inspect storage-driver mounts. The helper runs without holding the Docker gate
+or pausing the sampler. It inherits the pinned descriptors and checks the complete
+sampled identity before and after hashing and on return. Recurrence of a retired
+participant or inode refuses proof. A refused checkpoint, or one that times out while
+waiting for acknowledgement on a connected channel, blocks qualification. The runner
+still attempts owned cleanup when it reaches its cleanup path, and the native cleanup
+receipt still requires original-ID removal and confirmed absence. Disconnect retains
+the existing watchdog and can stop the runner before that path completes.
 
 After the final resource sample, a fixed local Node helper hashes only the inherited
 descriptors. Before/after descriptor identity must equal the original sampled identity,
-except that an early-sealed pin may now have zero links and a new ctime. Its other
-identity fields must still match, and hashing under that stable post-removal identity
-must reproduce the early digest. The saved sidecar still binds the original observation.
+except that a strictly sealed pin may now have zero links and a new ctime after the
+checkpoint. Its other identity fields must still match, and hashing under that stable
+post-cleanup identity must reproduce the early digest. This does not establish which
+operation unlinked the descriptor. The saved sidecar still binds the original observation.
 The helper must exit successfully within the existing 30-second bootstrap bound before
 finish returns or another command starts. Descriptor closure is unconditional. Unresolved,
 changed or unsealed hashes cannot qualify; `executables.json` binds the resolved digest

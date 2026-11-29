@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { limits } from "./process.mjs";
 
@@ -35,47 +35,6 @@ function fileIdentity(info) {
 }
 export function executableIdentity(fd) { return fileIdentity(fstatSync(fd, { bigint: true })); }
 
-const mountId = (fd) => /^mnt_id:[ \t]+([1-9]\d*)$/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1];
-const sameObject = (a, b) => a.dev === b.dev && a.ino === b.ino;
-
-// Only accept the managed overlay2 layout emitted by the local daemon.
-export function browserOverlay(graph) {
-  if (graph?.Name !== "overlay2") return;
-  const { UpperDir, WorkDir } = graph.Data ?? {};
-  if (typeof UpperDir !== "string" || !/^(?:\/[a-zA-Z0-9_.-]+)+\/diff$/.test(UpperDir)
-    || UpperDir.split("/").some((part) => part === "." || part === "..")
-    || WorkDir !== UpperDir.slice(0, -4) + "work") return;
-  return UpperDir.slice(0, -4);
-}
-
-/** Anchor the executable's mount to the managed Docker overlay, not a process chroot. */
-export function onBrowserImageMount(id, pid, overlay, sameInit) {
-  if (!overlay || !id) return false;
-  let namespace, root, closingRoot;
-  try {
-    const at = `/proc/${pid}`;
-    if (!sameInit()) return false;
-    namespace = openSync(`${at}/ns/mnt`, "r");
-    root = openSync(`${at}/root`, constants.O_RDONLY | constants.O_DIRECTORY);
-    if (id !== mountId(root)) return false;
-    const rows = readFileSync(`${at}/mountinfo`, "utf8").split("\n").filter((line) => line.startsWith(id + " "));
-    if (rows.length !== 1) return false;
-    const [before, after, extra] = rows[0].split(" - ");
-    if (!after || extra !== undefined) return false;
-    const [, , , fsRoot, target] = before.split(" ");
-    const [type, source, options, trailing] = after.split(" ");
-    if (fsRoot !== "/" || target !== "/" || type !== "overlay" || source !== "overlay" || !options || trailing !== undefined) return false;
-    const all = options.split(",");
-    const option = (key) => all.filter((value) => value.startsWith(key + "="));
-    if (option("upperdir").join() !== `upperdir=${overlay}diff` ||
-      option("workdir").join() !== `workdir=${overlay}work` ||
-      option("lowerdir").length !== 1 || option("lowerdir")[0] === "lowerdir=") return false;
-    closingRoot = openSync(`${at}/root`, constants.O_RDONLY | constants.O_DIRECTORY);
-    return id === mountId(closingRoot) && sameObject(fstatSync(root, { bigint: true }), fstatSync(closingRoot, { bigint: true }))
-      && sameObject(fstatSync(namespace, { bigint: true }), statSync(`${at}/ns/mnt`, { bigint: true })) && sameInit();
-  } catch { return false; } // Uncertain or separately mounted bytes must use the ordinary final seal.
-  finally { for (const fd of [closingRoot, root, namespace]) if (fd !== undefined) closeSync(fd); }
-}
 export function executableReference(identity) {
   assert.deepEqual(Object.keys(identity), keys);
   for (const value of Object.values(identity)) assert.match(value, /^\d+$/);
@@ -182,7 +141,7 @@ function sealWhileSampling(values, descriptors, signal) {
 
 /** Pin the actual sampled inode, not a pathname that could be replaced after exit. */
 export function participantExecutables() {
-  const entries = new Map(), transactions = [], retired = new Map(), imageMounted = new WeakSet(); let closed = false;
+  const entries = new Map(), transactions = [], retired = new Map(); let closed = false;
   return Object.freeze({
     transaction(action) {
       assert.equal(closed, false);
@@ -201,7 +160,7 @@ export function participantExecutables() {
         }
       }
     },
-    capture(pid, imageMount) {
+    capture(pid) {
       assert.equal(closed, false); assert.equal(process.platform, "linux");
       assert.ok(Number.isSafeInteger(pid) && pid > 0);
       const path = `/proc/${pid}/exe`, fd = openSync(path, "r");
@@ -215,21 +174,9 @@ export function participantExecutables() {
           entries.set(ref, { fd, identity }); retained = true;
           transactions.at(-1)?.push(ref);
         }
-        const evidence = { executableRef: ref, executableIdentity: identity };
-        if (imageMount) {
-          const entry = entries.get(ref);
-          try {
-            // The retained descriptor pins this mount ID against reuse. Read
-            // the current fd too: the same inode can be seen via a bind mount.
-            entry.mount ??= mountId(entry.fd);
-            const current = retained ? entry.mount : mountId(fd);
-            if (current && current === entry.mount && imageMount(ref, current)) imageMounted.add(evidence);
-          } catch { /* No image proof. The final seal remains strict. */ }
-        }
-        return evidence;
+        return { executableRef: ref, executableIdentity: identity };
       } finally { if (!retained) closeSync(fd); }
     },
-    isImageMounted(evidence) { return imageMounted.has(evidence); },
     recheck(pid, evidence, observing) {
       assert.equal(closed, false);
       const expected = evidence.executableIdentity;
@@ -282,8 +229,8 @@ export function participantExecutables() {
           const info = fstatSync(fd, { bigint: true }), actual = fileIdentity(info);
           if (actual.ctimeNs === identity.ctimeNs || info.nlink !== 0n ||
             !keys.every((key) => key === "ctimeNs" || actual[key] === identity[key])) return { ref, identity };
-          // Only an already sealed descriptor may present unlink metadata.
-          // Verify its bytes again under the current identity, not a path.
+          // The measured identity closed before cleanup. For a later unlink,
+          // recheck the same pinned descriptor under its stable current identity.
           return { ref: executableReference(actual), identity: actual };
         });
         let sealed;

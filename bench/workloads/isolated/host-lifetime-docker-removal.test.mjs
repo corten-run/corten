@@ -126,13 +126,12 @@ test("official Browser checkpoint hashes off the census gate and leaves periodic
   const task = "browser-01234567-abc", image = "sha256:" + "b".repeat(64), pid = 5000, scope = `/system.slice/docker-${id}.scope`;
   const labels = { "agent.owner": "codex", "agent.task": task };
   let present = true;
-  f.nextPid = pid; f.imageMounted = true;
+  f.nextPid = pid;
   const zeroTime = "0001-01-01T00:00:00Z";
   const state = { Status: "created", Pid: 0, Running: false, Paused: false, Restarting: false,
     Dead: false, OOMKilled: false, ExitCode: 0, StartedAt: zeroTime, FinishedAt: zeroTime };
   f.docker = (argv) => argv[3] === "ls" ? present ? id : ""
-    : JSON.stringify([{ Id: id, Image: image, State: state, RestartCount: 0, Config: { Labels: labels },
-      GraphDriver: { Name: "overlay2", Data: { UpperDir: "/docker/layer/diff", WorkDir: "/docker/layer/work" } } }]);
+    : JSON.stringify([{ Id: id, Image: image, State: state, RestartCount: 0, Config: { Labels: labels } }]);
   f.override = (path) => {
     if (path === `/proc/${pid}/cgroup`) return `0::${scope}\n`;
     if (path === `/sys/fs/cgroup${scope}/cgroup.procs`) return `${pid}\n`;
@@ -144,10 +143,7 @@ test("official Browser checkpoint hashes off the census gate and leaves periodic
   Object.assign(state, { Status: "running", Pid: pid, Running: true, StartedAt: new Date(f.clock).toISOString() });
   await tick();
   const sampled = f.samples().at(-1).docker.participants[0].kernel.processes[0];
-  const mountReads = () => f.reads.filter((path) => path === `/proc/${pid}/mountinfo`).length;
-  assert.equal(mountReads(), 1);
-  await tick();
-  assert.equal(mountReads(), 1, "a committed proof for the pinned inode does not repeat namespace traversal");
+  assert.ok(!f.reads.some((path) => path === `/proc/${pid}/mountinfo`), "the timed observation does not classify storage mounts");
   present = false;
   t.mock.method(childProcess, "execFile", (file, args, _options, callback) => {
     assert.equal(file, "docker"); assert.deepEqual(args, ["--host", "unix:///var/run/docker.sock", "image", "inspect", image]);
