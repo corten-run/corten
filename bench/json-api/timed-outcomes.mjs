@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { joinFixedPrototype, verifyPrototypeLogs } from "./fixed-prototype.mjs";
-import { loadConfig, phases } from "./contract.mjs";
+import { apiWarmupMinIterationMs, loadConfig, phases } from "./contract.mjs";
 
 export const timedPhaseSchema = "json-api-timed-phase/v1";
 export const timedSummarySchema = "json-api-results/v2";
@@ -83,6 +83,11 @@ export function deriveTimedObservation(raw, phase, options, { stream, source } =
     "incomplete timed interval/drain");
   assert.ok(end - start + 1 >= duration && end - start <= duration + 10000, "timed host/k6 clock differs");
   const fixed = phase === "fixed", metrics = readMetrics(raw.k6, clock, { fixed });
+  if (config.minIterationDuration !== undefined) {
+    // Allow every VU to start once immediately and pace over the entire observed window, including drain.
+    const maxStarts = config.vus * (1 + Math.floor(duration / apiWarmupMinIterationMs));
+    assert.ok(metrics.started <= maxStarts, "paced warmup exceeded its request bound");
+  }
   const loadOutcome = metrics.failed || metrics.dropped ? "failed" : "passed";
   assert.equal(command.exit.code, loadOutcome === "failed" ? 99 : 0, "native timed exit/threshold mismatch");
   assert.equal(typeof raw.logs, "string", "complete timed native logs required");

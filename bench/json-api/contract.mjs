@@ -11,6 +11,7 @@ export { aggregate, phases };
 export const schema = "json-api-results/v1";
 export const timedSchema = "json-api-results/v2";
 export const scheduledProducerSchema = "json-api-producer/v3";
+export const apiWarmupMinIterationMs = 214;
 export const scheduledProducerMarker = "bench/json-api/load-resource-capture.mjs";
 export const timedReceiptSchema = "json-api-native-audit/v2";
 export const auditBundleSchemas = Object.freeze(["json-api-native-audits/v1", "json-api-native-audits/v2"]);
@@ -209,7 +210,8 @@ export function loadConfig(options, phase, source) {
   return { seconds: phase === "warmup" ? options.warmup : options.duration, mode: phase === "fixed" ? "fixed" : "closed",
     rate: options.rate, vus: phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64, encoding: "identity",
     // 32 users per 214 ms is about 150 iterations/s after the initial burst.
-    ...(options.paceApiWarmup && phase === "warmup" && source === "api" ? { minIterationDuration: "214ms" } : {}) };
+    ...(options.paceApiWarmup && phase === "warmup" && source === "api"
+      ? { minIterationDuration: `${apiWarmupMinIterationMs}ms` } : {}) };
 }
 export function timedLoadCommand(config) {
   return ["run", "--quiet", "--log-format", "json", "--summary-export", "/tmp/json-summary.json",
