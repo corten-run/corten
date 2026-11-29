@@ -135,6 +135,12 @@ pub(super) fn find(bytes: &[u8], part: &[u8]) -> Option<usize> {
 /// one: the same bytes anywhere else (a body, another line's value) are left as they are, and so
 /// is every other byte. No body in these tests has a status line in it.
 pub(super) fn undated(got: &[u8]) -> Vec<u8> {
+    undated_at(got, got.len()).0
+}
+
+/// [`undated`], also mapping a snapshot's end at `cut` into the normalized capture. The
+/// placeholder takes the place of the first value byte; the rest of the value takes no room.
+pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
     const SHAPE: &[u8; 29] = b"Aaa, 00 Aaa 0000 00:00:00 GMT";
     let dated = |value: &[u8]| {
         value.len() == SHAPE.len()
@@ -146,6 +152,7 @@ pub(super) fn undated(got: &[u8]) -> Vec<u8> {
             })
     };
     let (mut out, mut rest) = (Vec::with_capacity(got.len()), got);
+    let mut split = cut;
     while let Some(head) = find(rest, b"HTTP/1.") {
         out.extend_from_slice(&rest[..head]);
         rest = &rest[head..];
@@ -155,7 +162,12 @@ pub(super) fn undated(got: &[u8]) -> Vec<u8> {
             let (this, behind) = rest.split_at(line);
             rest = behind;
             match this.strip_prefix(b"date: ").and_then(|value| value.strip_suffix(b"\r\n")) {
-                Some(value) if dated(value) => out.extend_from_slice(b"date: -\r\n"),
+                Some(value) if dated(value) => {
+                    let value_end = got.len() - rest.len() - b"\r\n".len();
+                    let removed_from = value_end - value.len() + 1;
+                    split -= cut.min(value_end).saturating_sub(removed_from);
+                    out.extend_from_slice(b"date: -\r\n");
+                }
                 _ => out.extend_from_slice(this),
             }
             if this == b"\r\n" {
@@ -164,7 +176,7 @@ pub(super) fn undated(got: &[u8]) -> Vec<u8> {
         }
     }
     out.extend_from_slice(rest);
-    out
+    (out, split)
 }
 
 /// [`undated`], for what a test holds as text.
