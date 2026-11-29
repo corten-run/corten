@@ -925,7 +925,8 @@ async fn the_bytes_behind_a_body_are_the_next_request() {
 }
 
 /// The first bytes behind the last piece of a body may be just the start of a new head. Its
-/// end search starts at that head and finds its last LF across reads, even at the head limit.
+/// end search finds the last LF across reads at the head limit, whether the app reads the
+/// body or the connection reads past it after the app drops it.
 #[tokio::test(start_paused = true)]
 async fn a_split_head_behind_a_body_is_read_at_the_limit() {
     use super::h1::several;
@@ -940,6 +941,13 @@ async fn a_split_head_behind_a_body_is_read_at_the_limit() {
     let next = format!("{prefix}{}{suffix}", "x".repeat(LIMIT - prefix.len() - suffix.len()));
     let (start, rest) = next.split_at("GET /".len());
     let (rest, lf) = rest.split_at(rest.len() - 1);
+    let finish_next = async |client: &mut tokio::io::DuplexStream| {
+        client.write_all(rest.as_bytes()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+        client.write_all(lf.as_bytes()).await.unwrap();
+        let second = several(client, 1).await;
+        assert!(second.starts_with("HTTP/1.1 200 ") && second.ends_with("\r\n\r\nseen"), "{second:?}");
+    };
     for (framing, part, end) in [("content-length: 5\r\n", "he", "llo"), (CHUNKED, "5\r\nhe", "llo\r\n0\r\n\r\n")] {
         let (mut client, server) = tokio::io::duplex(WIDE);
         connect.send(server).expect("the server is listening");
@@ -953,11 +961,16 @@ async fn a_split_head_behind_a_body_is_read_at_the_limit() {
         client.write_all(format!("{end}{start}").as_bytes()).await.unwrap();
         let first = several(&mut client, 1).await;
         assert!(first.starts_with("HTTP/1.1 200 ") && first.ends_with("\r\n\r\nread 5"), "{first:?}");
-        client.write_all(rest.as_bytes()).await.unwrap();
-        assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
-        client.write_all(lf.as_bytes()).await.unwrap();
-        let second = several(&mut client, 1).await;
-        assert!(second.starts_with("HTTP/1.1 200 ") && second.ends_with("\r\n\r\nseen"), "{second:?}");
+        finish_next(&mut client).await;
+
+        // The unread body is already available when the handler drops it.
+        let (mut client, server) = tokio::io::duplex(WIDE);
+        let unread = format!("POST /unread HTTP/1.1\r\nhost: localhost\r\n{framing}\r\n{part}{end}{start}");
+        client.write_all(unread.as_bytes()).await.unwrap();
+        connect.send(server).expect("the server is listening");
+        let first = several(&mut client, 1).await;
+        assert!(first.starts_with("HTTP/1.1 200 ") && first.ends_with("\r\n\r\nunread"), "{first:?}");
+        finish_next(&mut client).await;
     }
 }
 

@@ -2170,6 +2170,35 @@ async fn a_head_that_is_wrong_is_refused_before_its_end_comes() {
     own.stop().await;
 }
 
+/// A later GET can supply the blank line of a head the server refuses. Neither the GET nor the
+/// client asks to close, so the refusal itself must close the connection, on both connections.
+#[tokio::test(start_paused = true)]
+async fn a_head_refused_when_a_later_get_ends_it_closes_by_itself() {
+    use super::h1_fuzz::{serve_app, WIDE};
+
+    let prefix = format!("GET / HTTP/1.1\r\n{HOST}x-long: {}\r\n", "v".repeat(3_000));
+    let (start, rest) = prefix.split_at(crate::h1::FIRST);
+    let wrong = format!("{rest}bad name: x\r\n");
+    for own in [false, true] {
+        let connect = serve_app(App::new(routes()), own, 32 * 1024);
+        let (mut client, server) = tokio::io::duplex(WIDE);
+        connect.send(server).expect("the server is listening");
+        for part in [start, &wrong] {
+            client.write_all(part.as_bytes()).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err(), "own: {own}");
+        }
+        client.write_all(GET.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        tokio::time::timeout(Duration::from_millis(1), client.read_to_end(&mut got))
+            .await
+            .unwrap_or_else(|_| panic!("own: {own}: the refusal did not close the connection"))
+            .unwrap();
+        let got = String::from_utf8(got).unwrap();
+        assert_eq!(statuses(&got), [400], "own: {own}: {got}");
+        assert!(got.ends_with("\r\n\r\n"), "own: {own}: {got}");
+    }
+}
+
 /// An answer written after the connection waited for its client to take the one before it says
 /// the time it is written at. The thread's `Date` text is brought up to date when a connection's
 /// task has waited, and a write that waits for its client is a wait: here for over a second,
