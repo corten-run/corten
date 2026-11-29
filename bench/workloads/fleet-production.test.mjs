@@ -116,16 +116,26 @@ function fixture(t, mode = "success", fakeRoleGroup, dispatch) {
   const sources = fleetWorkerPaths.map((file) => {
     const target = path.join(repo, file); fs.mkdirSync(path.dirname(target), { recursive: true });
     let source = committed.get(file);
-    if (file === "bench/workloads/cloud-local.mjs" && dispatch?.onArchiveOpen) {
-      const archive = path.join(h.temp, "retained", "catalog-page", "groups-r20", "results.tgz");
+    if (file === "bench/workloads/cloud-local.mjs" && (dispatch?.onArchiveOpen || dispatch?.swapEvidence)) {
+      const saved = path.join(h.temp, "retained", "catalog-page", "groups-r20");
+      const archive = path.join(saved, "results.tgz");
+      const member = path.join(saved, "evidence-Synthetic", "campaign", ".host-attempt.json");
+      const swap = dispatch.swapEvidence;
+      const trigger = !swap ? archive : swap === "archive" ? member : path.join(saved, "evidence-Synthetic", "exit-code");
+      const target = !swap ? path.join(h.temp, "retained", dispatch.onArchiveOpen) : swap === "archive" ? archive : member;
+      const marker = path.join(h.temp, "historical-swap-fired");
       const state = path.join(h.base, "catalog-page", "catalog-page", "groups-r21", "state.json");
-      const target = path.join(h.temp, "retained", dispatch.onArchiveOpen);
       const open = "const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));";
-      assert.equal(source.split(open).length, 2, "review historical archive-open seam");
+      assert.equal(source.split(open).length, 2, "review historical evidence open seam");
+      const mutation = swap ? `
+    raceFs.writeFileSync(${JSON.stringify(target + ".swap")}, 'swapped during evidence hash', { flag: 'wx' });
+    raceFs.renameSync(${JSON.stringify(target + ".swap")}, ${JSON.stringify(target)});
+    raceFs.writeFileSync(${JSON.stringify(marker)}, 'swapped', { flag: 'wx' });` : `
+    raceFs.writeFileSync(${JSON.stringify(target)}, JSON.stringify({ pid: process.pid, approvalSha256: '0'.repeat(64) }), { flag: 'wx' });`;
       source = source.replace(open, open + `
-  if (!raceWon && path === ${JSON.stringify(archive)} && raceFs.existsSync(${JSON.stringify(state)})
+  if (!raceWon && path === ${JSON.stringify(trigger)} && raceFs.existsSync(${JSON.stringify(state)})
       && JSON.parse(raceFs.readFileSync(${JSON.stringify(state)})).createIntentAt) {
-    raceFs.writeFileSync(${JSON.stringify(target)}, JSON.stringify({ pid: process.pid, approvalSha256: '0'.repeat(64) }), { flag: 'wx' });
+    ${mutation}
     raceWon = true;
   }`) + "\nimport * as raceFs from 'node:fs';\nlet raceWon = false;\n";
     }
@@ -502,15 +512,20 @@ async function futureCatalogController() {
 
 const archiveOpenRaces = { "indexed lock acquired during archive read": ".fleet-operation.lock",
   "indexed intent acquired during archive read": "launch-intent.json" };
-for (const scenario of ["current roster", "missing peer", "renamed old host", "unstable census", "archive changed at dispatch", ...Object.keys(archiveOpenRaces)]) test(`indexed Catalog roster change: ${scenario}`, { timeout: 90000 }, async (t) => {
+const evidenceOpenRaces = { "archive swapped during tree hash": "archive", "hashed member swapped during tree hash": "tree" };
+for (const scenario of ["current roster", "missing peer", "renamed old host", "unstable census", "archive changed at dispatch",
+  ...Object.keys(archiveOpenRaces), ...Object.keys(evidenceOpenRaces)]) test(`indexed Catalog roster change: ${scenario}`, { timeout: 90000 }, async (t) => {
   const catalog = "catalog-page", peer = "recoverable-live", withPeer = ["current roster", "missing peer"].includes(scenario);
-  const onArchiveOpen = archiveOpenRaces[scenario];
+  const onArchiveOpen = archiveOpenRaces[scenario], swapEvidence = evidenceOpenRaces[scenario];
   const p = fixture(t, "success", undefined, scenario === "archive changed at dispatch" ? {
     path: ["..", "retained", catalog, "groups-r20", "results.tgz"], group: catalog, changeArchive: true,
-  } : onArchiveOpen ? { path: [], onArchiveOpen } : undefined);
+  } : onArchiveOpen || swapEvidence ? { path: [], onArchiveOpen, swapEvidence } : undefined);
   const { index, retained, oldTree, oldArchive, oldBytes, collected } = retainCatalogFixture(p,
     (apps) => apps.filter((app) => app !== "proa"), !!onArchiveOpen);
   const indexBytes = fs.readFileSync(index);
+  const swapFile = swapEvidence === "archive" ? oldArchive
+    : swapEvidence === "tree" ? path.join(path.dirname(oldArchive), "evidence-Synthetic", "campaign", ".host-attempt.json") : undefined;
+  const swapBytes = swapFile && fs.readFileSync(swapFile);
   const args = (group, round = "r21") => [round, "--continuation-root", p.h.base, "--group", group];
   const prepare = (group, round, extra = []) => fleetMain([...args(group, round), "--prepare", "--commit", commit,
     "--ssh-key", "42", "--account-id", accountId, "--context", context, ...extra], p.deps);
@@ -601,12 +616,14 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "u
       }
     } finally { future.close(); }
   } else {
-    assert.equal(trace.some(({ method }) => method === "POST" || method === "DELETE"), false);
+    if (swapFile) assert.equal(fs.readFileSync(path.join(p.h.temp, "historical-swap-fired"), "utf8"), "swapped");
+    assert.equal(trace.filter(({ method }) => method === "POST" || method === "DELETE").length, 0);
     assert.equal(result, 2);
     assert.equal(state.createIntentAt, undefined);
     const refusal = { "missing peer": /owned droplet missing/, "renamed old host": /deleted historical Catalog host is listed/,
       "unstable census": /pre-create census incomplete/, "archive changed at dispatch": /local custody or cancellation refused create before dispatch/,
-      ...Object.fromEntries(Object.keys(archiveOpenRaces).map((key) => [key, /local custody or cancellation refused create before dispatch/])) }[scenario];
+      ...Object.fromEntries([...Object.keys(archiveOpenRaces), ...Object.keys(evidenceOpenRaces)]
+        .map((key) => [key, /local custody or cancellation refused create before dispatch/])) }[scenario];
     assert.match(p.refusals().flat().join("\n"), refusal);
     if (scenario === "unstable census")
       assert.equal(trace.filter(({ path }) => path?.startsWith("/v2/droplets?")).length, 1, "do not retake the census");
@@ -619,6 +636,11 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "u
       assert.equal(JSON.parse(fs.readFileSync(target)).approvalSha256, "0".repeat(64), "competing custody was not removed");
       assert.equal(state.status, "reserved", "positively unsent create returned to reserved");
       fs.unlinkSync(target);
+    }
+    if (swapFile) {
+      assert.equal(state.status, "reserved", "positively unsent create returned to reserved");
+      assert.equal(fs.readFileSync(swapFile, "utf8"), "swapped during evidence hash");
+      fs.writeFileSync(swapFile, swapBytes);
     }
   }
   assert.equal(trace.some(({ group }) => group === peer), false);
