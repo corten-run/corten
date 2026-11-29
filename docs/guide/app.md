@@ -2853,16 +2853,22 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `CONNECT`) and a test's `app().test()` get a 400. A 400 needs no `Upgrade`, so it has none
    (nor `Connection`), and HTTP/2 forbids both headers anyway.
 
-With `own_http1(true)`, the final response after middleware must still carry this request's
-`Switch`. A declined or replaced non-101 answer stays HTTP. A requested 101 with no matching
-`Switch`, a missing `Connection: upgrade`, an unoffered protocol or a response `close` option
-is replaced by an empty 500 and the connection closes (RFC 9110, 7.8; RFC 9112, 9.6). A WebSocket
-101 must select only unversioned `websocket`, with a valid request handshake and exactly one
-matching `Sec-WebSocket-Accept` (RFC 6455, 4.1, 4.2.2 and 11.3.3), or it gets the same 500.
-The hyper path does not validate a relayed or middleware-modified 101 this way. A bare 101 when there was no offer
-sends just a head and closes without handing over anything. A switch sends no HTTP body,
-`Content-Length`, `Transfer-Encoding` or `Trailer`, even if middleware added one. Work begins
-only after that head and any preceding replies have been flushed.
+On either connection, the final response after middleware must still carry this request's
+`Switch` and select exactly what the helper selected: `websocket` alone for `websocket()`, and
+for `switch()` the `Upgrade` the `Switch` has when it becomes a response (from its headers or
+`Switch::header`), in the same order, each protocol offered. A declined or replaced non-101
+answer stays HTTP and starts no work. A helper's 101 whose selection middleware changed, or
+with an unoffered protocol, no `Connection: upgrade` or a response `close` option, becomes an
+empty 500 and the connection closes (RFC 9110, 7.8; RFC 9112, 9.6). A WebSocket 101 must
+select only unversioned `websocket`, with a valid request handshake and exactly one matching
+`Sec-WebSocket-Accept` (RFC 6455, 4.1, 4.2.2 and 11.3.3). Nothing is started when the handler
+builds or converts the `Switch`, so a `Switch` dropped, replaced, or lost to an error or a
+panic starts nothing; the work begins only for the valid 101 the connection sends. A raw
+`hyper::upgrade::on` upgrade is not one of the helper's and is not checked. On the own
+connection a requested 101 with no matching `Switch` is also a 500; a bare 101 when there was
+no offer sends just a head and closes. The own connection sends no HTTP body,
+`Content-Length`, `Transfer-Encoding` or `Trailer` with a switch, even if middleware added one,
+and flushes the head and previous replies before handing over the socket.
 
 A request's `Connection: upgrade, close` can still switch on either connection. Its `close`
 ends HTTP persistence, not the switch at the interim 101. Unlike hyper, the own connection does
@@ -2883,7 +2889,7 @@ enabled, records the selected wire status for both CONNECT and switch replacemen
 an access event, unsupported tunnels and invalid 101s produce a `corten::h1` warning.
 Other responses, including a route's refusal and the 404 for an authority-form target, are
 ordinary HTTP. Apps using `hyper::upgrade::on` directly must leave `own_http1` off for
-`CONNECT` tunnels or raw hyper upgrades; the hyper connection is unchanged.
+`CONNECT` tunnels or raw hyper upgrades; the raw hyper API is unchanged.
 
 `corten::Relay::new(status, headers, body)` is another server's answer passed on as it came, for a
 gateway or a backend for a frontend: its status, its headers less the hop-by-hop ones, and its body

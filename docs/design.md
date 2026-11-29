@@ -14003,23 +14003,33 @@ rules something out.
     the unversioned `websocket` item wherever it occurs, matched without regard to case (RFC 6455
     4.2.1). Its 101 sends only `Upgrade: websocket`, since RFC 9110 7.8 names the actual selection
     in a 101, not the offered list. A relay can supply its upstream's selection instead.
-    The own connection commits only a final 101 carrying this request's `Switch`, after middleware.
-    That response needs an offered protocol and `Connection: upgrade` (RFC 9110 7.8), no response
-    `close` option (RFC 9112 9.6 requires closure after a response that sends it). A WebSocket 101
-    selects unversioned `websocket` alone and needs a single matching `Sec-WebSocket-Accept`
-    (RFC 6455 4.1, 4.2.2 and 11.3.3). The helper on both connections and the own commit use the
-    same check for a single version 13 and a single key that is the canonical base64 of 16 bytes
-    (RFC 6455 4.2.1, 11.3.1 and 11.3.5). An invalid selection or a missing or stale marker gives
-    an empty 500 and closes. An unrequested bare 101 still
-    sends just its head and closes. A non-101 final response cancels pending work and stays HTTP.
-    These final-response checks are stricter than hyper's. Checking in `Upgrade::switch` would
-    precede `Switch::header` and middleware; moving the guards to the shared answer future would
-    require carrying the hyper request's offer and commit identity through the router without
-    changing raw hyper upgrades. The switch-off connection keeps hyper's `OnUpgrade`; a raw hyper
-    upgrade handle is not present on the own connection. Hyper can fulfill a pending upgrade on a
-    later ordinary close, so the helper waits to register with hyper until `Switch` is converted to
-    a response. Dropping the typed answer, returning an error, or panicking before that conversion
-    cannot run the work. A middleware's replacement after conversion is still bound only by hyper.
+    Both connections start helper work only for a final 101, after middleware, that carries
+    this request's `Switch` marker and still selects what the helper selected: `websocket` alone
+    for `websocket()`, and for `switch()` the `Upgrade` the `Switch` holds when it is converted
+    to a response, in layer order (RFC 9110 7.8), each protocol offered. It also needs
+    `Connection: upgrade` (RFC 9110 7.8) and no response `close` option (RFC 9112 9.6). A
+    WebSocket 101 selects unversioned `websocket` alone and needs a single matching
+    `Sec-WebSocket-Accept` (RFC 6455 4.1, 4.2.2 and 11.3.3). Both the helper and the
+    final-response check require a single version 13 and a single key that is the canonical
+    base64 of 16 bytes (RFC 6455 4.2.1, 11.3.1 and 11.3.5). A helper's 101 that fails this, or
+    carries another request's marker, gives an empty 500 and closes, on either connection. On
+    the own connection, a requested 101 without a marker also gives a 500; an unrequested bare
+    101 sends just its head and closes. Hyper's connection sends a 101 without a marker as it
+    is: that is a raw hyper upgrade, whose app took `OnUpgrade` itself and is not checked.
+
+    Building or converting a `Switch` starts nothing; it registers the work with the request's
+    offer, and conversion adds the marker with the selection, so either may happen on any
+    thread. Middleware runs after both, so neither can know the final response. The work starts
+    where that response is handed to the connection: the own connection's final-response
+    check, and on hyper's connection the future whose output hyper is given, `watch::Answer`
+    on a server without `own_http1`, and `HandedAnswer` once an own connection has handed the
+    socket to hyper after HTTP/1.0 keep-alive (a type of its own, as the handoff's other types
+    are, so a server without `own_http1` is compiled as before). Only there does Corten wait on hyper's
+    `OnUpgrade`, which hyper can fulfill on an ordinary close of a connection whose upgrade
+    went unused. That future holds the request's offer and drops it, with any work and handle
+    left in it, when hyper drops the future after its answer, so a dropped or replaced
+    `Switch`, an ordinary response, an error or a panic starts no work, even where middleware
+    kept the marker. The own connection does not expose `OnUpgrade`.
 
     A request with `Connection: upgrade, close` can switch on either connection. RFC 9112 9.6
     requires no more HTTP requests and closure after the final response, not the interim 101;
@@ -14181,7 +14191,10 @@ rules something out.
     the limit, and no head ends in the first that many of them. The judge also needs independent
     evidence of malformed grammar: an error from `httparse` other than too many header fields,
     or, for a syntactically complete head, a 400 from hyper with a larger head limit and no body
-    or later request to refuse. Both the direct and replayed comparison require that evidence.
+    or later request to refuse. Both comparisons use only the bytes the pipe accepted for the
+    connection that sent the 400, including partial writes and the probe. A planned write after
+    a closed connection, or bytes accepted only by a replay that sent 431, cannot supply the
+    evidence.
     (Two reviews found the gate had
     compared the whole stream's length, which let a short head's refusal through behind requests
     that were long together, and had compared text read leniently, which lets bytes that only
@@ -15263,9 +15276,14 @@ by design; where it is known, a limit says what would lift it or why it is so.
     API's prefix), a failure elsewhere is sent as its handler made it (plain text, not Problem
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
 13. <a id="limit-protocol-switch"></a>A WebSocket or relay switches protocols only over
-    HTTP/1.1 served by `corten::serve`; HTTP/2's extended `CONNECT` is not supported. The own
-    connection commits the current request's final `Switch` only after proving where its request
-    ends and flushing the 101, with no content or framing headers ([Choice 78](#choice-own-http1)).
+    HTTP/1.1 served by `corten::serve`; HTTP/2's extended `CONNECT` is not supported. On both
+    connections a helper's work starts only for the final 101 the connection sends, after
+    middleware, when it still carries this request's `Switch` and the helper's selection; a
+    `Switch` dropped, replaced or lost to an error or a panic starts nothing. An invalid
+    helper 101 gives an empty 500 and closes. A raw hyper upgrade (an app's own `OnUpgrade`,
+    on hyper's connection only) is not checked. The own connection also proves where the
+    request ends and flushes the 101 without content or framing headers before handing over
+    the socket ([Choice 78](#choice-own-http1)).
     Frames, message limits, buffering, per-message checks and how long
     the connection may sit idle are the WebSocket library's and the route's, though
     `App::send_timeout` still ends a write the client makes no room for. `App::header_timeout`
