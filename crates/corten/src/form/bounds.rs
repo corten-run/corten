@@ -1339,11 +1339,14 @@ mod tests {
             let ten = 10_i128.pow(power);
             for digits in [ten - 1, ten, ten + 1, 999_999_999_999_999_999] {
                 for digits in [digits, -digits] {
-                    for places in 0..=18 {
-                        let point = Decimal { digits, exponent: -places };
-                        let text = point.fixed().unwrap();
-                        assert_eq!(Decimal::fixed_hint(text.as_ref(), 19), Some(point), "{}", text.as_ref());
-                        assert!(!text.as_ref().trim_start_matches('-').starts_with("00"));
+                    for places in 0..=18usize {
+                        let point = Decimal { digits, exponent: -(places as i32) };
+                        let unit = 10_u128.pow(places as u32);
+                        let n = digits.unsigned_abs();
+                        let sign = if digits < 0 { "-" } else { "" };
+                        let expected =
+                            if places == 0 { digits.to_string() } else { format!("{sign}{}.{:0places$}", n / unit, n % unit) };
+                        assert_eq!(point.fixed().unwrap().as_ref(), expected);
                     }
                 }
             }
