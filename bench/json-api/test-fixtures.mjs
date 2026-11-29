@@ -51,6 +51,7 @@ export function runtimeInfo(expected, context, role = "app") {
       `${p.path.toUpperCase()}_FIXTURE_PATH=/fixtures/${p.path}.json`, `API_BASE=${context.apiBase}`, "PROFILE="]
       : role === "load" ? [`BASE=http://${context.runId}-app:8080`, `PAYLOAD=${expected.payload}`, `DURATION=${context.load.seconds}s`,
         `MODE=${context.load.mode}`, `RATE=${context.load.rate}`, `VUS=${context.load.vus}`,
+        ...(context.load.minIterationDuration === undefined ? [] : [`K6_MIN_ITERATION_DURATION=${context.load.minIterationDuration}`]),
         ...(context.timed && context.load.mode === "fixed" ? ["JSON_PROTOTYPE_OUTPUT=/tmp"] : [])]
       : role === "upstream" && context.timed ? ["NODE_OPTIONS=--import=/bench/json-api/upstream-observer.mjs"] : [],
       Entrypoint: execution.Entrypoint, Cmd: command }, Path: argv[0], Args: argv.slice(1),

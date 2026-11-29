@@ -39,11 +39,12 @@ protocols, HTTP/1.1 only), `httparse` and `httpdate` (the parser hyper reads a r
 with and the formatter it writes `Date` with, both in its tree: `App::own_http1`'s connection
 uses the same two), `http` (the HTTP types apps name as `corten::http`), `http-body`
 (the body trait hyper and its clients share), `bytes` (bodies and multipart pieces),
-`matchit` (the router's path matching) and `percent-encoding` (its parameters), `tokio`
+`matchit` (the router's path matching) and `percent-encoding` (its parameters, and the escapes
+in a route's query), `tokio`
 (sockets, signals, timers), `futures-util`, `pin-project-lite` (bodies and streams without
 `unsafe`), `tower-layer` and `tower-service` (at the edges: `App::layer`, and `corten::Router` as a `Service`), `getrandom`
 (CSP nonces), `zmij` (float digits), `memchr` (searching a multipart body for its boundary),
-`form_urlencoded` (forms and query strings), `serde`, `tracing` and `corten-macros` (no
+`form_urlencoded` (forms and other query strings), `serde`, `tracing` and `corten-macros` (no
 dependencies). No web framework: [design Choice 25](docs/design.md#choice-axum-router).
 Optional: `serde`'s derive, `serde_json` and `serde_path_to_error` (`json`), `typeid` (`types`), `zstd`,
 `brotli`, `flate2` (`compress`), `jiff` (`zones`), `corten-feed` (`feed`). Apps need no JavaScript dependencies; `package.json` here is tooling for
@@ -104,6 +105,14 @@ Revisit `deny` when the Rust floor reaches 1.100.
 
 ## Checks
 
+Reproduce a bug locally when feasible and run the focused checks that exercise the change.
+Before merge, cover every applicable check below. A successful hosted run for the current PR
+head (or its test merge) counts for the commands it actually ran: link the run rather than
+repeating those commands locally. Run applicable checks that CI does not cover separately and
+report their results. A skipped step, a scoped no-op, or a run for another head is not evidence
+for that check. Local results do not replace required GitHub checks. This changes neither the
+review nor the release checks.
+
 Grouped benchmark replay and observer controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:core`,
 `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
@@ -111,7 +120,9 @@ On pull requests and pushes to `main`, its scope job starts the suites only when
 benchmark, tooling, workflow or committed source-custody inputs change. These inputs
 include `docs/`, `crates/`, and the Cargo manifests and locks for the portable suites.
 The native Linux job scopes separately to benchmark, scripts, tooling and workflow inputs.
-A push with no usable base commit runs all Evidence jobs.
+Changes confined to the watchlist's browser helpers in `scripts/smoke/` run the browser
+checks and portable evidence suites, but do not start the native benchmark fixtures.
+A push that reaches scope with no usable base commit runs all Evidence jobs.
 Evidence is not a publication gate; Release calls CI only.
 They need Node 24 or later, the installed pinned Playwright Chromium, current Git,
 the full repository history and the integrity-checked npm cache used by `npm ci` and
@@ -142,21 +153,48 @@ their absence cannot establish framework or host qualification.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
-The listed fleet-controller files keep the harness, Corten's root-context build and both
-JSON jobs, but do not select unrelated app builds. Benchmark Evidence selection is unchanged.
+The workload overview (`bench/workloads/README.md`), the listed fleet-controller files and
+the Corten Live and Marketplace apps' `Cargo.lock` files
+keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
+app builds. This includes the listed cloud controller tests, which still run in
+`check:workloads`. Unlisted workload files can be shared parity inputs. Other files
+beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
-apps and both JSON jobs. A push to `main` is scoped the same way by its push diff, and tests
-everything when its base commit is unknown. This also applies to unknown app directories
-and files directly in `bench/fullstack/apps/`. An `aspnet-aot` change runs the JSON jobs.
+apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
+also select everything. An `aspnet-aot` change runs the JSON jobs.
 Run `node --test scripts/benchmark-scope.test.mjs` to check both selectors, including
-the imports of the Catalog parity commands for each app.
-Both workflows compare the pull request merge commit with its first parent, using
-the full Git diff rather than GitHub's path-filter file list, and the before and after
-commits on a push; a push whose before commit is unknown or not an ancestor of the new one (a
-force-push) tests everything. Newer pull request runs cancel older ones; `main` runs do not
-cancel one another, so each push's own diff is tested.
+the imports of the Catalog parity commands for each app. The test also works when a
+worktree links its root and benchmark installs to their counterparts in another checkout.
+Both scope jobs compare a pull request merge commit with its first parent, using the full Git
+diff rather than GitHub's path-filter file list. Newer pull request runs still cancel earlier
+runs of the same workflow. Pushes to `main` have separate groups: GitHub can admit them out of
+push order, so even a shared group that does not cancel running jobs could discard a pending
+tip run. A first-attempt main push reads the live tip before starting heavy jobs. If the tip
+differs, the run stops with a notice and a non-success status so it cannot be used as a base.
+If the tip cannot be read, the run checks its original commit. Work already admitted is not
+cancelled by another push, and a rerun checks its original commit without the tip check.
 
-All of these must pass before a pull request is ready. Run each command separately (shown for
+On `main`, each scope job and CI's bench size check look at up to 100 successful runs of that
+workflow. A base must be a strict ancestor of the push and use the cumulative workflow command
+at that commit. A legacy green run checked only its own push and is not a coverage base.
+Scope includes changed and restored paths, mainline merges against their first parent, and
+topic merge resolutions, without counting the older main paths a topic merely imported.
+Catalog and Evidence use push successes only. The first cumulative push, a push whose base
+is outside the new tip's first-parent history, or any push without a usable base runs every
+job in that workflow.
+
+CI instead fails the bench size base step without guessing. To bootstrap after rollout, or
+recover when a rewrite or the bounded lookup leaves no cumulative ancestor, first verify
+bench size history through an earlier commit that is an ancestor of the current `main`. Then
+dispatch CI on `main` with that exact full SHA as `base` (`gh workflow run ci.yml --ref main -f
+base=VERIFIED_ANCESTOR_SHA`). CI validates the ancestry and checks every outstanding commit;
+the supplied base is the operator's assertion of prior coverage. If the dispatch fails or
+the anchor is no longer an ancestor, it establishes no coverage. A successful dispatch checks
+its exact commit and supplies a base for **later** pushes, not a rerun at the same SHA. Rerun a
+failed push after a transient lookup error only when an eligible ancestor exists. These CI
+checks establish no Catalog or Evidence coverage.
+
+These are the local commands for the checks above. When running one locally, run it separately (shown for
 PowerShell from the repository root; in another shell use `$PWD` for `${PWD}`,
 `checkout=$(basename "$PWD")` for the first line, and, for the three lines from `$env:SITE_HELD` to
 `Remove-Item`, the one line
@@ -234,11 +272,12 @@ docker network rm feeds
 ```
 
 The first command also compiles every `rust` code block in `README.md` and `docs/guide/` as a
-doctest, and runs `corten`'s unit tests a second time with `CORTEN_TEST_OWN_HTTP1` set: the
+doctest, and runs `corten`'s unit tests a second time with `CORTEN_TEST_OWN_HTTP1=1`: the
 servers those tests start with the default connection then answer on Corten's own HTTP/1.1
-connection, as an app that calls `App::own_http1(true)` does (a test that says which connection
-it wants, or calls the router with no server, runs as it did the first time;
-[Choice 78](docs/design.md#choice-own-http1)); card-market's smoke runs
+connection, as an app that calls `App::own_http1(true)` does. Only `1` forces the switch on;
+unset, empty, `0` and every other value leave the test defaults unchanged. A test that says
+which connection it wants, or calls the router with no server, runs as it did the first time
+([Choice 78](docs/design.md#choice-own-http1)); card-market's smoke runs
 a second time for the same reason, against the app started with `OWN_HTTP1`. Mark a fragment that cannot compile on its own `rust,ignore`, and a complete program
 that serves forever `rust,no_run`. The second's `corten check` runs `--no-script-types`, since
 the Rust image has no Node; CI's `rust-checks` job installs TypeScript and type-checks the new app's
@@ -250,11 +289,15 @@ any checkout unpacked. It builds them in a target directory of its own for the s
 cargo treats a registry crate as unchanged as long as its version stays the same, so the
 checkout's target volume would hand the dry run an earlier run's build of `corten`. The third
 builds on the oldest supported Rust, `rust-version` in the root `Cargo.toml`. The `CI` workflow
-(`.github/workflows/ci.yml`) runs the same checks on every pull request and push to `main`,
-side by side on runners of their own: the release tests apart from the other Rust checks, and the
+(`.github/workflows/ci.yml`) runs the checks on pull requests and on pushes to `main` that
+pass the tip check described above. Later runs cover outstanding changes, not the skipped
+commit itself. To check that exact commit, rerun its workflow. Jobs run side by side on
+their own runners: the release tests apart from the other Rust checks, and the
 browser smokes in three groups, one engine of the watchlist's smoke in each. The required checks
-`rust` and `browser` pass only when every job under them ran and passed, and `msrv` checks the
-supported Rust floor. A new smoke step names
+`rust` and `browser` pass only when every job under them ran and passed, `msrv` checks the
+supported Rust floor. `request-cost`, the one job of the `Request Cost` workflow
+(`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
+A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
 The three example groups use the pinned Playwright image directly. Two more groups run the
 benchmark checks beside them: `benchmark-checks` runs the `npm-check` part, and
@@ -369,6 +412,12 @@ stylesheet, a runtime that skips the shared load still swaps in styled, but on t
 swaps in unstyled instead of loading in full.
 The watch form's other presses (watching and unwatching a stock, the submit the network fails
 and the formaction button) are made in the page too, as a loaded Firefox's click on them can miss.
+The multipart rejection case presses its button in the page and waits for its POST under one
+five-second deadline. It then gives the expected title and heading five seconds to appear.
+With JavaScript disabled, each account form uses a native Enter press after the preceding
+document has loaded. The press, matching main-frame POST and destination load share 30 seconds.
+The POST response is checked only if that same request led to the loaded document, directly or
+through a redirect. No missing post is retried.
 The two Firefox failures in
 [#2014 Firefox smoke fails a different waiting-submit or template-copy case on two commits that touch neither the runtime nor the watchlist](https://github.com/corten-run/corten/issues/2014)
 each logged only that an expected post was never sent. A loaded Firefox reproduction of those
@@ -401,6 +450,23 @@ full load can precede its scripts, when events correctly get the browser's defau
 holds the field module's response, verifies that the control is not inserted while it waits,
 then checks the first change and that the document stayed the same. Its five-second output
 bound is unchanged.
+
+### Building the CI image locally
+
+When you need a local replay with the Git-capable CI image, run `npm ci` at the repository
+root, then:
+
+```sh
+version=$(node -p 'require("@playwright/test/package.json").version') &&
+  docker build --build-arg PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v${version}-noble" \
+    -f bench/workloads/test-tools.Dockerfile -t corten-evidence-tools .
+```
+
+The [Dockerfile](bench/workloads/test-tools.Dockerfile) has no default base. It uses the
+signed upstream Git verifier; update both the source pin and final image version check
+together. The compiler and source stay in the build stage. The final partial-clone check
+proves that a missing blob cannot be fetched with `--no-lazy-fetch` but can without it,
+using neither a network nor a Docker socket.
 
 ## Cluster integration tests
 
@@ -448,6 +514,27 @@ there, and the committed provenance records a locator it can be fetched from and
 digest alone is not a locator: it checks a copy but does not say where one is (a group result's
 `provenance.json` records the digest as `archiveSha256`).
 
+For a result collected by the grouped workload controller, an original with private control
+material may stay at its controlled location. Do not copy it to a publication store, even a
+private one. In Git, record only a stable, opaque custody reference. Keep the access instructions
+in the controlled location, where a maintainer can arrange read-only access for authorized
+reviewers. Before publication, an independent reviewer rehashes the original, verifies that the
+replay inputs came from those exact archive bytes, and runs the unchanged native checks at the
+measured commit. If the reviewer cannot reach or verify the original, do not publish.
+
+For this route, keep the original's SHA-256 in provenance, but do not give an export as its
+locator. Record a separate, maintainer-approved export locator and SHA-256 in provenance.
+Document how the export selects the inputs needed to recompute each headline result and
+comparison, retaining the measured group and profile, pass counts, failures and eligibility.
+Do not copy raw records. The independent results review regenerates the export from the verified
+evidence, fetches and hashes it at the final locator, and recomputes the reported results and
+comparisons. Bind the measured commit, original archive, published report and export digests in
+the review. Check every published file, including the export and provenance, for private data;
+publish no credentials, custody instructions or local control metadata. The export is for
+checking reported numbers, not for native replay or qualifying a group. The original stays
+available in custody for later authorized reviews. This exception changes only grouped results
+publication, not collection, validation, or any other benchmark's publishing procedure.
+
 A benchmark's `.gitignore` keeps part of its default raw output out of `git add`, not all of it.
 `bench/fullstack` ignores a round's packed `raw.tar.xz`, but not the loose raw files of a round
 not yet packed; `node bench/fullstack/pack.mjs <round>` packs them and prints the archive's
@@ -462,7 +549,11 @@ merges. It does not publish, fetch or verify an archive.
 1. A file under `bench/` whose name ends in `.tar`, `.tgz`, `.gz`, `.xz`, `.zst`, `.bz2`,
    `.zip` or `.7z` (in any case), or that is larger than 256 KiB, fails unless
    `scripts/bench-size.allow` lists its path with its exact blob ID. The name is matched, not the
-   contents: an archive under another name is not found by the check, and review has to.
+   contents: an archive under another name is not necessarily found by the check, and review has to.
+   Source documentation has no byte limit: a regular `.md` or `.markdown` file (in any case)
+   containing UTF-8 text without NUL bytes is exempt outside `results/` and `evidence/` directories. Those
+   directories hold benchmark output, including reports; their size rule is unchanged.
+   Review still distinguishes authored prose from raw data saved under a documentation name.
 2. The list holds the files that were in the tree when the check came. They stay where they are:
    removing one at the tip shrinks no full clone, since its blobs stay reachable in history, and
    their paths are cited. The list only shrinks: each line must be in the base's list at the same
@@ -493,11 +584,12 @@ tag's first push among them), means the merge base with `origin/main` as it is w
 runs. That is not a replay of the range the push brought: a rerun after `main` advances can check
 a different range, a tag on a commit already on `main` checks its tree with no history, and a push
 that creates `main` itself has none. A release needs green CI on the exact commit before it is
-tagged ([RELEASING.md](RELEASING.md)), which is its history check; the tag's check is in addition. CI gives the base from its event rather than let the script guess:
-a pull request's merge commit's first parent, and a push's `before` (after a push to `main`,
-`origin/main` is the pushed commit, so its merge base would check nothing). In GitHub Actions the
-check fails without one, and so does the CI step for an event it has no base for. A shallow clone
-fails too, since the commits it lacks would go unread: fetch the whole history
+tagged ([RELEASING.md](RELEASING.md)), which is its history check; the tag's check is in addition.
+CI supplies the base explicitly: a pull request uses its merge commit's first parent; a main
+push uses an earlier successful main CI commit as described in [Checks](#checks); a Release
+tag push uses its `before`; and manual dispatch uses the validated `base` input. In GitHub
+Actions the check fails without a base, as does the CI step for an event it has no base for.
+A shallow clone fails too, since the commits it lacks would go unread: fetch the whole history
 (`git fetch --unshallow`). When no base resolves, the check fails and says how to give one.
 
 ## Pull requests
@@ -557,19 +649,29 @@ establish a general ranking.
          `cargo test --release -p corten-run --lib -- staged_page_future_sizes --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
-      5. A change whose changed code no case of the kit runs as the requests it is for do.
+      5. A change whose changed code no case of the kit runs as the requests it is for do. A
+         change to Corten's own HTTP/1.1 connection (`App::own_http1`) is run by the kit's
+         cases with the switch on, the ones whose names end in `-own`, where they send the
+         requests it is for; it is of this kind where they do not, and of any other kind here
+         it is, as when it changes when the connection writes to its socket (the second). The
+         maintainer ruled so on 2026-11-27
+         ([design Choice 76](docs/design.md#choice-counted-or-measured)).
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.
 
       **Counted.** The hosted `Request Cost` job takes these counts for a pull request that
-      changes what a request is built from, base and head on one runner, and writes every
-      figure and its verdict to its summary, to copy into the description, so the author
-      prepares no host ([The hosted job](bench/request-cost/README.md#the-hosted-job)). Its
+      changes what the probe is built from or counted with, base and head on one runner, and
+      writes every figure and its verdict to its summary, to copy into the description, so the
+      author prepares no host ([The hosted job](bench/request-cost/README.md#the-hosted-job)). Its
       green check is evidence for a reviewer to read, not an attestation: the counts are of
       the pull request's own tree, by its own workflow, scope, kit and comparison, so a pull
       request that changes any of those has that change reviewed for what it does to the
-      verdict. On a host of one's own, build base and head with
+      verdict. The check is required on `main` (Checks), and being required makes it no more
+      than that evidence: the way, its line and what the measured way then gives are still the
+      review's to accept. [The hosted job](bench/request-cost/README.md#the-hosted-job) says what
+      the job passes and fails, which run reads a line added later and decides, and when a run
+      may be run again. On a host of one's own, build base and head with
       [`bench/request-cost`](bench/request-cost/README.md) and take each count under
       [Running it](bench/request-cost/README.md#running-it) on both, as that page says: one
       directory, one checkout of the kit, the answers compared first. The change passes when no
@@ -579,11 +681,17 @@ establish a general ranking.
       connections, case, requests and page size (each run prints them) and the same `--addresses`
       (which it does not print, so the description names it), over at least as many connections as
       the page has bytes (the default 5,000 with 4,096-byte pages; 65,536 or more with 65,536-byte
-      pages, over `--addresses 3`), so one page is at most a byte a connection, since a reading over
+      pages, over `--addresses 3`), so four pages are at most four bytes a connection, since a reading over
       fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it), and the median of head's three growths of
-      resident memory, in bytes (`idle.mjs` prints each run's), is not above base's by more
-      than the larger of base's three span and one page (the size it prints, the step resident
-      memory is reported in); the figures a connection are rounded and do not decide it. The
+      allocator live bytes (`idle.mjs --allocator`) is not above base's by more
+      than the larger of base's three-run span and four pages (16,384 bytes with 4,096-byte
+      pages, under 3.3 bytes a connection over the default 5,000). Report resident growth from
+      every run alongside live growth; it does not decide. Missing live bytes mean no figure,
+      never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
+      [design Choice 76](docs/design.md#choice-counted-or-measured) gives the readings it rests
+      on, whose cause was not established, and what it gives up, a cost under about 3.3 bytes a
+      connection at the default, where 8 bytes more a connection is 40,000 bytes by arithmetic,
+      which no run has read. The
       hosted job decides each idle reading so, from each run's growth and page size, and at its
       fixed 5,000 connections a runner whose page has more bytes than that leaves the reading
       not decided, a case that cannot be counted. The description gives every figure of every run for both builds, each idle run's whole line as
@@ -602,13 +710,35 @@ establish a general ranking.
       description. A pull request that declares a plan once this paragraph is on `main` is
       measured and stays so: it does not go from measured to counted.
 
+      **Accepting a correctness cost.** A maintainer may accept the cost of fixing incorrect
+      behavior or a privacy failure confined to an exceptional request path without a dedicated
+      cycle study. Keep `Request path: measured`. Show a regression test that fails on base and
+      passes on head. On base and head, verify the replies and measure equivalent requests:
+      the affected case, its nearest unaffected counterpart, and ordinary requests through
+      the same machinery up to the branch. Say which ordinary paths those controls cover.
+      Report the tool, runs, costs, and what they do not measure. Keep the ordinary-path
+      instruction, allocation and idle-memory budgets above; a missing relevant measurement
+      is not a pass. Keep all readings, including any miss.
+      An independent reviewer checks the fix, its scope and the evidence. Before merge, record
+      the maintainer's decision on the PR for the exact head: what cost is accepted, on which
+      path, why it is necessary, and what remains unmeasured. Without that decision the usual
+      measured rules apply. This is not a pass against a cycle margin or evidence of a speedup.
+
+      Do not use this exception for a shared hot-path change, a change to synchronization,
+      scheduling, I/O, data layout, allocator, toolchain or build profile, a material ordinary-path
+      regression, or a performance claim. Reading an existing request-local flag on the
+      exceptional path is not a change to synchronization if its writers, ordering and
+      coordination are unchanged. Required checks, release evidence and the trend are unchanged.
+
       **Trend.** `main` is to be read across placements against the last release, weekly and
       before each release, so that costs that each passed do not add up unseen
       ([#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)).
       One command of [`bench/placement`](bench/placement/README.md#the-trend) makes the run on
       a quiet host and adds a row to [the trend's page](bench/placement/trend/README.md). A row
       gates no pull request and no release. A run is past the threshold when the lower bound of
-      a workload's change, `main` against the release, is at or above +2% (a proposal); the
+      a workload's change, `main` against the release, is at or above +2%, the figure the
+      maintainer settled on 2026-11-27, to be read again once four weekly rows are in the table
+      ([design Choice 76](docs/design.md#choice-counted-or-measured) says what it rests on); the
       command then drafts an issue for whoever made the run, naming the pull requests merged
       since the row before when the run's head descends from that row's commit, and since the
       release otherwise, and opens nothing. A run that is not past it has not shown the cost
@@ -833,7 +963,7 @@ establish a general ranking.
       apply to a run read across placements as to any other: every counter at 100%; the user and
       kernel split and, when the change adds or moves code, user L1 instruction-cache misses per
       request, reported across placements as cycles are; and the affected-route, memory and
-      waiting measurements. The plan states:
+      waiting measurements. The plan states (with the exceptions for balanced-phase blocks below):
 
       1. Placements: each side is compiled once, and its K placements are that build's final link
          run again with one more object, a function of a declared size that nothing calls (a pad),
@@ -934,6 +1064,29 @@ establish a general ranking.
          limit of the reading and refuses none: what one such place costs a request no reading says,
          and each side's list in the pull request shows which functions the limit covers.
 
+      **Balanced-phase blocks.** A workload's new plan may declare `"balancedPhase": true` before
+      its pilot's first turn, with a link to the earlier ordinary pilot and its diagnostic and the
+      pilot record's SHA-256 in `phaseFrom`. With `--phase-from`, the kit verifies the same setup,
+      workload and R, eligibility, no K through 254 and a positive descriptive line-phase screen
+      ([design Choice 72](docs/design.md#choice-placement-runs)). Replay re-verifies admission only
+      if given the ordinary pilot results with `report.mjs --phase-from`; otherwise it labels the
+      admission as recorded at resolution. The author cites the maintainer's approval; reviewers
+      check approval, publication before the first turn and no earlier binding
+      miss. A changed plan cannot turn a decided miss into a pass. K is 5 to 254 **blocks** per
+      comparison, each four placement pairs. The base uses list p, and the head and the A/A's
+      second side use list q. Each side visits phases 0, 16, 32 and 48 once per block; the offset
+      difference visits each page quarter once. In pad-list order, each four-block rotation covers
+      all 16 ordered combinations and each 64-block cycle uses all 256 aligned differences once.
+      These cycles are not prefixes of seeded execution order; pad sizes never repeat in either order.
+      For each of the R recorded repetitions, average each side's four costs per request before
+      taking their ratio, then take the median of those R changes per block. Use block medians
+      for the unchanged sizing and bounds, including the same-run A/A in both directions. Size
+      only from a balanced-phase A/A checked by the kit; report the four phases separately as
+      diagnostics, not as bounds or alternate readings. If a block verdict passes, identify any
+      same-phase cycle median at or above +1% beside that verdict without changing the verdict.
+      An incomplete block gives its comparison no bound. Do not declare a block A/A as recording
+      a single-placement spread.
+
       The margin stays +1% with no floor: the workload meets it when the change's bound across
       placements is under +1% and its A/A resolves. A placement that fails a check above, or has
       fewer than R valid pairs, leaves its comparison with no bound, which does not pass; no
@@ -971,7 +1124,8 @@ establish a general ranking.
       is not rejected, the smoothed resample alone when it is. The K the plan declares must
       itself meet 5% under each model used, for each workload it covers, and admit the pad lists
       above; when no K the pads allow does, the plan declares none and does not read that
-      workload across placements, and it never takes a smaller K than the models ask. The size is
+      workload across placements. An ordinary pilot's sizing refusal can support a new
+      balanced-phase plan only under the conditions above. No plan takes a smaller K than the models ask. The size is
       that setup, workload and R's, not a constant (the Choice's fourth run took 100 placements on
       `old`, and its medians, at a standard deviation of 2.05%, give an estimated 69 by the
       smoothed resample, where the normal model, which they reject, gives 91); K = 30 is not to be
@@ -1045,7 +1199,10 @@ conflict, the order in the README decides. What to look for:
    gets wrong; a behavior with no test, or a test that would still pass if the behavior broke.
 - Performance at the user's end: a cost added to every request, render or page (instructions,
    allocation, bytes shipped, a round trip) with no before-and-after number, or a number taken
-   with a measurement that cannot see the change.
+   with a measurement that cannot see the change. When performance is the reason for harder-to-read
+   framework code, check what it saves over the clearer version. If the measurements show no
+   meaningful difference, ask for the clearer version that preserves the same compile-time
+   guarantees and uses the same primitives.
 - Compile-time safety and one way to do things: a mistake left to startup or to a request that
    the compiler could catch, a guarantee with no `compile_fail` doctest or `@ts-expect-error`
    line, a string at a seam (a URL, a ref, a class, a message key), or a second way to do

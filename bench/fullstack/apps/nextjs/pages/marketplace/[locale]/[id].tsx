@@ -45,12 +45,21 @@ export const getServerSideProps: GetServerSideProps<Props> = async ({ params, re
     form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
   }
   const record = await fetchMarketplaceRecord(String(params?.id ?? ""));
-  if (!record) return { notFound: true };
+  if (!record) {
+    res.statusCode = 404;
+    return { props: { error: "Not found", locale: "en" } };
+  }
   return { props: { record, locale, query: readQuery(url.searchParams),
     message: form ? submitAlert(req, res, locale, record, form) : "" } };
 };
 
 export default function MarketplacePage(props: Props) {
+  if ("error" in props && props.error === "Not found") return <>
+    <Head><title>Not found | Card Market</title></Head>
+    <h1>Not found</h1>
+    <p>There is no card at this address.</p>
+    <p><a href="/">Go to popular items</a></p>
+  </>;
   if ("error" in props) return <h1>{props.error}</h1>;
   return <><Head><title>{props.record.title} | Card Market</title>
     <link rel="stylesheet" href="/marketplace.css" /></Head><Marketplace {...props} /></>;

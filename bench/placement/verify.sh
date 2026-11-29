@@ -10,6 +10,8 @@
 #      plan masks, with a stated range or without, must have been sent once by each start and
 #      differ between them (mask.mjs starts, on the headers answers.mjs wrote, by their SHA-256s).
 #      A value that is not shown to differ is not one the plan may mask.
+#      With a declarative request the same checks use a whole batch on one connection, and
+#      every reply position must provide the mask evidence; start-1/2.headers.json bind the order.
 #   2. For each bin/<side>-p<pad>, it and bin/<side> are started and turns.sh, with no pair,
 #      compares their answers: status, every header but Date after the plan's mask, and the body
 #      as received, byte for byte; two answers of the unpadded binary must agree too, and a masked
@@ -35,6 +37,7 @@
 # <out dir>/verdicts.txt, one line a binary: "<binary> as <side>: answers: same; ...".
 set -eu
 [ $# -eq 2 ] && [ -f "$1/plan/resolved.sh" ] || { echo "usage: verify.sh <work dir> <out dir>" >&2; exit 2; }
+unset PADS_HEAD
 . "$1/plan/resolved.sh"
 out=$2; B=$WORK/bin; PL=$WORK/plan
 export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN PORT_A PORT_B
@@ -100,6 +103,13 @@ answers() {
     case $hst in 124|137) echo "verify: answers.mjs $1 did not end within 30 s, and was stopped" >&2 ;; esac
     return $hst
 }
+wire=
+if [ -f "$PL/plan.json" ] || [ -n "${PLACEMENT_PLAN:-}" ]; then
+    export PLACEMENT_PLAN="$PL/plan.json"
+    wire=$(answers wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT") || exit 1
+else
+    cmp -s "$SCRIPT" "$KIT/get.lua" || { echo "verify: only the kit's default GET can run without a resolved plan" >&2; exit 1; }
+fi
 # The environment a server is started with, as env prints it and then sorted: two commands, each
 # with its status checked, since a pipeline's status is its last command's alone.
 env -i PATH="$PATH" HOME="$HOME" PORT=18083 BIN="$B/base" env >"$out/server-env.unsorted" || { echo "verify: env could not print the server's environment (status $?)" >&2; exit 1; }
@@ -120,11 +130,19 @@ for s in 1 2; do
         i=$((i + 1)); [ $i -lt 100 ] || { echo "verify: nothing answers on 18083" >&2; exit 1; }; sleep 0.1 3>&-
     done
     # The SHA-256 of the headers it wrote, which the mask's check below reads them by.
-    sha=$(exec 3>&-; answers start verify 18083 "$REQ_PATH" "$HEADERS" "$STATUS" "$out/start-$s") || exit 1
+    if [ "$wire" = yes ]; then
+        sha=$(exec 3>&-; answers start-wire verify 18083 "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-$s") || exit 1
+    else
+        sha=$(exec 3>&-; answers start verify 18083 "$REQ_PATH" "$HEADERS" "$STATUS" "$out/start-$s") || exit 1
+    fi
     if [ $s = 1 ]; then sha1=$sha; else sha2=$sha; fi
     halt || exit 1
 done
-said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2") || { echo "VERIFY FAILED: the plan's mask" >&2; exit 1; }
+if [ "$wire" = yes ]; then
+    said=$(answers starts-wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1" "$sha1" "$out/start-2" "$sha2")
+else
+    said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2")
+fi || { echo "VERIFY FAILED: the plan's mask" >&2; exit 1; }
 printf '%s\n' "$said" >"$out/starts.txt"
 printf '%s\n' "$said"
 verified=0
@@ -133,10 +151,14 @@ one() { # <side> <pad>
     timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$d" "$W" 0 "$B/$1" "$B/$1-p$2" >"$d.log" 2>&1 \
         || { cat "$d.log" >&2; echo "VERIFY FAILED: $1-p$2 against $1" >&2; exit 1; }
     # Both the verdict and the bodies' evidence, as answers.mjs verifies them, or nothing is recorded.
-    line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W") || { echo "VERIFY FAILED: $1-p$2 against $1: what turns.sh left is not a verified placement" >&2; exit 1; }
+    if [ "$wire" = yes ]; then
+        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$PLACEMENT_PLAN" "$W" "$SCRIPT")
+    else
+        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W")
+    fi || { echo "VERIFY FAILED: $1-p$2 against $1: what turns.sh left is not a verified placement" >&2; exit 1; }
     printf '%s as %s: %s\n' "$1-p$2" "$1" "$line" >>"$out/verdicts.txt"
     verified=$((verified + 1))
 }
 for n in $PADS_P $PADS_Q; do one base "$n"; done
-case " $SIDES " in *" head "*) for n in $PADS_P; do one head "$n"; done ;; esac
+case " $SIDES " in *" head "*) for n in ${PADS_HEAD:-$PADS_P}; do one head "$n"; done ;; esac
 echo "verify: $verified placements answer as their unpadded binary"

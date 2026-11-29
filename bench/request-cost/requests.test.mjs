@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import zlib from "node:zlib";
-import { Answers, cases, masked, named, unexpected } from "./requests.mjs";
+import { Answers, OWN, cases, masked, named, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
 
@@ -56,6 +56,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     pipeline: ["api", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
     text: ["pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
     page: ["pages", `GET /page HTTP/1.1\r\n${host}\r\n`],
+    "page-public": ["public-page", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "get-browser": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}${browser}\r\n`],
     "text-browser": ["pages", `GET /text HTTP/1.1\r\n${host}${browser}\r\n`],
     "page-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}\r\n`],
@@ -68,13 +69,28 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-any-encoded": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4093)}%4a:8123\r\n\r\n`, "*"],
     "unstaged-any-short": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: a.test:8123\r\n\r\n", "*"],
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
+    "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
+  };
+  // The cases with App::own_http1 on, last: each the request of its case with the switch off.
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long"];
+  assert.deepEqual(OWN, own);
+  const all = {
+    ...expected,
+    ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
+    "get-handed-own": [...expected.get, "own", "post"],
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, request }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, request, before }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(own ? ["own"] : []), ...(before ? [before] : [])]]),
     ),
-    expected,
+    all,
   );
+  assert.deepEqual(Object.keys(cases), Object.keys(all));
+  for (const name of own) {
+    const { own: on, ...rest } = /** @type {typeof cases[string]} */ (cases[`${name}-own`]);
+    assert.equal(on, true, name);
+    assert.deepEqual(rest, cases[name], name);
+  }
   // The names other than `localhost`: 40 bytes, 4,096 whose last is the only one not a letter,
   // 4,096 whose last three are its only percent-encoded byte, 6, fewer than the 8 read in line,
   // and one under `localhost` whose part before it is 11 bytes, between the 8 and 16 read in line.
@@ -97,6 +113,39 @@ test("a list of cases is refused when it names one that is not a case", () => {
   assert.deepEqual(named("get,page-browser"), ["get", "page-browser"]);
   assert.throws(() => named("get,pages"), /no case "pages"/);
   assert.throws(() => named("toString"), /no case "toString"/);
+});
+
+test("the screen must negotiate its listing, not return a fixed document or fixed JSON", () => {
+  const json = '{"title":"Listing","data":{"name":"Ashen"}}';
+  const doc = '<!DOCTYPE html><html lang="en"><head><title>Listing</title></head><body><main>Ashen</main></body></html>';
+  const type = "Content-Type: application/json\r\n";
+  const html = answer(doc, "Content-Type: text/html; charset=utf-8\r\n");
+  assert.equal(screenDocument(8123).latin1Slice(), "GET /listing HTTP/1.1\r\nHost: localhost:8123\r\n\r\n");
+  assert.equal(unexpectedScreenDocument(html), null);
+  assert.match(String(unexpectedScreenDocument(answer(json, type))), /Content-Type/);
+  assert.match(String(unexpectedScreenDocument(answer(json, "Content-Type: text/html; charset=utf-8\r\n"))), /body/);
+  assert.equal(unexpected("screen-json", answer(json, type)), null);
+  assert.match(String(unexpected("screen-json", html)), /Content-Type/);
+  assert.match(String(unexpected("screen-json", answer(doc, type))), /body/);
+  assert.match(String(unexpected("screen-json", answer(json.replace("Ashen", "Other"), type))), /body/);
+  assert.match(String(unexpected("screen-json", answer(json, type, "201 Created"))), /not a 200/);
+  for (const headers of ["", "content-type: text/plain\r\n", type + type.toLowerCase(), type + " extra\r\n"]) {
+    assert.match(String(unexpected("screen-json", answer(json, headers))), /single Content-Type/);
+  }
+});
+
+test("unencoded means no Content-Encoding field, and compressed means one zstd coding", () => {
+  const plain = '{"title":"Listing","data":{"name":"Ashen"}}';
+  const json = "Content-Type: application/json\r\n";
+  const page = "<!DOCTYPE html><tr><td>119</td><td>A row of the page, about as long as a row of a listing is</td><td>833</td></tr></table></main></body></html>";
+  const coded = zlib.zstdCompressSync(Buffer.from(page)).latin1Slice();
+  const zstd = "Content-Encoding: zstd\r\n";
+  assert.equal(unexpected("screen-json", answer(plain, json)), null);
+  assert.equal(unexpected("page-browser", answer(coded, zstd)), null);
+  for (const fields of ["Content-Encoding: gzip, br\r\n", "Content-Encoding:\t\r\n", zstd + zstd.toLowerCase(), zstd + " br\r\n", "Content-Encoding: zstd,br\r\n"]) {
+    assert.match(String(unexpected("screen-json", answer(plain, json + fields))), /Content-Encoding/);
+    assert.match(String(unexpected("page-browser", answer(coded, fields))), /Content-Encoding/);
+  }
 });
 
 test("an answer is the case's only as a 200 with the case's body and encoding", () => {
@@ -122,6 +171,13 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "unstaged-any-encoded": "3",
     "unstaged-any-short": "3",
     "unstaged-subdomain": "3",
+    "get-own": "3",
+    "post-own": "23",
+    "unstaged-own": "3",
+    "pipeline-own": "ok",
+    "get-browser-own": "3",
+    "unstaged-any-long-own": "3",
+    "get-handed-own": "3",
   })) {
     assert.equal(unexpected(name, answer(body)), null, name);
     assert.match(String(unexpected(name, answer(body, "", "404 Not Found"))), /^not a 200: HTTP\/1\.1 404 Not Found$/, name);
@@ -130,7 +186,14 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     assert.match(String(unexpected(name, answer(`${body} `))), /^not the body of /, name);
   }
   // The compressed page is the page once decompressed: not another page, not what only begins as zstd does.
+  assert.equal(unexpected("page-public", answer(page, "Cache-Control: public, max-age=60\r\n")), null);
+  assert.equal(unexpected("page-public", answer(page, "Cache-Control: public, max-age=60\r\naGe: 0\r\n")), "a kept public page (Age header)");
+  for (const policy of ["", "Cache-Control: private, no-cache\r\n", "Cache-Control: public, max-age=60\r\nCache-Control: private\r\n"]) {
+    assert.match(String(unexpected("page-public", answer(page, policy))), /Cache-Control/);
+  }
   assert.equal(unexpected("page-browser", answer(zstd(page), "content-encoding: zstd\r\n")), null);
+  assert.equal(unexpected("page-browser-own", answer(zstd(page), "content-encoding: zstd\r\n")), null);
+  assert.match(String(unexpected("page-browser-own", answer(page))), /^Content-Encoding none, not zstd$/);
   assert.match(String(unexpected("page-browser", answer(zstd(page)))), /^Content-Encoding none, not zstd$/);
   assert.match(String(unexpected("page-browser", answer(zstd(page), "content-encoding: br\r\n"))), /^Content-Encoding br, not zstd$/);
   assert.match(String(unexpected("page-browser", answer(page, "content-encoding: zstd\r\n"))), /^not a zstd body: /);

@@ -16,7 +16,7 @@ export function loadPaths(plan, source) {
 
 // This keeps each client's native order while allowing different clients to overlap.
 // The full shared plan is never rewritten, and no expected-state helper is imported.
-export async function loadCycle({ plan, records, app, source, transport, injector, settings, save, now = () => performance.now() }) {
+export async function loadCycle({ plan, records, app, source, transport, injector, settings, save, checkCycle = oracle, now = () => performance.now() }) {
   const requests = loadPaths(plan, source), capture = emptyCapture(plan, app), operations = [];
   await Promise.all([...new Set(requests.map((r) => r.client))].map(async (client) => {
     for (const request of requests.filter((r) => r.client === client)) {
@@ -69,7 +69,7 @@ export async function loadCycle({ plan, records, app, source, transport, injecto
       await save(request, { row, evidence, check: { passed: null, error: "awaiting complete-cycle oracle" }, operation, incomplete: false });
     }
   }));
-  const checked = oracle(plan, capture, records);
+  const checked = checkCycle(plan, capture, records);
   for (const operation of operations) operation.passed = checked.valid && operation.outcome === expectedOutcome(requests.find((r) => r.id === operation.requestId));
   return { capture, oracle: checked, operations, passed: checked.valid && operations.length === requests.length && operations.every((o) => o.passed) };
 }

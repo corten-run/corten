@@ -58,6 +58,8 @@ use std::{
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 
+use super::body::{Decoder, Feed};
+
 /// The most headers a request may have, as hyper's (`DEFAULT_MAX_HEADERS`).
 const MAX_HEADERS: usize = 100;
 /// The longest request target, as hyper's (`MAX_URI_LEN`): what `http::Uri` can hold.
@@ -118,11 +120,6 @@ pub(crate) struct Said {
     /// The client waits to be told to send the body (`Expect: 100-continue`, on HTTP/1.1: an
     /// HTTP/1.0 client is told nothing before its answer, as with hyper).
     pub expects: bool,
-}
-
-impl Said {
-    /// What a head that frames no body says.
-    pub(crate) const NOTHING: Said = Said { framing: Framing::None, expects: false };
 }
 
 /// Where a header's name and value are in the head's bytes.
@@ -216,13 +213,15 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`], which found
 /// no line that makes it hyper's. `cached` is a header map to fill, emptied by the answer before.
-/// `said`: written only where the head frames a body.
+/// `feed`: given the body's reader only where the head frames a body ([`begin`]), with `limit` on
+/// a chunked body's trailers.
 pub(crate) fn build(
     bytes: &Bytes,
     scanned: Scanned,
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
-    said: &mut Said,
+    feed: &mut Option<Feed>,
+    limit: usize,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let uri = http::Uri::from_maybe_shared(bytes.slice(target.0..target.1)).map_err(|_| Refusal::Bad)?;
@@ -295,7 +294,7 @@ pub(crate) fn build(
     };
     // A client that expects to be told, with no body to send, is told nothing.
     if framing != Framing::None {
-        *said = Said { framing, expects: expects && http11 };
+        begin(feed, Said { framing, expects: expects && http11 }, bytes.len(), limit);
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
     parts.method = method;
@@ -308,6 +307,38 @@ pub(crate) fn build(
     };
     parts.headers = headers;
     Ok(Head { parts, keep_alive })
+}
+
+/// Begins the body of a request whose head frames one: the connection's end of it, in `feed`,
+/// with nothing of it read or given yet. Made where the head is read, so that a head is what it
+/// was before bodies were read, and the connection holds nothing more for a request that has no
+/// body; the request's answerer finds it there (`Conn::request`). `head`: the head's length.
+#[cold]
+#[inline(never)]
+fn begin(feed: &mut Option<Feed>, said: Said, head: usize, limit: usize) {
+    let (decoder, within) = match said.framing {
+        Framing::None => return,
+        Framing::Length(length) => (Decoder::length(length), (head as u64).saturating_add(length) <= super::READ as u64),
+        Framing::Chunked => (Decoder::chunked(limit), false),
+    };
+    #[cfg(test)]
+    super::BODIES.set(super::BODIES.get() + 1);
+    *feed = Some(Feed::new(decoder, said.expects, within));
+}
+
+/// For a head that is hyper's ([`Scanned::hypers`]), whose lines [`build`] does not read: refused
+/// as `build` refuses it where it has both a `Content-Length` and a `Transfer-Encoding` line, by
+/// their names alone, so that asking to switch protocols, or `CONNECT`, does not take a head
+/// past the module's item 1 to hyper, which would read it by its chunks. A head handed over is
+/// read by hyper's rules, and so is every request behind it on that connection.
+#[cold]
+#[inline(never)]
+pub(crate) fn hand_over(bytes: &[u8], indices: &[Indices]) -> Result<(), Refusal> {
+    let named = |wanted: &[u8]| indices.iter().any(|&(name, end, ..)| bytes[name..end].eq_ignore_ascii_case(wanted));
+    if named(b"content-length") && named(b"transfer-encoding") {
+        return Err(both());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -707,7 +738,6 @@ impl Dated {
 
 /// Brings the thread's `Date` text up to date: called when the connection's task has waited, so
 /// answers written in one go share it.
-#[inline]
 pub(crate) fn tick() {
     let now = SystemTime::now();
     DATED.with(|dated| {
@@ -778,6 +808,28 @@ mod tests {
         }
     }
 
+    /// A head that is hyper's is refused for a length and chunks by the names of its lines alone,
+    /// and for nothing else here: hyper reads the rest of it.
+    #[test]
+    fn a_head_that_is_hypers_is_refused_for_a_length_and_chunks_alone() {
+        for (head, refused) in [
+            ("POST / HTTP/1.1\r\nupgrade: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n", true),
+            ("POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\nUPGRADE: x\r\nContent-Length: x\r\n\r\n", true),
+            ("CONNECT a:443 HTTP/1.1\r\ncontent-length: 0\r\ntransfer-encoding: chunked\r\n\r\n", true),
+            ("POST / HTTP/1.1\r\nupgrade: x\r\ncontent-length: 5\r\n\r\n", false),
+            ("POST / HTTP/1.1\r\nupgrade: x\r\ntransfer-encoding: chunked\r\n\r\n", false),
+            ("POST / HTTP/1.1\r\nupgrade: x\r\nx-content-length: 5\r\ntransfer-encoding: chunked\r\n\r\n", false),
+            ("CONNECT a:443 HTTP/1.1\r\ncontent-length: 5\r\ncontent-length: 6\r\n\r\n", false),
+        ] {
+            let mut indices = Vec::new();
+            let scanned = scan(head.as_bytes(), 1 << 16, &mut indices).unwrap().unwrap();
+            assert!(scanned.hypers, "{head:?}");
+            BOTH_FRAMINGS.set(0);
+            assert_eq!(hand_over(head.as_bytes(), &indices).is_err(), refused, "{head:?}");
+            assert_eq!(BOTH_FRAMINGS.get(), usize::from(refused), "{head:?}");
+        }
+    }
+
     /// What a head says of its body, for each way to say it; the refusals are held to hyper's
     /// in `tests/h1_body.rs`, over a connection of each.
     #[test]
@@ -786,10 +838,18 @@ mod tests {
             let head = Bytes::from(format!("POST / HTTP/1.1\r\n{lines}\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
-            let mut said = Said::NOTHING;
-            build(&head, scanned, &indices, &mut None, &mut said).map(|head| {
+            let mut feed = None;
+            build(&head, scanned, &indices, &mut None, &mut feed, 1 << 16).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
-                (said.framing, head.keep_alive, said.expects, lengths)
+                let (framing, expects) = feed.as_ref().map_or((Framing::None, false), |feed| {
+                    let reading = feed.reading();
+                    let framing = match reading.decoder {
+                        Decoder::Length(length) => Framing::Length(length),
+                        Decoder::Chunked { .. } => Framing::Chunked,
+                    };
+                    (framing, reading.expects)
+                });
+                (framing, head.keep_alive, expects, lengths)
             })
         };
         assert_eq!(read("").unwrap(), (Framing::None, true, false, 0));

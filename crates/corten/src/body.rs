@@ -25,14 +25,14 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
-    /// The rest of the body, when it is held whole.
-    fn whole(self: Pin<&mut Self>) -> Option<Bytes> {
+    /// The rest of the body in its box, when it is held whole.
+    fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
         None
     }
 
-    /// Whether it is held whole: read, it gives what it holds and cannot fail.
-    fn held(&self) -> bool {
-        false
+    /// The remaining bytes, if they are held whole.
+    fn held(&self) -> Option<&Bytes> {
+        None
     }
 }
 
@@ -61,12 +61,12 @@ impl http_body::Body for Whole {
 }
 
 impl Piece for Whole {
-    fn whole(self: Pin<&mut Self>) -> Option<Bytes> {
-        Some(std::mem::take(&mut self.get_mut().0))
+    fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
+        Some(&mut self.get_mut().0)
     }
 
-    fn held(&self) -> bool {
-        true
+    fn held(&self) -> Option<&Bytes> {
+        Some(&self.0)
     }
 }
 
@@ -90,10 +90,26 @@ impl Body {
         Body(None)
     }
 
-    /// Whether it is held whole (or empty), so reading it cannot fail or wait: under `corten dev`,
-    /// what a release build's read of an answer to keep finds (`crate::kept::tell_read`).
-    pub(crate) fn is_whole(&self) -> bool {
-        self.0.as_ref().is_none_or(|body| body.held())
+    /// Borrow the remaining bytes of a whole or empty body without polling it.
+    pub(crate) fn held(&self) -> Option<&Bytes> {
+        static EMPTY: Bytes = Bytes::new();
+        match &self.0 {
+            None => Some(&EMPTY),
+            Some(body) => body.held(),
+        }
+    }
+
+    /// The bytes in an existing whole-body box, without polling.
+    #[cfg(feature = "compress")]
+    pub(crate) fn held_mut(&mut self) -> Option<&mut Bytes> {
+        self.0.as_mut()?.as_mut().whole_mut()
+    }
+
+    /// The size in bytes of what its box holds, none for an empty body. A box of a value with no
+    /// size is not allocated, so a body whose size here is zero cost no allocation.
+    #[cfg(test)]
+    pub(crate) fn boxed_size(&self) -> usize {
+        self.0.as_ref().map_or(0, |body| std::mem::size_of_val(&**body))
     }
 
     /// A body sent as `stream` gives each piece; an error ends it, and the connection with it.
@@ -295,7 +311,8 @@ impl Stream for BodyDataStream {
 pub(crate) async fn to_bytes(body: Body, max: usize) -> Result<Bytes, BoxError> {
     use futures_util::StreamExt;
     let Some(mut inner) = body.0 else { return Ok(Bytes::new()) };
-    if let Some(bytes) = inner.as_mut().whole() {
+    if let Some(bytes) = inner.as_mut().whole_mut() {
+        let bytes = std::mem::take(bytes);
         return if bytes.len() > max { Err("length limit exceeded".into()) } else { Ok(bytes) };
     }
     let mut pieces = Body(Some(inner)).into_data_stream();

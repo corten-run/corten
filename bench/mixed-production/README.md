@@ -262,6 +262,8 @@ browser behavior. It extracts the actual native HTML with the existing marketpla
 extractor. The document is fulfilled from the captured native response without another primary
 fetch; native stylesheets can load, scripts cannot run. This parsing is not a CSP/security or
 full marketplace browser qualification.
+The driver sends the filtered DOM read receipt from Chromium as JSON text rather than as
+a recursive Playwright value. Its saved JSON, credential filter, and replay checks are unchanged.
 
 Independent readback is `GET /api/alerts`, HTTP 200 with `Content-Type: application/json`,
 returning a bare, insertion-ordered array:
@@ -363,14 +365,31 @@ benchmark IDs through an app. If a plan assigns two operations the same native r
 the load phase refuses ambiguous attribution rather than changing the seed/plan or filling
 expected counters. A prior pending read cannot be reassigned to another operation. Orphan
 fetches, cached work, failed cancellation and any loaded semantic failure reject the window.
-Every complete cycle is checked by the unchanged mixed oracle. Expensive oracle checks are
-outside individual primary HTTP latency observations, never a substitute for real responses.
+Every complete cycle is checked by the mixed oracle. The load worker validates and freezes its
+own plan and records before warmup, then reuses the expected pages formatted on warmup cycles.
+It still checks each new capture; saved replay independently validates the plan and records.
+Oracle checks are outside individual primary HTTP latency observations, never a substitute for
+real responses.
 
 Defaults are three passes, a 15-second native warmup, a 30-second calibration and 120-second
-steady admission window, with at most 16 complete cycles and 120 seconds to drain the last
-cycle. `--passes`, `--duration`, `--warmup`, `--calibration`, `--tail-seconds` and `--max-cycles`
+steady admission window, with at most 64 complete cycles and 120 seconds to drain the last
+cycle. The fixture-backed windows in r128 hit the former 16-cycle cap after 40 to 46 seconds
+([#2381 Mixed Production r128 fixture windows exhaust 16 cycles before the two-minute target](https://github.com/corten-run/corten/issues/2381)).
+`--passes`, `--duration`, `--warmup`, `--calibration`, `--tail-seconds` and `--max-cycles`
 are explicitly bounded. A cycle budget exhausted before the window ends is a failure, not an
 invented offered rate. All attempted operations and draining work remain in raw evidence.
+The 64-cycle cap is an input change for future bindings, not a change to earlier runs.
+After timing and participant cleanup, the runner can store larger timing JSON receipts as
+gzip. A non-root Linux standalone run keeps plain receipts rather than modifying directories
+owned by its containers. The logical paths, original bytes and receipt digests are unchanged.
+The runner and verifier check the original 1 GiB and 100,000-entry limits on the stored tree;
+packing saves bytes, not entries. The verifier accepts either plain or packed receipts (never
+both at one path), with up to 32 MiB per decoded receipt and 4 GiB across the distinct packed
+receipts. The runner also refuses a plain JSON receipt over 32 MiB under `measurement/` and
+keeps its original bytes; other evidence retains its existing replay rules. These checks
+still apply if a faster or differently configured run produces more cycles. If packing fails
+or is interrupted, preserve the output as failed; do not edit it to qualify it. A pack or
+storage limit failure is apparatus failure, not a measured outcome.
 Rates count actual complete-cycle operations over actual elapsed time including drain, so the
 reported mix stays exact. Primary HTTP latency and full client journey latency are separate;
 the latter includes native discovery, CSRF, readbacks, parsing and observation overhead.

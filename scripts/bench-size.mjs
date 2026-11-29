@@ -5,6 +5,7 @@
 // is matched, not the contents: a small archive under another name is not found. The list holds
 // the files that were in the tree when this check came, which stay because their paths are cited
 // and removing them at the tip shrinks no full clone (their blobs stay reachable in history).
+// Markdown source documents are not benchmark output: see sourceDocument below.
 //
 // The list only shrinks. The check reads three things against a base, the commit a pull request
 // merges into (below):
@@ -36,14 +37,15 @@
 // GitHub's before for a push that creates a branch or tag, means the merge base with origin/main as it is when the
 // check runs: a rerun after main has moved can check a different range, and a commit already on
 // main brings no history (a push that creates main itself brings none). Such a check reads the tip
-// and what is not yet on main, not the range the push brought. CI gives the base
-// from its event (.github/workflows/ci.yml): a pull request's merge commit's first parent, and a
-// push's before, since a push to main has moved origin/main to the tip and its merge base would be
-// the tip itself. In GitHub Actions a missing base fails rather than fall back. When none resolves
+// and what is not yet on main, not the range the push brought. CI gives the base from its event:
+// a pull request's merge commit's first parent, a tag push's before, or the last successful CI
+// push to main. A manual run takes an explicit base. In GitHub Actions an unspecified base fails
+// rather than guessing. When none resolves
 // the check fails and says how to give one. A shallow clone fails, since the commits between the
 // base and the tip may be missing and would go unread. It reads the commits as committed, not the
 // working tree; untracked and ignored files are not read, and nothing is published or fetched.
 // Usage: node scripts/bench-size.mjs [--base <revision>] [revision, HEAD by default]. Run by npm run check.
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -78,7 +80,7 @@ const UNSUPPORTED = "rename it with valid UTF-8, no control characters and no na
 /**
  * A file in a tree. `mode` is Git's (100644, 100755, 120000 for a symbolic link, 040000 for a
  * directory, 160000 for a submodule); a hand-built entry without one is a regular file.
- * @typedef {{ key?: string, path: string, blob: string, size: number, mode?: string, unsupported?: string | null }} Entry
+ * @typedef {{ key?: string, path: string, blob: string, size: number, mode?: string, unsupported?: string | null, sourceDocument?: true }} Entry
  */
 /** @typedef {Entry & { commit: string }} Change */
 
@@ -139,6 +141,19 @@ function git(root, args, env, input) {
   });
 }
 
+/**
+ * Only oversized Markdown candidates need a content lookup. Check the complete committed blob,
+ * never the working file or a diff prefix. Result/evidence trees are still output.
+ * @template {Entry} T
+ * @param {string} root @param {T} entry @param {NodeJS.ProcessEnv} env @returns {T}
+ */
+function sourceDocument(root, entry, env) {
+  if (entry.size <= LIMIT || entry.unsupported || !regular(entry) ||
+      !/\.(?:md|markdown)$/i.test(entry.path) || /\/(?:results|evidence)\//i.test(entry.path)) return entry;
+  const bytes = git(root, ["cat-file", "blob", entry.blob], env);
+  return isUtf8(bytes) && !bytes.includes(0) ? { ...entry, sourceDocument: true } : entry;
+}
+
 /** The NUL-separated records of `out`, without empty ones. @param {Buffer} out */
 function records(out) {
   /** @type {Buffer[]} */
@@ -184,7 +199,7 @@ export function resolveBase(root, { head, base, env = process.env }) {
   if (env.GITHUB_ACTIONS === "true") {
     throw new Error(
       `bench-size: in GitHub Actions the base must be given, not guessed: a push to main has already moved origin/main to the tip. ` +
-        `Set ${BASE_ENV} from the event, as .github/workflows/ci.yml does (a pull request's merge commit's first parent, a push's before).`,
+        `Set ${BASE_ENV} from the event, as .github/workflows/ci.yml does.`,
     );
   }
   const tip = commitOf(root, head, env);
@@ -209,7 +224,7 @@ export function tracked(root, rev = "HEAD", env = process.env) {
     const [mode, type, blob, size] = record.subarray(0, tab).toString("latin1").split(/ +/);
     // A submodule is a commit, with no size; it is not a file of this repository.
     if (type !== "blob") return [];
-    return [{ ...decodePath(record.subarray(tab + 1)), blob, size: Number(size), mode }];
+    return [sourceDocument(root, { ...decodePath(record.subarray(tab + 1)), blob, size: Number(size), mode }, env)];
   });
 }
 
@@ -262,7 +277,7 @@ export function exemptLock(path, siblings) {
 export function reason(entry, siblings) {
   const archive = ARCHIVE.exec(entry.path);
   if (archive) return `an archive or compressed file (${archive[0]})`;
-  if (entry.size <= LIMIT || (regular(entry) && exemptLock(entry.path, siblings))) return null;
+  if (entry.size <= LIMIT || entry.sourceDocument || (regular(entry) && exemptLock(entry.path, siblings))) return null;
   const over = `${(entry.size / 1024).toFixed(1)} KiB (${entry.size} bytes), over the ${LIMIT / 1024} KiB limit`;
   const manifest = LOCKS.get(entry.path);
   if (manifest !== undefined) return `${over} (a lock file in LOCKS is exempt only as a regular file beside its manifest, ${manifest})`;
@@ -427,7 +442,7 @@ export function history(root, base, head, env = process.env) {
     }
     // A deletion has no new blob, and a submodule is a commit, not a file of this repository.
     if (status === "D" || mode === "160000" || /^0+$/.test(blob)) continue;
-    const id = `${path.key}\0${blob}`;
+    const id = `${path.key}\0${blob}\0${mode === "120000" ? "link" : "file"}`;
     if (!seen.has(id)) seen.set(id, { ...path, blob, mode, commit });
   }
   const found = [...seen.values()];
@@ -441,7 +456,7 @@ export function history(root, base, head, env = process.env) {
         return [id, Number(size)];
       }),
   );
-  return { changes: found.map((c) => ({ ...c, size: /** @type {number} */ (sizes.get(c.blob)) })), pairs: [...pairs.values()] };
+  return { changes: found.map((c) => sourceDocument(root, { ...c, size: /** @type {number} */ (sizes.get(c.blob)) }, env)), pairs: [...pairs.values()] };
 }
 
 /** Whether a lock file's exemption decides `entry`: a path in LOCKS, over the limit and not an archive. @param {Entry} entry */

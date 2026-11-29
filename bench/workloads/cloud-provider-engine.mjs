@@ -334,15 +334,17 @@ export function createProviderEngine({ repo, spawn = spawnSync, connect = httpsR
     let requestEntered = false, posted;
     let code = "provider-command";
     let listTime = deadline - timeout;
-    const readRemaining = () => {
-      const current = now();
+    const readRemaining = (current = now()) => {
       if (!Number.isFinite(current) || !Number.isFinite(deadline) || current < listTime || current >= deadline || interrupted()) throw stopped(true);
       listTime = current; return Math.ceil(deadline - current);
     };
     const call = async (phase, method, path, body, expected = 200) => {
       await controlCheckpoint(interrupted);
       const read = ["account", "list", "get", "catalog", "action"].includes(phase);
-      const remaining = read ? readRemaining() : Math.ceil(deadline - now());
+      const current = now();
+      if (!requestEntered && code === "provider-command" && Number.isFinite(current) && current >= deadline)
+        throw stopped(true, { code: "provider-request-deadline" });
+      const remaining = read ? readRemaining(current) : Math.ceil(deadline - current);
       if (interrupted() || remaining <= 0) throw stopped(true);
       code = `${phase}-request`;
       let response;

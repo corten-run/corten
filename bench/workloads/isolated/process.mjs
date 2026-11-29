@@ -4,19 +4,82 @@ import childProcess from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export const limits = Object.freeze({ readyMs: 30000, runMs: 36 * 60 * 60 * 1000, stopMs: 120000, killMs: 5000 });
+const sealRequest = "browser-executable-seal", sealAck = "browser-executable-seal-ack";
+export const browserSealRefusal = "Browser executable cleanup checkpoint unconfirmed";
+export const browserSealTask = (task) => typeof task === "string" && /^browser-[a-f0-9]{8}-[a-f0-9]{3}$/.test(task);
+export function validBrowserSeal(task, images, containers) {
+  const ids = (values, max, format) => Array.isArray(values) && values.length <= max && new Set(values).size === values.length
+    && [...values].every((id) => typeof id === "string" && format.test(id));
+  return browserSealTask(task) && ids(images, 64, /^sha256:[a-f0-9]{64}$/) && ids(containers, 1024, /^[a-f0-9]{64}$/);
+}
+
+export function requestBrowserExecutableSeal(task, images, containers, channel = process, timeout = limits.readyMs) {
+  return new Promise((resolve, reject) => {
+    const deadline = performance.now() + timeout;
+    const refuse = () => finish(false);
+    const timer = setTimeout(refuse, timeout);
+    function finish(ok) {
+      clearTimeout(timer); channel.off("message", ack); channel.off("disconnect", refuse);
+      if (ok) resolve(); else reject(new Error(browserSealRefusal));
+    }
+    function ack(message) {
+      if (message?.type === sealAck) finish(message.ok === true && performance.now() < deadline);
+    }
+    channel.on("message", ack); channel.once("disconnect", refuse);
+    try {
+      if (!channel.connected || !validBrowserSeal(task, images, containers)) return refuse();
+      channel.send({ type: sealRequest, task, images, containers }, (error) => { if (error) refuse(); });
+    } catch { refuse(); }
+  });
+}
 const bootstrap = fileURLToPath(new URL("./bootstrap.mjs", import.meta.url));
 // The live observer's admission is not part of the serialized command result.
 const startupOutcomes = new WeakMap();
 export const startupOutcome = (result) => startupOutcomes.get(result);
+const unsettledBrowserSeals = new WeakSet();
+export const browserSealUnsettled = (result) => unsettledBrowserSeals.has(result);
 
 /** Supervision is bounded; force/IPC uncertainty is never a clean successful exit. */
-export function supervise(invocation, { cwd, env, log, signal, onStart, onStartupRejected }, deadlines = limits) {
+export function supervise(invocation, { cwd, env, log, signal, onStart, onStartupRejected, browserDockerFd, onBrowserExecutableSeal }, deadlines = limits) {
   assert.equal(invocation.executable, "node");
   assert.equal(invocation.shell, false);
   assert.ok(Array.isArray(invocation.argv) && invocation.argv.length > 0);
   return new Promise((resolve) => {
     let child, ready = false, settled = false, cancelled = false, forced = false, error = null, exited = false;
     let code = null, exitSignal = null, timer, stopTimer, killTimer, setupTimer, pendingTerminal;
+    let started = false, sealController, sealComplete = false, sealTimer, sealJoinTimer, sealJoinCutoff, sealTerminal;
+    let sealPending = false;
+    function refuseSeal() { error ??= browserSealRefusal; }
+    function stopSeal() { clearTimeout(sealTimer); sealController?.abort(); }
+    function browserSeal(message) {
+      if (!onBrowserExecutableSeal || settled) return;
+      if (!started || exited || sealController) { refuseSeal(); stopSeal(); return; }
+      sealController = new AbortController();
+      const sealSignal = sealController.signal, deadline = performance.now() + deadlines.readyMs;
+      const acknowledge = (ok) => {
+        if (sealSignal.aborted || settled) return;
+        if (!ok || performance.now() >= deadline) { refuseSeal(); ok = false; }
+        stopSeal();
+        // Refusal/lost IPC invalidates qualification but must not send cancel
+        // or force a child that is about to run safe owned cleanup.
+        try {
+          if (!child.connected) return refuseSeal();
+          child.send({ type: sealAck, ok }, (failure) => { if (failure) refuseSeal(); else sealComplete = ok; });
+        } catch { refuseSeal(); }
+      };
+      sealTimer = setTimeout(() => acknowledge(false), deadlines.readyMs);
+      if (!validBrowserSeal(message.task, message.images, message.containers)) return acknowledge(false);
+      sealPending = true;
+      function sealDone(ok) {
+        sealPending = false;
+        acknowledge(ok);
+        if (sealTerminal !== undefined) {
+          const late = performance.now() >= sealJoinCutoff;
+          finish(sealTerminal && !late, late);
+        }
+      }
+      Promise.resolve().then(() => onBrowserExecutableSeal(message, sealSignal)).then(() => sealDone(true), () => sealDone(false));
+    }
     const startup = new AbortController();
     // Rejection stops capture immediately, but the callback remains owned until
     // it returns or its original join bound expires.
@@ -47,7 +110,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       expireElapsedSetup();
       startup.signal.throwIfAborted();
     }
-    const finish = (terminal) => {
+    const finish = (terminal, sealJoinExpired = false) => {
       if (settled) return;
       // Child close does not transfer an outstanding observation callback to
       // nobody. Join it up to the original startup deadline, never a renewed one.
@@ -58,9 +121,22 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
         rejectStartup(); return;
       }
       rejectStartup();
-      settled = true;
+      stopSeal();
+      if (started && onBrowserExecutableSeal && !sealComplete) refuseSeal();
       clearTimeout(timer); clearTimeout(stopTimer); clearTimeout(killTimer); clearTimeout(setupTimer);
       signal?.removeEventListener("abort", cancel);
+      // A negative acknowledgement allows the runner to clean up, but its
+      // close does not establish closure of the helper's inherited descriptors.
+      if (sealPending && !sealJoinExpired) {
+        sealTerminal = (sealTerminal ?? true) && terminal;
+        if (sealJoinCutoff === undefined) {
+          sealJoinCutoff = performance.now() + deadlines.killMs;
+          sealJoinTimer = setTimeout(() => finish(false, true), deadlines.killMs);
+        }
+        return;
+      }
+      settled = true;
+      clearTimeout(sealJoinTimer);
       if (!terminal) {
         try {
           child?.unref(); child?.stdout?.unref?.(); child?.stderr?.unref?.();
@@ -70,6 +146,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       const result = { terminal, code, signal: exitSignal, cancelled, forced, error,
         success: terminal && code === 0 && !cancelled && !forced && error === null };
       startupOutcomes.set(result, admission);
+      if (sealJoinExpired) unsettledBrowserSeals.add(result);
       resolve(result);
     };
     const send = (message) => {
@@ -105,12 +182,13 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       if (!ready || admission !== "accepted" || settled || cancelled || exited || startup.signal.aborted) return;
       if (performance.now() >= startupCutoff) { expireReady(); return; }
       clearTimeout(timer); timer = setTimeout(cancel, deadlines.runMs);
+      started = true;
       send({ type: "start" });
     }
     try {
       child = childProcess.spawn(process.execPath, [bootstrap, ...invocation.argv], {
         cwd, env, shell: false, windowsHide: true, detached: process.platform === "linux",
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        stdio: browserDockerFd === undefined ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe", "ipc", browserDockerFd],
       });
       child.on("error", (failure) => {
         error ??= failure.message;
@@ -122,6 +200,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       });
       for (const stream of [child.stdout, child.stderr]) stream?.on("error", (failure) => { error ??= failure.message; cancel(); });
       child.on("message", (message) => {
+        if (message?.type === sealRequest) return browserSeal(message);
         if (settled || message?.type !== "ready" || ready) return;
         ready = true;
         if (cancelled) send({ type: "cancel", signal: "SIGTERM" });

@@ -1,5 +1,117 @@
 use super::*;
 
+async fn render_error_with_policy(page: Box<crate::page::ErrorPage>, failure: Failure) -> crate::response::Response {
+    use crate::page::{Asked, RequestPage, Shared};
+    let shared = std::sync::Arc::new(Shared::new(page, None, String::new()));
+    let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
+    let req = Request::new(Body::empty());
+    let mut page = RequestPage::read(req.headers(), true);
+    let asked = Asked::new(&req, &shared, &mut page, None, &signal);
+    crate::page::error_page(&shared, asked, failure).await
+}
+
+#[tokio::test]
+async fn error_page_policy_uses_only_its_own_observation() {
+    use crate::cache::{self, Seen, Unrepeatable};
+    use crate::form::DREW_KEY;
+    use crate::http::header;
+
+    for (observed, control, expected) in [
+        (false, "public, max-age=60", "public, max-age=60"),
+        (true, "public, max-age=60", "private, no-cache"),
+        (true, "private, no-store, max-age=60", "private, no-store"),
+    ] {
+        let page = crate::page::error_page_fn(
+            move |_: Failure, req: Req| async move {
+                if observed {
+                    // Observe a marker in a nonfinal poll without making a key or rendering any
+                    // per-request data.
+                    DREW_KEY.set(true);
+                    tokio::task::yield_now().await;
+                }
+                let mut res = req.test_page("Missing", "Constant error content")?;
+                let headers = res.headers_mut();
+                headers.insert(header::CACHE_CONTROL, http::HeaderValue::from_static(control));
+                headers.insert("cdn-cache-control", http::HeaderValue::from_static("max-age=60"));
+                headers.insert(header::ETAG, http::HeaderValue::from_static("\"constant\""));
+                Ok(res)
+            },
+            (),
+        );
+        let before = DREW_KEY.replace(true);
+        let mut res = render_error_with_policy(page, Failure::NotFound).await;
+        assert!(DREW_KEY.replace(before));
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(res.headers()["x-robots-tag"], "noindex");
+        assert_eq!(res.extensions().get::<Unrepeatable>().is_some(), observed);
+
+        cache::settle(&mut res, Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false }, "");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], expected);
+        for name in [header::ETAG.as_str(), "cdn-cache-control"] {
+            assert_eq!(res.headers().contains_key(name), !observed, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_router_settles_the_error_pages_own_observation() {
+    use crate::http::header;
+
+    for observed in [false, true] {
+        let table = Table::new().route("/busy", get(|| async { StatusCode::TOO_MANY_REQUESTS }));
+        let router = App::new(Routes::from(table))
+            .error_page(
+                move |_: Failure, req: Req| async move {
+                    let mut res = req.test_page("Busy", "Constant error content")?;
+                    if observed {
+                        crate::form::DREW_KEY.set(true);
+                    }
+                    res.headers_mut().insert(header::CACHE_CONTROL, http::HeaderValue::from_static("private, no-cache"));
+                    res.headers_mut().insert("cdn-cache-control", http::HeaderValue::from_static("max-age=60"));
+                    res.headers_mut().insert(header::ETAG, http::HeaderValue::from_static("\"constant\""));
+                    Ok(res)
+                },
+                (),
+            )
+            .router();
+        let req = Request::get("/busy").header("accept", "text/html").body(Body::empty()).unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache");
+        assert_eq!(res.headers().contains_key(header::ETAG), !observed);
+        assert_eq!(res.headers().contains_key("cdn-cache-control"), !observed);
+    }
+}
+
+#[tokio::test]
+async fn error_page_refusal_keeps_the_observation_on_its_fallback() {
+    use crate::cache::{self, Unrepeatable, Unshared};
+    use crate::form::DREW_KEY;
+    use crate::http::header;
+
+    struct Refuses;
+    impl crate::extract::FromRequestParts<()> for Refuses {
+        type Rejection = StatusCode;
+
+        async fn from_request_parts(_: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
+            DREW_KEY.set(true);
+            Err(StatusCode::FORBIDDEN)
+        }
+    }
+
+    let page = crate::page::error_page_fn(|_: Failure, _: Refuses| async { unreachable!() }, ());
+    let before = DREW_KEY.get();
+    let mut res = render_error_with_policy(page, Failure::CrossSite).await;
+    DREW_KEY.set(before);
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res.headers()["x-robots-tag"], "noindex");
+    assert!(res.extensions().get::<Unshared>().is_some());
+    assert!(res.extensions().get::<Unrepeatable>().is_some());
+    cache::settle_refused(&mut res);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache");
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "The page could not be shown.");
+}
+
 /// A failure that becomes the error page keeps what the handler and the middleware said besides
 /// the body (a request id, `Retry-After`, every `Server-Timing` value, what it varies on beside
 /// what the error page does), in every mode; the error page's own type and `Cache-Control` win.
@@ -87,6 +199,83 @@ async fn the_error_page_is_in_the_language_asked_for() {
                 assert!(body.contains(&format!(r#"<html lang="{lang}">"#)), "{asked}: {body}");
             }
         }
+    }
+}
+
+/// The `Vary` each HTML answer leaves `Req` with, before the app's own stage settles the language
+/// (which would hide a page sent with the fixed line, as a page that reads its locale is named
+/// there again): a page ends with what [`Req::vary`] says of the request, a patch and a refused
+/// form's patch with the fixed line, even in an app whose pages vary on `Accept-Language`, and
+/// each with one line.
+#[tokio::test]
+async fn a_page_varies_as_its_request_does_and_a_patch_as_every_patch_does() {
+    use crate::i18n::Messages as _;
+    use crate::page::{default_error_page, error_page_fn, Shared};
+    use std::sync::Arc;
+    crate::i18n::messages! { struct VaryMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    let req = |locales: bool, mode: Option<&'static str>| {
+        let mut shared = Shared::new(error_page_fn(default_error_page, ()), None, String::new());
+        if locales {
+            shared.locales = Some(VaryMsg::LOCALES);
+        }
+        let mut req = Request::post("/").header("accept-language", "fr");
+        if let Some(mode) = mode {
+            req = req.header("corten", mode);
+        }
+        let (mut parts, ()) = req.body(()).unwrap().into_parts();
+        parts.extensions.insert(crate::Signal::for_app(Arc::new(shared), 0));
+        async move { <Req as crate::extract::FromRequestParts<()>>::from_request_parts(&mut parts, &()).await.unwrap() }
+    };
+    let vary = |res: &Response| {
+        res.headers().get_all(http::header::VARY).iter().map(|v| v.to_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    // Reads no locale, so only `App::messages` makes it vary on the language.
+    let page = |req: &Req| {
+        let doc = html! {
+            <html>
+                <head>
+                    <title>"A"</title>
+                    <Corten />
+                </head>
+                <body><main>"a"</main></body>
+            </html>
+        };
+        req.page::<ForOne>(doc).unwrap().0
+    };
+    let language = ["corten, accept, accept-language"];
+    let fixed = ["corten, accept"];
+    for mode in [None, Some("nav")] {
+        assert_eq!(vary(&page(&req(true, mode).await)), language, "{mode:?}: with messages");
+        let chosen = req(true, mode).await;
+        chosen.set_locale(crate::i18n::Locale::of(VaryMsg::for_locale("fr")));
+        assert_eq!(vary(&page(&chosen)), fixed, "{mode:?}: a locale the URL chose");
+        assert_eq!(vary(&page(&req(false, mode).await)), fixed, "{mode:?}: nothing read");
+        let read = req(false, mode).await;
+        let _: VaryMsg = read.t();
+        assert_eq!(vary(&page(&read)), language, "{mode:?}: messages read");
+    }
+    for locales in [true, false] {
+        let action = req(locales, Some("action")).await;
+        let res = action
+            .patch_or_with::<ForOne, crate::Patches, _, _, _, _>(
+                |action| async move { action.patch(html! { <p id={MsgId}>"saved"</p> }) },
+                || async { unreachable!("an action draws its patch") },
+            )
+            .await
+            .unwrap();
+        assert_eq!(vary(&res.0), fixed, "a patch, messages {locales}");
+        let action = req(locales, Some("action")).await;
+        let mut errors = crate::Errors::new();
+        errors.refuse(crate::Refusal::Conflict, "moved on");
+        let res = action
+            .invalid_with::<ForOne, crate::Patches, _, _, _, _>(
+                &errors,
+                |form| async move { form.draw(html! { <p id={MsgId}>"refused"</p> }) },
+                || async { unreachable!("an action draws its patch") },
+            )
+            .await
+            .unwrap();
+        assert_eq!(vary(&res.0), fixed, "a refused form's patch, messages {locales}");
     }
 }
 
@@ -439,6 +628,27 @@ async fn a_page_in_another_layout_has_another_shell_key() {
     assert_ne!(nope["corten-shell"], page["corten-shell"], "the default error document is another layout");
 }
 
+/// The shell key is written once and carried twice: a whole document's header and its head tag
+/// hold the same 16 lowercase hex digits, a page's and an error page's, Corten's and the app's;
+/// a navigation's header holds the same digits as the document's.
+#[tokio::test]
+async fn the_header_and_the_head_carry_the_shell_key_s_same_16_digits() {
+    let digits = |key: &str| key.len() == 16 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let routes = || Table::new().route("/", get(|req: Req| async move { req.test_page("Home", html! { <p>"home"</p> }) }));
+    for router in
+        [App::new(Routes::from(routes())).router(), App::new(Routes::from(routes())).error_page(test_error_page, ()).router()]
+    {
+        for uri in ["/", "/nope"] {
+            let (_, headers, body) = call_with(router.clone(), "GET", uri, None, Some("text/html")).await;
+            let key = headers["corten-shell"].to_str().unwrap();
+            assert!(digits(key), "{uri}: {key}");
+            assert_eq!(meta_content(&body, "corten-shell"), key, "{uri}");
+            let (_, nav, _) = call_with(router.clone(), "GET", uri, Some("nav"), None).await;
+            assert_eq!(nav["corten-shell"], key, "{uri}: a navigation");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_page_that_reads_again_says_so_in_its_head_on_every_surface() {
     use std::time::Duration;
@@ -570,6 +780,39 @@ async fn a_route_that_says_data_answers_its_data_in_its_module_and_mounted_by_ha
         .test();
     let read = by_hand.get(&url_screen::Listing).header(http::header::ACCEPT, "application/json").await;
     assert_eq!(read.text(), r#"{"title":"Listing","data":{"name":"Borrowed"}}"#);
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_page_serves_json_for_a_mixed_case_first_media_type_with_or_without_the_store() {
+    let app = || {
+        let screen = |req: Req| async move {
+            let data = ShownListing { name: "Ashen" };
+            Public::new(std::time::Duration::from_secs(60), req.screen::<_, AnyAnswer, _>(&data, listing_page(data.name)))
+        };
+        App::new(Routes::from(Table::new().route("/listing", crate::route::get(screen).0)))
+    };
+    for (app, keeps) in [(app(), true), (app().kept_answers(0), false)] {
+        let client = app.test();
+        for hit in [false, keeps] {
+            let html = client.get(&url_screen::Listing).header(http::header::ACCEPT, "text/html").await;
+            assert_eq!(html.status(), StatusCode::OK);
+            assert!(html.text().contains("<title>Listing</title>") && html.text().contains("Ashen</main>"), "{}", html.text());
+            assert_eq!(html.headers().contains_key(http::header::AGE), hit);
+        }
+        // A page's kept document never answers a data request, regardless of its spelling.
+        for accept in ["Application/JSON", "application/JSON", "APPLICATION/JSON; q=1, text/html"] {
+            let answer = client.get(&url_screen::Listing).header(http::header::ACCEPT, accept).await;
+            assert_eq!(answer.headers()[http::header::CONTENT_TYPE], "application/json", "{accept}");
+            assert_eq!(answer.text(), r#"{"title":"Listing","data":{"name":"Ashen"}}"#, "{accept}");
+            assert!(!answer.headers().contains_key(http::header::AGE), "{accept}");
+        }
+        for accept in ["Application/JSONx", "text/html, APPLICATION/JSON"] {
+            let answer = client.get(&url_screen::Listing).header(http::header::ACCEPT, accept).await;
+            assert!(answer.headers()[http::header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"), "{accept}");
+            assert_eq!(answer.headers().contains_key(http::header::AGE), keeps, "{accept}");
+        }
+    }
 }
 
 /// Browsers keep a full load's `Refresh` after the runtime navigates away, then load it again.

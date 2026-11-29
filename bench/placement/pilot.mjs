@@ -37,10 +37,10 @@ export function eligibility({ complete, medians }) {
 }
 
 /** pilot: [[median, swapped median]] in the order of the placements' indices, as size.mjs's readPilot gives them. */
-export function failing(pilot, models, K) {
+export function failing(pilot, models, K, stopAfter) {
   const s = sd(pilot.map((x) => x[0]));
   return models.map((m) => {
-    const r = m === "normal" ? failRateNormal(K, s, DRAWS, SEED) : failRateSmoothed(pilot, K, DRAWS, SEED);
+    const r = m === "normal" ? failRateNormal(K, s, DRAWS, SEED, stopAfter) : failRateSmoothed(pilot, K, DRAWS, SEED, stopAfter);
     return { model: m, failing: Math.round(r.rate * DRAWS), rank: r.rank };
   });
 }
@@ -49,10 +49,10 @@ export function failing(pilot, models, K) {
  * The smallest K from `from` to `to` at which every kept model's count of failing draws is at
  * most LIMIT. each: called with every K tried and its counts, since a scan can take minutes.
  */
-export function sizeByRule(pilot, models, { from = 5, to = 254, each = () => {} } = {}) {
+export function sizeByRule(pilot, models, { from = 5, to = 254, each = () => {}, stopAfter } = {}) {
   const tried = [];
   for (let K = from; K <= to; K++) {
-    const counts = failing(pilot, models, K);
+    const counts = failing(pilot, models, K, stopAfter);
     tried.push({ K, counts });
     each(tried.at(-1));
     if (counts.every((c) => c.failing <= LIMIT)) return { K, at: counts, tried, from, to };
