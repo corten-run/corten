@@ -13203,7 +13203,12 @@ rules something out.
     bytes after one request and 37,259,424 after three browser requests over 5,000 connections;
     before any byte, 23,903,072 became 23,901,024. These counts do not measure cycles. Three
     rows exceeded the counted +0.5% instruction budget (`unstaged-own` and `pipeline-own` at
-    one request at a time and `pipeline-own` at sixteen), which decides nothing here.
+    one request at a time and `pipeline-own` at sixteen), which decides nothing here. With the
+    look for a client gone behind a body read ahead added to an answer with nothing behind its
+    head, the kit at `d2b44049d` against `86c6203cd` read each switch-on median within two of
+    those (`pipeline-own` 9,564, `unstaged-own` 11,040, `pipeline-own` sixteen at a time 7,151,
+    `get-own` 16,766, `post-own` 20,428), the same allocations, each switch-off median within one
+    of base's and every idle live-byte median equal to base's.
 
     The early count also found a cost for a request with a head longer than the first read:
     whose head is longer than this connection's first read of 2,560 bytes, where hyper's first
@@ -14361,6 +14366,8 @@ rules something out.
     debug check, each committed nowhere; the slots on uncommitted builds from `2f8984ddc` with
     the switch on, and the values taken alone on builds of the same kind; the older resident
     idle readings, hosted at `309a2a1dc` and local at `53c46ce23`, `bb900a05f` and `7fd1cd46a`);
+    measured (the committed kit on `86c6203cd` and `d2b44049d`, the same readings as the next,
+    with all 29 answers matched with `Date` and `ETag` masked);
     measured (the committed kit on `86c6203cd` and `9fadbc1c8`, with the header-name change on
     both and bodies read here on the latter; three Callgrind readings per instruction row, one
     1,000-request allocation reading per case at depth one, and three readings per idle case
@@ -14404,6 +14411,12 @@ rules something out.
     22,811 and 22,812; `unstaged-any-long` 24,313; and `page-browser` 211,954. The allocation
     counts matched the earlier readings from a probe with the call added by hand. These
     measurements precede the revised handoff and the allocator live-byte gate);
+    measured (the gate at `d2b44049d`, seed 20261124, the corpus of `c39d881dd`: the standard
+    run sent 8,174 streams, 8,172 alike, the app answering in 6,058, 2 listed by the first
+    class and none failed. The long release run sent 255,174, with 254,905 alike, the app
+    answering in 182,400, 269 listed (209, 6 and 54) and none failed. The three answers after a
+    half-close of the run below are answered alike now, and the refusal of a head with both
+    framing fields is listed by its class, judged by the close behind the gate's last request);
     measured (the merged gate at `c39d881dd`, seed 20261124, with browser lines and bodies:
     the standard run sent 8,174 streams, 8,172 alike, 2 listed by the first class and none
     failed. The long release run sent 255,174, with 254,902 alike, the app answering in
@@ -14534,7 +14547,9 @@ rules something out.
     where the gate met it, which lets the gate send bodies over pipes that hold
     little.
 
-    Last checked: 2026-11-29, the merged parser's name matching and body framing read together
+    Last checked: 2026-11-29, both test defaults, the standard gate and the long gate at
+    `d2b44049d` (none failed, above), and the `bench/request-cost` comparison of `d2b44049d`
+    against `86c6203cd`; 2026-11-29, the merged parser's name matching and body framing read together
     and tested against hyper with both test defaults at `c39d881dd`, and the standard and long
     gate on that merged corpus (four failures in the long run, above); 2026-11-29, the
     `bench/request-cost` comparison of `9fadbc1c8` against `86c6203cd` after the cold body-start
