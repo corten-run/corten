@@ -2072,7 +2072,11 @@ else ${pack}; fi` : pack, 11 * 60000);
             beforeTransfer();
           }
           // Reserve the destination before SCP, so a crash cannot make it look retryable.
-          durable(download, ""); await scp(`root@${state.ip}:/bench/results.tgz`, download, beforeTransfer);
+          const destination = durable(download, "", !!beforeTransfer);
+          await scp(`root@${state.ip}:/bench/results.tgz`, download, beforeTransfer && (() => {
+            beforeTransfer();
+            assert.ok(evidenceFileIdentity(download) === destination, "archive download destination changed; preserve host");
+          }));
           // Re-write through a synced exclusive file; never replace unexplained evidence.
           durableCopy(download, `${archive}.synced`, hash); renameSync(`${archive}.synced`, archive); syncDirectory(local);
           state.archiveSha256 = hash; save();

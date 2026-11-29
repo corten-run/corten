@@ -2873,7 +2873,10 @@ unit with a closed monitor, the controller retains the original boot-bound hash
 observation in `results.tgz.expected.sha256` before reserving the download. An
 existing observation must stay unchanged and match a fresh read-only hash before
 the first download, even if systemd has discarded the unit's terminal history.
-The controller will not repack a missing archive. A hard stop can leave the final
+Once an observation exists, the controller will not repack a missing archive.
+Without one, the initial terminal collection can still reconstruct a missing
+archive when its unit history permits. The fetch checks that the empty destination
+is still the file the controller reserved before it starts SFTP. A hard stop can leave the final
 observation and its `.stage` as two hard links to the same file. Collection refuses
 that pair. After resolving retained-lock custody, verify the links name the same
 regular file, keep a byte copy and the proof outside the state roots, and remove

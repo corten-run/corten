@@ -497,24 +497,31 @@ test("an existing terminal archive observation forbids repack or transfer when t
   assert.ok(!existsSync(join(h.local, "results.tgz.download")));
 });
 
-test("a replaced lock at the production SFTP checkpoint does not start transfer", async t => {
+for (const target of ["lock", "download"]) test(`a replaced ${target} at the production SFTP checkpoint does not start transfer`, async t => {
   const h = harness(t, { active: true }); await h.launch().launch(); h.flags.active = false;
   const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
   closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
-  const lock = join(h.local, "operation.lock");
+  const lock = join(h.local, "operation.lock"), download = join(h.local, "results.tgz.download");
   let transfers = 0, replaced = false;
   const run = productionDispatch({ provider: () => (...args) => h.run("doctl", ...args),
     processRun(...args) { if (args[0] === "scp") transfers++; return h.run(...args); }, interrupted() {
       const row = h.saved().control.ledger.at(-1);
       if (!replaced && row.request.epoch === "collection" && row.request.invocation.channel === "sftp") {
-        replaced = true; writeFileSync(lock, "replaced lock\n");
+        replaced = true;
+        if (target === "lock") writeFileSync(lock, "replaced lock\n");
+        else { renameSync(download, `${download}.held`); writeFileSync(download, "replacement bytes\n", { flag: "wx" }); }
       }
       return false;
     } });
-  await assert.rejects(h.task({ run }).collect(), /operation\.lock (?:changed|was replaced)/);
+  await assert.rejects(h.task({ run }).collect(), target === "lock" ? /operation\.lock (?:changed|was replaced)/ : /archive download destination changed/);
   assert.ok(replaced); assert.equal(transfers, 0); assert.equal(h.deletes, 0);
-  assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
-  assert.equal(readFileSync(join(h.local, "results.tgz.download")).length, 0);
+  if (target === "lock") {
+    assert.equal(readFileSync(lock, "utf8"), "replaced lock\n");
+    assert.equal(readFileSync(download).length, 0);
+  } else {
+    assert.equal(readFileSync(download, "utf8"), "replacement bytes\n");
+    assert.equal(readFileSync(`${download}.held`).length, 0);
+  }
   assert.equal(h.saved().control.ledger.at(-1).localTerminal, false);
 });
 

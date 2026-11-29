@@ -106,10 +106,15 @@ export function syncDirectory(path) {
   if (process.platform === "win32") return;
   const fd = openSync(path, "r"); try { fsyncSync(fd); } finally { closeSync(fd); }
 }
-export function durable(path, bytes) {
+export function durable(path, bytes, identify = false) {
   physical(dirname(path)); const fd = openSync(path, "wx", 0o600);
-  try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+  let authored;
+  try {
+    writeFileSync(fd, bytes); fsyncSync(fd);
+    if (identify) authored = identity(fstatSync(fd, { bigint: true }));
+  } finally { closeSync(fd); }
   syncDirectory(dirname(path));
+  return authored;
 }
 // A file published whole or not at all: written and synced under its own stage name in
 // the same directory, then hard-linked to its final name, which fails rather than
