@@ -373,8 +373,19 @@ impl<T: Numeric> Spacing<T> for T {
         let min = hint(" min", &bounds.min, out);
         let max = hint(" max", &bounds.max, out);
         let step = hint(" step", &bounds.step, out);
-        if let Some(end) = bounds.max.number_field_end(bounds.min, bounds.step, [&out[min], &out[max], &out[step]]) {
-            quoted(" data-step-end", &end, out);
+        let hints = [&out[min.clone()], &out[max.clone()], &out[step.clone()]];
+        if let Some((end, alias)) = bounds.max.number_field_end(bounds.min, bounds.step, hints) {
+            out.push_str(" data-step-end=\"");
+            // The first three parts are already escaped attribute text, and the last is a decimal.
+            for range in [min, max, step] {
+                out.extend_from_within(range);
+                out.push(',');
+            }
+            out.push_str(&end);
+            if alias {
+                out.push_str(",max");
+            }
+            out.push('"');
         }
     }
 
@@ -460,7 +471,7 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
         self.shown(step)
     }
     #[doc(hidden)]
-    fn number_field_end(self, _min: Self, _step: Self, _hints: [&str; 3]) -> Option<String> {
+    fn number_field_end(self, _min: Self, _step: Self, _hints: [&str; 3]) -> Option<(String, bool)> {
         None
     }
 }
@@ -604,7 +615,7 @@ macro_rules! float {
                 text
             }
 
-            fn number_field_end(self, min: Self, step: Self, [lo, hi, spacing]: [&str; 3]) -> Option<String> {
+            fn number_field_end(self, min: Self, step: Self, [lo, hi, spacing]: [&str; 3]) -> Option<(String, bool)> {
                 let places = fraction_places(spacing);
                 let finer_min = fraction_places(lo) > places;
                 if places >= 15 || (!finer_min && fraction_places(hi) <= places) || !(min <= self && step > 0.0) {
@@ -636,7 +647,7 @@ macro_rules! float {
                 // be a spelling of a neighboring step. Leave an extra digit for that neighbor.
                 let limit = 10u128.pow(<$t>::DIGITS - 1);
                 if finer_min && exact_cap.is_some() && [base, gap, cap_units].iter().all(|v| v.unsigned_abs() < limit) {
-                    return Some(format!("{lo},{hi},{spacing},{end}"));
+                    return Some((end, false));
                 }
                 let value = <Self as Numeric>::read(&end)?;
                 if !finer_min {
@@ -659,8 +670,7 @@ macro_rules! float {
                 }
                 // A typed cap may hold even if its displayed decimal is off the grid (f32
                 // in particular). Try it first only when the very same handler accepts it.
-                let alias = if holds(self) { ",max" } else { "" };
-                Some(format!("{lo},{hi},{spacing},{end}{alias}"))
+                Some((end, holds(self)))
             }
         }
     )*};
