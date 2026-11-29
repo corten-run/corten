@@ -1,0 +1,8 @@
+comparison pilot-zstd placement 75 workload zstd
+A base-p8928 b42748503d085e160dbf6073fd1ea4dc318fb6b6eec055fa3adb1e42e6a9d741
+B base-p15520 693b32b85a40a0e8db0861458d5d68e4ccfc9b1dc46d9718bda750543c4a94fa
+run fb0eaefd-2605-4047-b416-95c8df71050a
+plan 06ede30a05089f1d16acb39b594c2d9d4165f9fafef04ca5bf39c7d273df6ba5
+seq 30
+started 2026-11-28T08:27:59Z
+ended 2026-11-28T08:29:17Z

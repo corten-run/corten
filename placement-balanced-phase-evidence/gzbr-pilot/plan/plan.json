@@ -1,0 +1,59 @@
+{
+  "plan": 1,
+  "name": "request-gzip-1971",
+  "base": "9fb04bdfa95dd0371d2647e81774e7fb74f38a7e",
+  "head": "081907867a3b13be496a1f4d889851fe3bceb55b",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.0",
+    "env": {"ZSTD_SYS_USE_PKG_CONFIG": "1"},
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain"
+  },
+  "host": {"cpuModel": null, "cpus": {"server": 2, "load": [4, 5], "driver": 7}},
+  "load": {"threads": 2, "connections": 64, "seconds": 3},
+  "R": 8,
+  "placementSeconds": 600,
+  "pilot": {"K": 100},
+  "workloads": [
+    {
+      "name": "gzbr",
+      "declared": "GET /private in plain configuration: a staged page for one visitor, about 6 KB, compressed per request with Brotli 1 at base and libdeflate gzip 1 at head. Smallest worthwhile reduction: 5% of user plus kernel cycles per request.",
+      "request": {"path": "/private", "headers": ["Accept-Encoding: gzip, br"]},
+      "status": 200,
+      "mask": [{"header": "etag"}],
+      "K": "pilot",
+      "seed": 2026112701,
+      "expect": "expect-gzbr.txt",
+      "reads": ["reduction"],
+      "reduction": 0.05,
+      "recordsSpread": false
+    },
+    {
+      "name": "zstd",
+      "declared": "GET /private in plain configuration with zstd 1 before and after; the change touches the shared coding negotiation. Held to +1%, no floor.",
+      "request": {"path": "/private", "headers": ["Accept-Encoding: gzip, deflate, br, zstd"]},
+      "status": 200,
+      "mask": [{"header": "etag"}],
+      "K": "pilot",
+      "seed": 2026112702,
+      "reads": ["margin"],
+      "reduction": null,
+      "recordsSpread": false
+    },
+    {
+      "name": "plain",
+      "declared": "GET /private in plain configuration with no Accept-Encoding: sends the staged answer without compression. Held to +1%, no floor. This checks the touched path that selects no coding, shared by the catalog item page and JSON when counted without a compression coding; their other application work is covered by their own catalog counts, not by this probe.",
+      "request": {"path": "/private", "headers": []},
+      "status": 200,
+      "mask": [],
+      "K": "pilot",
+      "seed": 2026112703,
+      "reads": ["margin"],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

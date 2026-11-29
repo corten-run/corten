@@ -1,0 +1,8 @@
+comparison pilot-zstd placement 84 workload zstd
+A base-p39600 99f920e9b564af831a9319bc0d6f54057bbda5c1334c3a331e795be978d5b0e4
+B base-p26688 e88fa0e127e87313602540dd5c426ee47b5452dab6b0940cbab3aac2dbaaf1d5
+run fb0eaefd-2605-4047-b416-95c8df71050a
+plan 06ede30a05089f1d16acb39b594c2d9d4165f9fafef04ca5bf39c7d273df6ba5
+seq 15
+started 2026-11-28T08:08:23Z
+ended 2026-11-28T08:09:43Z
