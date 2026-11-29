@@ -7324,8 +7324,9 @@ rules something out.
     is ready, not at a close it may never reach; a body HTTP gives no content (a `204`, a `304`,
     a `1xx`, a `2xx` to `CONNECT`) counts zero. The existing subscriber still owns formatting,
     escaping and routing, including a filter on the line's fields: the check before a request
-    names them. No access-log format or dependency is added. With the switch off,
-    no clock is read and no request metadata is retained for logging.
+    names them. No access-log format or dependency is added. With logging off, the wrapper is
+    absent: it reads no clock and keeps no route. Corten's own HTTP/1.0 requests carry a marker
+    so an enabled wrapper can distinguish their status rule from hyper's.
     Ordinary enabled requests keep the route beside the answer's future, without a response
     extension, second wrapper or URI clone; the route's name is the router's own `Arc<str>`,
     counted, not copied. Only an app with tower layers
@@ -7391,7 +7392,9 @@ rules something out.
     filtering on the line's fields, a `CONNECT` tunnel's empty answer over a socket, and the costs
     above, at `65ac1dc47` against `38587c414`; 2026-11-24, the line for the host check's `400`
     and `421`, at a route through the stages and at one that says `unstaged`, by `log::tests` at
-    `b231f99d0` (the costs above were not taken again).
+    `b231f99d0`; 2026-11-28, the access event and the HTTP/1 wire status for final `102` and `101`
+    in `http_1_final_informational_answer_logs_its_wire_status` at `b079aeba9` (the costs above
+    were not taken again).
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
     Markdown bullets.** Pull requests add separate files rather than edit the same list. The
