@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
 import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { checkSplitReads } from "./split-reads.mjs";
+import { checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -268,8 +268,9 @@ export async function connect(name, port, from) {
  * (`sent` in figures.mjs). Every answer must be the one the case must get (`unexpected` in
  * requests.mjs) and as long as the first. Resolves to the first answer, masked.
  * @param {Connection} connection @param {string} name @param {number} count @param {number} [depth]
+ * @param {ReturnType<typeof followReads>} [reads] Actual socket reads when the probe is under Valgrind.
  */
-export async function send(connection, name, count, depth = 1) {
+export async function send(connection, name, count, depth = 1, reads) {
   const request = /** @type {typeof cases[string]} */ (cases[name]).request(connection.port);
   const batch = Buffer.concat(Array(depth).fill(request));
   /** @type {Buffer | undefined} */
@@ -280,7 +281,8 @@ export async function send(connection, name, count, depth = 1) {
       let from = 0;
       for (const cut of splitCuts(request.length)) {
         connection.write(request.subarray(from, cut));
-        await connection.waitForRead();
+        if (reads) await reads.through(connection.socket.bytesWritten, connection.patience);
+        else await connection.waitForRead();
         from = cut;
       }
       connection.write(request.subarray(from));
@@ -331,16 +333,19 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
     if (written(part).length === 0) throw new Error(`callgrind_control did not make the probe write dump ${part}`);
   };
   let seconds = 0;
+  let reads;
   try {
+    reads = split ? followReads(trace) : undefined;
     const connection = await connect(name, port);
-    await send(connection, name, WARM, depth);
+    await send(connection, name, WARM, depth, reads);
     const began = performance.now();
     dump(1);
-    await send(connection, name, COUNTED, depth);
+    await send(connection, name, COUNTED, depth, reads);
     dump(2);
     seconds = (performance.now() - began) / 1000;
     await connection.close();
   } finally {
+    reads?.close();
     await probe.stop();
   }
   if (split) {

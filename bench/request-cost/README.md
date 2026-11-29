@@ -81,13 +81,13 @@ before the switch was a case. The probe's `READY` line says which mode it applie
 run requires `own_http1=on` on that line; a probe that omits the mode can only be used for
 switch-off runs.
 
-The split case sends one request at a time. After each nonfinal write the client uses Linux
-`ss -ti` (iproute2) to check the probe's endpoint of that connection: it must have received
-all bytes written so far, then a later sample must show its receive queue empty. Those two
-fields of one sample are not an atomic snapshot. In split instruction and allocation runs the
-client also checks Valgrind's syscall log: a serving-thread read must end at each cut and at
-each request's end, or the run has no figure. A piece may take more than one read. Neither
-check adds code to the serving thread or another HTTP request to the count.
+The split case sends one request at a time. Outside Valgrind, after each nonfinal write the
+client uses Linux `ss -ti` (iproute2) to check the probe's endpoint: it must have received
+all bytes written so far, then a later sample must show its receive queue empty. The two
+fields of one sample are not an atomic snapshot. Under Valgrind the client instead waits for
+actual reads of the accepted socket in Valgrind's syscall log. After the run it checks the
+whole log against the planned cuts, including every request's end. A piece may take several
+reads, but a read across a cut gives no figure. Neither check adds code to the serving thread.
 
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
 `App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate

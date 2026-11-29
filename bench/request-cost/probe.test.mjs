@@ -4,9 +4,31 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import net from "node:net";
 import test from "node:test";
+import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Connection, send } from "./probe.mjs";
 import { cases } from "./requests.mjs";
-import { checkSplitReads } from "./split-reads.mjs";
+import { checkSplitReads, followReads } from "./split-reads.mjs";
+
+test("the live trace waits for a complete successful receive on the accepted descriptor", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "split-reads-"));
+  const path = join(dir, "trace");
+  writeFileSync(path, "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0xa)\n" +
+    "SYSCALL[7,1](45) sys_recvfrom ( 8, 0x20, 128, 0, 0x0, 0x0 ) [sync] --> Success(0x1)\n" +
+    "SYSCALL[7,1](45) sys_recvfrom ( 10, 0x20, 128, 0, 0x0, 0x0 ) --> [async] ...\nSYSCALL[7,1](45) ... [async] --> Success(0x");
+  const reads = followReads(path);
+  try {
+    const waiting = reads.through(37, 1000);
+    appendFileSync(path, "25)\n");
+    await waiting;
+    await assert.rejects(reads.through(38, 10), /read 37 bytes, expected 38/);
+    await assert.rejects(reads.through(36, 10), /across the split/);
+  } finally {
+    reads.close();
+    rmSync(dir, { recursive: true });
+  }
+});
 
 test("reads may divide a piece but never cross a cut or omit a request", async () => {
   const reads = (/** @type {number[]} */ sizes) => ["SYSCALL[7,1](288) sys_accept4 ( 3, 0x123, 0x234, 526336 ) [sync] --> Success(0x4)", ...sizes.flatMap((n) => [

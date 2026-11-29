@@ -92,8 +92,12 @@ pub(crate) struct Scanned {
 /// `is_complete_fast`).
 pub(crate) fn may_be_whole(bytes: &[u8], had: usize) -> bool {
     let bytes = &bytes[had.saturating_sub(3)..];
-    // The portable word search needs no runtime CPU dispatch on each unfinished read.
-    memchr::arch::all::memchr::One::new(b'\n').iter(bytes).any(|at| {
+    // Select at compile time: neither the SSE2 search nor the portable word search needs a shared dispatch pointer.
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    let lf = memchr::arch::x86_64::sse2::memchr::One::new(b'\n').expect("SSE2 is enabled for this target");
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    let lf = memchr::arch::all::memchr::One::new(b'\n');
+    lf.iter(bytes).any(|at| {
         let rest = &bytes[at + 1..];
         rest.starts_with(b"\n") || rest.starts_with(b"\r\n")
     })
