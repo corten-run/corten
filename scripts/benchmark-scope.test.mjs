@@ -220,6 +220,62 @@ test("only a first direct main push reads the tip, before any heavy work can beg
   }
 });
 
+const longGateName = "Run the full HTTP/1.1 differential gate";
+const longTestName = "tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike";
+
+function rustWorkflow() {
+  return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
+}
+
+test("required rust includes the unconditionally run long release gate", () => {
+  const { rust, "rust-release": release } = rustWorkflow();
+  assert.ok(rust.needs.includes("rust-release"));
+  assert.match(rust.steps[0].run, /test "\$\{\{ needs\.rust-release\.result \}\}" = success$/m);
+  assert.equal(release["continue-on-error"], undefined);
+  const index = release.steps.findIndex(step => step.name === longGateName);
+  assert.ok(index > 0);
+  assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features");
+  const step = release.steps[index];
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.equal(step.shell, "bash");
+  for (const word of [longTestName, "--exact", "--ignored"]) {
+    assert.ok(step.run.split(/\s+/).includes(word), word);
+  }
+});
+
+test("the long release gate fails closed on missing tests, missing reports and Cargo failures", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-h1-long-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "cargo"), '#!/bin/bash\nprintf "%s\\n" "$SUMMARY" "$REPORT"\nexit "$STATUS"\n', { mode: 0o755 });
+  const { rust, "rust-release": release } = rustWorkflow();
+  const gate = release.steps.find(step => step.name === longGateName);
+  const run = (/** @type {string} */ script, /** @type {NodeJS.ProcessEnv} */ env) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+      env: { ...process.env, ...env }, encoding: "utf8", timeout: 10_000,
+    });
+  const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
+  const report = "H1 FUZZ seed=20261124 streams=252454";
+  for (const [SUMMARY, REPORT, STATUS, want] of /** @type {[string, string, string, number][]} */ ([
+    [pass, report, "0", 0],
+    ["test result: ok. 0 passed; 0 failed; 0 ignored;", report, "0", 1],
+    ["test result: ok. 0 passed; 0 failed; 1 ignored;", report, "0", 1],
+    [`${pass}\n${pass}`, report, "0", 1],
+    [pass, "not a gate report", "0", 1],
+    [pass, report, "101", 101],
+  ])) {
+    const result = run(gate.run, { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY, REPORT, STATUS });
+    assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
+  }
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    const script = rust.steps[0].run.replaceAll("${{ needs.rust-checks.result }}", "success")
+      .replaceAll("${{ needs.rust-release.result }}", result);
+    assert.equal(run(script, {}).status, result === "success" ? 0 : 1, result);
+  }
+});
+
 test("the main-tip Bash step checks the newer push and stops the older push even if it arrives last", {
   skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
 }, t => {

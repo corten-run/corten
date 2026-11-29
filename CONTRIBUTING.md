@@ -298,13 +298,17 @@ supported Rust floor. `request-cost`, the one job of the `Request Cost` workflow
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
-The `h1-long` job also runs in parallel, on every CI candidate with no path filter. It runs
-[the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1) in release mode,
-with the fixed streams and 250,000 seeded streams. It fails unless exactly one test runs,
-reports its counts and passes; `rust` does not pass if `h1-long` fails, is cancelled or is skipped.
-A pull request that changes either connection reports the seed, stream counts and totals for
-listed differences from the job log for its candidate. A local run does not replace the hosted
-check.
+The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
+after the release suite, with no path filter. It requires one passing test and its report of
+fixed and 250,000 seeded streams. A pull request that changes either connection reports the seed,
+stream counts and listed-difference totals from its candidate's CI log.
+
+Hosted coverage starts when the change adding this step merges. The required `rust` check
+covers the candidate merge as of the run, not a new candidate if its base advances afterward.
+A `rust` result from before the step existed does not cover the long run. If the base advances
+without another PR run, CI can catch a difference after landing when it checks the `main` tip;
+it cannot prevent that merge. A local run does not replace the hosted check.
+
 The three example groups use the pinned Playwright image directly. Two more groups run the
 benchmark checks beside them: `benchmark-checks` runs the `npm-check` part, and
 `benchmark-apparatus` runs the marketplace browser oracle and the native workload group

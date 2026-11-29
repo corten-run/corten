@@ -13489,11 +13489,17 @@ rules something out.
     shown the gate what it lacked.) A difference of any other
     class fails the run, so the list grows
     only by a change to this Choice. The suite runs 3,000 streams made at random behind the fixed
-    ones on every `cargo test`. The hosted CI job `h1-long` explicitly runs the ignored test in
-    release mode on every candidate, with the fixed streams and 250,000 made at random with the
-    same seed. The required `rust` check needs that run to pass. A pull request that changes
-    either connection reports the run's seed and counts from the job log. What the gate does
-    not send is listed under what would make the connection the default, below.
+    ones on every `cargo test`. The required `rust` check uses `rust-release` to run the ignored
+    test with the fixed streams and 250,000 made at random. In that canonical run the test
+    checks the seed, generated stream count and listed-difference total against its recorded
+    expectations. A pull request that changes either connection reports the seed and counts from
+    its CI log and updates a changed expected total in the same change.
+
+    Hosted coverage starts at the merge that adds the long run to required CI, and covers only
+    the pull request candidates and `main` tips CI tested. An older `rust` result does not cover
+    the long run. If the base advances after a pull request's check without another run, CI can
+    catch a difference on the tested `main` tip after landing; it does not prevent that merge.
+    What the gate does not send is listed under what would make the connection the default, below.
 
     **What the gate met in hyper.** Over the pipes that hold little, two streams of the first
     run differed for a reason that is hyper 1.12.0's own, on both servers, since a request with
@@ -13582,9 +13588,11 @@ rules something out.
     reads a CPU-cost win on the requests without a body and meets +1% on the others, and a cycles
     run with a browser's header lines compares the switch on against off; a security review of the connection and
     the gate has been made by someone who wrote neither, with nothing it found left open; the
-    gate, or a fixed test where the gate cannot, covers what it does not send today; and the gate
-    has run on every change to either connection since with no new class. What the gate does not
-    send today, each named by a review: an answer whose body fails, has trailers, or is cut by
+    gate, or a fixed test where the gate cannot, covers what it does not send today; and, from
+    the merge that adds the long run to required CI, it has passed with no new class for every
+    change to either connection in the candidates and `main` tips CI tested. The commit that
+    makes the connection the default must itself have a passing long run as `main`'s tip.
+    What the gate does not send today, each named by a review: an answer whose body fails, has trailers, or is cut by
     its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests cover a
     failing and a panicking body, trailers and a `101` nobody asked for, on both connections);
     a request with a body over a pipe that holds little (above); a stream longer than one of
@@ -13647,7 +13655,7 @@ rules something out.
     same ruling the `post` and `deep` figures stand without a rerun. The kit compared the
     answer to one `GET` of the path. For the actual `POST` and 16-at-a-time pipeline, the
     only answer check was `wrk`'s failed-request count, zero in every turn);
-    measured (the gate's long run, seed 20261124, at `568aa8d1a`: 252,454 streams, 252,276
+    measured (the gate's historical local long run, seed 20261124, at `568aa8d1a`: 252,454 streams, 252,276
     answered alike, the app answering in 177,925 of them, 178 in the one listed class, none
     failed; one run, which the same seed repeats; before its app had a route whose body
     waits, at `553b27040`, 252,282 were answered alike and 172 listed, none failed, the same
@@ -13655,6 +13663,9 @@ rules something out.
     that route and before the look it asked for, at `506c25c8c`, 45 failed; and at
     `7076a0c95` and `423722c21`, which looked for a client's end less often, 24 and 8 streams
     failed, as told above);
+    measured (one [hosted rehearsal of the long gate](https://github.com/corten-run/corten/actions/runs/46214777453/job/141196255139)
+    on the candidate merge for pull request head `a6c49bda4`: the same seed and counts, before the start of
+    required hosted coverage on `main`);
     measured (peak memory under the HttpArena harness's attacks, each in a fresh 4 GiB container
     on CPUs of its own, under an app for that harness that is not in this
     repository, with jemalloc as the starter image preloads it but a 64 KiB thread cache: the
