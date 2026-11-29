@@ -13863,11 +13863,23 @@ rules something out.
     for only where the answer's body is asked for, so an answer with nothing to write behind
     its head (to a `HEAD`, a 304, an empty body) was sent to a client that had closed its side
     behind a body ended in the piece hyper read ahead, which hyper answers nothing. The gate's
-    long run at `722b6ac8f` met that in three streams of 255,174 (59355, 180563 and 230152 of
+    long run at `c39d881dd` met that in three streams of 255,174 (59355, 180563 and 230152 of
     seed 20261124), and they fail as well with this connection's code at `0a90cf296`. Such an
     answer is now given up as any other is (`Conn::ended_ahead_and_left`), and
     `an_answer_without_a_body_is_not_sent_to_a_client_gone_behind_a_body_hyper_read_to_its_end`
-    sends each, reduced, to a client that leaves and to one that stays.
+    sends each, reduced, to a client that closes only its sending side and to one that stays.
+    It holds both connections to the expected final statuses and to the `100 Continue` bytes
+    in the `Expect` case.
+
+    [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6) notes that
+    a client's write half-close does not mean it no longer wants a reply. That argues against
+    the existing rule as a whole (A client that closes its side, above), not just its use for
+    an answer without a body. The [maintainer decided on 2026-11-29](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
+    that a complete request will get its answer after a write half-close, and the connection
+    will then close. The rule will change in its own pull request, with the decision to make
+    this connection the default
+    ([#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406)).
+    Until then the same rule applies throughout the connection, including to this bodyless answer.
 
     Three things here are not hyper's, and cannot be made so by a look. Each comes from what
     hyper has read by a time and this connection has not: hyper reads a piece of a body ahead
@@ -14028,7 +14040,9 @@ rules something out.
     **The gate** (`crates/corten/src/tests/h1_fuzz.rs`). The same bytes are sent to one app served
     by hyper's connection and by Corten's own, over pipes in memory with time paused, and what
     each sends back is compared as the bytes it was, with nothing passed over but the value of an
-    answer's own `Date`. A stream is one to four requests made from
+    answer's own `Date`. Dates are masked once over the whole capture. The snapshot boundary is
+    mapped into that capture, so a cut inside a date does not leak its value or move unmasked
+    bytes to the wrong phase. A stream is one to four requests made from
     a grammar of what clients and attackers send, changed at random three times in ten, cut into
     several writes one time in three, with a request every server answers sent behind it to show
     where each took the last message to end; before those come fixed streams cut and ended at
@@ -14060,11 +14074,14 @@ rules something out.
     body for an LF with no CR before it among its trailers, or a head for a `Content-Length`
     and a `Transfer-Encoding` together, by the bytes of the refused request and the connection's
     own count of each, and then closed. The judge compares the response bytes before that
-    request, other than `Date`, whether or not Corten answered the refused request. A stream in
-    which it is the laxer is never of either class (`the_judge_names_each_kind_of_difference`
-    holds the judge to both, including differences in earlier headers and bodies). The first: a head that reaches the app's limit unfinished and is
-    malformed further on is refused by both, with 400 by one and 431 by the other. Which
-    refusal is seen depends on where the reads end. Corten refuses an unfinished head at the
+    request, other than `Date`. For bare LF it permits no final response, but requires a
+    complete head if one started: a streaming body may fail after the head has gone out. For
+    both framing fields it requires a complete server 400 with a zero-length body. A stream
+    in which Corten is laxer is never of either class (`the_judge_names_each_kind_of_difference`
+    holds the judge to both, including differences in earlier headers and bodies and partial
+    refusals). The first class also requires complete server refusals with zero-length bodies:
+    a head that reaches the app's limit unfinished and is malformed further on is refused by
+    both, with 400 by one and 431 by the other. Which refusal is seen depends on where the reads end. Corten refuses an unfinished head at the
     limit; bytes already in the buffer may include more than the limit, for instance from the
     read that finished the previous body. The limit still bounds the size of a head Corten
     accepts. That class is of the head that was refused and not of the stream:
@@ -14634,7 +14651,9 @@ rules something out.
     switch on is found, or its peak comes within what its runs vary by; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; the look for a client's end is found to be more
-    than hyper's own, or a way is found to know the client's end without it; the kit's cases
+    than hyper's own, or a way is found to know the client's end without it; the separate change
+    to answer a complete request after a write half-close is taken up for the default decision,
+    when the gate's requirement of no new class must also be revisited; the kit's cases
     with the switch on count a case further from the counts above, taken with the call added
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
     probes are not one program; cycles of a request with a browser's header lines are read

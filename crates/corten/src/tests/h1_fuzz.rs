@@ -442,8 +442,11 @@ fn refusal_alike(outcome: &Outcome) -> Option<Outcome> {
         };
         empty_refusal(&sent[at..], code).then(|| Sent([&sent[..at], version, b" 4xx", &sent[end..]].concat()))
     };
-    let (before, after) = (outcome.before.clone(), outcome.after.clone());
-    let (before, after) = if answers(&after.0).is_empty() { (alike(&before)?, after) } else { (before, alike(&after)?) };
+    let (before, after) = if outcome.after.0.is_empty() {
+        (alike(&outcome.before)?, Sent::default())
+    } else {
+        (outcome.before.clone(), alike(&outcome.after)?)
+    };
     Some(Outcome { before, closed: outcome.closed, after, closed_after: outcome.closed_after })
 }
 
@@ -1597,7 +1600,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         const EXPECTED_SEED: u64 = 20_261_124;
         const EXPECTED_GENERATED: usize = 250_000;
         // Pinned at `659be93f1`: head at the limit, bare LF among trailers, and length with
-        // chunks (209 + 6 + 54). Choice 78 records the runs against later revisions.
+        // chunks (209 + 6 + 54). Later runs: docs/design.md#choice-own-http1.
         const EXPECTED_LISTED: usize = 269;
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
