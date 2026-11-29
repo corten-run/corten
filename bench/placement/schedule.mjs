@@ -23,17 +23,18 @@ export function shuffled(n, u) {
 export const comparisons = (part, w) => (part === "pilot" ? [`pilot-${w}`] : [`aa-${w}`, `change-${w}`]);
 
 /** The binaries of placement i (1-based) of a comparison, A then B, from the workload's pad lists. */
-export function sides(comparison, i, P, Q) {
+export function sides(comparison, i, P, Q, balancedPhase = false) {
   const p = P[i - 1], q = Q[i - 1];
   if (/^(pilot|aa)-/.test(comparison)) return [`base-p${p}`, `base-p${q}`];
-  if (/^change-/.test(comparison)) return [`base-p${p}`, `head-p${p}`];
+  if (/^change-/.test(comparison)) return [`base-p${p}`, `head-p${balancedPhase ? q : p}`];
   throw new Error(`no comparison ${comparison}`);
 }
 
-export function schedule(part, w, K, seed) {
+export function schedule(part, w, K, seed, balancedPhase = false) {
   if (!PARTS.includes(part) || !/^[a-z]+$/.test(w ?? "")) throw new Error(`schedule: no part ${part} or workload ${w}`);
   if (!Number.isInteger(K) || K < 1 || !Number.isInteger(seed) || seed < 0) throw new Error(`schedule: no usable K or seed (${K}, ${seed})`);
-  const order = shuffled(K, rng(seed)), cs = comparisons(part, w), out = [];
+  const random = rng(seed), indices = shuffled(K, random), cs = comparisons(part, w), out = [];
+  const order = balancedPhase ? indices.flatMap((b) => shuffled(4, random).map((i) => 4 * (b - 1) + i)) : indices;
   order.forEach((i, k) => { for (const c of k % 2 ? [...cs].reverse() : cs) out.push({ seq: out.length + 1, comparison: c, i }); });
   return out;
 }

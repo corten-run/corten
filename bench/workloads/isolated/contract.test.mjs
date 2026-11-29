@@ -149,7 +149,7 @@ test("mixed keeps native functional defaults separate from explicit measurement"
   assert.equal(ordinary.resources.functional.capture.cpu, 2);
   assert.equal(measured.execution.effectiveOptions.measure, true);
   for (const [key, value] of Object.entries({ profile: "defaults", seed: 42, clients: 2, repetitions: 1, passes: 3, duration: 120,
-    warmup: 15, calibration: 30, tailSeconds: 120, maxCycles: 16, slowDelayMs: 40000, requestTimeoutMs: 60000 })) {
+    warmup: 15, calibration: 30, tailSeconds: 120, maxCycles: 64, slowDelayMs: 40000, requestTimeoutMs: 60000 })) {
     assert.equal(measured.execution.effectiveOptions[key], value, key);
   }
   assert.equal(measured.resources.measurement.cpu.load.cpuset, "4-7");

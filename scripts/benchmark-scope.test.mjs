@@ -79,6 +79,20 @@ test("fleet controller changes keep the harness, Corten build, JSON and evidence
   }
 });
 
+test("the Catalog guide keeps its evidence checks and cannot hide a shared checker or adapter", () => {
+  const guide = "bench/catalog/README.md";
+  assert.deepEqual(selectScope(allApps, [guide]), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence([guide]), true);
+  assert.equal(selectKernel([guide]), true);
+  for (const neighbor of ["bench/catalog/check.mjs", "bench/catalog/new/README.md"]) {
+    for (const paths of [[guide, neighbor], [neighbor, guide]]) {
+      assert.deepEqual(selectScope(allApps, paths), { apps: allApps, json: true });
+    }
+  }
+  assert.deepEqual(selectScope(allApps, [guide, "bench/fullstack/apps/gin/Dockerfile"]),
+    { apps: allApps.filter(app => app === "corten" || app === "gin"), json: true });
+});
+
 test("the workload overview keeps Corten and JSON checks without hiding shared input changes", () => {
   const overview = "bench/workloads/README.md";
   assert.deepEqual(selectScope(allApps, [overview]), { apps: ["corten"], json: true });
