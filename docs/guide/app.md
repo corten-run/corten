@@ -223,8 +223,12 @@ with the switch off.
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
 with an unknown length ends at EOF, even if its `Connection` header says `keep-alive`. A
-fixed-length reply, `HEAD`, or a reply with no content can leave the connection open. Neither
-chunked coding nor trailers are sent on HTTP/1.0. `Host` may be absent, but is checked when
+fixed-length reply, `HEAD`, or a reply with no content can leave the connection open only if the
+reply also says `keep-alive` and does not say `close`. Corten adds the token to an app-authored
+HTTP/1.1 reply when the connection can still be kept; a reply authored with another version
+has to supply it. An HTTP/1.0 reply with a non-decimal `Content-Length` is refused before its
+head is sent. Decimal lengths on `HEAD` and `304` describe the representation, not the bytes on
+the wire. Neither chunked coding nor trailers are sent on HTTP/1.0. `Host` may be absent, but is checked when
 supplied. A fixed-length request body is read normally, `Transfer-Encoding` is refused with
 400, and `Expect: 100-continue` is ignored. A parser refusal on Corten's connection uses the
 last accepted request's version, or HTTP/1.1 if there has been none.
@@ -435,9 +439,10 @@ response is ready, including the error page's waits, not the time to transmit th
 `bytes` is the final body's known size, or the string `"stream"` when its size is unknown;
 logging never consumes a stream or waits for it to close. A connection rejected before it
 reaches the router, such as a head too large for the HTTP parser, has no access event.
-A final `100` or `103` from a handler or layer, which the HTTP/1 server cannot send as a final
-answer and replaces with an empty `500` before closing the connection, is logged as that `500`;
-a `101` is logged as itself.
+An informational status that the HTTP/1 server replaces with an empty `500` is logged as that
+`500`, with zero bytes. That includes a final `100`, `102`, or `103` on either connection, and a
+final `101` on Corten's own connection answering HTTP/1.0. A `101` that the server sends as such
+is logged as `101`.
 A response future dropped before its response is ready (a connection that ended, a timeout of
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.

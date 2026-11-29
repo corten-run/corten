@@ -7313,9 +7313,10 @@ rules something out.
     and an event through the existing tracing subscriber after the response is finished.**
     `App::access_log(true)` emits an `INFO` event with target `corten::access`, with method,
     path without the query, the route that answered when one did, final status, final body's known size
-    (or `"stream"`) and elapsed time until the response is ready. The status is what the client
-    gets: a final `100` or `103`, which hyper's HTTP/1 server replaces with an empty `500` before
-    closing the connection, is logged as that `500`, and a `101` as itself. A response future
+    (or `"stream"`) and elapsed time until the response is ready. When the HTTP/1 encoder
+    replaces a final informational status with an empty `500`, the event records `500` and zero
+    bytes. On Corten's own connection this includes a `101` answering HTTP/1.0; a `101` sent as
+    such is logged as `101`. A response future
     dropped before it is ready writes nothing; a ready response's line is not changed by a later
     disconnect. It sees the host check's
     `421` and `400`, cross-site refusals, error-page replacements, conditional `304`s, compression and
@@ -13068,10 +13069,11 @@ rules something out.
     **HTTP/1.0 on Corten's connection.** The request defaults to close and opts in with an
     exact `keep-alive` token, compared without case in the comma-separated lists of all
     `Connection` fields, with `close` taking precedence wherever it occurs (RFC 9112 9.3).
-    The answer uses HTTP/1.0. As with hyper, an app-authored HTTP/1.0 answer must supply its
-    own keep-alive token, and for an app-authored HTTP/1.1 answer the connection adds one if
-    it still wants to persist. An answer's `close` is honored. A fixed-length answer, `HEAD`
-    or a status without content can delimit itself. A response body with no length ends at EOF
+    The answer uses HTTP/1.0. For an app-authored HTTP/1.1 answer the connection adds a
+    keep-alive token if it still wants to persist. For an answer authored with another
+    version, the connection stays open only if the answer supplies the token. An answer's
+    `close` is honored. A fixed-length answer, `HEAD` or a status without content can delimit
+    itself. A response body with no length ends at EOF
     even if its header said keep-alive. No chunked coding or trailers are sent. `Host` may be
     absent and the common host check still checks it when supplied. A fixed-length request body
     is read, a transfer coding is refused, and `Expect` and `Upgrade` have no protocol effect
@@ -13079,13 +13081,18 @@ rules something out.
     refusal uses that version, defaulting to HTTP/1.1, with no `Connection` line for HTTP/1.0.
 
     The ordinary cases are compared with hyper 1.12.0 in `tests/h1.rs` and the split-at-each-byte
-    cases in `tests/h1_fuzz.rs`. Two handler behaviors are not copied: serving an informational
-    status as a final answer returns an HTTP/1.0 500, including an unrequested `101` (hyper sends
-    the `101` and closes, or writes an HTTP/1.1 500 for another informational status);
-    `http_1_0_does_not_send_a_switch_or_an_interim_answer` holds both. A `204` cannot carry
-    `Content-Length` (RFC 9110 8.6), and an explicit length on a sized body must match the bytes
-    the encoder will write before the header can go; hyper can write the app's line as given.
-    `http_1_0_does_not_advertise_a_length_it_cannot_send` holds those outcomes.
+    cases in `tests/h1_fuzz.rs`. A final informational status returns an HTTP/1.0 500, including
+    an unrequested `101` (hyper sends the `101` and closes, or writes an HTTP/1.1 500 for another
+    informational status); `http_1_0_does_not_send_a_switch_or_an_interim_answer` holds both.
+    An app-authored HTTP/2 reply without a keep-alive token goes out as HTTP/1.0 and closes here;
+    hyper rewrites its version but can reuse the socket without the token.
+    `http_1_0_normalizes_an_application_response` holds that difference (RFC 9112 9.3).
+    A supplied `Content-Length` has to be decimal regardless of the response status (RFC 9110
+    8.6). `HEAD` and `304` lengths describe the representation, not the bytes sent. A `204` cannot
+    carry a length, and an explicit length on a sized body that is sent must match the bytes
+    the encoder will write. Hyper can write the app's line as given; the tests
+    `http_1_0_does_not_advertise_a_length_it_cannot_send` and
+    `http_1_0_length_metadata_is_decimal_without_counting_absent_content` hold those differences.
 
     **Where a connection becomes hyper's.** The handoff used to include HTTP/1.0 requests
     with any `Connection` value containing `keep-alive` as a substring. That test is gone.
@@ -13444,10 +13451,10 @@ rules something out.
     reasoned (the native HTTP/1.0 path reuses the existing framing and host checks and treats
     a refusal as part of the last version that parsed successfully, not the version in an
     unaccepted request);
-    reasoned (a header told by its name alone cannot be read differently by two servers, so the
-    handoff rule cannot disagree with hyper about whether a request asks to switch; the bytes
-    hyper is given are the ones the client sent, since none is taken before the rule has
-    decided; in a stream longer than one of hyper's reads the cut of an unread body falls
+    reasoned (the `Upgrade` header name or `CONNECT` method selects hyper before this connection
+    interprets the request; selecting hyper does not mean the request asks to switch. Hyper
+    decides what to do with the unconsumed bytes the client sent, including ignoring `Upgrade`
+    for HTTP/1.0 negotiation. In a stream longer than one of hyper's reads the cut of an unread body falls
     elsewhere, as one test fixes, which only changes whether the requests behind it are
     answered or the connection closed; no difference from hyper listed above has a request
     begin at a byte its framing does not give: a body is read to the end its head frames, by

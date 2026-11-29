@@ -300,7 +300,12 @@ pub(crate) fn build(
     let (mut parts, ()) = http::Request::new(()).into_parts();
     parts.method = method;
     parts.uri = uri;
-    parts.version = if http11 { Version::HTTP_11 } else { Version::HTTP_10 };
+    parts.version = if http11 {
+        Version::HTTP_11
+    } else {
+        parts.extensions.insert(OwnHttp10);
+        Version::HTTP_10
+    };
     parts.headers = headers;
     Ok(Head { parts, keep_alive })
 }
@@ -360,8 +365,22 @@ pub(crate) struct Asked {
     pub keep_alive: bool,
 }
 
+/// An HTTP/1.0 request whose answer Corten, not hyper, will encode. The access log needs this
+/// distinction because hyper can send a `101` in HTTP/1.0 and this connection cannot.
+#[derive(Clone)]
+pub(crate) struct OwnHttp10;
+
+/// The final status when an HTTP/1 encoder has to substitute an empty `500` for an interim answer.
+pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
+    if status.is_informational() && !(sends_101 && status == StatusCode::SWITCHING_PROTOCOLS) {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        status
+    }
+}
+
 /// A head that cannot be sent (a `Content-Length` that is not a number, a version HTTP/1.1 cannot
-/// say): nothing of it is written and the connection closes, as with hyper.
+/// say): nothing of it is written and the connection closes.
 #[derive(Debug)]
 pub(crate) struct Unsendable;
 
@@ -386,20 +405,24 @@ pub(crate) fn write(
     let start = out.len();
     let mut keep_alive = asked.keep_alive;
     let mut version = version;
-    // What hyper's `enforce_version` does to the head before it is written.
     if !asked.http11 {
-        // An HTTP/1.0 client keeps the connection only if the answer says `keep-alive`.
+        // Reuse requires a `keep-alive` token on the wire. As hyper does, we can add it to a
+        // reply authored as HTTP/1.1; unlike hyper, rewriting HTTP/2 alone cannot keep the socket.
         let says = headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "keep-alive"));
         if !says {
-            match version {
-                Version::HTTP_10 => keep_alive = false,
-                Version::HTTP_11 if keep_alive => {
-                    headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
-                }
-                _ => {}
+            if version == Version::HTTP_11 && keep_alive {
+                headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+            } else {
+                keep_alive = false;
             }
         }
         version = Version::HTTP_10;
+        for value in headers.get_all(header::CONTENT_LENGTH) {
+            let value = value.as_bytes();
+            if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+                return Err(Unsendable);
+            }
+        }
         if status == StatusCode::NO_CONTENT {
             headers.remove(header::CONTENT_LENGTH);
         } else if can_chunk(status, asked) {
@@ -416,22 +439,20 @@ pub(crate) fn write(
     }
     let mut body = body;
     let mut wrote_len = false;
-    let mut failed = false;
     let mut last = !keep_alive;
-    if status == StatusCode::SWITCHING_PROTOCOLS && asked.http11 {
-        // To a request that did not ask to switch (one that asks is hyper's): sent, and closed.
-        last = true;
-    } else if status.is_informational() {
-        // A handler's final answer cannot be interim or switch an HTTP/1.0 connection.
+    let sent = final_status(status, asked.http11);
+    if sent != status {
         headers.clear();
         body = Known::Nothing;
         if asked.http11 {
             version = Version::HTTP_11;
         }
-        failed = true;
+        last = true;
+    } else if status == StatusCode::SWITCHING_PROTOCOLS {
+        // To a request that did not ask to switch (one that asks is hyper's): sent, and closed.
         last = true;
     }
-    let status = if failed { StatusCode::INTERNAL_SERVER_ERROR } else { status };
+    let status = sent;
     out.reserve(30 + headers.len() * 30);
     if version != Version::HTTP_10 && status == StatusCode::OK {
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
@@ -591,9 +612,6 @@ pub(crate) fn write(
         out.extend_from_slice(b"date: ");
         date(out);
         out.extend_from_slice(b"\r\n\r\n");
-    }
-    if failed {
-        return Ok((Coding::Length(0), true));
     }
     Ok((coding, last))
 }
