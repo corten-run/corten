@@ -821,8 +821,10 @@ terminal clock of the verified empty command lifetime. Both clocks must
 support the wait, the workers must be gone, and the final boundary must pass
 the ordinary cleanup checks. In-window workers, missing proof, survivors and
 foreign processes still block advancement. The untimed JSON preparation
-keeps its existing pre-phase cutoff. The offline timing phase's zero-SYN
-qualification fence stays open through the settle wait and second census.
+keeps its existing pre-phase cutoff. A shared daemon/worker binary is covered by the
+[udev settle proof](isolated/CAMPAIGN.md#post-command-udev-settle).
+The offline timing phase's zero-SYN qualification fence stays open through the
+settle wait and second census.
 A denied SYN after native command exit can still disqualify the phase; keep
 probes stopped throughout the fenced phase, not just during measurement.
 This does not change the measured workload window or qualify older evidence:
@@ -2381,6 +2383,8 @@ replay result refuses. This route records only `destroyedAt`; it cannot connect
 to the guest or send another DELETE. Other collection paths keep their source
 requirements.
 
+Ordinary local collection allows 15 minutes per replay. A timed-out or cancelled
+replay does not qualify a result. Replay is not part of framework timing.
 If a completed monitored child already has a saved archive and extraction but
 ordinary replay exceeded its deadline, run the
 `cloud-production.mjs ROUND --state-dir PATH --collect --sealed-measured-checkout CHECKOUT --print-approval`
@@ -2700,6 +2704,9 @@ The public classification survives cached teardown and failed create reconciliat
 diagnostic only and changes no action schema, ownership proof, retry, deadline,
 approval, uncertainty or lock-release rule. Missing/invalid diagnostics remain
 generic errors, not evidence about the provider's response.
+`provider-request-deadline` replaces the generic command failure when the budget
+expires before the first HTTP request starts. A phase that already has a more
+specific diagnosis keeps it. Neither label authorizes a retry.
 For native account-request failures, the optional closed `detail` is the rejection
 site: `internal-refusal`, `connect`, `send`, `request-error`, `response-error`,
 `response-aborted`, `response-status`, `body-limit`, `invalid-json`, `deadline` or
@@ -3468,6 +3475,17 @@ rmdir -- "$WORK_PARENT"
 ```
 
 ## Readiness And Verification
+
+Before allocating a host, verify the merged commit's successful
+[Benchmark Evidence](../../.github/workflows/benchmark-evidence.yml) jobs. If replay
+passed but the push skipped native Linux, dispatch on `main` with `native_only=true`.
+Default manual inputs run all suites. Check the run's SHA and required job results.
+Neither mode allocates a host or produces timings.
+
+For Fullstack Browser, [script-disabled document journeys](../fullstack-browser/LIFECYCLE.md#script-disabled-full-document-journeys)
+are functional proof, not a timing comparison.
+
+For a local replay, follow [Building the CI image locally](../../CONTRIBUTING.md#building-the-ci-image-locally).
 
 Fresh independent exact-head review cleared the provider worker-snapshot security
 repair, including the complete executable closure and pre-unlock shutdown boundary.

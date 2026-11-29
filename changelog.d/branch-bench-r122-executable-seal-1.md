@@ -1,0 +1,1 @@
+- Official Fullstack Browser runs seal sampled executables from their own built images before image removal, then verify the bytes again at command end. Other executable proofs and saved formats are unchanged. See [kernel lifetime observations](https://github.com/corten-run/corten/blob/main/bench/workloads/isolated/CAMPAIGN.md#kernel-lifetime-observations).

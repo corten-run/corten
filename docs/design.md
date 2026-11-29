@@ -12029,6 +12029,14 @@ rules something out.
     [design Choice 72](#choice-placement-runs) gives against gating a release: it reads every
     change since that release together and cannot attribute a cost to one.
 
+    There is one narrower decision within the measured way. A maintainer may accept a
+    measured cost on an exceptional path to restore correct or private behavior under
+    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests). A correct refusal need not
+    be as cheap as an incorrect one. The affected-path comparison shows what correctness
+    costs in the units actually read; the ordinary control and independent review check
+    that unrelated requests do not pay for it. Neither establishes a cycle bound. This
+    is a judgment about an acceptable cost, not a new performance threshold.
+
     The budget is +0.5% of base's instructions in a case, about 95 on `get`. It is a proposal,
     not a measured threshold. It is well over what repeats of one binary differ by, 4 at most,
     0.02% of `get`'s count. It is not well over what two builds can differ by. The kit's page
@@ -12295,7 +12303,10 @@ rules something out.
     fail on its counts, from one that is counted, and leaves nobody saying a change is none of
     the kinds a count cannot judge.
 
-    Stands on: bet (a change of none of the listed kinds whose count stays inside the budget
+    Stands on: bet (for an exceptional-path correctness fix, verified replies, representative
+    ordinary controls and independent review can support accepting its measured cost without
+    bounding its cycles: none of these proves an unmeasured path is unaffected);
+    bet (a change of none of the listed kinds whose count stays inside the budget
     costs a request under +1% of its cycles, which nothing has measured, the figure being a
     proposal; a difference between two commits inside the budget is the change's and not the
     build's, which the kit's page says is not known; the list names the ways a change costs
@@ -12352,7 +12363,8 @@ rules something out.
     fast: a claim has the number that can see it behind it, instructions where a count sees
     the change and cycles where only cycles do, README Values).
 
-    Revisit when: the kit's counts of a release's candidate against the last release's tag,
+    Revisit when: a fix accepted on exceptional-path evidence is later shown to regress
+    ordinary requests; the kit's counts of a release's candidate against the last release's tag,
     which [RELEASING.md](../RELEASING.md#readiness-checkpoints) has a release take, are over 2%
     more in a case (four budgets, a proposal as the budget is) at a release after the first to
     record them, whose count is the baseline, the changes before it not having been counted,
@@ -12407,7 +12419,10 @@ rules something out.
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change.
 
-    Last checked: 2026-11-25, the kit's page read at `3eb752d8e` for its repeats and its builds
+    Last checked: 2026-11-28, the measured-way rules at `d3630d9d9` compared with the affected
+    refusal and ordinary control evidence reported in
+    [#2358 Drop a refused error page's ETag when the request observed a submit key](https://github.com/corten-run/corten/pull/2358)
+    (not a cycle measurement); 2026-11-25, the kit's page read at `3eb752d8e` for its repeats and its builds
     in five directories (taken on `c9666dc96`, not taken again), and
     [design Choice 72](#choice-placement-runs) read at `9e209a32f` for the default band, the
     hours a reading across placements takes, the fourth run's 0.5% and the first run's reading
