@@ -13924,18 +13924,19 @@ rules something out.
     what its runs vary by (the flood's part was restated by the maintainer on 2026-11-29, in
     the decision linked above: it used to ask that the flood's peak with the switch on be no
     higher than with it off, which the answer count does not meet and which, by the kernel's
-    rule as it was read, a rule on the size of this connection's writes would not. Of the three
-    parts as restated, two are met for the build and the kernel that were read, `11c2397fa`,
+    rule as it was read, a rule on the size of this connection's writes would not. The three
+    parts as restated are met for the build and the kernel that were read, `11c2397fa`,
     since when no line of this connection outside its tests has changed, and not read again at
     a later head: the process held 30 to 41 MiB less, measured, and the difference at the
-    peak, about 5%, is recorded above. The middle part is not established and stays open. The
-    decision was put with one 32,768-byte segment as the bound on both, which the lists do not
-    bear out for either (the correction is beside the decision on the issue). What is known is
-    that the kernel's rule and its limits on a socket are the same for both and that the most
-    one socket held unsent was 119,168 bytes with the switch on against 324,544 with it off;
-    those maxima neither show nor rule out a common bound under the two ways of writing. It is
-    met when a shared bound is shown, or when the maintainer, having seen the correction, says
-    the same kernel rule and limits are enough);
+    peak, about 5%, is recorded above. The middle part is met by a second decision, not by a
+    measured bound. The first was put with one 32,768-byte segment as the bound on both, which
+    the lists do not bear out for either (the correction is beside the decision on the issue).
+    What is known is that the kernel's rule and its limits on a socket are the same for both
+    and that the most one socket held unsent was 119,168 bytes with the switch on against
+    324,544 with it off; those maxima neither show nor rule out a common bound under the two
+    ways of writing. The maintainer, having seen the correction, decided on 2026-11-29 that the
+    same kernel rule and limits on both, with the largest socket seen being hyper's, are enough
+    ([the decision](https://github.com/corten-run/corten/issues/2360#issuecomment-7257327158)));
     the handlers that run ahead of a client that does not read are held to a count that
     stands when handlers wait, and not by bytes of answers alone (met by the 16-answer limit
     between completed drains and flushes, above);
@@ -14144,7 +14145,8 @@ rules something out.
     bet (the maintainer's decision of 2026-11-29: about 5% more of a flood's peak, held by the
     kernel, is worth recording and not worth a system call on every pipelined request to
     remove; it was put with a bound of one segment a connection shared with hyper's, which the
-    lists left open);
+    lists left open, and a second decision that day took the same kernel rule and limits on
+    both as enough without one);
     platform (hyper 1.12.0 reads a request's head with httparse 1.10.1 under the settings and
     constructors `crates/corten/src/h1/head.rs` copies, writes an answer's head as that file
     writes it and its `Date` with httpdate 1.0.3, reads 8,192 bytes at first, keeps a
@@ -14236,7 +14238,8 @@ rules something out.
     pipelining flood with `MDA2AV/HttpArena@3388e45` on `11c2397fa` on a host with nothing
     beside the runs, nine runs each way, and every socket's memory in six more each way (seven
     for the most a socket held), with the maintainer's decision of that day on the flood's
-    condition, one part of which the lists leave open;
+    condition, and a second that day on the one part of it the lists leave without a shared
+    bound;
     2026-11-28, one release run of the long gate at `04e7ee02a`, seed 20261124, with 252,454
     streams, 252,276 answered alike, 178 in the one listed class and none failed;
     2026-11-28, the fixed, tagged comparisons in `crates/corten/src/tests/h1_compare.rs` on
