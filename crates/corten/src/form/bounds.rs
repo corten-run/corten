@@ -558,33 +558,8 @@ macro_rules! float {
                 (!text.starts_with('+') && digit_after).then_some(value)
             }
             fn on_step(self, from: Self, step: Self) -> bool {
-                // The steps nearest the value, each written in decimal as a browser would have
-                // it typed and read back as this type: the value is on a step when one reads as it.
-                let (Some(value), Some(from_at), Some(step_at)) = (Decimal::of(self), Decimal::of(from), Decimal::of(step)) else {
-                    return false;
-                };
-                // The nearest step exactly, in decimal, where the digits line up in an `i128`;
-                // else estimated in f64, whose error grows with the number of steps, so this path
-                // mostly refuses: no step near the estimate reads as the value.
-                let near = match value.steps_from(from_at, step_at) {
-                    Some(near) => near,
-                    None => {
-                        let near = ((self as f64 - from as f64) / step as f64).round();
-                        if near.is_nan() || near.abs() >= 1e30 {
-                            return false;
-                        }
-                        near as i128
-                    }
-                };
-                let (from, step) = (from_at, step_at);
-                [near - 1, near, near + 1].into_iter().any(|k| {
-                    let mut text = Buf { bytes: [0; 64], len: 0 };
-                    k >= 0
-                        && from.plus_steps(step, k).is_some_and(|(digits, exponent)| {
-                            use std::fmt::Write;
-                            write!(text, "{digits}e{exponent}").is_ok()
-                                && std::str::from_utf8(&text.bytes[..text.len]).ok().and_then(|t| t.parse::<$t>().ok()) == Some(self)
-                        })
+                FloatSteps::new(from, step).is_some_and(|grid| {
+                    grid.holds(self, || (self as f64 - from as f64) / step as f64)
                 })
             }
             fn shown(self, step: Self) -> String {
@@ -658,12 +633,19 @@ macro_rules! float {
                         return None;
                     }
                 }
-                if !(min <= value && value <= self && value.on_step(min, step)) {
+                if !(min <= value && value <= self) {
+                    return None;
+                }
+                // The handler uses canonical decimal operands, not the displayed hints. Prepare
+                // its grid once for both checks; a decimal rendering tie must not change either.
+                let grid = FloatSteps::new(min, step)?;
+                let holds = |v: Self| grid.holds(v, || (v as f64 - min as f64) / step as f64);
+                if !holds(value) {
                     return None;
                 }
                 // A typed cap may hold even if its displayed decimal is off the grid (f32
                 // in particular). Try it first only when the very same handler accepts it.
-                let alias = if self.on_step(min, step) { ",max" } else { "" };
+                let alias = if holds(self) { ",max" } else { "" };
                 Some(format!("{lo},{hi},{spacing},{end}{alias}"))
             }
         }
@@ -741,21 +723,6 @@ impl Decimal {
         Some(Decimal { digits: if negative { -digits } else { digits }, exponent })
     }
 
-    /// The whole number of `step`s nearest `self` from `from`: `None` when their digits do not
-    /// line up in an `i128`.
-    fn steps_from(self, from: Decimal, step: Decimal) -> Option<i128> {
-        let exponent = self.exponent.min(from.exponent).min(step.exponent);
-        let (apart, step) = (self.at(exponent)?.checked_sub(from.at(exponent)?)?, step.at(exponent)?);
-        let (whole, left) = (apart.div_euclid(step), apart.rem_euclid(step));
-        Some(if left >= step - left { whole + 1 } else { whole })
-    }
-
-    /// `self` plus `k` times `step`, exactly: digits and an exponent, `None` past an `i128`.
-    fn plus_steps(self, step: Decimal, k: i128) -> Option<(i128, i32)> {
-        let exponent = self.exponent.min(step.exponent);
-        Some((self.at(exponent)?.checked_add(step.at(exponent)?.checked_mul(k)?)?, exponent))
-    }
-
     /// The digits at a smaller `exponent`: `None` past an `i128`.
     fn at(self, exponent: i32) -> Option<i128> {
         if self.digits == 0 {
@@ -763,6 +730,59 @@ impl Decimal {
         }
         let shift = u32::try_from(self.exponent - exponent).ok()?;
         self.digits.checked_mul(10i128.checked_pow(shift)?)
+    }
+}
+
+/// The canonical origin and spacing lined up once, in units of `10^exponent`.
+struct FloatSteps {
+    base: i128,
+    step: i128,
+    exponent: i32,
+}
+
+impl FloatSteps {
+    fn new(from: impl std::fmt::LowerExp, step: impl std::fmt::LowerExp) -> Option<Self> {
+        let (from, step) = (Decimal::of(from)?, Decimal::of(step)?);
+        let exponent = from.exponent.min(step.exponent);
+        Some(Self { base: from.at(exponent)?, step: step.at(exponent)?, exponent })
+    }
+
+    fn nearest(&self, value: Decimal) -> Option<i128> {
+        let exponent = self.exponent.min(value.exponent);
+        let scale = 10_i128.checked_pow((self.exponent - exponent) as u32)?;
+        let apart = value.at(exponent)?.checked_sub(self.base.checked_mul(scale)?)?;
+        let step = self.step.checked_mul(scale)?;
+        let (whole, left) = (apart.div_euclid(step), apart.rem_euclid(step));
+        Some(if left >= step - left { whole + 1 } else { whole })
+    }
+
+    fn holds<T: std::fmt::LowerExp + std::str::FromStr + PartialEq + Copy>(
+        &self,
+        value: T,
+        estimate: impl FnOnce() -> f64,
+    ) -> bool {
+        let Some(decimal) = Decimal::of(value) else { return false };
+        let near = match self.nearest(decimal) {
+            Some(near) => near,
+            None => {
+                let near = estimate().round();
+                if near.is_nan() || near.abs() >= 1e30 {
+                    return false;
+                }
+                near as i128
+            }
+        };
+        // The same three steps, each written as a decimal and read back as the declared type.
+        // Try the nearest first: when it already reads as the value, the neighbors are irrelevant.
+        [near, near - 1, near + 1].into_iter().any(|k| {
+            use std::fmt::Write;
+            let mut text = Buf { bytes: [0; 64], len: 0 };
+            let digits = (k >= 0).then(|| self.step.checked_mul(k).and_then(|delta| self.base.checked_add(delta))).flatten();
+            digits.is_some_and(|digits| {
+                write!(text, "{digits}e{}", self.exponent).is_ok()
+                    && std::str::from_utf8(&text.bytes[..text.len]).ok().and_then(|t| t.parse::<T>().ok()) == Some(value)
+            })
+        })
     }
 }
 
