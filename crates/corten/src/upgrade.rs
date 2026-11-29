@@ -295,7 +295,6 @@ pub(crate) struct Native(Arc<Offer>);
 struct Commit(Native);
 
 struct Offer {
-    expects: bool,
     protocols: Vec<HeaderValue>,
     key: Option<HeaderValue>,
     version: Option<HeaderValue>,
@@ -314,6 +313,8 @@ enum Pending {
 /// Drop cancels it, so a stale upgrade cannot register or start work later.
 pub(crate) struct Offered {
     native: Native,
+    /// The client is still waiting for the connection to send 100 Continue.
+    pub(crate) expects: bool,
 }
 
 impl Offered {
@@ -323,18 +324,13 @@ impl Offered {
             return None;
         }
         let native = Native(Arc::new(Offer {
-            expects,
             protocols: headers.get_all(header::UPGRADE).iter().cloned().collect(),
             key: headers.get(header::SEC_WEBSOCKET_KEY).cloned(),
             version: headers.get(header::SEC_WEBSOCKET_VERSION).cloned(),
             pending: Mutex::new(Pending::Open),
         }));
         extensions.insert(native.clone());
-        Some(Self { native })
-    }
-
-    pub(crate) fn expects(&self) -> bool {
-        self.native.0.expects
+        Some(Self { native, expects })
     }
 
     pub(crate) fn selects(&self, res: &http::Response<crate::watch::Answered>) -> bool {

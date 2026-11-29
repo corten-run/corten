@@ -254,7 +254,7 @@ pub(crate) fn build(
     cached: &mut Option<HeaderMap>,
     feed: &mut Option<Feed>,
     limit: usize,
-    offered: &mut Option<crate::upgrade::Offered>,
+    switch: &mut Option<super::SwitchRequest>,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let uri = http::Uri::from_maybe_shared(bytes.slice(target.0..target.1)).map_err(|_| Refusal::Bad)?;
@@ -332,11 +332,6 @@ pub(crate) fn build(
         begin(feed, Said { framing, expects: expects && http11 }, bytes.len(), limit);
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
-    if upgrade && http11 && method == Method::GET {
-        *offered = crate::upgrade::Offered::from_upgrade(&headers, &mut parts.extensions, expects && framing != Framing::None);
-    } else if method == Method::CONNECT {
-        parts.extensions.insert(crate::access::NativeConnect);
-    }
     parts.method = method;
     parts.uri = uri;
     parts.version = if http11 {
@@ -346,7 +341,22 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
+    if upgrade || parts.method == Method::CONNECT {
+        *switch = switch_request(&mut parts, expects && framing != Framing::None);
+    }
     Ok(Head { parts, keep_alive })
+}
+
+#[cold]
+fn switch_request(parts: &mut http::request::Parts, expects: bool) -> Option<super::SwitchRequest> {
+    if parts.method == Method::CONNECT {
+        parts.extensions.insert(crate::access::NativeConnect);
+        Some(super::SwitchRequest::Connect)
+    } else if parts.method == Method::GET && parts.version == Version::HTTP_11 {
+        crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Upgrade)
+    } else {
+        None
+    }
 }
 
 /// Begins the body of a request whose head frames one: the connection's end of it, in `feed`,
@@ -847,10 +857,11 @@ mod tests {
                     let sent = Bytes::from(format!("{method} / {version}\r\n{name}: echo\r\nConnection: upgrade\r\n\r\n"));
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
-                    let mut offered = None;
-                    build(&sent, scanned, &indices, &mut None, &mut None, 1024, &mut offered).unwrap();
+                    let mut switch = None;
+                    build(&sent, scanned, &indices, &mut None, &mut None, 1024, &mut switch).unwrap();
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
-                    assert_eq!(offered.is_some(), offers, "{sent:?}");
+                    assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Upgrade(_))), offers, "{sent:?}");
+                    assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Connect)), method == "CONNECT", "{sent:?}");
                 }
             }
         }
