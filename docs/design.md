@@ -13660,9 +13660,18 @@ rules something out.
     shown the gate what it lacked.) A difference of any other
     class fails the run, so the list grows
     only by a change to this Choice. The suite runs 3,000 streams made at random behind the fixed
-    ones on every `cargo test`, and a run of 250,000, with the same seed, is an ignored test the
-    pull request that changes the connection reports. What the gate does not send is listed
-    under what would make the connection the default, below.
+    ones on every `cargo test`. The required `rust` check uses `rust-release` to run the ignored
+    test with the fixed streams and 250,000 made at random. In that canonical run the test
+    checks the seed, generated stream count and listed-difference total against its recorded
+    expectations. A pull request that changes either connection reports the seed and counts from
+    its CI log and updates a changed expected total in the same change.
+
+    Hosted coverage starts at the merge that adds the long run to required CI. The required
+    run tests the pull request's candidate merge as it stood when checked, and runs again on
+    tested `main` tips. An older `rust` result does not cover the long run. If the base advances
+    after a pull request's check without another run, CI can catch a difference on the tested
+    `main` tip after landing; it does not prevent that merge.
+    What the gate does not send is listed under what would make the connection the default, below.
 
     **What the gate met in hyper.** Over the pipes that hold little, two streams of the first
     run differed for a reason that is hyper 1.12.0's own, on both servers, since a request with
@@ -13876,16 +13885,31 @@ rules something out.
     connection with bodies nothing in cycles and no more memory than hyper's own; a placement run
     reads a CPU-cost win on the requests without a body and meets +1% on the others; a security
     review of the connection and the gate has been made by someone who wrote neither, with
-    nothing it found left open; the
-    gate, or a fixed test where the gate cannot, covers what it does not send today; the gate
-    has run on every change to either connection since with no new class; and cycles a request
-    with a browser's header lines are read across placements, the switch on against off, under a
-    plan declared before the run ([Choice 72](#choice-placement-runs)). The maintainer made that
-    last a condition on 2026-11-27 ([Choice 76](#choice-counted-or-measured)). No such reading
-    exists: the plan posted on
+    nothing it found left open; the gate, or a fixed test where the gate cannot, covers what it
+    does not send today; the tree that makes the connection the default passes the long run
+    as described below, with no new class; and cycles a request with a browser's header lines
+    are read across placements, the switch on against off, under a plan declared before the
+    run ([Choice 72](#choice-placement-runs)). The maintainer made that last a condition on
+    2026-11-27 ([Choice 76](#choice-counted-or-measured)). No such reading exists: the plan posted on
     [#2133 Answer an HTTP/1.1 connection's requests without a body on Corten's own connection when an app asks (App::own_http1, off unless set)](https://github.com/corten-run/corten/pull/2133)
     for this change's cycles sends no browser header lines (as described above). Until such a
-    reading is made a saving on a browser's request is claimed in instructions alone. What the gate does not
+    reading is made a saving on a browser's request is claimed in instructions alone.
+
+    The long run tests both connections on the tree as it stands, so a pass is evidence about
+    that tree and not about each change in it: a difference one change brings and a later one
+    removes before a tip is tested is never seen. This condition used to ask that the gate had
+    run on every change to either connection. The repository's branch rules stay as they are
+    (the maintainer's decision, 2026-11-29: no requirement that a branch be up to date and no
+    merge queue), and under them a candidate's run can be on an older base, so a run of every
+    change as it lands cannot be promised. The condition is therefore restated on trees, which
+    is narrower in that one respect and is what an app is given. A tip
+    the gate did not run on is not covered. The pull request that makes the connection the
+    default must pass the long run on its candidate merge before it merges, and the long
+    run on `main` must pass at that exact merge commit. If that run fails, turn the default
+    back off before releasing anything from `main`. No release is cut from a `main` tip
+    without a passing long run on that exact tip.
+
+    What the gate does not
     send today, each named by a review: an answer whose body fails, has trailers, or is cut by
     its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests on both
     connections cover a failing and a panicking body, an error between the two flush thresholds,
@@ -13970,7 +13994,9 @@ rules something out.
     failed; the long release run sent 252,454, with 252,272 alike, the app answering in
     178,556, with 182 in the one listed class and none failed; one run each. The extra random
     draws for browser lines change the corpus at the same seed: the earlier run without those
-    draws had 178 listed, and the old parser with the new generator also had 182);
+    draws had 178 listed, and the old parser with the new generator also had 182. The long
+    run's test expects 182 since `a304ff139`, the merge that brought that generator and the
+    expected total together, where one release run read the same figures);
     platform (the names Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2 send over HTTP/1.1
     on requests without a body, each in its case, as `scripts/request-heads.mjs` reads them
     through Playwright 1.65.1, one capture; that a browser on HTTP/2 or HTTP/3 sends names in
@@ -14003,14 +14029,17 @@ rules something out.
     252,272 answered alike, the app answering in 178,556 of them, 182 in the one listed class,
     none failed; the same figures on `2f8984ddc` with that gate. At `53c46ce23`, with the lines
     that list had, 252,260 answered alike, 178,547 reached the app and 194 were listed on both);
-    measured (the gate's long run, seed 20261124, at `568aa8d1a`: 252,454 streams, 252,276
-    answered alike, the app answering in 177,925 of them, 178 in the one listed class, none
-    failed; one run, which the same seed repeats; before its app had a route whose body
+    measured (the gate's historical local long run, seed 20261124, at `568aa8d1a`: 252,454
+    streams, 252,276 answered alike, the app answering in 177,925 of them, 178 in the one listed
+    class, none failed; one run, which the same seed repeats; before its app had a route whose body
     waits, at `553b27040`, 252,282 were answered alike and 172 listed, none failed, the same
     figures as at `36e5eb4db`, before the class was counted to the refused head's end; with
     that route and before the look it asked for, at `506c25c8c`, 45 failed; and at
     `7076a0c95` and `423722c21`, which looked for a client's end less often, 24 and 8 streams
     failed, as told above);
+    measured (one [hosted rehearsal of the long gate](https://github.com/corten-run/corten/actions/runs/46214777453/job/141196255139)
+    on the candidate merge for pull request head `a6c49bda4`: the same seed and counts, before the start of
+    required hosted coverage on `main`);
     measured (peak memory under the HttpArena harness's attacks, each in a fresh 4 GiB container
     on CPUs of its own, under an app for that harness that is not in this
     repository, with jemalloc as the starter image preloads it but a 64 KiB thread cache: the
@@ -14118,6 +14147,8 @@ rules something out.
     the merge: five full library suites with no failures, and 200 runs of the shutdown test
     under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
     count at `06a627979` and the limits of the tagged `post` and `deep` placement rows;
+    2026-11-28, one release run of the long gate at `04e7ee02a`, seed 20261124, with 252,454
+    streams, 252,276 answered alike, 178 in the one listed class and none failed;
     2026-11-28, the fixed, tagged comparisons in `crates/corten/src/tests/h1_compare.rs` on
     both connections and the first read and dispatch loop in the locked hyper 1.12.0 source;
     2026-11-28, the fixed response outcomes on both connections at `ae643d990`
@@ -14139,7 +14170,9 @@ rules something out.
     2026-11-29, the committed request-cost kit, with switch-off and switch-on cases, answers
     and allocator live-byte idle readings on `dfc2ea497` and `a68bf1b5c`, and the standard
     and long differential gate runs at `a68bf1b5c`; 2026-11-29, the maintainer's lane ruling
-    linked above and the socket matrix at `55241de26`, run with both test defaults.
+    linked above and the socket matrix at `55241de26`, run with both test defaults;
+    2026-11-29, one release run of the long gate at `a304ff139`, seed 20261124, with 252,454
+    streams, 252,272 answered alike, 182 in the one listed class and none failed.
 
 ## Rules
 

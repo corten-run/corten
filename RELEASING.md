@@ -86,7 +86,9 @@ publication. Coordinate disclosure with the fixed release so users know what to 
    Check the new section contains any upgrade instructions. Get the preparation pull request
    independently reviewed and merge after its required checks pass.
 4. Record the resulting commit SHA on `main`. Confirm the release gates against that exact
-   commit, including green CI, the workspace publish dry run in the checks and
+   commit, including green CI, a passing
+   [long HTTP/1.1 differential gate](docs/design.md#choice-own-http1) on that `main` tip,
+   the workspace publish dry run in the checks and
    `node scripts/changelog.mjs --check-release` from a clean checkout of that SHA. The command
    fails if any fragments or inline Unreleased entries remain. The pending-notes link may stay.
    If a fragment or an inline entry lands after collection, rerun preparation from the updated

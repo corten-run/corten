@@ -984,8 +984,8 @@ struct Found {
     /// Streams both connections answered the same, of which those with an answer of the app's.
     same: usize,
     answered: usize,
-    /// Streams the last request was sent on, and those where it found the connection closed.
-    asked: usize,
+    /// Streams with a nonempty reply after the last request on Corten's connection.
+    last_replied: usize,
     /// Streams whose outcomes differ by a class on the list, and the first of them.
     listed: usize,
     first_listed: Option<String>,
@@ -1007,7 +1007,7 @@ async fn run(seed: u64, which: impl Iterator<Item = usize>, done: &AtomicUsize) 
         let (hyper, own) = &servers[index % 2];
         let (theirs, ours) = (exchange(hyper, &stream).await, exchange(own, &stream).await);
         found.streams += 1;
-        found.asked += usize::from(!ours.after.0.is_empty());
+        found.last_replied += usize::from(!ours.after.0.is_empty());
         let mut sent = stream.bytes();
         if !(theirs.after.0.is_empty() && ours.after.0.is_empty()) {
             sent.extend_from_slice(last_request(index).as_bytes());
@@ -1079,7 +1079,7 @@ where
         all.streams += found.streams;
         all.same += found.same;
         all.answered += found.answered;
-        all.asked += found.asked;
+        all.last_replied += found.last_replied;
         all.listed += found.listed;
         all.first_listed = all.first_listed.or(found.first_listed);
         all.failures.extend(found.failures);
@@ -1088,9 +1088,9 @@ where
 }
 
 fn report(seed: u64, found: &Found) {
-    let Found { streams, same, answered, asked, listed, first_listed, failures } = found;
+    let Found { streams, same, answered, last_replied, listed, first_listed, failures } = found;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} failed={} last_request_sent={asked}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} failed={} last_request_replied={last_replied}",
         failures.len()
     );
     if let Some(first) = first_listed {
@@ -1118,15 +1118,19 @@ fn own_and_hyper_answer_every_stream_alike() {
     assert!(found.listed * 100 < found.streams, "{} of {} streams differ by a listed class", found.listed, found.streams);
     // The run is of streams that reach the app, and that reach the end of what was sent.
     assert!(found.answered * 2 > found.streams, "the app answered in {} of {} streams", found.answered, found.streams);
-    assert!(found.asked * 4 > found.streams, "the last request was sent on {} of {} streams", found.asked, found.streams);
+    assert!(
+        found.last_replied * 4 > found.streams,
+        "the last request got a reply on {} of {} streams",
+        found.last_replied,
+        found.streams
+    );
 }
 
-/// The gate at the size a pull request reports: `H1_FUZZ_STREAMS` streams made at random (250,000
-/// unless set) with the seed `H1_FUZZ_SEED` (this file's unless set), on as many threads as the
-/// machine has. `cargo test --release -p corten-run --lib -- --ignored --nocapture
-/// tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike`. With `H1_FUZZ_ONLY`
-/// (stream numbers, comma separated) only those streams are sent, on one thread: a stream a run
-/// names is sent again alone that way.
+/// The long gate run by `rust-release`. Locally, `cargo test --release -p corten-run --lib --
+/// tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike --exact --ignored --nocapture`.
+/// `H1_FUZZ_SEED` and `H1_FUZZ_STREAMS` override the seed and number of generated streams;
+/// `H1_FUZZ_ONLY` (comma-separated stream numbers) replays just those streams. The exact
+/// canonical totals are checked only without overrides.
 #[test]
 #[ignore]
 fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
@@ -1140,13 +1144,24 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         assert!(found.failures.is_empty(), "{} of {} streams fail the gate", found.failures.len(), found.streams);
         return;
     }
-    let streams = fixed(&bases()) + number("H1_FUZZ_STREAMS").unwrap_or(250_000) as usize;
+    let fixed_streams = fixed(&bases());
+    let streams = fixed_streams + number("H1_FUZZ_STREAMS").unwrap_or(250_000) as usize;
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
     let all = watched(seed, (0..threads).map(|thread| (thread..streams).step_by(threads)).collect(), STALLED);
     report(seed, &all);
     assert_eq!(all.streams, streams, "every stream was sent");
     assert!(all.failures.is_empty(), "{} of {} streams fail the gate", all.failures.len(), all.streams);
     assert!(all.listed * 100 < all.streams, "{} of {} streams differ by a listed class", all.listed, all.streams);
+
+    if ["H1_FUZZ_SEED", "H1_FUZZ_STREAMS", "H1_FUZZ_ONLY"].iter().all(|name| std::env::var_os(name).is_none()) {
+        const EXPECTED_SEED: u64 = 20_261_124;
+        const EXPECTED_GENERATED: usize = 250_000;
+        // The gate has one listed class, LIMIT_OR_GRAMMAR.
+        const EXPECTED_LISTED: usize = 182;
+        assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
+        assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
+        assert_eq!(all.listed, EXPECTED_LISTED, "the canonical long run's listed-difference total");
+    }
 }
 
 /// The judge fails what the gate says it fails: a difference is never taken for none, and a
