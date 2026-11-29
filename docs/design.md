@@ -12321,7 +12321,9 @@ rules something out.
     change costs nothing in resident memory or in cycles, which no run of such a change has
     read. "Unchanged" is taken narrowly, as the word was: every idle reading the hosted job
     takes was compared, and in each the median of head's three growths of allocator live bytes
-    equals base's. A reading that was refused or not compared is not an unchanged one, and a
+    equals base's. An idle case that still has no valid comparison is not an unchanged one
+    (not compared, or refused with no run taken in its place: an attempt the kit refused and
+    took again counts by the run that stood), and a
     rise inside the allowance is not one either; those wait for the maintainer's word on that
     pull request. Where the required
     check is red, that decision shows as a bypass of the ruleset with the maintainer's reason
