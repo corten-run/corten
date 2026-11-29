@@ -389,6 +389,32 @@ test("settled unit-query failure records the exit and permits a fresh collection
   }
 });
 
+test("an unacknowledged terminal archive download retains custody and refuses a second collection", async t => {
+  const h = harness(t, { round: "r129", active: true }); await h.launch().launch(); h.flags.active = false;
+  const closedPath = join(h.local, "monitor-local-closed.json"), closed = JSON.parse(readFileSync(closedPath));
+  closed.closedAtMs -= 31000; closed.recoverAfterMs -= 31000; writeFileSync(closedPath, JSON.stringify(closed));
+  const download = join(h.local, "results.tgz.download"), lock = join(h.local, "operation.lock");
+  const reads = []; let transfers = 0;
+  await assert.rejects(h.task({ run(binary, args, ...rest) {
+    if (binary === "ssh") reads.push(args.at(-1));
+    if (binary !== "scp") return h.run(binary, args, ...rest);
+    assert.equal(args.at(-1), download); transfers++;
+    assert.equal(readFileSync(download).length, 0);
+    throw Object.assign(new Error("archive download acknowledgement lost"), { controlTreeUncertain: true });
+  } }).collect(), /archive download acknowledgement lost/);
+  const s = h.saved(), rows = s.control.ledger.filter(({ request }) => request.epoch === "collection");
+  assert.deepEqual(rows.map(({ request, localTerminal, code }) => [request.invocation.channel, localTerminal, code]),
+    [["ssh", true, 0], ["ssh", true, 0], ["sftp", false, undefined]]);
+  assert.equal(reads.length, 2); assert.match(reads[0], /^systemctl show /); assert.match(reads[1], /sha256sum <&3/);
+  assert.equal(s.control.monitor.phase, "closed"); assert.equal(transfers, 1); assert.equal(h.deletes, 0);
+  assert.equal(s.archiveSha256, undefined); assert.equal(s.deletionIntentAt, undefined);
+  assert.equal(existsSync(join(h.local, "results.tgz")), false);
+  const saved = readFileSync(h.statePath), held = readFileSync(lock), calls = h.calls.length;
+  await assert.rejects(h.task().collect(), { code: "EEXIST" });
+  assert.deepEqual(readFileSync(h.statePath), saved); assert.deepEqual(readFileSync(lock), held);
+  assert.equal(readFileSync(download).length, 0); assert.equal(h.calls.length, calls); assert.equal(h.deletes, 0);
+});
+
 test("ordinary collection can reconstruct an absent archive only with retained exit history", async t => {
   for (const expired of [false, true]) {
     const h = harness(t, { active: true }); await h.launch().launch();
