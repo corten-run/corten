@@ -13,7 +13,7 @@ import { createContradiction, createErroredCustody, createErroredReceipt, create
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { continuationIndex, continuationIndexSha256, continuationPeer, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, outside, present, readCreateQuarantine, readFleet, readGroup,
   postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
-  replacementQuarantine, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
+  replacementQuarantine, retainedDownloadPeer, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
 export const continuationLock = ".continuation-operation.lock";
 const groups = selection(), names = groups.groups.map(({ group }) => group);
@@ -68,7 +68,7 @@ export function requireSetupRetryCommit(attempts, commit) {
   assert.ok(!attempts.some((row) => row.outcome === externalFailureOutcome && row.commit === commit),
     "retry after external failure requires a different measured commit");
 }
-const acceptable = (row) => ["missing", "prepared", "verified", "running", "quarantined-create"].includes(row.outcome) || retryable(row);
+const acceptable = (row) => ["missing", "prepared", "verified", "running", "quarantined-create", "retained-download"].includes(row.outcome) || retryable(row);
 const unresolved = (row) => row.custodyUnresolved || row.outcome !== "known-result" && !acceptable(row) && !row.cleanupUnconfirmed;
 const manifestOnly = (fleet, entries = readdirSync(fleet.root)) =>
   entries.length === 1 && entries[0] === `fleet-${fleet.manifest.round}.json`;
@@ -176,12 +176,12 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   const claim = (id) => { assert.ok(!ids.has(id), "duplicate continuation host identity"); ids.add(id); };
   const matchesCurrentContract = (selected) => groups.groups.some((s) => s.group === selected.group
     && s.contractSha256 === selected.contractSha256 && JSON.stringify(s.apps) === JSON.stringify(selected.apps));
-  const addPeer = (fleet) => {
-    const { proof, state } = continuationPeer(fleet), { round, commit } = fleet.manifest;
+  const addPeer = (fleet, { proof, state } = continuationPeer(fleet)) => {
+    const { round, commit } = fleet.manifest;
     assert.ok(!liveIps.has(proof.ip), "duplicate continuation peer address"); liveIps.add(proof.ip);
     claim(proof.id); peers.push({ fleet, proof });
     const selected = fleet.manifest.selection.groups[0];
-    attempts.get(state.group).push({ group: state.group, outcome: "running", round, commit, id: state.id, host: state.host,
+    attempts.get(state.group).push({ group: state.group, outcome: proof.kind ?? "running", round, commit, id: state.id, host: state.host,
       reservationCreatedAt: state.createdAt, manifestSha256: fleet.manifestSha256, selection: selected,
       matchesCurrentContract: matchesCurrentContract(selected), attemptRoot: fleet.root });
   };
@@ -301,6 +301,12 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     }
   };
   const read = async (fleet, checkout, archives) => {
+    const retained = retainedDownloadPeer(fleet);
+    if (retained) {
+      assert.ok(!archives && attempts.has(retained.state.group), "retained download is not retained result evidence");
+      addPeer(fleet, retained);
+      return;
+    }
     const external = readExternalFailedHost(fleet);
     if (external) {
       const { group, round, id, accountId, manifestSha256, stateSha256, launch } = external;
@@ -437,7 +443,8 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     assert.deepEqual(prior(members()), prior(paths), "continuation slots changed");
     for (const { fleet, proof } of peers) {
       const current = readFleet(fleet.root, fleet.manifest.round, { priorSelection: true });
-      assert.deepEqual(continuationPeer(current).proof, proof, "continuation peer changed");
+      const peer = proof.kind === "retained-download" ? retainedDownloadPeer(current) : continuationPeer(current);
+      assert.deepEqual(peer?.proof, proof, "continuation peer changed");
     }
     for (const { root, manifest, manifestSha256, lock, launch } of manifests) {
       const current = readFleet(root, manifest.round, { priorSelection: true });

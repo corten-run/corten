@@ -398,22 +398,32 @@ answers any other ([below](#host-names)). What differs:
     the handler a body that has already ended. Both hold nothing and report that they have ended
     with length 0; only the body's `Debug` text differs for the handler.
 
-Instruction counts per request over a socket at `a5496b2f8` (release build, jemalloc, one
-connection): the shortest request the counting kit sends, to a route that says
-`unstaged` and answers two bytes, goes from 10,587 to 9,424, a staged API route's `GET` from
-18,354 to 17,184, and a 12 KB page from 33,220 to 32,272, each with three allocations fewer. A
-request with the header lines a browser sends costs as many instructions as it did, to within
-1% either way (the same `GET` 23,894 and 23,737, a compressed page 211,835
-and 211,873), with the three allocations fewer. A `POST` with a body of two bytes goes from
-22,839 to 20,821 and from 19 allocations to 17, the same body sent as one chunk from 26,427
-to 22,973, and a body of 2,000 chunks of a byte each from 5,361,141 to 2,897,164. A
-request whose head is longer than 2,560 bytes costs more than it did: one with a `Host` name
-of 4,096 bytes goes from 22,503 to 24,400, since Corten's connection reads less at first than
-hyper does and takes such a head in two reads. A
-connection waiting for a request holds 7,423 bytes where hyper's holds 8,471, after a request
-with a body as after one without. Separate [placement runs](../design.md#choice-own-http1)
-measured cycles before the revised handoff and before bodies were read here, not latency; none
-has been taken since. The instruction counts do not measure latency either.
+In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
+the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`
+from 18,354 to 17,096, and a 12 KB page from 33,220 to 32,186, each with three fewer allocations.
+With browser headers, instructions were within a third of a percent either way; a request with
+a body was still served by hyper in both modes. A head with a 4,096-byte `Host` cost 24,313
+instructions against hyper's 22,503: Corten's first read is 2,560 bytes, so it needs a second
+read. A waiting connection held 7,424 bytes against hyper's 8,471.
+
+An early build that read bodies (`a5496b2f8`) counted 20,821 instructions and 17 allocations
+for a two-byte `POST`, against hyper's 22,839 and 19. The same body sent as one chunk went from
+26,427 to 22,973 instructions, and a body of 2,000 one-byte chunks from 5,361,141 to 2,897,164.
+A waiting connection held 7,423 bytes against hyper's 8,471, after a request with a body as
+well as one without. [Choice 78](../design.md#choice-own-http1) gives the readings for the
+merged code. The separate placement runs measured cycles before the revised handoff and before
+bodies were read here. Neither set of measurements measures latency.
+
+Corten's own connection now takes common browser header names by their bytes, without changing
+which names it accepts or how an app reads them. With the switch on in both builds,
+[`bench/request-cost`](../../bench/request-cost/README.md) measured `dfc2ea497` against
+`a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per request (5.64%
+fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from 211,055 to
+209,734 instructions (0.63% fewer) and 23 to 20 allocations. Requests handed to hyper do not
+use this path. The two earlier idle-memory misses stand as published in
+[Choice 78](../design.md#choice-own-http1); the current allocator live-byte medians were unchanged.
+The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
+decides the counted lane for this change without reclassifying either reading.
 
 ## Access logs
 
@@ -3728,7 +3738,9 @@ lookup: the page shows who the handler saw (a sign-out that removed the session 
 still shows them signed in), and a lookup that failed because the store was down is not tried
 again. A middleware's own request extensions do not reach it: the handler took that request,
 and keeping them for a failure would copy every request's. Who is asking is a `Caller`, and a
-trace span goes in `App::layer`, around the error page too. A request id a middleware makes can
+trace span goes in `App::layer`, around the error page too. Start the span there, name it
+from `MatchedPath` in middleware when a route matches, and record the final status back in
+the layer. A request id a middleware makes can
 go on the answer as a header (which the error page keeps), but the page's body cannot show it.
 When the lookup itself fails, an optional caller is `None` there, so the page is drawn signed
 out rather than not at all. Keeping the credentials for it is measured below.
