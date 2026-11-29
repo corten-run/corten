@@ -711,6 +711,23 @@ capacity. A change to the receipt or local custody refuses at the create
 dispatch fence. Offline handoff, retry of the old group, collection, cleanup
 and publication are not authorized by this receipt.
 
+If the original download cannot be recovered, a separate independent review can
+abandon that attempt for this campaign and name one higher replacement round for
+the same group. Record why the original archive cannot be authenticated, why the
+old collector has no remaining mutation authority, the exact retained receipt
+hash, and the new round. Keep that proof outside the state roots. Under the same
+dispatch stop, publish an exclusive `receipts/retained-download-abandonment.json`
+beside the original receipt, with exactly these fields:
+`{ schema: "benchmark-retained-download-abandonment/v1", retainedReceiptSha256,
+successorRound, operatorProofSha256 }`. The proof hash must differ from the first
+review's. Prepare and approve only the named round, monitored, in the same
+continuation and account. Its approval and dispatch recheck bind both receipts;
+the full census must still see the old allocation and count it toward capacity.
+The old attempt remains `retained-download`, not retired or a result. This does
+not authorize touching it again, running offline, or reserving a second
+replacement. Only the new round's own collected and verified evidence can
+qualify the group.
+
 A monitored attempt that reached native setup but then failed can remain locked
 after audited external deletion. Do not clear its locks or mark it collected.
 After independent review of the original failed archive, the evidence that the

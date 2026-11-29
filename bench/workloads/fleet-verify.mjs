@@ -5,7 +5,7 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { fleetCreateMode, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
+import { fleetCreateMode, retainedDownloadReplacement, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
 import { livePeerLease, requireOrphanedAuditMonitor, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
@@ -416,6 +416,7 @@ export function continuationPeer(fleet) {
 }
 
 const retainedDownloadFile = "retained-download.json";
+const retainedAbandonmentFile = "retained-download-abandonment.json";
 
 function retainedDownloadConflict(name) {
   if (name === "operation.lock" || name === "results.tgz.download") return false;
@@ -471,35 +472,62 @@ export function retainedDownloadBinding(fleet) {
 
 export function retainedDownloadPeer(fleet) {
   const path = join(fleet.root, "receipts", retainedDownloadFile);
-  if (!present(path)) return;
+  const abandonedPath = join(fleet.root, "receipts", retainedAbandonmentFile);
+  if (!present(path)) {
+    assert.ok(!present(abandonedPath), "retained download abandonment requires its original receipt");
+    return;
+  }
   const receipt = lockEvidence(path, 8192), record = JSON.parse(receipt.bytes);
   full(record?.operatorProofSha256, /[a-f0-9]{64}/, "retained download operator proof");
+  const abandonment = present(abandonedPath) ? lockEvidence(abandonedPath, 8192) : undefined;
+  let replacement;
+  if (abandonment) {
+    const abandoned = JSON.parse(abandonment.bytes), { successorRound, operatorProofSha256 } = abandoned;
+    assert.deepEqual(abandoned, { schema: "benchmark-retained-download-abandonment/v1", retainedReceiptSha256: receipt.sha256,
+      successorRound: roundName(successorRound), operatorProofSha256: full(operatorProofSha256, /[a-f0-9]{64}/, "abandonment operator proof") },
+    "retained download abandonment binding differs");
+    assert.ok(Number(successorRound.slice(1)) > Number(fleet.manifest.round.slice(1))
+      && operatorProofSha256 !== record.operatorProofSha256, "retained download abandonment requires a separately reviewed higher round");
+    replacement = { round: successorRound, receipt: abandonment.sha256 };
+  }
   const binding = retainedDownloadBinding(fleet);
   assert.deepEqual(record, { schema: "benchmark-retained-download/v1", binding, operatorProofSha256: record.operatorProofSha256 },
     "retained download binding differs");
   const { state, stateSha256 } = readGroup(fleet, binding.group);
   assert.equal(stateSha256, binding.stateSha256, "retained download state changed");
   assert.ok(stillSame(receipt, lockEvidence(path, 8192)), "retained download receipt changed");
-  return { proof: { kind: "retained-download", root: fleet.root, ...binding, receipt: receipt.sha256 }, state };
+  assert.ok(abandonment ? stillSame(abandonment, lockEvidence(abandonedPath, 8192)) : !present(abandonedPath),
+    "retained download abandonment changed");
+  return { proof: { kind: "retained-download", root: fleet.root, ...binding, receipt: receipt.sha256,
+    ...(replacement ? { replacement } : {}) }, state };
 }
 
-export function recheckContinuationPeers(root, indexSha256, provider, group, peers = []) {
+export function recheckContinuationPeers(root, indexSha256, provider, group, peers = [], round) {
   assert.ok(Array.isArray(peers) && peers.length < selection().groups.length);
-  const groups = new Set([group]), ids = new Set(), ips = new Set();
-  return peers.map((proof) => {
+  const groups = new Map([[group, round]]), abandonedGroups = new Map(), ids = new Set(), ips = new Set();
+  const states = peers.map((proof) => {
     assert.equal(dirname(proof.root), root, "peer belongs to another continuation");
     const fleet = readFleet(proof.root, proof.round, { priorSelection: true });
     const { single } = fleet.manifest;
     assert.equal(single?.indexSha256, indexSha256, "peer continuation index changed");
-    assert.ok(!groups.has(single.group), "duplicate continuation group");
-    groups.add(single.group);
     assert.equal(fleet.manifest.provider.accountId, provider.accountId, "peer belongs to another provider account");
     const peer = proof.kind === "retained-download" ? retainedDownloadPeer(fleet) : continuationPeer(fleet);
     assert.deepEqual(peer?.proof, proof, "approved peer changed");
+    if (peer.proof.replacement) {
+      assert.ok(!abandonedGroups.has(single.group), "duplicate retained download abandonment");
+      abandonedGroups.set(single.group, peer.proof.replacement.round);
+    } else {
+      assert.ok(!groups.has(single.group), "duplicate continuation group");
+      groups.set(single.group, proof.round);
+    }
     assert.ok(!ids.has(proof.id) && !ips.has(proof.ip), "duplicate continuation peer host");
     ids.add(proof.id); ips.add(proof.ip);
-    return peer.state;
+    return single.group === group && peer.proof.replacement
+      ? { ...peer.state, [retainedDownloadReplacement]: peer.proof.replacement.round } : peer.state;
   });
+  for (const [name, successor] of abandonedGroups)
+    assert.ok(!groups.has(name) || groups.get(name) === successor, "retained download permits only its named replacement round");
+  return states;
 }
 
 function evidenceSnapshot(job) {
