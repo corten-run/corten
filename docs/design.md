@@ -13059,12 +13059,11 @@ rules something out.
     read is of 8,192. A request whose `Host` is a name of 4,096 bytes costs 22,503 on hyper's
     connection and 24,313 on this one, 8.0% more (the kit's `unstaged-any-long`, a case `main`
     gained while this change was in review; `unstaged-any-encoded` reads the same 1,810
-    more). The read buffer grows for such a head, which by the code is a second read, a copy
-    of what the first brought and a second look through the head; which of those the 1,810
-    are was not read from a profile. A first read of hyper's size would take the difference
-    away and would have a waiting connection keep a read buffer of 8,192 bytes where it keeps
-    2,560, which is more than the idle memory this connection saves; it was not built or
-    counted. A connection that waits for a request holds 7,424 bytes against
+    more). The buffer grows on the first such head, but the count warms the connection first.
+    [#2333 Corten's own HTTP/1.1 connection searches a head that arrives in pieces one byte at a time](https://github.com/corten-run/corten/issues/2333) found no
+    incomplete-head search in its warmed whole-head profile; checking the long header value's
+    bytes cost 2,462 instructions. A larger first buffer was not built or counted, and the
+    whole-head difference cannot be attributed to its size. A connection that waits for a request holds 7,424 bytes against
     8,471 after one short request, 7,558 against 12,562 after three with a browser's header
     lines, and 2,279 against 2,698 before its client has sent a byte (the median of three
     readings of each). When this Choice was first written, against an earlier `main`, the

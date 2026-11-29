@@ -1,0 +1,1 @@
+- With `App::own_http1(true)`, Corten looks for line feeds rather than testing every byte when more of an unfinished request head arrives. The head limit and the accepted line endings stay the same. [#2333 Corten's own HTTP/1.1 connection searches a head that arrives in pieces one byte at a time](https://github.com/corten-run/corten/issues/2333).
