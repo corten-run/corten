@@ -13950,7 +13950,9 @@ rules something out.
     failed; the long release run sent 252,454, with 252,272 alike, the app answering in
     178,556, with 182 in the one listed class and none failed; one run each. The extra random
     draws for browser lines change the corpus at the same seed: the earlier run without those
-    draws had 178 listed, and the old parser with the new generator also had 182);
+    draws had 178 listed, and the old parser with the new generator also had 182. The long
+    run's test expects 182 since `a304ff139`, the merge that brought that generator and the
+    expected total together, where one release run read the same figures);
     platform (the names Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2 send over HTTP/1.1
     on requests without a body, each in its case, as `scripts/request-heads.mjs` reads them
     through Playwright 1.65.1, one capture; that a browser on HTTP/2 or HTTP/3 sends names in
@@ -14123,7 +14125,9 @@ rules something out.
     2026-11-29, the committed request-cost kit, with switch-off and switch-on cases, answers
     and allocator live-byte idle readings on `dfc2ea497` and `a68bf1b5c`, and the standard
     and long differential gate runs at `a68bf1b5c`; 2026-11-29, the maintainer's lane ruling
-    linked above and the socket matrix at `55241de26`, run with both test defaults.
+    linked above and the socket matrix at `55241de26`, run with both test defaults;
+    2026-11-29, one release run of the long gate at `a304ff139`, seed 20261124, with 252,454
+    streams, 252,272 answered alike, 182 in the one listed class and none failed.
 
 ## Rules
 
