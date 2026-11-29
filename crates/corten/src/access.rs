@@ -15,7 +15,7 @@ pub(crate) struct Access {
     path: String,
 }
 
-/// A response the own HTTP connection can still replace. Taken before its head is written.
+/// A response the HTTP connection can still replace. Taken before its head is written.
 #[derive(Clone)]
 pub(crate) struct Deferred(Access, Option<Arc<str>>);
 
@@ -89,8 +89,10 @@ pub(crate) fn answer(
             Some(route) => route.take(),
             None => matched,
         };
-        if (native_offer || native_connect)
-            && (res.status() == http::StatusCode::SWITCHING_PROTOCOLS || native_connect && res.status().is_success())
+        // The connection may still replace these; it writes the event with what it sends.
+        let switching = res.status() == http::StatusCode::SWITCHING_PROTOCOLS;
+        if (native_connect && (switching || res.status().is_success()))
+            || (switching && (native_offer || crate::upgrade::has_hyper_commit(&res)))
         {
             res.extensions_mut().insert(Deferred(access, matched));
         } else {

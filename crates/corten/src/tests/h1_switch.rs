@@ -227,7 +227,7 @@ async fn a_switch_flushes_previous_answers_and_relays_opaque_bytes_in_both_direc
 
 #[tokio::test]
 async fn a_declined_or_replaced_switch_and_a_stale_marker_cannot_start_work() {
-    for buffered in [false, true] {
+    for (own, buffered) in [(true, false), (true, true), (false, false)] {
         let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let saved = Arc::new(Mutex::new(None));
         let switch = get({
@@ -256,7 +256,7 @@ async fn a_declined_or_replaced_switch_and_a_stale_marker_cannot_start_work() {
                 }
             }),
         );
-        let server = Server::start(app, true, buffered.then(|| Arc::new(Flush::default())));
+        let server = Server::start(app, own, buffered.then(|| Arc::new(Flush::default())));
         for (path, status, body) in [("/decline", 200, "declined"), ("/switch", 403, "replaced")] {
             let mut client = server.client();
             client.write_all((ask(path, "echo", "") + SENTINEL).as_bytes()).await.unwrap();
@@ -274,6 +274,62 @@ async fn a_declined_or_replaced_switch_and_a_stale_marker_cannot_start_work() {
         assert_eq!(tail(&mut client).await, b"");
         server.stop().await;
         assert_eq!(starts.load(SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_middleware_replaced_switch_stays_http_without_starting_work() {
+    for own in [false, true] {
+        let (started, mut runs) = mpsc::unbounded_channel();
+        let route = get(move |upgrade: Upgrade| {
+            let started = started.clone();
+            async move { upgrade.switch(HeaderMap::new(), move |_, _| async move { started.send(()).unwrap() }) }
+        });
+        let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(|res: Response| {
+            if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+                (StatusCode::FORBIDDEN, "replaced").into_response()
+            } else {
+                res
+            }
+        }));
+        let server = Server::start(app, own, None);
+        let mut client = server.client();
+        client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
+        assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "), "own={own}");
+        let mut body = [0; b"replaced".len()];
+        tokio::time::timeout(WAIT, client.read_exact(&mut body)).await.unwrap().unwrap();
+        assert_eq!(&body, b"replaced");
+        client.write_all(SENTINEL.as_bytes()).await.unwrap();
+        assert!(head(&mut client).await.starts_with("HTTP/1.1 200 "), "own={own}");
+        assert_eq!(tail(&mut client).await, b"sentinel answer");
+        server.stop().await;
+        assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None, "own={own}: no work started");
+    }
+}
+
+#[tokio::test]
+async fn a_switch_can_be_converted_on_a_thread_without_a_runtime() {
+    for (own, handed) in [(false, false), (true, false), (true, true)] {
+        let route = get(|upgrade: Upgrade| async move {
+            let answer = upgrade.switch(HeaderMap::new(), |mut stream, _| async move {
+                stream.write_all(b"switched").await.unwrap();
+            });
+            std::thread::spawn(move || answer.into_response()).join().unwrap()
+        });
+        let server = Server::start(routes(Table::new().route("/switch", route)), own, None);
+        let mut client = server.client();
+        if handed {
+            client.write_all(b"GET /sentinel HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n").await.unwrap();
+            assert!(head(&mut client).await.starts_with("HTTP/1.0 200 "));
+            let mut body = [0; b"sentinel answer".len()];
+            tokio::time::timeout(WAIT, client.read_exact(&mut body)).await.unwrap().unwrap();
+            assert_eq!(&body, b"sentinel answer");
+        }
+        client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(switching_to(&answer, "echo"), "own={own}, handed={handed}: {answer}");
+        assert_eq!(tail(&mut client).await, b"switched");
+        server.stop().await;
     }
 }
 
@@ -431,9 +487,17 @@ async fn a_generic_switch_defaults_to_the_first_offered_protocol() {
 }
 
 #[tokio::test]
-async fn a_websocket_selection_is_not_layered_or_versioned_on_the_own_connection() {
+async fn a_websocket_selection_cannot_be_replaced_by_middleware() {
     for own in [true, false] {
-        for (selection, append) in [("echo", true), ("echo, websocket", false), ("websocket/13", false), ("websocket,", false)] {
+        for (selection, append, accepted) in [
+            ("echo", false, false),
+            ("unoffered", false, false),
+            ("echo", true, false),
+            ("echo, websocket", false, false),
+            ("websocket/13", false, false),
+            ("websocket,", false, false),
+            ("WebSocket", false, true),
+        ] {
             let (started, mut runs) = mpsc::unbounded_channel();
             let route = get(move |upgrade: Upgrade| {
                 let started = started.clone();
@@ -453,19 +517,95 @@ async fn a_websocket_selection_is_not_layered_or_versioned_on_the_own_connection
             let mut client = server.client();
             client.write_all(ask("/switch", "echo, websocket, websocket/13", KEY).as_bytes()).await.unwrap();
             let answer = head(&mut client).await;
-            if own {
-                assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "{answer}");
+            if accepted {
+                assert!(switching_to(&answer, selection), "own={own}, selection={selection}: {answer}");
             } else {
-                // Hyper trusts the final 101. The helper's original selection was only websocket.
-                assert!(answer.starts_with("HTTP/1.1 101 "), "{answer}");
-                assert!(answer.contains(&format!("upgrade: {selection}\r\n")), "{answer}");
-                if append {
-                    assert!(answer.contains("upgrade: websocket\r\n"), "{answer}");
-                }
+                assert!(
+                    answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"),
+                    "own={own}, selection={selection}: {answer}"
+                );
             }
             assert!(tail(&mut client).await.is_empty());
             server.stop().await;
-            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), (!own).then_some(()));
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), accepted.then_some(()));
+            assert_eq!(runs.recv().await, None);
+        }
+    }
+}
+
+/// The work `websocket()` registers is a WebSocket's: an `Upgrade` the route sets on its answer
+/// does not select another protocol for it, while its other headers are sent.
+#[tokio::test]
+async fn a_websocket_switch_selects_websocket_whatever_its_own_headers() {
+    for own in [false, true] {
+        for (name, value, accepted) in
+            [(header::UPGRADE, "echo", false), (header::SEC_WEBSOCKET_PROTOCOL, "chat", true)]
+        {
+            let (started, mut runs) = mpsc::unbounded_channel();
+            let route = get(move |upgrade: Upgrade| {
+                let (started, name) = (started.clone(), name.clone());
+                async move {
+                    Ok::<_, crate::Error>(
+                        upgrade
+                            .websocket(move |_, _| async move { started.send(()).unwrap() })?
+                            .header(name, HeaderValue::from_static(value)),
+                    )
+                }
+            });
+            let server = Server::start(routes(Table::new().route("/switch", route)), own, None);
+            let mut client = server.client();
+            client.write_all(ask("/switch", "echo, websocket", KEY).as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            if accepted {
+                assert!(switching_to(&answer, "websocket") && answer.contains("sec-websocket-protocol: chat\r\n"), "{answer}");
+            } else {
+                assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
+            }
+            assert!(tail(&mut client).await.is_empty());
+            server.stop().await;
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), accepted.then_some(()), "own={own}");
+            assert_eq!(runs.recv().await, None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_generic_switch_cannot_be_replaced_by_middleware() {
+    for (own, by_header) in [(false, false), (false, true), (true, false), (true, true)] {
+        for selection in ["echo/1, other", "other, echo/1", "echo/1", "unoffered"] {
+            let (started, mut runs) = mpsc::unbounded_channel();
+            let route = get(move |upgrade: Upgrade| {
+                let started = started.clone();
+                async move {
+                    let layers = HeaderValue::from_static("echo/1, other");
+                    let run = move |_: Stream, _: crate::Signal| async move { started.send(()).unwrap() };
+                    // The helper's selection is the switch's own `Upgrade`, however it was set.
+                    if by_header {
+                        upgrade.switch(HeaderMap::new(), run).header(header::UPGRADE, layers)
+                    } else {
+                        upgrade.switch(HeaderMap::from_iter([(header::UPGRADE, layers)]), run)
+                    }
+                }
+            });
+            let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(
+                move |mut res: Response| {
+                    res.headers_mut().insert(header::UPGRADE, HeaderValue::from_static(selection));
+                    res
+                },
+            ));
+            let server = Server::start(app, own, None);
+            let mut client = server.client();
+            client.write_all(ask("/switch", "echo/1, other", "").as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            let accepted = selection == "echo/1, other";
+            if accepted {
+                assert!(switching_to(&answer, selection), "own={own}: {answer}");
+            } else {
+                assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
+            }
+            assert!(tail(&mut client).await.is_empty());
+            server.stop().await;
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), accepted.then_some(()));
             assert_eq!(runs.recv().await, None);
         }
     }
@@ -513,70 +653,77 @@ async fn the_websocket_helper_rejects_malformed_or_repeated_handshake_fields() {
 }
 
 #[tokio::test]
-async fn the_own_connection_validates_handshake_fields_on_a_relayed_websocket() {
-    let route = get(|upgrade: Upgrade, req: Request<Body>| async move {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::SEC_WEBSOCKET_ACCEPT, req.headers()["x-accept"].clone());
-        upgrade.switch(headers, |_, _| async {})
-    });
-    let server = Server::start(routes(Table::new().route("/switch", route)), true, None);
-    // Even an Accept computed for the first supplied key cannot validate these handshakes.
-    for (fields, _, accept) in BAD_HANDSHAKES {
-        let mut client = server.client();
-        client.write_all(ask("/switch", "websocket", &format!("{fields}x-accept: {accept}\r\n")).as_bytes()).await.unwrap();
-        let answer = head(&mut client).await;
-        assert!(answer.starts_with("HTTP/1.1 500 "), "{fields:?}: {answer}");
-        assert!(tail(&mut client).await.is_empty());
+async fn both_connections_validate_handshake_fields_on_a_relayed_websocket() {
+    for own in [false, true] {
+        let route = get(|upgrade: Upgrade, req: Request<Body>| async move {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::SEC_WEBSOCKET_ACCEPT, req.headers()["x-accept"].clone());
+            upgrade.switch(headers, |_, _| async {})
+        });
+        let server = Server::start(routes(Table::new().route("/switch", route)), own, None);
+        // Even an Accept computed for the first supplied key cannot validate these handshakes.
+        for (fields, _, accept) in BAD_HANDSHAKES {
+            let mut client = server.client();
+            client.write_all(ask("/switch", "websocket", &format!("{fields}x-accept: {accept}\r\n")).as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            assert!(answer.starts_with("HTTP/1.1 500 "), "own={own}, {fields:?}: {answer}");
+            assert!(tail(&mut client).await.is_empty());
+        }
+        server.stop().await;
     }
-    server.stop().await;
 }
 
 #[tokio::test]
-async fn the_own_connection_rejects_close_in_the_final_switch_response() {
-    let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
-    let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(|mut res: Response| {
-        res.headers_mut().append(header::CONNECTION, HeaderValue::from_static("close"));
-        res
-    }));
-    let server = Server::start(app, true, None);
-    let mut client = server.client();
-    client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
-    let refused = head(&mut client).await;
-    assert!(refused.starts_with("HTTP/1.1 500 "), "{refused}");
-    assert!(tail(&mut client).await.is_empty());
-    server.stop().await;
+async fn both_connections_reject_close_in_the_final_switch_response() {
+    for own in [false, true] {
+        let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
+        let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(|mut res: Response| {
+            res.headers_mut().append(header::CONNECTION, HeaderValue::from_static("close"));
+            res
+        }));
+        let server = Server::start(app, own, None);
+        let mut client = server.client();
+        client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
+        let refused = head(&mut client).await;
+        assert!(refused.starts_with("HTTP/1.1 500 "), "own={own}: {refused}");
+        assert!(tail(&mut client).await.is_empty());
+        server.stop().await;
+    }
 }
 
 async fn refuse_websocket_accept(values: &'static [&'static str]) {
-    let route = get(|upgrade: Upgrade| async move { upgrade.websocket(|_, _| async {}) });
-    let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
-        res.headers_mut().remove(header::SEC_WEBSOCKET_ACCEPT);
-        for value in values {
-            res.headers_mut().append(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::from_static(value));
-        }
-        res
-    }));
-    let server = Server::start(app, true, None);
-    let mut client = server.client();
-    client.write_all(ask("/switch", "websocket", KEY).as_bytes()).await.unwrap();
-    let refused = head(&mut client).await;
-    assert!(refused.starts_with("HTTP/1.1 500 "), "{refused}");
-    assert!(tail(&mut client).await.is_empty());
-    server.stop().await;
+    for own in [false, true] {
+        let route = get(|upgrade: Upgrade| async move { upgrade.websocket(|_, _| async {}) });
+        let app =
+            routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
+                res.headers_mut().remove(header::SEC_WEBSOCKET_ACCEPT);
+                for value in values {
+                    res.headers_mut().append(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::from_static(value));
+                }
+                res
+            }));
+        let server = Server::start(app, own, None);
+        let mut client = server.client();
+        client.write_all(ask("/switch", "websocket", KEY).as_bytes()).await.unwrap();
+        let refused = head(&mut client).await;
+        assert!(refused.starts_with("HTTP/1.1 500 "), "own={own}: {refused}");
+        assert!(tail(&mut client).await.is_empty());
+        server.stop().await;
+    }
 }
 
 #[tokio::test]
-async fn the_own_connection_rejects_a_wrong_websocket_accept() {
+async fn both_connections_reject_a_wrong_websocket_accept() {
     refuse_websocket_accept(&["wrong"]).await;
 }
 
 #[tokio::test]
-async fn the_own_connection_rejects_a_missing_websocket_accept() {
+async fn both_connections_reject_a_missing_websocket_accept() {
     refuse_websocket_accept(&[]).await;
 }
 
 #[tokio::test]
-async fn the_own_connection_rejects_a_duplicate_websocket_accept() {
+async fn both_connections_reject_a_duplicate_websocket_accept() {
     const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
     refuse_websocket_accept(&[ACCEPT, ACCEPT]).await;
 }

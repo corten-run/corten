@@ -96,22 +96,34 @@ where
     type Error = Infallible;
     type Future = HandedAnswer<S::Future>;
 
-    fn call(&self, req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
+    fn call(&self, mut req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
+        let offer = crate::upgrade::HyperOffer::for_request(&mut req);
         let req = req.map(crate::extract::arriving);
         // Called without `poll_ready`: the router's is ready at once, always
         // (`docs/design.md#choice-axum-router`), and a connection's service only passes it on.
-        HandedAnswer(self.0.clone().call(req))
+        HandedAnswer(self.0.clone().call(req), offer)
     }
 }
 
-/// [`Handed`]'s future: the service's, with the answer's body as a [`HandedBody`].
-pub(crate) struct HandedAnswer<F>(F);
+/// [`Handed`]'s future: the service's, with the answer's body as a [`HandedBody`]. It is where
+/// hyper is handed the final response on this connection, so a helper's switch starts here
+/// ([`crate::upgrade::finish_hyper`]), as `crate::watch::Answer` starts one on a server without
+/// [`crate::App::own_http1`]; dropped, it drops one that did not.
+pub(crate) struct HandedAnswer<F>(F, Option<crate::upgrade::HyperOffer>);
 
 impl<F: Future<Output = Result<http::Response<Answered>, Infallible>> + Unpin> Future for HandedAnswer<F> {
     type Output = Result<http::Response<HandedBody>, Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.get_mut().0).poll(cx).map(|answer| answer.map(|answer| answer.map(HandedBody)))
+        let Self(inner, offer) = self.get_mut();
+        Pin::new(inner).poll(cx).map(|answer| {
+            answer.map(|mut answer| {
+                if answer.status() == http::StatusCode::SWITCHING_PROTOCOLS {
+                    crate::upgrade::finish_hyper(offer.as_ref(), &mut answer, Answered::discard);
+                }
+                answer.map(HandedBody)
+            })
+        })
     }
 }
 

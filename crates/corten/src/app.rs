@@ -2431,7 +2431,7 @@ pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
             hyper::Request<hyper::body::Incoming>,
             Response = http::Response<crate::watch::Answered>,
             Error = Infallible,
-            Future = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>,
+            Future = HyperAnswer,
         > + tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future = OwnAnswer>
         + Clone
         + Send
@@ -2466,7 +2466,7 @@ pub(crate) struct Informed<T> {
 impl<T: Clone + Send + Sync + 'static> tower_service::Service<hyper::Request<hyper::body::Incoming>> for Informed<T> {
     type Response = http::Response<crate::watch::Answered>;
     type Error = Infallible;
-    type Future = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
+    type Future = HyperAnswer;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
         tower_service::Service::<hyper::Request<hyper::body::Incoming>>::poll_ready(&mut self.connection, cx)
@@ -2477,6 +2477,14 @@ impl<T: Clone + Send + Sync + 'static> tower_service::Service<hyper::Request<hyp
         self.connection.call(req)
     }
 }
+
+/// What a connection's service gives hyper for a request on a server without
+/// [`App::own_http1`]: the future whose output is the final response hyper is handed, which
+/// starts a helper's switch ([`crate::upgrade::HyperOffer`]).
+type HyperAnswer = crate::watch::Answer<
+    crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>,
+    Option<crate::upgrade::HyperOffer>,
+>;
 
 /// What a connection's service gives a request of a server with [`App::own_http1`]: the future
 /// it gives hyper's on a server without, as a type of its own ([`crate::h1::Apart`] says why).
@@ -2524,20 +2532,21 @@ impl tower_service::Service<Request> for Connection {
         }
         let call = crate::h1::Apart(tower_service::Service::<Request>::call(&mut self.router, req));
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
-        crate::watch::Answer { inner, watch, connect }
+        crate::watch::Answer { inner, watch, connect, hyper_offer: () }
     }
 }
 
 impl tower_service::Service<hyper::Request<hyper::body::Incoming>> for Connection {
     type Response = http::Response<crate::watch::Answered>;
     type Error = std::convert::Infallible;
-    type Future = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
+    type Future = HyperAnswer;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
         tower_service::Service::<Request>::poll_ready(&mut self.router, cx)
     }
 
-    fn call(&mut self, req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
+    fn call(&mut self, mut req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
+        let hyper_offer = crate::upgrade::HyperOffer::for_request(&mut req);
         // Marks a read of the body that waits for the client, for the deadline (#1061).
         let mut req = req.map(crate::extract::arriving);
         // An HTTP/1.1 message with no `Host` line, which only its reader knows of a request.
@@ -2549,7 +2558,7 @@ impl tower_service::Service<hyper::Request<hyper::body::Incoming>> for Connectio
         }
         let call = tower_service::Service::<Request>::call(&mut self.router, req);
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
-        crate::watch::Answer { inner, watch, connect }
+        crate::watch::Answer { inner, watch, connect, hyper_offer }
     }
 }
 

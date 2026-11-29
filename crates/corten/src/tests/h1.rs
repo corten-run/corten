@@ -791,7 +791,7 @@ async fn handlers_run_for_a_client_that_reads_nothing_until_16_kib_of_answers_wa
                 }
                 Ok(Response::new(Body::from("h".repeat(long))))
             });
-            crate::watch::Answer { inner, watch: None, connect: false }
+            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
         }
     }
     /// How many handlers ran and how many bytes the IO took, for `requests` requests given at
@@ -1014,7 +1014,7 @@ impl tower_service::Service<Request<Body>> for Hi {
     fn call(&mut self, _: Request<Body>) -> Self::Future {
         self.0.fetch_add(1, SeqCst);
         let inner = std::future::ready(Ok(Response::new(Body::from("hi"))));
-        crate::watch::Answer { inner, watch: None, connect: false }
+        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
     }
 }
 
@@ -1872,7 +1872,7 @@ impl<F: FnMut(Request<Body>) -> Response> tower_service::Service<Request<Body>> 
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
         let inner = std::future::ready(Ok((self.0)(req)));
-        crate::watch::Answer { inner, watch: None, connect: false }
+        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
     }
 }
 
