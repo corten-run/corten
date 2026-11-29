@@ -258,7 +258,16 @@ test("the long release gate fails closed on missing tests, missing reports and C
 }, t => {
   const dir = mkdtempSync(join(tmpdir(), "corten-h1-long-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, "cargo"), '#!/bin/bash\nprintf "%s\\n" "$SUMMARY" "$REPORT"\nexit "$STATUS"\n', { mode: 0o755 });
+  writeFileSync(join(dir, "cargo"), `#!/bin/bash
+for name in H1_FUZZ_ONLY H1_FUZZ_SEED H1_FUZZ_STREAMS; do
+  if [[ -v $name ]]; then
+    printf 'Cargo inherited %s\\n' "$name" >&2
+    exit 97
+  fi
+done
+printf '%s\\n' "$SUMMARY" "$REPORT"
+exit "$STATUS"
+`, { mode: 0o755 });
   const { rust, "rust-release": release } = rustWorkflow();
   const gate = release.steps.find(step => step.name === longGateName);
   const run = (/** @type {string} */ script, /** @type {NodeJS.ProcessEnv} */ env) =>
@@ -275,7 +284,10 @@ test("the long release gate fails closed on missing tests, missing reports and C
     [pass, "not a gate report", "0", 1],
     [pass, report, "101", 101],
   ])) {
-    const result = run(gate.run, { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY, REPORT, STATUS });
+    const result = run(gate.run, {
+      PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY, REPORT, STATUS,
+      H1_FUZZ_ONLY: "0", H1_FUZZ_SEED: "1", H1_FUZZ_STREAMS: "1",
+    });
     assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
   }
   for (const result of ["success", "failure", "cancelled", "skipped"]) {
