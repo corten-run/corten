@@ -2133,6 +2133,8 @@ where
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+    // Own connections need hyper's builder only on handoff. Keep one copy on the listener.
+    let own = held.own.map(|head| (head, Arc::new(http.clone())));
     loop {
         let permit = match &held.open {
             None => None,
@@ -2155,14 +2157,15 @@ where
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
         let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone() };
-        let (alive, mut stop, wrap, http) = (alive.clone(), stop.clone(), wrap.clone(), http.clone());
-        if let Some(head) = held.own {
-            let own = OwnConnection { head, watch, bound, permit, alive, stop, http };
+        let (alive, mut stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
+        if let Some((head, http)) = &own {
+            let own = OwnConnection { head: *head, watch, bound, permit, alive, stop, http: http.clone() };
             // With the timer its requests' deadlines wait on, as hyper's connection below has
             // one: the task's, so a connection handed to hyper keeps the one it had made.
             tokio::spawn(crate::deadline::Keeps::new(own.serve(async move { wrap(io).await.ok() }, connection)));
             continue;
         }
+        let http = http.clone();
         tokio::spawn(async move {
             // `permit` is held by the task until the step is done, then by the IO (`Watched`).
             // The step, until it is done, the clock expires the connection or shutdown begins.
@@ -2257,7 +2260,7 @@ struct OwnConnection {
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     alive: tokio::sync::mpsc::Sender<()>,
     stop: tokio::sync::watch::Receiver<Option<Closing>>,
-    http: hyper::server::conn::http1::Builder,
+    http: Arc<hyper::server::conn::http1::Builder>,
 }
 
 impl OwnConnection {

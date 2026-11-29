@@ -220,13 +220,16 @@ fn keeps(name: &[u8], value: &[u8]) -> bool {
 
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`], which found
 /// no line that makes it hyper's. `cached` is a header map to fill, emptied by the answer before.
-/// `said`: written only where the head frames a body.
+/// `said`: written only where the head frames a body. Inlined into dispatch so the request's
+/// parts can go straight to its service instead of through a returned `Head`.
+#[inline(always)]
 pub(crate) fn build(
     bytes: &Bytes,
     scanned: Scanned,
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
     said: &mut Said,
+    offered: &mut Option<crate::upgrade::Offered>,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let uri = http::Uri::from_maybe_shared(bytes.slice(target.0..target.1)).map_err(|_| Refusal::Bad)?;
@@ -234,6 +237,7 @@ pub(crate) fn build(
     headers.reserve(indices.len());
     let mut keep_alive = http11;
     let mut closes = false;
+    let mut upgrade = false;
     // The body's framing, as hyper's `Server::parse` finds it, in its order and with its names:
     // the length the lines so far give, whether any line was a `Transfer-Encoding`, and whether
     // the last of those ended in `chunked`.
@@ -284,6 +288,7 @@ pub(crate) fn build(
                     keep_alive = has_token(&value, "keep-alive");
                 }
             }
+            header::UPGRADE => upgrade = true,
             header::EXPECT => expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue"),
             _ => {}
         }
@@ -302,6 +307,9 @@ pub(crate) fn build(
         *said = Said { framing, expects: expects && http11 };
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
+    if upgrade && http11 && method == Method::GET {
+        *offered = crate::upgrade::Offered::from_upgrade(&headers, &mut parts.extensions, keep_alive, expects);
+    }
     parts.method = method;
     parts.uri = uri;
     parts.version = if http11 { Version::HTTP_11 } else { Version::HTTP_10 };
@@ -760,7 +768,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut said = Said::NOTHING;
-            build(&head, scanned, &indices, &mut None, &mut said).map(|head| {
+            build(&head, scanned, &indices, &mut None, &mut said, &mut None).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 (said.framing, head.keep_alive, said.expects, lengths)
             })

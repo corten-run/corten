@@ -108,13 +108,11 @@ pub(crate) fn asks(parts: &Parts) -> bool {
     parts.method == Method::GET
         && parts.version >= Version::HTTP_11
         && parts.headers.contains_key(header::UPGRADE)
-        && parts
-            .headers
-            .get_all(header::CONNECTION)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+        && connection_upgrades(&parts.headers)
+}
+
+fn connection_upgrades(headers: &HeaderMap) -> bool {
+    headers.get_all(header::CONNECTION).iter().any(|value| crate::h1::head::has_token(value, "upgrade"))
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Upgrade {
@@ -272,6 +270,8 @@ struct Native(Arc<Offer>);
 struct Commit(Native);
 
 struct Offer {
+    expects: bool,
+    keeps: bool,
     protocols: Vec<HeaderValue>,
     key: Option<HeaderValue>,
     version: Option<HeaderValue>,
@@ -291,31 +291,37 @@ enum Pending {
 /// Drop cancels it, so a stale upgrade cannot register or start work later.
 pub(crate) struct Offered {
     native: Native,
-    pub expects: bool,
-    pub keeps: bool,
 }
 
 impl Offered {
     #[cold]
-    pub(crate) fn new(parts: &mut Parts, keeps: bool) -> Self {
+    pub(crate) fn from_upgrade(
+        headers: &HeaderMap,
+        extensions: &mut http::Extensions,
+        keeps: bool,
+        expects: bool,
+    ) -> Option<Self> {
+        if !connection_upgrades(headers) {
+            return None;
+        }
         let native = Native(Arc::new(Offer {
-            protocols: parts.headers.get_all(header::UPGRADE).iter().cloned().collect(),
-            key: parts.headers.get(header::SEC_WEBSOCKET_KEY).cloned(),
-            version: parts.headers.get(header::SEC_WEBSOCKET_VERSION).cloned(),
+            expects,
+            keeps,
+            protocols: headers.get_all(header::UPGRADE).iter().cloned().collect(),
+            key: headers.get(header::SEC_WEBSOCKET_KEY).cloned(),
+            version: headers.get(header::SEC_WEBSOCKET_VERSION).cloned(),
             pending: Mutex::new(Pending::Open),
         }));
-        let expects = parts
-            .headers
-            .get_all(header::EXPECT)
-            .iter()
-            .next_back()
-            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"100-continue"));
-        parts.extensions.insert(native.clone());
-        Self { native, expects, keeps }
+        extensions.insert(native.clone());
+        Some(Self { native })
+    }
+
+    pub(crate) fn expects(&self) -> bool {
+        self.native.0.expects
     }
 
     pub(crate) fn selects(&self, res: &http::Response<crate::watch::Answered>) -> bool {
-        if !self.keeps
+        if !self.native.0.keeps
             || !res.extensions().get::<Commit>().is_some_and(|commit| Arc::ptr_eq(&self.native.0, &commit.0 .0))
             || !matches!(res.version(), Version::HTTP_11 | Version::HTTP_2)
         {
