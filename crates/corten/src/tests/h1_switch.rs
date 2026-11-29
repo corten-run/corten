@@ -560,6 +560,50 @@ async fn switching_needs_a_complete_body_and_a_continue_if_expected() {
     }
 }
 
+/// Where a switch meets the look for a client gone behind a body hyper read to its end
+/// (`Conn::ended_ahead_and_left`): with the client's side closed behind the request, both
+/// connections answer nothing to a request whose client's end is right behind its head or its
+/// body of a known length, and both switch where a dropped chunked body ended, or where opaque
+/// bytes came between the request and the end.
+#[tokio::test(start_paused = true)]
+async fn a_switch_whose_client_closes_its_side_behind_it_is_answered_alike() {
+    async fn count(mut stream: Stream, _: crate::Signal) {
+        let mut got = Vec::new();
+        let _ = stream.read_to_end(&mut got).await;
+        let _ = stream.write_all(format!("switched {}", got.len()).as_bytes()).await;
+        let _ = stream.shutdown().await;
+    }
+    let ignore = || get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), count) });
+    let read = || get(|upgrade: Upgrade, _: Bytes| async move { upgrade.switch(HeaderMap::new(), count) });
+    for (path, fields, body, switched) in [
+        ("/ignore", "", "", None),
+        ("/ignore", "Content-Length: 4\r\n", "body", None),
+        ("/read", "Content-Length: 4\r\n", "body", None),
+        ("/ignore", "Transfer-Encoding: chunked\r\n", "4\r\nbody\r\n0\r\n\r\n", Some("switched 0")),
+        ("/ignore", "Content-Length: 4\r\n", "bodytail", Some("switched 4")),
+    ] {
+        let mut seen = Vec::new();
+        for own in [false, true] {
+            let server = Server::start(routes(Table::new().route("/ignore", ignore()).route("/read", read())), own, None);
+            let mut client = server.client();
+            client.write_all((ask(path, "echo", fields) + body).as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            let got = super::h1::undated(&tail(&mut client).await);
+            let text = String::from_utf8_lossy(&got).into_owned();
+            match switched {
+                None => assert_eq!(text, "", "own={own}, {path} {fields:?} {body:?}"),
+                Some(opaque) => assert!(
+                    text.starts_with("HTTP/1.1 101 ") && text.ends_with(&format!("\r\n\r\n{opaque}")),
+                    "own={own}, {path} {fields:?} {body:?}: {text}"
+                ),
+            }
+            seen.push(got);
+            server.stop().await;
+        }
+        assert_eq!(seen[0], seen[1], "{path} {fields:?} {body:?}");
+    }
+}
+
 #[tokio::test]
 async fn successful_connect_becomes_501_and_a_refusal_stays_http() {
     #[cfg(feature = "log")]
