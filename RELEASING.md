@@ -129,8 +129,8 @@ branch for one patch, not a maintained release branch.
    pushes to that branch, so run the [checks](CONTRIBUTING.md#checks)
    the tag's tree has on that commit before tagging it; the Release run also reuses CI on the
    tagged commit before anything publishes. Right before tagging, confirm `vX.Y.W` is still the
-   newest published release: the highest version of `corten` on crates.io that is not yanked,
-   which is what users install and what `SECURITY.md` means by the newest published minor. If a
+   newest published release: check the [`corten-run` versions on crates.io](https://crates.io/api/v1/crates/corten-run/versions)
+   and take the highest version that is not yanked. This is the framework package users install. If a
    newer minor shipped meanwhile, patch from its tag instead. Prepare one release at a time, so a
    patch and a minor are never tagged in parallel. Then [publish](#publish) that SHA.
 5. After the release, add its versioned section to `main` in a pull request, keeping only the

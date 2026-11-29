@@ -153,7 +153,8 @@ their absence cannot establish framework or host qualification.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
-The listed fleet-controller files and the Corten Live and Marketplace apps' `Cargo.lock` files
+The workload overview (`bench/workloads/README.md`), the listed fleet-controller files and
+the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
 app builds. This includes the listed cloud controller tests, which still run in
 `check:workloads`. Unlisted workload files can be shared parity inputs. Other files
@@ -659,7 +660,13 @@ establish a general ranking.
          `cargo test --release -p corten-run --lib -- staged_page_future_sizes --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
-      5. A change whose changed code no case of the kit runs as the requests it is for do.
+      5. A change whose changed code no case of the kit runs as the requests it is for do. A
+         change to Corten's own HTTP/1.1 connection (`App::own_http1`) is run by the kit's
+         cases with the switch on, the ones whose names end in `-own`, where they send the
+         requests it is for; it is of this kind where they do not, and of any other kind here
+         it is, as when it changes when the connection writes to its socket (the second). The
+         maintainer ruled so on 2026-11-27
+         ([design Choice 76](docs/design.md#choice-counted-or-measured)).
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.

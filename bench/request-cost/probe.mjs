@@ -6,6 +6,7 @@ import net from "node:net";
 import { join } from "node:path";
 import { instructions } from "./allocations.mjs";
 import { COUNTED, WARM, alone } from "./figures.mjs";
+import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, masked, unexpected } from "./requests.mjs";
 
 /**
@@ -44,20 +45,31 @@ function idleFrames(stdout) {
 }
 
 /**
- * The probe, serving `configuration` on 127.0.0.1:`port` on CPU `cpu`, with `HOSTS` set to
- * `hosts` or, without it, not set, whatever this process's environment holds. With `callgrind`,
- * under callgrind writing its profiles to `callgrind.out`, with `callgrind.options` more.
- * @param {string} binary @param {"api" | "pages" | "public-page" | "screen"} configuration
- * @param {{ cpu: string, port: number, hosts?: string, idleMemory?: boolean, callgrind?: { out: string, options?: string[] } }} how
+ * What `start` rejects with when the probe refuses `App::own_http1`, having been built without the
+ * feature that calls it (build.sh, against a Corten that has no such method): a case this build
+ * cannot run, which is not a failure of the run. `message` is the probe's own line.
  */
-export async function start(binary, configuration, { cpu, port, hosts, callgrind, idleMemory = false }) {
+export class WithoutOwnHttp1 extends Error {}
+
+/**
+ * The probe, serving `configuration` on 127.0.0.1:`port` on CPU `cpu`, with `HOSTS` set to
+ * `hosts` or, without it, not set, and `PROBE_OWN_HTTP1=1` with `own` or, without it, not set,
+ * whatever this process's environment holds. With `callgrind`, under callgrind writing its
+ * profiles to `callgrind.out`, with `callgrind.options` more.
+ * @param {string} binary @param {"api" | "pages" | "public-page" | "screen"} configuration
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] } }} how
+ */
+export async function start(binary, configuration, { cpu, port, hosts, own, callgrind, idleMemory = false }) {
   const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
   delete env.HOSTS;
   delete env.PROBE_IDLE_MEMORY;
   if (hosts !== undefined) env.HOSTS = hosts;
+  delete env.PROBE_OWN_HTTP1;
+  if (own) env.PROBE_OWN_HTTP1 = "1";
   if (idleMemory) env.PROBE_IDLE_MEMORY = "1";
+  const without = own && builtWithoutOwnHttp1(`${binary}.own-http1`);
   const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), configuration], {
     env,
     stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
@@ -73,10 +85,21 @@ export async function start(binary, configuration, { cpu, port, hosts, callgrind
     late = setTimeout(() => reject(new Error(`the probe did not say READY in 120 s:\n${said}`)), 120_000);
     child.stderr.on("data", (text) => {
       said += text;
-      if (/^READY /m.test(said)) resolve(undefined);
+      const announced = /^READY ([^\r\n]*)\n/m.exec(said)?.[1];
+      if (announced === undefined) return;
+      const address = `${configuration} on ${port}`;
+      const mode = `own_http1=${own ? "on" : "off"}`;
+      if (without) reject(new Error("the probe said READY when asked for own_http1 on, but its build record says without"));
+      else if (announced === `${address} ${mode}` || (!own && announced === address)) resolve(undefined);
+      else reject(new Error(`the probe did not acknowledge ${mode}: ${announced}`));
     });
     child.on("error", reject);
-    child.on("exit", () => reject(new Error(`the probe stopped before it was ready:\n${said}`)));
+    // Once its output has closed, so that what it said is all there.
+    child.on("close", (status) => {
+      clearTimeout(late);
+      const refused = without && status === 1 && said.split("\n").includes(REFUSAL);
+      reject(refused ? new WithoutOwnHttp1(REFUSAL) : new Error(`the probe stopped before it was ready:\n${said}`));
+    });
   });
   try {
     await ready;
@@ -204,6 +227,19 @@ export class Connection {
   }
 }
 
+/** Opens a connection and checks the case's uncounted first request, if any. @param {string} name @param {number} port @param {string} [from] */
+export async function connect(name, port, from) {
+  const connection = await Connection.open(port, from);
+  const before = cases[name]?.before;
+  try {
+    if (before) await send(connection, before, 1);
+    return connection;
+  } catch (error) {
+    connection.socket.destroy();
+    throw error;
+  }
+}
+
 /**
  * `count` requests of a case on a connection, `depth` written at a time, each batch after the
  * answers to the one before it; a `count` that `depth` does not divide sends whole batches only
@@ -232,8 +268,8 @@ export async function send(connection, name, count, depth = 1) {
 }
 
 /**
- * The window of a case's counted requests: the probe under callgrind answers `WARM` requests on
- * one connection, then `COUNTED` more on the same one (`depth` at a time), with a dump before
+ * The window of a case's counted requests: on one connection, the probe under callgrind answers
+ * any uncounted first request, `WARM` requests, then `COUNTED` more (`depth` at a time), with a dump before
  * them and one after. A dump writes what each thread ran since the dump before it, a file a
  * thread, so the second holds those requests and nothing of the probe's start, of the
  * connection's opening and closing, or of shutdown.
@@ -251,8 +287,8 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
-  const { configuration, hosts } = /** @type {typeof cases[string]} */ (cases[name]);
-  const probe = await start(binary, configuration, { cpu, port, hosts, callgrind: { out, options } });
+  const { configuration, hosts, own } = /** @type {typeof cases[string]} */ (cases[name]);
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   // callgrind_control exits 0 whether or not it reached the process: a dump is known by its files.
@@ -262,7 +298,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   };
   let seconds = 0;
   try {
-    const connection = await Connection.open(port);
+    const connection = await connect(name, port);
     await send(connection, name, WARM, depth);
     const began = performance.now();
     dump(1);
