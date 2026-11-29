@@ -383,9 +383,12 @@ impl<T: Numeric> Spacing<T> for T {
 
     fn render_number_field_attrs(bounds: &Bounds<T>, entry: &super::Entry<T>, out: &mut String) {
         // Use the decimal hints we just wrote; do not format ordinary bounds twice.
-        fn hint(name: &str, value: &impl Render, out: &mut String) -> std::ops::Range<usize> {
-            let start = out.len() + name.len() + 2;
-            quoted(name, value, out);
+        fn hint(name: &str, value: impl Numeric, out: &mut String) -> std::ops::Range<usize> {
+            out.push_str(name);
+            out.push_str("=\"");
+            let start = out.len();
+            value.write_widget_bound(out);
+            out.push('"');
             start..out.len() - 1
         }
         let prefill = if let Some(text) = entry.text() {
@@ -397,9 +400,9 @@ impl<T: Numeric> Spacing<T> for T {
                 (out.len() - 1, value)
             })
         };
-        let min = hint(" min", &bounds.min, out);
-        hint(" max", &bounds.max, out);
-        let step = hint(" step", &bounds.step, out);
+        let min = hint(" min", bounds.min, out);
+        hint(" max", bounds.max, out);
+        let step = hint(" step", bounds.step, out);
         let prefill =
             prefill.map(|(slot, v)| (slot, v.shown_from(bounds.min, bounds.max, bounds.step, Some([&out[min], &out[step]]))));
         if let Some((slot, text)) = prefill {
@@ -491,6 +494,10 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
     }
     #[doc(hidden)]
     fn write_number_field_end(self, _min: Self, _step: Self, _name: &str, _out: &mut String) {}
+    #[doc(hidden)]
+    fn write_widget_bound(self, out: &mut String) {
+        self.render(out);
+    }
 }
 
 mod sealed {
@@ -660,26 +667,27 @@ macro_rules! float {
                 text
             }
 
+            fn write_widget_bound(self, out: &mut String) {
+                if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS {
+                    render_f32_bound(self as f32, out);
+                } else {
+                    self.render(out);
+                }
+            }
+
             fn write_number_field_end(self, min: Self, step: Self, name: &str, data: &mut String) {
                 if self.fract() == 0.0 && (min.fract() == 0.0 || min == step) { return; }
                 let start = data.len();
                 data.push_str(name);
                 data.push_str("=\"");
                 let lo_start = data.len();
-                let render = |value: Self, out: &mut String| {
-                    if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS {
-                        render_f32_bound(value as f32, out);
-                    } else {
-                        value.render(out);
-                    }
-                };
-                render(min, data);
+                min.write_widget_bound(data);
                 let a = data.len();
                 data.push(',');
-                render(self, data);
+                self.write_widget_bound(data);
                 let b = data.len();
                 data.push(',');
-                render(step, data);
+                step.write_widget_bound(data);
                 let (lo, hi, spacing) = (&data[lo_start..a], &data[a + 1..b], &data[b + 1..]);
                 let endpoint = (|| {
                     let places = fraction_places(spacing);
@@ -1390,6 +1398,12 @@ mod tests {
             actual.clear();
             render_f32_bound(v, &mut actual);
             assert_eq!(actual, v.to_string(), "{:08x}", v.to_bits());
+            let bounds = Bounds::new(-v, v).step(v);
+            actual.clear();
+            bounds.number_field_attrs(&Entry::default()).render_attrs(&mut actual);
+            let mut native = String::new();
+            bounds.render_attrs(&mut native);
+            assert_eq!(actual, native, "{:08x}", v.to_bits());
         };
         for v in [0.0, 0.025, 0.12, 312_985.0 + 0.125, 1_000_000.0, 16_777_215.0, 16_777_216.0, f32::INFINITY, f32::NAN] {
             check(v);
