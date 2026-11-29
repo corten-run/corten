@@ -1,11 +1,12 @@
 // Starts the probe held to one CPU, under callgrind or not, and talks HTTP/1.1 to it.
 import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, on, once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
 import { instructions } from "./allocations.mjs";
 import { COUNTED, WARM, alone } from "./figures.mjs";
+import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, masked, unexpected } from "./requests.mjs";
 
 /**
@@ -15,46 +16,129 @@ import { Answers, cases, masked, unexpected } from "./requests.mjs";
  * a count reads.
  */
 const ALLOCATOR = { LD_PRELOAD: "libjemalloc.so.2", MALLOC_CONF: "background_thread:false,tcache_max:524288", PROBE_ALLOCATOR: "jemalloc" };
+const IDLE_FRAME = "IDLE_ALLOCATOR";
+
+/** @param {import("node:stream").Readable} stdout */
+function idleFrames(stdout) {
+  const frames = new EventEmitter();
+  // Keep at most enough for the four decimal counters and their keys. Discard the rest of any
+  // stdout line through LF: an unrelated log can be arbitrarily long without losing the next reply.
+  const line = Buffer.alloc(256);
+  let bytes = 0;
+  stdout.on("data", (/** @type {Buffer} */ chunk) => {
+    for (let at = 0; at < chunk.length;) {
+      const lf = chunk.indexOf(0x0a, at);
+      const end = lf === -1 ? chunk.length : lf;
+      const keep = Math.min(end - at, line.length - bytes);
+      if (keep > 0) chunk.copy(line, bytes, at, at + keep);
+      bytes = Math.min(line.length + 1, bytes + end - at);
+      if (lf === -1) break; // Never emit a partial line, even if stdout ends here.
+      const text = line.toString("utf8", 0, Math.min(bytes, line.length)).replace(/\r$/, "");
+      if (text === IDLE_FRAME || text.startsWith(`${IDLE_FRAME} `)) {
+        frames.emit("frame", bytes > line.length ? "" : text.slice(IDLE_FRAME.length + 1));
+      }
+      bytes = 0;
+      at = lf + 1;
+    }
+  });
+  return frames;
+}
+
+/**
+ * What `start` rejects with when the probe refuses `App::own_http1`, having been built without the
+ * feature that calls it (build.sh, against a Corten that has no such method): a case this build
+ * cannot run, which is not a failure of the run. `message` is the probe's own line.
+ */
+export class WithoutOwnHttp1 extends Error {}
 
 /**
  * The probe, serving `configuration` on 127.0.0.1:`port` on CPU `cpu`, with `HOSTS` set to
- * `hosts` or, without it, not set, whatever this process's environment holds. With `callgrind`,
- * under callgrind writing its profiles to `callgrind.out`, with `callgrind.options` more.
- * @param {string} binary @param {"api" | "pages"} configuration
- * @param {{ cpu: string, port: number, hosts?: string, callgrind?: { out: string, options?: string[] } }} how
+ * `hosts` or, without it, not set, and `PROBE_OWN_HTTP1=1` with `own` or, without it, not set,
+ * whatever this process's environment holds. With `callgrind`, under callgrind writing its
+ * profiles to `callgrind.out`, with `callgrind.options` more.
+ * @param {string} binary @param {"api" | "pages" | "public-page" | "screen"} configuration
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] } }} how
  */
-export async function start(binary, configuration, { cpu, port, hosts, callgrind }) {
+export async function start(binary, configuration, { cpu, port, hosts, own, callgrind, idleMemory = false }) {
   const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
   delete env.HOSTS;
+  delete env.PROBE_IDLE_MEMORY;
   if (hosts !== undefined) env.HOSTS = hosts;
+  delete env.PROBE_OWN_HTTP1;
+  if (own) env.PROBE_OWN_HTTP1 = "1";
+  if (idleMemory) env.PROBE_IDLE_MEMORY = "1";
+  const without = own && builtWithoutOwnHttp1(`${binary}.own-http1`);
   const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), configuration], {
     env,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
   });
+  const samples = child.stdout && idleFrames(child.stdout);
+  const closed = new AbortController();
+  child.stdout?.once("close", () => closed.abort());
+  child.stdout?.once("error", () => closed.abort());
   let said = "";
+  let late;
   child.stderr.setEncoding("latin1");
   const ready = new Promise((resolve, reject) => {
-    const late = setTimeout(() => reject(new Error(`the probe did not say READY in 120 s:\n${said}`)), 120_000);
+    late = setTimeout(() => reject(new Error(`the probe did not say READY in 120 s:\n${said}`)), 120_000);
     child.stderr.on("data", (text) => {
       said += text;
-      if (/^READY /m.test(said)) resolve(clearTimeout(late));
+      const announced = /^READY ([^\r\n]*)\n/m.exec(said)?.[1];
+      if (announced === undefined) return;
+      const address = `${configuration} on ${port}`;
+      const mode = `own_http1=${own ? "on" : "off"}`;
+      if (without) reject(new Error("the probe said READY when asked for own_http1 on, but its build record says without"));
+      else if (announced === `${address} ${mode}` || (!own && announced === address)) resolve(undefined);
+      else reject(new Error(`the probe did not acknowledge ${mode}: ${announced}`));
     });
     child.on("error", reject);
-    child.on("exit", () => reject(new Error(`the probe stopped before it was ready:\n${said}`)));
+    // Once its output has closed, so that what it said is all there.
+    child.on("close", (status) => {
+      clearTimeout(late);
+      const refused = without && status === 1 && said.split("\n").includes(REFUSAL);
+      reject(refused ? new WithoutOwnHttp1(REFUSAL) : new Error(`the probe stopped before it was ready:\n${said}`));
+    });
   });
   try {
     await ready;
   } catch (error) {
     child.kill("SIGKILL");
     throw error;
+  } finally {
+    clearTimeout(late);
   }
   return {
     pid: /** @type {number} */ (child.pid),
+    /** One counter sweep from the serving thread, without opening an HTTP connection. */
+    async memory() {
+      if (!samples) throw new Error("the probe was not started for idle memory");
+      const signal = AbortSignal.any([closed.signal, AbortSignal.timeout(5000)]);
+      let payload;
+      try {
+        const replies = on(samples, "frame", { signal });
+        if (!signal.aborted && !child.kill("SIGUSR1")) closed.abort();
+        for await (const [frame] of replies) {
+          payload = frame;
+          break;
+        }
+      } catch {
+        throw new Error(`the probe did not give an idle allocator sample:\n${said}`);
+      }
+      let sample;
+      try { sample = JSON.parse(payload); } catch { /* refused below */ }
+      if (!sample || !Number.isSafeInteger(sample.live) || sample.live < 0 || !Number.isSafeInteger(sample.threadNet) ||
+          !Number.isSafeInteger(sample.active) || sample.active < 0 || !Number.isSafeInteger(sample.nanos) || sample.nanos < 0) {
+        throw new Error(`the probe gave an invalid idle allocator sample:\n${said}`);
+      }
+      const { live, threadNet, active, nanos } = sample;
+      return { live, threadNet, active, nanos };
+    },
     /** Stops the probe and waits until it has. */
     async stop() {
-      const exited = child.exitCode === null ? once(child, "exit") : Promise.resolve();
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, "exit");
       const late = setTimeout(() => child.kill("SIGKILL"), 60_000);
       child.kill("SIGTERM");
       await exited;
@@ -143,6 +227,19 @@ export class Connection {
   }
 }
 
+/** Opens a connection and checks the case's uncounted first request, if any. @param {string} name @param {number} port @param {string} [from] */
+export async function connect(name, port, from) {
+  const connection = await Connection.open(port, from);
+  const before = cases[name]?.before;
+  try {
+    if (before) await send(connection, before, 1);
+    return connection;
+  } catch (error) {
+    connection.socket.destroy();
+    throw error;
+  }
+}
+
 /**
  * `count` requests of a case on a connection, `depth` written at a time, each batch after the
  * answers to the one before it; a `count` that `depth` does not divide sends whole batches only
@@ -171,8 +268,8 @@ export async function send(connection, name, count, depth = 1) {
 }
 
 /**
- * The window of a case's counted requests: the probe under callgrind answers `WARM` requests on
- * one connection, then `COUNTED` more on the same one (`depth` at a time), with a dump before
+ * The window of a case's counted requests: on one connection, the probe under callgrind answers
+ * any uncounted first request, `WARM` requests, then `COUNTED` more (`depth` at a time), with a dump before
  * them and one after. A dump writes what each thread ran since the dump before it, a file a
  * thread, so the second holds those requests and nothing of the probe's start, of the
  * connection's opening and closing, or of shutdown.
@@ -190,8 +287,8 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
-  const { configuration, hosts } = /** @type {typeof cases[string]} */ (cases[name]);
-  const probe = await start(binary, configuration, { cpu, port, hosts, callgrind: { out, options } });
+  const { configuration, hosts, own } = /** @type {typeof cases[string]} */ (cases[name]);
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   // callgrind_control exits 0 whether or not it reached the process: a dump is known by its files.
@@ -201,7 +298,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   };
   let seconds = 0;
   try {
-    const connection = await Connection.open(port);
+    const connection = await connect(name, port);
     await send(connection, name, WARM, depth);
     const began = performance.now();
     dump(1);

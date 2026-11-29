@@ -11,7 +11,7 @@ import { selectedApps } from "../workloads/registry.mjs";
 import { inventory, nativePorts, portFor, recordedInventory, scenarios, settingsFor, workloadFor } from "./native.mjs";
 import { wireEvents, wireSnapshots, wireResources, wireResumes } from "./wire.mjs";
 import { fanoutJourney, fanoutProfile, verifyFanout } from "./fanout.mjs";
-import { select, runRound, verifyArtifact, browserJourney } from "./parity.mjs";
+import { select, runRound, runLiveAdapters, verifyArtifact, browserJourney } from "./parity.mjs";
 import { verifyRound } from "./verify.mjs";
 
 const delivery = new URL("./evidence/native-delivery/", import.meta.url);
@@ -60,6 +60,62 @@ test("fan-out capture uses the native port binding for every reader before any t
     assert.equal(opened, clients);
     assert.equal(closed, clients);
   }
+});
+
+for (const { name, times, attempts, message, receipt } of [
+  { name: "admits exactly 500 ms", times: [1000, 1050, 1050, 1550, 1600, 1600], attempts: [1, 2],
+    message: "fixture stopped publication" },
+  { name: "retains lag and preceding send just above 500 ms", times: [1000, 1050, 1050, 1550.25, 1600.25, 1600.25],
+    attempts: [1], message: "native publisher behind offered rate",
+    receipt: { sequence: 2, lagMs: 500.25, previousSendMs: 500.25 } },
+  { name: "retains first-attempt lag with no preceding send", times: [1000, 1550.25, 1550.25], attempts: [],
+    message: "native publisher behind offered rate", receipt: { sequence: 1, lagMs: 500.25, previousSendMs: null } },
+  { name: "does not serialize an ambiguous lag", times: [1000, Infinity, Infinity], attempts: [],
+    message: "native publisher behind offered rate" },
+  { name: "does not serialize lag outside the numeric bound", times: [1000, 2 ** 54, 2 ** 54], attempts: [],
+    message: "native publisher behind offered rate" },
+  { name: "does not serialize a backwards preceding send", times: [1000, 1050, 1050, 1049, 1600.25, 1600.25],
+    attempts: [1], message: "native publisher behind offered rate" },
+]) test(`native Laravel fan-out ${name}`, async (t) => {
+  const settings = settingsFor("recoverable-live", "normal", "native-feed"), clients = 4;
+  const sent = [];
+  let measuring = false, clockReads = 0;
+  t.mock.method(performance, "now", () => measuring ? times[clockReads++] : 1000);
+  t.mock.method(globalThis, "fetch", async (target) => {
+    if (target.endsWith("/parity/configure")) return Response.json({ configured: true });
+    assert.ok(target.endsWith("/parity/resources"));
+    return Response.json({ subscriptions: clients, connections: clients, pendingTasks: clients, queueEvents: 0,
+      queuePeak: 0, historyEvents: 0, historyPeak: 0, queueLimit: settings.queueLimit, historyLimit: settings.historyLimit });
+  });
+  let contexts = 0;
+  const browser = { async newContext() {
+    const id = String(++contexts), page = new EventEmitter();
+    Object.assign(page, {
+      setDefaultTimeout() {}, async goto() {}, async waitForFunction() {},
+      async evaluate(_fn, arg) {
+        if (arg?.seq === undefined) return [];
+        sent.push(arg.seq);
+        if (arg.seq === 2) throw new Error("fixture stopped publication");
+      },
+    });
+    return { async newPage() { return page; }, async close() {}, async newCDPSession() {
+      return { on() {}, async send() { return { targetInfo: { targetId: id, browserContextId: id } }; } };
+    } };
+  } };
+  await assert.rejects(fanoutJourney(browser, "http://127.0.0.1:8080", settings, clients, nativePorts.laravel, (_id, phase) => {
+    assert.equal(phase, "before");
+    measuring = true;
+    return { receipt: { startedAt: 1000 } };
+  }, (active) => { if (!active) measuring = false; }), (error) => {
+    assert.equal(error.message, message);
+    if (message === "native publisher behind offered rate") assert.equal(error.code, "ERR_ASSERTION");
+    assert.equal(error.evidence.browsers.length, clients);
+    if (receipt) assert.deepEqual(error.evidence.publisherLag, receipt);
+    else assert.ok(!Object.hasOwn(error.evidence, "publisherLag"));
+    return true;
+  });
+  assert.deepEqual(sent, attempts);
+  assert.equal(clockReads, times.length);
 });
 
 test("failed native journeys retain observed configuration and negative HTTP controls", async () => {
@@ -152,6 +208,54 @@ test("Topcoat registration binds its native wire without upgrading historical in
   assert.ok(!selectedApps("live-delivery").includes("topcoat"), "registration must not change approved group membership");
   const manifest = await readFile(new URL("./apps/topcoat/Cargo.toml", import.meta.url), "utf8");
   assert.doesNotMatch(manifest, /^opt-level\s*=\s*[01]\s*$/m);
+});
+
+test("Topcoat cold build has its own bounded deadline before any native scenario", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "live-topcoat-build-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const group = "recoverable-live", profile = "native-feed";
+  for (const { elapsedMs, timeoutStatus, expectTimeout } of [
+    { elapsedMs: 360_000, timeoutStatus: 255, expectTimeout: false },
+    { elapsedMs: 900_001, timeoutStatus: 255, expectTimeout: true },
+    { elapsedMs: 900_001, timeoutStatus: 0, expectTimeout: true },
+  ]) {
+    const out = join(root, `${elapsedMs}-${timeoutStatus}`), calls = [];
+    let launched = false;
+    const ok = await runLiveAdapters({ group, out, requested: "topcoat", build: true, profile, measure: true }, {
+      chromium: { launch() { launched = true; throw new Error("unexpected browser"); } },
+      spawn(program, args, { timeout }) {
+        calls.push([program, args[0], timeout]);
+        if (args[0] === "build" && elapsedMs > timeout) {
+          return { status: timeoutStatus, signal: null, error: new Error("spawnSync docker ETIMEDOUT"), stdout: "", stderr: "" };
+        }
+        if (args[0] === "build") return { status: 0, signal: null, stdout: "", stderr: "" };
+        // Stop at post-build inspection without launching a container.
+        return { status: 1, signal: null, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(ok, false);
+    assert.equal(launched, false);
+    assert.deepEqual(calls.map(([program, operation]) => [program, operation]),
+      expectTimeout ? [["docker", "image"], ["docker", "build"]]
+        : [["docker", "image"], ["docker", "build"], ["docker", "image"]]);
+    assert.equal(calls[1][2], 900000);
+    const ledger = JSON.parse(await readFile(join(out, "coverage.json")));
+    const cell = ledger.cells.find(({ app }) => app === "topcoat");
+    assert.equal(cell.parity, "failed");
+    assert.equal(cell.measurement, "not-run");
+    assert.equal(ledger.readyForLoad, false);
+    assert.equal(Object.hasOwn(cell, "artifact"), false);
+    const failure = JSON.parse(await readFile(join(out, "topcoat-failure.json")));
+    assert.equal(failure.receipt.error, expectTimeout ? "spawnSync docker ETIMEDOUT" : undefined);
+    if (expectTimeout) assert.equal(failure.receipt.status, timeoutStatus);
+    const plan = JSON.parse(await readFile(join(out, "plan.json")));
+    const oldInventory = plan.inventory.map((entry) => {
+      if (entry.app !== "topcoat") return entry;
+      const { buildTimeoutMs: _unrecorded, ...rest } = entry;
+      return rest;
+    });
+    assert.deepEqual(recordedInventory(group, oldInventory, profile, 2), oldInventory);
+  }
 });
 
 test("Topcoat shared wire binding retains native resume and overflow resources", () => {

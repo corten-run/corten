@@ -355,6 +355,9 @@ pub(crate) struct Reading {
     /// length, where a read that filled what it was offered did: more of that piece may wait in
     /// the socket (`super::Conn::pass`).
     pub(crate) cut: bool,
+    /// The body has a known length, and its head and it are no longer than hyper's first read
+    /// (`READ`): hyper, which reads that much at once, may have had all of it with the head.
+    pub(crate) within: bool,
 }
 
 /// A body's two ends, in one allocation: what they share, and the connection's own. Two locks, so
@@ -458,8 +461,8 @@ pub(crate) struct Feed {
 
 impl Feed {
     /// A body with this framing: the connection's end of it. `expects`: its client waits to be
-    /// told to send it.
-    pub(crate) fn new(decoder: Decoder, expects: bool) -> Feed {
+    /// told to send it. `within`: [`Reading::within`].
+    pub(crate) fn new(decoder: Decoder, expects: bool, within: bool) -> Feed {
         let app = Mutex::new(Shared {
             piece: None,
             trailers: None,
@@ -470,7 +473,7 @@ impl Feed {
             reader: None,
             conn: None,
         });
-        Feed { shared: Arc::new(Ends { app, conn: Mutex::new(Reading { decoder, expects, cut: false }) }) }
+        Feed { shared: Arc::new(Ends { app, conn: Mutex::new(Reading { decoder, expects, cut: false, within }) }) }
     }
 
     /// The app's end of the body, and whether its client waits to be told to send it. Asked
@@ -611,6 +614,8 @@ mod tests {
             "5 5\r\nhello\r\n0\r\n\r\n",
             // One that does not fit 64 bits, where one that just does is a chunk that has not come.
             "10000000000000000\r\nhello\r\n0\r\n\r\n",
+            // And one that, cut to 64 bits, is the size of the chunk behind it.
+            "10000000000000005\r\nhello\r\n0\r\n\r\n",
             // A line end that is not CRLF: behind a size, an extension, a chunk and the last chunk.
             "5\nhello\r\n0\r\n\r\n",
             "5\rhello\r\n0\r\n\r\n",

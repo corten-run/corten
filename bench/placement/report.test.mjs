@@ -15,7 +15,8 @@ import { gauss, rng } from "./model.mjs";
 import { pads } from "./pads.mjs";
 import { LIMIT } from "./pilot.mjs";
 import { declaration, inputs, problems, resolve } from "./plan.mjs";
-import { report, sizing } from "./report.mjs";
+import { phaseDiagnostic, report, sizing } from "./report.mjs";
+import { wireProof } from "./request.mjs";
 import { schedule, shuffled, sides } from "./schedule.mjs";
 import { reading } from "./trend.mjs";
 
@@ -70,7 +71,15 @@ test("the example plan is usable, and each field that is not is named", () => {
   bad((p) => { p.pilot.reason = "x"; }, 'pilot: "reason" is not a field of a plan');
   bad((p) => { p.workloads[0].starts = "$BIN $PORT"; }, 'workload plain: "starts" is not a field of a plan');
   bad((p) => { p.workloads[0].expects = "expect.txt"; }, 'workload plain: "expects" is not a field of a plan');
-  bad((p) => { p.workloads[0].request.method = "POST"; }, 'workload plain: request: "method" is not a field of a plan');
+  bad((p) => { p.workloads[0].request.methd = "POST"; }, 'workload plain: request: "methd" is not a field of a plan');
+  bad((p) => { p.workloads[0].request.method = "HEAD"; }, "request.method");
+  bad((p) => { p.workloads[0].request.body = ["ok"]; }, "request.body: UTF-8 text");
+  bad((p) => { p.workloads[0].request.batch = 257; }, "request.batch");
+  for (const status of [103, 204, 205, 304])
+    bad((p) => { p.workloads[0].request.batch = 2; p.workloads[0].status = status; }, "status that allows content");
+  assert.deepEqual(problems(plan((p) => { p.workloads[0].status = 304; })), []);
+  bad((p) => { p.workloads[0].request.batch = 3; p.workloads[0].request.headers = ["Connection: close"]; }, "no framing or connection headers");
+  bad((p) => { p.workloads[0].request.body = "b".repeat(4096); p.workloads[0].request.batch = 256; }, "exceeds 1 MiB");
   bad((p) => { p.workloads[0].mask = [{ header: "age", value: "3" }]; }, "age has a field other than header and range");
 });
 
@@ -162,25 +171,25 @@ const MAP = (align, late = ".text.crc") => [row(0x1000, 0x400, 64, ".text"), row
 let made = 0;
 const PROBE = "fn main() {}\n";
 const numbered = (edit = () => {}) => (p) => { p.R = 2; p.workloads[0].K = 5; p.workloads[0].sizedFrom = "an A/A made up for a test"; p.pilot = { K: 30, why: "made up for a test" }; edit(p); };
-function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, dry = null, model = "Made-up CPU" } = {}) {
+function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, dry = null, model = "Made-up CPU", runId = RUN } = {}) {
   const dir = join(tmp, `run-${++made}`), work = join(dir, "work"), res = join(work, "results");
   mkdirSync(join(dir, "probe", "src"), { recursive: true });
   writeFileSync(join(dir, "probe", "src", "main.rs"), PROBE);
   writeFileSync(join(dir, "plan.json"), JSON.stringify(plan(numbered(edit)), null, 1));
   const env = { ...process.env, ...(dry ? { DRYRUN: "1", ...dry } : {}) };
   if (!dry) delete env.DRYRUN;
-  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, "plain", work, ...(sizedFrom ? ["--sized-from", sizedFrom] : [])], { encoding: "utf8", env });
+  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, "plain", work, ...(sizedFrom ? ["--sized-from", sizedFrom] : []), ...(phaseFrom ? ["--phase-from", phaseFrom] : [])], { encoding: "utf8", env });
   assert.equal(made_.status, 0, made_.stderr);
   const r = JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")), second = align > 16;
   cpSync(join(work, "plan"), join(res, "plan"), { recursive: true });
   cpSync(join(dir, "probe"), join(res, "probe"), { recursive: true });
   const put = (f, text) => { mkdirSync(dirname(join(res, f)), { recursive: true }); writeFileSync(join(res, f), text); };
   if (dry) put("DRYRUN", "DRY RUN: a test of the scripts, read for nothing\n");
-  put("run-id", "0f8fad5b-d9cb-469f-a165-70867728950e\n");
+  put("run-id", `${runId}\n`);
   put("schedule.txt", readFileSync(join(work, "plan", "schedule.txt")));
   put("host-id.txt", `model ${model}\nmicrocode 0x1\nkernel 6.12.0\nos Debian GNU/Linux 13 (trixie)\n`);
   const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex"), used = new Set();
-  for (const c of r.comparisons) for (let i = 1; i <= r.K; i++) for (const b of sides(c, i, r.P, r.Q)) used.add(b);
+  for (const c of r.comparisons) for (let i = 1; i <= r.P.length; i++) for (const b of sides(c, i, r.P, r.Q, r.balancedPhase)) used.add(b);
   put("sha256.txt", [...r.sides, ...used].map((b) => `${b} ${sha(b)} 1000 bytes\n`).join(""));
   put(join("verify", "verdicts.txt"), [...used].map((b) => `${b} as ${b.replace(/-p\d+$/, "")}: answers: same; body 6077 bytes as received\n`).join(""));
   for (const side of r.sides) { put(join("maps", `${side}.map.gz`), gzipSync(map)); put(`record-${side}.json`, JSON.stringify(record(readMap(map))) + "\n"); }
@@ -192,8 +201,8 @@ function results({ part = "gated", change = () => 0, edit = () => {}, align = 16
   if (second) put("second-pads.txt", [...used].map((b) => { const pad = Number(b.replace(/^.*-p/, "")); return `${b}: first pad ${pad} (mod 64: ${pad % 64}), second pad 48, .data at 0x3040; .data's offset in a 64-byte line with each size: 16:32 32:48 48:0 64:16\n`; }).join(""));
   const t = (n) => new Date(Date.UTC(2026, 10, 24, 12, 0, 0) + 1000 * n).toISOString().replace(/\.\d+Z$/, "Z");
   for (const s of r.schedule) {
-    const [A, B] = sides(s.comparison, s.i, r.P, r.Q), p = join(s.comparison, `p${String(s.i).padStart(3, "0")}`), x = change(s.comparison, s.i);
-    put(join(p, "placement.txt"), [`comparison ${s.comparison} placement ${s.i} workload plain`, `A ${A} ${sha(A)}`, `B ${B} ${sha(B)}`, "run 0f8fad5b-d9cb-469f-a165-70867728950e", `plan ${r.plan}`, `seq ${s.seq}`, `started ${t(100 * s.seq)}`, `ended ${t(100 * s.seq + 90)}`].join("\n") + "\n");
+    const [A, B] = sides(s.comparison, s.i, r.P, r.Q, r.balancedPhase), p = join(s.comparison, `p${String(s.i).padStart(3, "0")}`), x = change(s.comparison, s.i, A, B);
+    put(join(p, "placement.txt"), [`comparison ${s.comparison} placement ${s.i} workload plain`, `A ${A} ${sha(A)}`, `B ${B} ${sha(B)}`, `run ${runId}`, `plan ${r.plan}`, `seq ${s.seq}`, `started ${t(100 * s.seq)}`, `ended ${t(100 * s.seq + 90)}`].join("\n") + "\n");
     put(join(p, "answers", "verdict.txt"), "answers: same\n");
     const u = typeof x === "number" ? x : x.u, k_ = typeof x === "number" ? x : x.k;
     const line = (pair, version, on) => `${pair},${version},100000,${Math.round(3e9 * (1 + on * u))},${Math.round(1e9 * (1 + on * k_))},9000000000,2000000\n`;
@@ -233,6 +242,22 @@ test("pass: the change's bound under +1% and the A/A resolved in both readings",
   // The split is reported as cycles are: user and kernel move alike in these made-up counts.
   near(r.json["change-plain"].measures["cycles, user"].recorded.bound, 0.007);
   near(r.json["change-plain"].measures["instructions, user"].recorded.bound, 0);
+});
+
+test("an undeclared workload keeps the fixture's resolution, schedule and reports byte for byte", () => {
+  const res = results({ change: (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : 0.002 + i / 1000) });
+  const r = report(res), sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const pilot = resolve(EXAMPLE, "pilot", "plain");
+  assert.deepEqual([
+    sha(declaration(pilot).join("\n")), sha(readFileSync(join(res, "plan", "resolved.json"))), sha(readFileSync(join(res, "schedule.txt"))),
+    sha(r.md), sha(JSON.stringify(r.json, null, 1) + "\n"),
+  ], [
+    "fc3e5ea5a30cf90d1cbb40833cf408376a59d28398321acfcc5eff645fa636e2",
+    "74f1d745e5d53956053c0f8c0d9a50aaf4a20607e0c81dc03189a029783c488e",
+    "fa2881393196f9917a868cca6cef937f74968fe372ccf6f62e553ef98a02ca38",
+    "9117ffd8a82f6e8971ca33562e4939a62fb21c6edcbc1810b38e7f441aa8810a",
+    "90e8c6e1ed1c5ef71b3dd969f1e736d50495266c2a6376dcccb91b4481df22ae",
+  ]);
 });
 
 test("miss: the change's bound at or above +1% with a resolved A/A", () => {
@@ -363,6 +388,113 @@ test("refused: results a failed, misconfigured or altered run could leave", () =
   refused({ touch: (res, put, r) => { const s = r.schedule[1], f = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "placement.txt"); put(f, readFileSync(join(res, f), "utf8").replace(/started \S+/, "started 2026-11-24T12:01:45Z")); } }, "the placements did not run one after another");
 });
 
+test("new plans refuse opaque scripts; replay cannot qualify a historical custom workload", () => {
+  const opaque = (p) => { p.workloads[0].request.script = "post.lua"; };
+  has(problems(plan(opaque)), "request.script is opaque");
+  const dir = results({ touch: (res, put) => {
+    const planFile = join("plan", "plan.json"), resolved = join("plan", "resolved.json");
+    const p = JSON.parse(readFileSync(join(res, planFile))), r = JSON.parse(readFileSync(join(res, resolved)));
+    const sha = (b) => createHash("sha256").update(b).digest("hex");
+    opaque(p);
+    const script = join("plan", "request.lua");
+    put(script, 'wrk.method = "POST"\n');
+    put(planFile, JSON.stringify(p));
+    put(resolved, JSON.stringify({ ...r, plan: sha(JSON.stringify(p)), inputs: inputs(join(res, "probe"), join(res, script), null).sha256 }));
+  } });
+  const got = report(dir);
+  assert.equal(got.exit, 2);
+  has(got.json.refused, "request.script is opaque");
+});
+
+test("declarative replay checks the generated script and sealed batch count for both stages", () => {
+  const request = { path: "/post", headers: ["Content-Type: text/plain"], method: "POST", body: "ok", batch: 3 };
+  const wire = wireProof(request), edit = (p) => { p.workloads[0].request = request; };
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const confirmed = (put, dir, proof) => {
+    const bodies = `body 12 bytes as received, sha256 ${"1".repeat(16)} A and ${"1".repeat(16)} B\n`;
+    const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof }) + "\n";
+    for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
+    return `turns: plain: handoff sha256 ${sha(seal)}\n`;
+  };
+  const dir = (mode) => results({ edit, touch: (res, put, r) => {
+    const bins = new Set();
+    for (const s of r.schedule) {
+      for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
+      const d = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
+      if (mode === "missing" && s.comparison === "change-plain" && s.i === 1) continue;
+      put(join(d, "confirmed.txt"), confirmed(put, d, wire));
+    }
+    for (const b of bins) put(join("verify", `${b}.log`), confirmed(put, join("verify", b, "answers"), mode === "old" ? undefined : wire));
+  } });
+  const valid = report(dir());
+  assert.equal(valid.exit, 0, valid.md);
+  assert.deepEqual(valid.json.wire, wire);
+  assert.match(valid.md, /generated POST request: 3 replies in order/);
+  const missing = report(dir("missing"));
+  assert.equal(missing.exit, 1);
+  has(missing.json.problems["change-plain"], "confirmed.txt");
+  const old = report(dir("old"));
+  assert.equal(old.exit, 2);
+  has(old.json.refused, "did not seal the declared wire request and reply count");
+});
+
+test("masked declarative replay requires the two original captures and checks their last slot", () => {
+  const request = { path: "/batch", headers: [], batch: 3 }, wire = wireProof(request);
+  const mask = [{ header: "X-Nonce" }];
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const dir = (mode) => results({
+    edit: (p) => { Object.assign(p.workloads[0], { request, mask }); },
+    touch: (_res, put, r) => {
+      const bodies = `body 9 bytes as received, sha256 ${"1".repeat(16)} A and ${"1".repeat(16)} B\n`;
+      const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire }) + "\n";
+      const log = `turns: plain: handoff sha256 ${sha(seal)}\n`;
+      const confirmed = (d) => {
+        for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]])
+          put(join(d, file), data);
+      };
+      const bins = new Set();
+      for (const { comparison, i } of r.schedule) {
+        for (const b of sides(comparison, i, r.P, r.Q)) bins.add(b);
+        const d = join(comparison, `p${String(i).padStart(3, "0")}`, "answers");
+        confirmed(d);
+        put(join(d, "confirmed.txt"), log);
+      }
+      for (const b of bins) {
+        confirmed(join("verify", b, "answers"));
+        put(join("verify", `${b}.log`), log);
+      }
+      if (mode === "absent") return;
+      const sums = [1, 2].map((start) => {
+        const prefix = join("verify", `start-${start}`);
+        const heads = [1, 2, 3].map((slot) => {
+          const value = mode === "stable" && slot === 3 ? "same" : `${start}-${slot}`;
+          const raw = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: 1\r\nX-Nonce: ${value}\r\n\r\n`);
+          if (!(mode === "missing-slot" && start === 2 && slot === 3)) put(`${prefix}.${slot}.raw-headers`, raw);
+          return raw.toString("base64");
+        });
+        const manifest = JSON.stringify(heads) + "\n";
+        put(`${prefix}.headers.json`, manifest);
+        return sha(manifest);
+      });
+      const marked = `wire starts ${wire.script} sha256 ${sums.join(" ")}\n`;
+      const proof = "two starts of base: every header the plan masks differs between them (X-Nonce)\n" + marked;
+      put(join("verify", "starts.txt"), proof);
+      put("verify.log", mode === "unlogged" ? "" : proof);
+    },
+  });
+  const valid = report(dir());
+  assert.equal(valid.exit, 0, valid.md);
+  assert.match(valid.md, /checked the original two-start mask proof at every reply position/);
+  for (const [mode, wanted] of [["absent", "starts.txt"], ["missing-slot", "start-2.3.raw-headers"], ["unlogged", "verify.log"], ["stable", "reply 3: X-Nonce: two starts"]]) {
+    const refused = report(dir(mode));
+    assert.equal(refused.exit, 2, refused.md);
+    has(refused.json.refused, wanted);
+  }
+  const legacy = report(results({ edit: (p) => { p.workloads[0].mask = mask; } }));
+  assert.equal(legacy.exit, 0, legacy.md);
+  assert.match(legacy.md, /original GET mask check is not replayed/);
+});
+
 test("a pilot is read for its spread and sizes a K only when it is eligible", () => {
   // Medians by run order, the k-th placement run showing (k - 15.5) hundredths of a percent: not
   // alike over time, so it sizes nothing.
@@ -389,6 +521,177 @@ test("a pilot is read for its spread and sizes a K only when it is eligible", ()
   // An incomplete A/A, and results that are refused, size nothing.
   assert.equal(sizing(results({ part: "pilot", change: even(), touch: (res) => rmSync(join(res, "pilot-plain", "p007"), { recursive: true }) }), 5).ok, false);
   assert.equal(sizing(results({ part: "pilot", touch: (res) => rmSync(join(res, "run-id")) }), 5).ok, false);
+});
+
+const balanced = (p) => { p.workloads[0].balancedPhase = true; };
+const phase = (bin) => Number(bin.split("-p")[1]) % 64;
+const PHASE_RUN = "12345678-9abc-def0-1234-56789abcdef0";
+let ordinary;
+function phaseSource() {
+  return ordinary ??= results({ part: "pilot", runId: PHASE_RUN, edit: (p) => { p.pilot = { K: 100 }; }, change: (_c, _i, A, B) => (phase(B) - phase(A)) / 200 });
+}
+// Recreate the declared digest from the saved input bytes, without calling the diagnostic.
+function phaseHash(dir) {
+  const read = (...p) => readFileSync(join(dir, ...p)), sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const { K } = JSON.parse(read("plan", "resolved.json"));
+  const host = Object.fromEntries(read("host-id.txt").toString().trimEnd().split("\n").map((l) => l.split(/ (.*)/).slice(0, 2)));
+  const records = Array.from({ length: K }, (_, i) => {
+    const place = ["pilot-plain", `p${String(i + 1).padStart(3, "0")}`];
+    return [sha(read(...place, "placement.txt")), sha(read(...place, "counts-plain.csv"))];
+  });
+  return sha(JSON.stringify(["phase-pilot/v1", sha(read("plan", "plan.json")), sha(read("plan", "inputs.sha256")), read("run-id").toString().trim(), host, records]));
+}
+
+test("balanced-phase is per workload and its gated reading is sized from a block pilot", () => {
+  has(problems(plan((p) => { p.workloads[0].balancedPhase = false; })), "balancedPhase: true or absent");
+  has(problems(plan((p) => { balanced(p); p.workloads[0].recordsSpread = true; })), "cannot record the spread of individual placements");
+  const two = plan((p) => { p.workloads.push({ ...p.workloads[0], name: "other" }); balanced(p); });
+  assert.deepEqual(resolve(two, "pilot", "other").P, pads(100).P);
+  assert.throws(() => resolve(two, "pilot", "plain"), /requires phaseFrom/);
+  const phaseFrom = phaseSource(), digest = phaseHash(phaseFrom);
+  const admitted = (p) => { balanced(p); p.workloads[0].phaseFrom = digest; };
+  const pilot = results({ part: "pilot", edit: admitted, phaseFrom, change: (c, i, A, B) => even()(c, Math.ceil(i / 4)) + (phase(B) - phase(A)) / 500 });
+  const z = sizing(pilot, 6);
+  assert.equal(z.ok, true, z.lines.join("\n"));
+  assert.match(z.lines[0], /30 of 30 blocks read/);
+  assert.equal(sizing(pilot, 6, { balancedPhase: false }).refused, true);
+  assert.equal(sizing(results({ part: "pilot" }), 6, { balancedPhase: true }).refused, true);
+  const replay = spawnSync(process.execPath, [join(here, "report.mjs"), pilot, "--phase-from", phaseFrom], { encoding: "utf8" });
+  assert.equal(replay.status, 0, replay.stderr || replay.stdout);
+  assert.match(replay.stdout, /Admission re-verified by this replay/);
+  const pilotPage = { md: replay.stdout, json: JSON.parse(readFileSync(join(pilot, "report.json"))) };
+  assert.deepEqual([pilotPage.json.K, pilotPage.json["pilot-plain"].blocks.length, pilotPage.json["pilot-plain"].placements.length], [30, 30, 120]);
+  near(pilotPage.json.pilot.sd, Math.sqrt(30 * 31 / 12) / 10000);
+  assert.deepEqual(pilotPage.json.phaseAdmission, {
+    record: digest, run: PHASE_RUN, plan: JSON.parse(readFileSync(join(phaseFrom, "plan", "resolved.json"))).plan,
+    cpuModel: "Made-up CPU", eligible: true, noSizeThrough: 254,
+    counts: [7, 6, 6, 6, 7, 6, 6, 6, 7, 6, 6, 6, 7, 6, 6, 6], explained: 1,
+    reverified: true, review: pilotPage.json.phaseAdmission.review,
+  });
+  for (const text of [/maintainer approved/, /published before.*first turn/, /no prior binding/]) assert.match(pilotPage.md, text);
+  const saved = join(pilot, "plan", "resolved.json"), original = readFileSync(saved), without = JSON.parse(original);
+  delete without.phaseAdmission;
+  writeFileSync(saved, JSON.stringify(without));
+  try { has(report(pilot).json.refused, "no usable ordinary pilot admission"); } finally { writeFileSync(saved, original); }
+
+  const edit = (p) => { admitted(p); p.workloads[0].K = 6; };
+  const run = (touch) => results({ edit, phaseFrom, sizedFrom: pilot, touch, change: (c, i, A, B) => (phase(B) - phase(A)) / 500 + (c === "change-plain" ? Math.ceil(i / 4) / 1000 : 0) });
+  const dir = run(), got = report(dir);
+  assert.equal(got.exit, 0, got.md);
+  assert.deepEqual([got.json.balancedPhase, got.json.K, got.json.gated.reading], [true, 6, "pass"]);
+  near(got.json.gated.aaBound, 0); near(got.json.gated.aaBoundSwapped, 0);
+  near(got.json.gated.changeBound, 0.006);
+  assert.match(got.md, /K = 6 blocks \(24 placements per comparison\)/);
+  assert.match(got.md, /Same pad phase on both sides.*diagnostic only/);
+  assert.match(reading(0.02, "plain", { report: got.json, expect: { ...got.json, from: got.json.sized.from } }).text, /K = 6 blocks, A\/A resolved/);
+  assert.deepEqual(got.json["change-plain"].phases.map((p) => p.phase), [0, 16, 32, 48]);
+  const phaseZero = got.json["change-plain"].phases[0].measures["cycles, user and kernel"];
+  near(phaseZero.a, 40000);
+  // Of the six placements with a B phase of zero, two are matched to A at phase zero
+  // (rotations 0), two to A at 48 (rotation 1), and one each to A at 32 and 16.
+  near(phaseZero.median, (-0.061 - 0.028) / 2);
+  assert.match(readFileSync(join(dir, "plan", "resolved.sh"), "utf8"), /PADS_HEAD='/);
+  rmSync(join(dir, "aa-plain", "p005"), { recursive: true });
+  const incomplete = report(dir);
+  assert.equal(incomplete.exit, 1);
+  has(incomplete.json.problems["aa-plain"], "block 2: incomplete (missing valid placements 5)");
+  assert.deepEqual([incomplete.json["aa-plain"].blocks.length, incomplete.json.gated.aaBound, incomplete.json.gated.aaBoundSwapped, incomplete.json.gated.resolution, incomplete.json.gated.reading], [5, null, null, "no bound", "no bound"]);
+  assert.throws(() => phaseDiagnostic(pilot), /ordinary non-dry pilot/);
+  const s = spawnSync(process.execPath, [join(here, "size.mjs"), join(pilot, "pilot-plain")], { encoding: "utf8" });
+  assert.equal(s.status, 1);
+  assert.match(s.stderr, /use pilot\.mjs on the balanced-phase results directory/);
+  rmSync(join(pilot, "pilot-plain", "p005"), { recursive: true });
+  assert.equal(sizing(pilot, 6).ok, false);
+  assert.equal(report(pilot).json["pilot-plain"].blocks.length, 29);
+});
+
+test("balanced-phase admission binds the actual eligible, unsizeable ordinary pilot", () => {
+  const pilot = phaseSource(), digest = phaseHash(pilot);
+  const ran = spawnSync(process.execPath, [join(here, "report.mjs"), "--phase-diagnostic", pilot], { encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /eligible ordinary pilot, no K through 254/);
+  assert.match(ran.stdout, /100\.00%; follows phase: yes/);
+  assert.ok(ran.stdout.includes(`record SHA-256: ${digest}`));
+  assert.equal(existsSync(join(pilot, "report.json")), false);
+
+  const dir = join(tmp, "phase-admission"), file = join(dir, "plan.json"), work = join(dir, "work");
+  mkdirSync(join(dir, "probe", "src"), { recursive: true });
+  writeFileSync(join(dir, "probe", "src", "main.rs"), PROBE);
+  const env = { ...process.env }; delete env.DRYRUN;
+  const refuse = (expected, { from = pilot, hash = digest, edit = () => {}, name = "plain" } = {}) => {
+    writeFileSync(file, JSON.stringify(plan(numbered((p) => { balanced(p); if (hash !== null) p.workloads[0].phaseFrom = hash; edit(p); }))));
+    const r = spawnSync(process.execPath, [join(here, "plan.mjs"), file, "pilot", name, work, ...(from ? ["--phase-from", from] : [])], { encoding: "utf8", env });
+    assert.equal(r.status, 1, r.stderr || r.stdout);
+    assert.match(r.stderr, expected);
+    assert.ok(!existsSync(join(work, "plan")));
+  };
+  refuse(/needs the ordinary pilot record/, { from: null, hash: null });
+  refuse(/needs the ordinary pilot record/, { from: null });
+  refuse(/does not match phaseFrom/, { hash: "a".repeat(64) });
+  refuse(/workload plain, R = 2, not plain, R = 3/, { edit: (p) => { p.R = 3; } });
+  refuse(/workload plain, R = 2, not other, R = 2/, { name: "other", edit: (p) => { p.workloads[0].name = "other"; } });
+  refuse(/different setup: request, load/, { edit: (p) => { p.load.connections = 128; p.workloads[0].request.path = "/other"; } });
+  const csv = join(pilot, "pilot-plain", "p001", "counts-plain.csv"), original = readFileSync(csv);
+  writeFileSync(csv, original.toString().replace("3000000000", "3000000001"));
+  try { refuse(/does not match phaseFrom/); } finally { writeFileSync(csv, original); }
+  for (const [change, why] of [[DRIFT, /not eligible/], [even(), /sizes K = 5/], [even(250), /does not meet the positive line-phase screen/]]) {
+    const from = results({ part: "pilot", change });
+    refuse(why, { from, hash: phaseHash(from) });
+  }
+});
+
+test("replay labels the saved admission and rejects a pilot citing itself", () => {
+  const digest = "a".repeat(64);
+  const dir = results({ part: "pilot", edit: (p) => { balanced(p); p.workloads[0].phaseFrom = digest; }, dry: { DRY_K: "30", DRY_R: "2", DRY_TURN: "3" } });
+  rmSync(join(dir, "DRYRUN"));
+  const file = join(dir, "plan", "resolved.json"), saved = JSON.parse(readFileSync(file));
+  saved.dry = null;
+  const a = { record: digest, run: "12345678-9abc-def0-1234-56789abcdef0", plan: "b".repeat(64), cpuModel: "Made-up CPU", eligible: true, noSizeThrough: 254, counts: Array(16).fill(6), explained: 0.8, reverified: true };
+  const save = (fields) => writeFileSync(file, JSON.stringify({ ...saved, phaseAdmission: { ...a, ...fields } }));
+  save({});
+  const offline = report(dir);
+  assert.equal(offline.exit, 0, offline.md);
+  assert.equal(offline.json.phaseAdmission.reverified, false);
+  assert.match(offline.md, /Admission as recorded at resolution \(not re-verified by this replay\)/);
+  assert.doesNotMatch(offline.md, /Admission checked/);
+  for (const fields of [{ run: RUN }, { plan: saved.plan }]) {
+    save(fields);
+    const self = report(dir);
+    assert.equal(self.exit, 2, self.md);
+    has(self.json.refused, "admission cites the run itself or its own plan");
+  }
+  save({ run: [RUN] });
+  has(report(dir).json.refused, "no usable ordinary pilot admission");
+  save({});
+  const ordinary = results({ part: "pilot", change: even() });
+  const replay = spawnSync(process.execPath, [join(here, "report.mjs"), dir, "--phase-from", ordinary], { encoding: "utf8" });
+  assert.equal(replay.status, 2, replay.stderr || replay.stdout);
+  assert.match(replay.stdout, /does not match phaseFrom/);
+});
+
+test("a reduction-only balanced pass also warns about a phase above margin", () => {
+  const edit = (p) => { balanced(p); Object.assign(p.workloads[0], { reads: ["reduction"], reduction: 0.02 }); };
+  const dir = results({ edit, dry: { DRY_K: "5" }, change: (c, _i, _A, B) => c === "aa-plain" ? 0 : phase(B) === 0 ? 0.05 : -0.05 });
+  const got = report(dir);
+  assert.equal(got.exit, 0, got.md);
+  assert.equal(got.json.gated.margin, "not read");
+  assert.equal(got.json.gated.win, `reduction established${U}`);
+  near(got.json.gated.changeBound, -0.025);
+  assert.equal(got.json.gated.phasesAtOrAboveMargin?.[0]?.phase, 0);
+  assert.match(got.md, /A CPU-cost win:?.*reduction established.*\n- \*\*Phase diagnostic:\*\* the block verdict passes.*0 bytes \(\+5\.00%\)/);
+});
+
+test("a passing balanced block keeps the verdict and warns about a phase above margin", () => {
+  const dir = results({ edit: balanced, dry: { DRY_K: "5" }, change: (c, _i, _A, B) => c === "aa-plain" ? 0 : phase(B) === 0 ? 0.05 : -0.02 });
+  const got = report(dir);
+  assert.equal(got.exit, 0, got.md);
+  assert.equal(got.json.phaseAdmission, undefined);
+  assert.equal(got.json.gated.margin, "meets +1%");
+  near(got.json.gated.changeBound, -0.0025);
+  const [warning] = got.json.gated.phasesAtOrAboveMargin;
+  assert.equal(warning.phase, 0);
+  near(warning.median, 0.05);
+  assert.match(got.md, /The margin, `plain`:.*\n- \*\*Phase diagnostic:\*\* the block verdict passes.*0 bytes \(\+5\.00%\)/);
 });
 
 test("a K passes only under each model kept: one model's count over the limit refuses it", () => {

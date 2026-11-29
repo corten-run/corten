@@ -87,6 +87,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as path, sep } f
 import { fileURLToPath } from "node:url";
 import { handoff, regularBytes } from "./answers.mjs";
 import { K_MAX, K_MIN, problems as planProblems } from "./plan.mjs";
+import { wireProof } from "./request.mjs";
 import { pct } from "./stats.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -145,6 +146,7 @@ export function problems(t) {
     for (const w of p.workloads) {
       if (w.seed !== undefined) why.push(`workload ${w.name}: seed: the run gives it, from its date`);
       if (w.expect !== undefined) why.push(`workload ${w.name}: expect: the run records how the release and main answer differently, before any turn`);
+      if (w.balancedPhase === true) why.push(`workload ${w.name}: trend does not run balanced blocks`);
       if (w.K !== "pilot") why.push(`workload ${w.name}: K: "pilot", since every run sizes K from its own pilot`);
       if (obj(w.request) && w.request.script !== undefined) why.push(`workload ${w.name}: request.script: a trend's plan names no script, since a run copies the probe alone beside its plan: every workload is asked for by the kit's own`);
     }
@@ -173,7 +175,7 @@ export function reading(threshold, workload, { report = null, why = null, expect
   for (const k of ["plan", "base", "head"]) if (typeof report[k] !== "string" || report[k] !== expect[k]) return not(`the report is of another ${k} than this run's`);
   if (report.dry !== Boolean(expect.dry)) return not(report.dry === true ? "the report is a dry run's, and this run is not one" : "the report is not a dry run's, and this run is one");
   const complete = report.exit === 0 && report.complete[`aa-${workload}`] === true && report.complete[`change-${workload}`] === true;
-  const figures = `${fmt(c.lower)} to ${fmt(c.bound)}, median ${fmt(c.median)}, K = ${report.K}`;
+  const figures = `${fmt(c.lower)} to ${fmt(c.bound)}, median ${fmt(c.median)}, K = ${report.K}${report.balancedPhase ? " blocks" : ""}`;
   if (report.dry) return { ...not(`DRY RUN, read for nothing (${figures})`), dry: true, complete };
   if (!complete) return not("the gated part is not complete: a comparison without all its placements has no bound");
   if (!Number.isInteger(report.K) || report.K < K_MIN || report.K > K_MAX || !obj(report.sized) || report.sized.K !== report.K) return not("K was not checked by the kit");
@@ -367,7 +369,7 @@ function execute(command, args, { env = process.env, log = null } = {}) {
  * keeps what it compared under its own directory's answers/, so this leaves
  * <work dir>/compare/answers/diff.txt, the text a plan's `expect` holds, and bodies.txt.
  */
-export const ANSWERS = '. "$1/plan/resolved.sh" && export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN PORT_A PORT_B && HEADERS="$1/plan/headers.txt" SCRIPT="$1/plan/request.lua" MASK="$1/plan/mask.sed" MASK_JSON="$1/plan/mask.json" WARMUP=0 EXPECT= exec timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$1/compare" "$W" 0 "$1/bin/base" "$1/bin/head"';
+export const ANSWERS = '. "$1/plan/resolved.sh" && export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN PORT_A PORT_B && { if [ -f "$1/plan/plan.json" ]; then export PLACEMENT_PLAN="$1/plan/plan.json"; fi; } && HEADERS="$1/plan/headers.txt" SCRIPT="$1/plan/request.lua" MASK="$1/plan/mask.sed" MASK_JSON="$1/plan/mask.json" WARMUP=0 EXPECT= exec timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$1/compare" "$W" 0 "$1/bin/base" "$1/bin/head"';
 
 /** A path with every part of it that exists resolved to where it really is. */
 function physical(p) {
@@ -477,7 +479,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
     // What the check left is read as its handoff binds it, after the stop: the outcome turns.sh's
     // status says (the same for 0, a difference for 4), diff.txt and bodies.txt by the SHA-256s it
     // sealed, each read once, as a regular file of its own. Anything else leaves the workload not read.
-    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"]);
+    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], wireProof(t.plan.workloads.find((x) => x.name === w).request));
     if (typeof sealed === "string") { why[w] = `the two sides' answers were compared, and what the check left is not what it sealed: ${clean(sealed)}`; continue; }
     // diff.txt's bytes are kept as the sealed bytes, never through text, and made text only to say them.
     const diff = sealed.diff, shown = diff.toString("utf8"), b = sealed.bodies, differs = Boolean(failed);

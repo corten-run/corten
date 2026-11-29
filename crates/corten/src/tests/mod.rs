@@ -639,6 +639,7 @@ mod forms;
 mod h1;
 mod h1_body;
 mod h1_fuzz;
+mod h1_outcomes;
 mod h1_switch;
 #[cfg(feature = "json")]
 mod json_answers;

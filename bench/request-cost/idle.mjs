@@ -2,15 +2,18 @@
 // grows for each of many connections. Needs Linux with taskset and libjemalloc.so.2 (README.md).
 //
 // Usage: node idle.mjs <probe binary> [--connections 5000] [--case pipeline] [--requests 1 | --silent]
-//          [--addresses 1] [--cpu 0] [--port 8080] [--json]
+//          [--addresses 1] [--cpu 0] [--port 8080] [--json] [--allocator]
 //
 // `--json` prints the run as a line of JSON in place of the sentence, for compare.mjs to read,
-// once the probe has been stopped: a run that fails there has printed no reading.
+// once the probe has been stopped: a run that fails there has printed no reading. A case with
+// `App::own_http1` on, given a probe built without that switch, is not run: the line says so
+// (with `--json`, its `unsupported` holds the probe's word), and the run exits 0.
 // Starts the probe (not under callgrind), opens the connections one after another, sends one
 // request of the case on each (or `--requests` of them, each after the answer before it) and
 // reads its answer (`--silent`: sends nothing), waits a second with nothing sent, and divides
 // the growth of the process's resident memory (VmRSS) by the connections. It prints that growth in
-// bytes and the page size (`getconf PAGESIZE`), which CONTRIBUTING's gate reads. The kernel's socket
+// bytes and the page size (`getconf PAGESIZE`). With --allocator it also samples jemalloc and
+// the serving thread; the gate decides on jemalloc live growth. The kernel's socket
 // buffers are not the process's and are not counted. A run prints no figure when an answer was
 // not the case's or did not come in 30 seconds, when the probe had closed a connection, or when
 // its open files did not grow by the number of connections.
@@ -23,7 +26,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { held, resident } from "./figures.mjs";
-import { Connection, send, start } from "./probe.mjs";
+import { Connection, WithoutOwnHttp1, connect, send, start } from "./probe.mjs";
 import { cases, named } from "./requests.mjs";
 
 const { values, positionals } = parseArgs({
@@ -37,10 +40,11 @@ const { values, positionals } = parseArgs({
     cpu: { type: "string", default: "0" },
     port: { type: "string", default: "8080" },
     json: { type: "boolean", default: false },
+    allocator: { type: "boolean", default: false },
   },
 });
 const [binary] = positionals;
-if (!binary || positionals.length !== 1) throw new Error("usage: node idle.mjs <probe binary> [--connections 5000] [--case pipeline] [--requests 1 | --silent] [--addresses 1] [--cpu 0] [--port 8080]");
+if (!binary || positionals.length !== 1) throw new Error("usage: node idle.mjs <probe binary> [--connections 5000] [--case pipeline] [--requests 1 | --silent] [--addresses 1] [--cpu 0] [--port 8080] [--json] [--allocator]");
 const whole = (/** @type {string} */ name, /** @type {string} */ text) => {
   if (!/^[1-9]\d*$/.test(text)) throw new Error(`--${name} takes a whole number above 0, not ${JSON.stringify(text)}`);
   return Number(text);
@@ -52,7 +56,7 @@ const addresses = whole("addresses", values.addresses);
 const port = whole("port", values.port);
 if (addresses > 254) throw new Error("--addresses takes at most 254");
 const [name] = /** @type {[string]} */ (named(values.case));
-const { configuration, hosts } = /** @type {typeof cases[string]} */ (cases[name]);
+const { configuration, hosts, own } = /** @type {typeof cases[string]} */ (cases[name]);
 
 // Resident memory moves a page at a time, so a difference of one page is the least a reading shows.
 const pageSize = spawnSync("getconf", ["PAGESIZE"], { encoding: "utf8" });
@@ -60,26 +64,39 @@ const pageText = pageSize.stdout?.trim() ?? "";
 const page = Number(pageText);
 if (pageSize.status !== 0 || !/^[1-9]\d*$/.test(pageText) || !Number.isSafeInteger(page)) throw new Error("getconf PAGESIZE did not give the page size");
 
-const probe = await start(binary, configuration, { cpu: values.cpu, port, hosts });
+let probe;
+try {
+  probe = await start(binary, configuration, { cpu: values.cpu, port, hosts, own, idleMemory: values.allocator });
+} catch (error) {
+  if (!(error instanceof WithoutOwnHttp1)) throw error;
+  // A case with the switch on and a probe built without it: no reading, and no failure of the run.
+  const of = { kind: values.allocator ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses };
+  console.log(values.json ? JSON.stringify({ ...of, unsupported: error.message }) : `not run: ${error.message}`);
+  process.exit(0);
+}
 const memory = () => resident(readFileSync(`/proc/${probe.pid}/status`, "utf8"));
 const files = () => readdirSync(`/proc/${probe.pid}/fd`).length;
 /** The run as JSON, printed after the probe has stopped. @type {string | undefined} */
 let json;
 try {
+  // Warm the observer too, so its first use is not included in resident or allocator growth.
+  if (values.allocator) await probe.memory();
   // Warm: the first connections and requests allocate what the probe keeps for all of them.
   for (let warm = 0; warm < 50; warm += 1) {
-    const connection = await Connection.open(port);
+    const connection = await connect(name, port);
     await send(connection, name, 1);
     await connection.close();
   }
   await sleep(500);
   const before = memory();
   const open = files();
+  const beforeAllocator = values.allocator ? await probe.memory() : undefined;
   const all = [];
   const began = performance.now();
   for (let at = 0; at < connections; at += 1) {
     // An address is bound only to spread the connections: a bound client opens them more slowly.
-    const connection = await Connection.open(port, addresses > 1 ? `127.0.0.${1 + (at % addresses)}` : undefined);
+    const from = addresses > 1 ? `127.0.0.${1 + (at % addresses)}` : undefined;
+    const connection = values.silent ? await Connection.open(port, from) : await connect(name, port, from);
     if (!values.silent) await send(connection, name, requests);
     all.push(connection);
   }
@@ -87,23 +104,44 @@ try {
   const took = `${seconds.toFixed(1)} s`;
   await sleep(1000);
   const after = memory();
-  const accepted = files() - open;
-  // A connection the probe has closed (Corten waits 30 seconds for a request unless the app says
-  // otherwise) holds nothing there.
-  const closed = all.filter((connection) => connection.closed).length;
-  for (const connection of all) connection.socket.destroy();
+  const checkHeld = () => {
+    const accepted = files() - open;
+    const closed = all.filter((connection) => connection.closed).length;
+    try {
+      return held({ connections, before, after, closed, accepted });
+    } catch (error) {
+      throw new Error(`${/** @type {Error} */ (error).message} (they took ${took} to open)`);
+    }
+  };
   let bytes;
+  let diagnostic;
   try {
-    bytes = held({ connections, before, after, closed, accepted });
-  } catch (error) {
-    throw new Error(`${/** @type {Error} */ (error).message} (they took ${took} to open)`);
+    bytes = checkHeld();
+    if (beforeAllocator) {
+      const afterAllocator = await probe.memory();
+      // A close during the sweep would put the two readings over different connections.
+      checkHeld();
+      const allocator = {
+        live: afterAllocator.live - beforeAllocator.live,
+        threadNet: afterAllocator.threadNet - beforeAllocator.threadNet,
+        active: afterAllocator.active - beforeAllocator.active,
+      };
+      if (!Object.values(allocator).every(Number.isSafeInteger)) throw new Error("idle allocator growth exceeds safe integer range");
+      diagnostic = { allocator, sweepNanos: [beforeAllocator.nanos, afterAllocator.nanos] };
+    }
+  } finally {
+    for (const connection of all) connection.socket.destroy();
   }
   const what = values.silent ? `sent nothing to the probe for ${name}` : `answered ${requests} ${name}`;
   // In JSON a connection that was sent nothing answered 0 requests. The growth and the page size
-  // are what CONTRIBUTING's gate decides by; `bytes` is rounded and does not.
-  const measured = { kind: "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, bytes, before, after, grown: after - before, page, seconds };
+  // describe resident memory; only allocator live growth decides the gate.
+  const measured = { kind: diagnostic ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, bytes, before, after, grown: after - before, page, seconds, ...diagnostic };
   if (values.json) json = JSON.stringify(measured);
-  else console.log(`${bytes} bytes a connection (${connections} that ${what}, opened in ${took}; ${before} before, ${after} after, ${after - before} grown, in ${page}-byte pages)`);
+  else {
+    const rss = `${bytes} bytes a connection (${connections} that ${what}, opened in ${took}; ${before} before, ${after} after, ${after - before} grown, in ${page}-byte pages)`;
+    const allocator = diagnostic?.allocator;
+    console.log(allocator ? `Observer on: ${rss}; allocator growth in bytes: ${allocator.live} live, ${allocator.threadNet} serving-thread net, ${allocator.active} active` : rss);
+  }
 } finally {
   await probe.stop();
 }

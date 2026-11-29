@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, types } from "node:util";
 import { sources as marketplaceSources } from "../catalog/contract.mjs";
 import { cases, locales as marketplaceLocales, workload as marketplaceWorkload } from "../marketplace/contract.mjs";
 import { expectedPage, labels, normalize, validateRecord } from "../marketplace/records.mjs";
@@ -169,6 +169,39 @@ function messageFor(request, record) {
   return l.alert_set.replace(/\{(email|title|price)\}/g, (_, key) => values[key]);
 }
 
+function expectedNativePage(request, record) {
+  const message = request.method === "POST" ? messageFor(request, record) : "";
+  return expectedPage(record, request.locale, { ...(request.query ?? {}), message });
+}
+
+function freezeOwnedJSON(value) {
+  if (value === null || typeof value !== "object") return;
+  need(!types.isProxy(value) && Object.getPrototypeOf(value) === (Array.isArray(value) ? Array.prototype : Object.prototype),
+    "prepared inputs must be plain JSON data");
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  for (const key of Reflect.ownKeys(descriptors)) {
+    need(typeof key === "string" && Object.hasOwn(descriptors[key], "value"), "prepared inputs must be plain JSON data");
+    freezeOwnedJSON(descriptors[key].value);
+  }
+  Object.freeze(value);
+}
+
+// Only the load worker owns these parsed settings. Bind and freeze them once;
+// never reuse this validator for separately read plans, records or saved replay.
+export function prepareResultsValidator(plan, records) {
+  freezeOwnedJSON(plan);
+  freezeOwnedJSON(records);
+  const effective = checkedPlan(plan, records), pages = new Map();
+  const pageFor = (request, record) => {
+    if (!pages.has(request.index)) pages.set(request.index, expectedNativePage(request, record));
+    return pages.get(request.index);
+  };
+  return (cyclePlan, capture, cycleRecords) => {
+    need(cyclePlan === plan && cycleRecords === records, "prepared plan or records differ");
+    return validateCapture(effective, capture, records, pageFor);
+  };
+}
+
 function checkAlerts(alerts) {
   need(Array.isArray(alerts), "alert state missing");
   for (const alert of alerts) {
@@ -190,7 +223,10 @@ function checkAlerts(alerts) {
  * of substituting work. A valid capture with failures/drops is not functional parity.
  */
 export function validateResults(plan, capture, records) {
-  const effective = checkedPlan(plan, records);
+  return validateCapture(checkedPlan(plan, records), capture, records, expectedNativePage);
+}
+
+function validateCapture(effective, capture, records, pageFor) {
   exact(capture, ["schema", "workload", "app", "effectivePlan", "results"]);
   need(capture.schema === resultSchema && capture.workload === workload, "wrong result identity");
   need(typeof capture.app === "string" && /^[a-z][a-z0-9-]*$/.test(capture.app), "app identity required");
@@ -258,8 +294,7 @@ export function validateResults(plan, capture, records) {
       if (request.category === "json") {
         need(row.contentType === "application/json" && row.page === null && same(row.record, record), "numeric JSON differs");
       } else {
-        const message = write ? messageFor(request, record) : "";
-        const expected = expectedPage(record, request.locale, { ...(request.query ?? {}), message });
+        const expected = pageFor(request, record);
         need((row.contentType === "text/html" || write && [204, 302, 303].includes(row.status) && row.contentType === null) && row.record === null && same(normalized(row.page), normalized(expected)), "localized page/listings/message differs");
       }
     } else need(row.page === null && row.record === null, "failed/unsent outcome has success data");

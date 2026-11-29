@@ -61,6 +61,7 @@ test("the trend's plan is usable, and each field that is not is named", () => {
   bad((t) => { t.plan.head = HEAD; }, "plan.head: the run gives it");
   bad((t) => { t.plan.workloads[1].seed = 7; }, "workload unstaged: seed: the run gives it, from its date");
   bad((t) => { t.plan.workloads[0].expect = "expect.txt"; }, "workload plain: expect: the run records how the release and main answer differently");
+  bad((t) => { Object.assign(t.plan.workloads[0], { balancedPhase: true, phaseFrom: "1".repeat(64) }); }, "workload plain: trend does not run balanced blocks");
   bad((t) => { t.plan.workloads[0].K = 69; t.plan.workloads[0].sizedFrom = "last week's run"; }, 'workload plain: K: "pilot", since every run sizes K from its own pilot');
   bad((t) => { t.plan.probe.dir = "/srv/probe"; }, "plan.probe.dir: a path from this file to the probe's crate");
   bad((t) => { delete t.plan.probe; }, "plan.probe.dir");
@@ -72,7 +73,7 @@ test("the trend's plan is usable, and each field that is not is named", () => {
   bad((t) => { t.plan.workloads = Array.from({ length: 100 }, (_, i) => ({ ...t.plan.workloads[0], name: `w${"a".repeat(i + 1)}` })); }, "plan.workloads: at most 99");
   // The rest is plan.mjs's to judge, on the plan a run would read.
   bad((t) => { t.plan.R = 0; }, "plan: R: recorded pairs");
-  bad((t) => { t.plan.workloads[0].request.method = "POST"; }, 'plan: workload plain: request: "method" is not a field of a plan');
+  bad((t) => { t.plan.workloads[0].request.methd = "POST"; }, 'plan: workload plain: request: "methd" is not a field of a plan');
   bad((t) => { delete t.plan.pilot; }, 'plan: workload plain: K is "pilot" and the plan has no pilot');
   // The probe the plan names is in the repository, and each workload says why it is read and
   // what it does not read.
@@ -872,7 +873,7 @@ function check(name, base, head, seconds, { expect = null, path = "/page", start
   mkdirSync(join(work, "plan"), { recursive: true });
   mkdirSync(join(work, "bin"));
   writeFileSync(join(work, "plan", "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}='${v}'\n`).join(""));
-  for (const [f, text] of [["headers.txt", ""], ["mask.sed", ""], ["mask.json", "[]\n"], ["request.lua", ""]]) writeFileSync(join(work, "plan", f), text);
+  for (const [f, text] of [["headers.txt", ""], ["mask.sed", ""], ["mask.json", "[]\n"], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(work, "plan", f), text);
   for (const [side, script] of [["base", base], ["head", head]]) writeFileSync(join(work, "bin", side), `#!/usr/bin/env node\n${script}\n`, { mode: 0o755 });
   const expected = join(work, "plan", "expect.txt"), command = expect === null ? ANSWERS : ANSWERS.replace(" EXPECT= exec ", ' EXPECT="$2" exec ');
   if (expect !== null) { assert.notEqual(command, ANSWERS); writeFileSync(expected, expect); }
@@ -1173,7 +1174,7 @@ async function stopping(t, name, { base, head, path = "/page", signal = null, wh
   const work = join(tmp, name), plan = join(work, "plan");
   mkdirSync(plan, { recursive: true });
   mkdirSync(join(work, "bin"));
-  for (const [f, text] of [["headers.txt", ""], ["mask.sed", ""], ["mask.json", "[]\n"], ["request.lua", ""]]) writeFileSync(join(plan, f), text);
+  for (const [f, text] of [["headers.txt", ""], ["mask.sed", ""], ["mask.json", "[]\n"], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(plan, f), text);
   for (const [side, body] of [["base", base], ["head", head]]) writeFileSync(join(work, "bin", side), servers[side] ?? stubborn(body), { mode: 0o755 });
   t.after(async () => {
     const until = Date.now() + LIFE + 5000;

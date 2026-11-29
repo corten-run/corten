@@ -10,11 +10,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { validateCampaign, freeze, jsonPhase, mixedPhase, offlineAuditRemainingMs, verifyOfflineAuditStart } from "./campaign-contract.mjs";
 import { verifyWorkingSources } from "./worker.mjs";
 import { copyEvidence, digest, durable, inside, phaseSnapshot, physical, publishDurable, readRegular, syncDirectory, transferEvidence, tree } from "./evidence.mjs";
-import { startupOutcome, supervise } from "./process.mjs";
-import { observeHost, sampleAuditClock, terminalClockPolicy, udevSettleCandidates, udevSettleMs, verifyHostBoundary, verifySettledHostBoundary } from "./host-observation.mjs";
+import { browserSealRefusal, browserSealUnsettled, startupOutcome, supervise } from "./process.mjs";
+import { observeHost, readLiveWorkloadEnd, sampleAuditClock, terminalClockPolicy, udevSettleCandidates, udevSettleMs, verifyHostBoundary, verifySettledHostBoundary } from "./host-observation.mjs";
 import { auditSubject, imageProof, inspectPreparation, snapshotSources, validateAuditDelivery, validateTimingAudit } from "./json-staging.mjs";
 import { inspectNative } from "./native-replay.mjs";
-import { beginLifetime, composeHostProof, inspectLifetime } from "./host-lifetime.mjs";
+import { beginLifetime, browserDockerGateEnv, browserDockerGateIdentity, composeHostProof, inspectLifetime, reopenBrowserDockerGate } from "./host-lifetime.mjs";
 import { hostStorageFailure, trackHostStorageStartup } from "./host-durable-writer.mjs";
 import { composePhase } from "./composition.mjs";
 import { prepareMixedAudit, replayMixedSubject, validateMixedDelivery, validateMixedRun } from "./mixed-staging.mjs";
@@ -121,7 +121,7 @@ export function createCampaign({ authorize }) {
     const number = c.commandIndex++, path = `${directory}/command-${number}.log`, fd = openSync(join(c.directory, path), "wx", 0o600);
     const hostDirectory = join(c.directory, directory, `command-${number}-host`);
     let startupDiagnostic = trackHostStorageStartup(hostDirectory);
-    let result, observer, hostManifestSha256, pid, attachmentComplete = false;
+    let result, observer, hostManifestSha256, pid, browserDockerFd, attachmentComplete = false;
     function disposeObserver() {
       const rejected = observer; observer = undefined;
       rejected?.dispose();
@@ -133,9 +133,18 @@ export function createCampaign({ authorize }) {
     try {
       event(c, "command-intent", { group: binding.request.group, invocation });
       if (compilerTarget) compilerTarget.settled = false;
+      const group = binding.request.group;
+      const browserDockerGate = process.platform === "linux"
+        && (group === "fullstack-browser" || liveGroup(group) && binding.request.recipe === "native-feed-measure")
+        && invocation === binding.execution.invocation ? { fd, identity: browserDockerGateIdentity(fd) } : undefined;
+      if (browserDockerGate) browserDockerFd = reopenBrowserDockerGate(browserDockerGate);
       result = await supervise({ ...invocation, shell: false }, { cwd: repo,
         env: { PATH: "/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: os.homedir(), LANG: "C.UTF-8", TZ: "UTC",
-          GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", ...binding.resources.requestedCpuEnv, ...compilerTarget?.env }, signal: commandSignal,
+          GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", ...binding.resources.requestedCpuEnv, ...compilerTarget?.env,
+          ...(browserDockerGate && { [browserDockerGateEnv]: browserDockerGate.identity }) }, signal: commandSignal, browserDockerFd,
+        ...(browserDockerGate && group === "fullstack-browser" && {
+          onBrowserExecutableSeal: (request, signal) => observer.sealBrowserExecutables(request, signal),
+        }),
         log(bytes) { let offset = 0; while (offset < bytes.length) { const n = writeSync(fd, bytes, offset, bytes.length - offset); assert.ok(n > 0); offset += n; } },
         onStartupRejected(outcome) {
           try { disposeObserver(); }
@@ -146,7 +155,7 @@ export function createCampaign({ authorize }) {
           try {
             checkStartup();
             observer = await beginLifetime({ campaign: c.handle.id, binding, invocation,
-              directory: hostDirectory, command: number, pid, signal: commandSignal, startupSignal,
+              directory: hostDirectory, command: number, pid, signal: commandSignal, startupSignal, browserDockerGate,
               onFault() { observerStop.abort(); } });
             checkStartup();
             await observer.attach(pid);
@@ -158,18 +167,32 @@ export function createCampaign({ authorize }) {
         },
       });
     } finally {
-      try { captureStartupDiagnostic(false); }
-      finally { try { fsyncSync(fd); } finally { closeSync(fd); } }
+      let failure;
+      const cleanup = (step) => {
+        try { step(); } catch (error) { failure ??= error; }
+      };
+      cleanup(() => captureStartupDiagnostic(false));
+      if (browserDockerFd !== undefined) cleanup(() => closeSync(browserDockerFd));
+      cleanup(() => fsyncSync(fd));
+      cleanup(() => closeSync(fd));
+      if (!failure && result) cleanup(() => c.files.push({ path, sha256: digest(readRegular(join(c.directory, path))) }));
+      if (failure) {
+        // There can be no terminal proof without the command log. In particular,
+        // don't leave an accepted observer timer and its own gate fd behind.
+        cleanup(disposeObserver);
+        throw failure;
+      }
     }
-    c.files.push({ path, sha256: digest(readRegular(join(c.directory, path))) });
     const settled = compilerTarget ? () => { compilerTarget.settled = true; } : undefined;
-    if (startupOutcome(result) === "accepted") {
+    const sealUnsettled = browserSealUnsettled(result);
+    if (sealUnsettled) disposeObserver();
+    else if (startupOutcome(result) === "accepted") {
       const manifest = await observer.finish(result, retainTerminalClock, settled); hostManifestSha256 = manifest.sha256;
       for (const file of manifest.entries.filter((e) => e.type === "file")) c.files.push({
         path: `${directory}/command-${number}-host/${file.path}`, sha256: file.sha256 });
     } else if (result.terminal && !attachmentComplete) settled?.(); // No completed attachment owns setup.
     event(c, "command-exited", { ...result, ...(hostManifestSha256 ? { hostManifestSha256 } : {}) });
-    assert.equal(result.terminal, true, "native process is not observed terminal");
+    assert.equal(result.terminal, true, sealUnsettled ? browserSealRefusal : "native process is not observed terminal");
     const lifetime = hostManifestSha256 ? inspectLifetime(binding, invocation,
       join(c.directory, directory, `command-${number}-host`), { campaign: c.handle.id, command: number, pid, result, phase }) : null;
     if (lifetime) assert.equal(lifetime.manifestSha256, hostManifestSha256, "command lifetime seal differs");
@@ -224,14 +247,17 @@ export function createCampaign({ authorize }) {
       commands.push(result);
       if (!result.success) break;
     }
-    let after, settled, boundaryError;
-    const terminalClock = commands.at(-1)?.terminalClock;
+    let after, settled, boundaryError, workloadEnd;
+    const last = commands.at(-1), terminalClock = last?.terminalClock;
+    const readEnd = (folder) => readLiveWorkloadEnd({ binding, invocation: binding.execution.invocation,
+      round: c.plan.round, phase: phaseName, result: last, folder });
     try {
       if (!transfer) verifyWorkingSources(c.plan.bindings[0]);
       after = observeHost(c.stream?.registration, retainUdev, c.offlineHandoff);
       if (terminalClock) after.terminalClock = terminalClock;
       save(c, `${relative}/host-after.json`, after);
-      if (retainUdev && terminalClock && !signal?.aborted && udevSettleCandidates(before, after, terminalClock, settlePolicy, c.offlineHandoff)) {
+      if (retainUdev && terminalClock && !signal?.aborted && udevSettleCandidates(before, after, terminalClock, settlePolicy,
+        c.offlineHandoff, () => (workloadEnd = readEnd(original)))) {
         await delay(udevSettleMs, undefined, { signal });
         c.stream?.check();
         signal?.throwIfAborted();
@@ -261,8 +287,14 @@ export function createCampaign({ authorize }) {
     if (transfer) verifyWorkingSources(c.plan.bindings[0]);
     if (!c.offlineHandoff) closeControlWindow?.();
     c.stream?.close();
-    p.cleanup = settled ? verifySettledHostBoundary(before, after, settled, terminalClock, settlePolicy, c.offlineHandoff)
+    if (workloadEnd) {
+      let transferred;
+      try { transferred = readEnd(native); } catch { /* A changed or unreadable marker cannot support cleanup. */ }
+      assert.ok(isDeepStrictEqual(transferred, workloadEnd), "live workload end changed during collection");
+    }
+    p.cleanup = settled ? verifySettledHostBoundary(before, after, settled, terminalClock, settlePolicy, c.offlineHandoff, () => workloadEnd)
       : verifyHostBoundary(before, after);
+    p.usedLiveWorkloadEnd = workloadEnd !== undefined;
     if (c.offlineHandoff && phaseName === "prepare") p.offlinePreparation = { before, after, settled, terminalClock };
     return p;
   }
@@ -389,6 +421,8 @@ export function createCampaign({ authorize }) {
             catch { throw new Error("timing-audit-does-not-match-accepted-subject"); }
           }
           const native = await inspectNative(effective, p.native);
+          if (p.usedLiveWorkloadEnd) assert.ok(native.status === "verified" && native.cleanupComplete && native.resources === "verified",
+            "early udev settlement requires verified live workload evidence");
           const last = p.commands.at(-1), { number, pid, hostManifestSha256, terminalClock: _clock, ...result } = last;
           let host = { resources: "blocked", cleanupComplete: false };
           if (hostManifestSha256) {
