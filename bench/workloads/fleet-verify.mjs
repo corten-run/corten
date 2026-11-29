@@ -245,6 +245,17 @@ export function readGroup(fleet, group) {
     : ["creating", "preparing", "starting", "running", "collected", "retired"].includes(state.status) ? "available" : "ambiguous" };
 }
 
+export function notCreated(fleet, saved, lock) {
+  if (!fleet.manifest.single || lock !== null || !present(join(fleet.root, "launch-intent.json"))) return false;
+  if (saved.outcome !== "missing" && (saved.state?.status !== "reserved" || saved.outcome !== "ambiguous"
+      || present(join(saved.stateRoot, ".groups-launch.lock")) || present(join(saved.local, "stream-recovery.lock")))) return false;
+  readLaunchIntent(fleet);
+  // Create requires a durable binding before any provider dispatch. A settled
+  // launch with no child directory, or a reservation still before that binding,
+  // cannot have sent create. Never accept "creating" or missing state in a child.
+  return true;
+}
+
 const createQuarantineFile = "create-quarantine.json";
 const quarantineWitnessFile = "create-quarantine-witness.json";
 const externalFailedHostFile = "external-failed-host.json";
@@ -610,21 +621,35 @@ export function recheckContinuationPeers(root, indexSha256, provider, group, pee
 
 // A new higher attempt cannot use an approval beside a newly appeared slot,
 // or beside an intervening attempt whose approved state or launch has changed.
-export function recheckRetainedRetryHistory(root, indexSha256, manifest, replacement, priorAttempts) {
+export function recheckRetainedRetryHistory(root, indexSha256, manifest, replacement, priorAttempts, preparing = false) {
   const { group } = manifest.single;
   assert.ok(!manifest.single.offlineHandoff && replacement.group === group);
+  const approved = priorAttempts.filter(({ round }) => higherThan(round, replacement.round) && higherThan(manifest.round, round));
+  const remaining = new Map(approved.map((row) => [row.round, row]));
+  assert.equal(remaining.size, approved.length, "duplicate approved retained retry history");
+  const selected = `${group}--${manifest.round}`;
+  if (preparing) {
+    physical(join(root, selected));
+    assert.deepEqual(readdirSync(join(root, selected)), [".fleet-operation.lock"], "proposed retained retry slot is not empty");
+  }
   for (const name of readdirSync(root)) {
     const [g, round, ...rest] = name.split("--");
-    if (g !== group || !round || round === manifest.round || round === replacement.round || !higherThan(round, replacement.round)) continue;
-    assert.ok(!rest.length && !higherThan(round, manifest.round), "unexpected higher retained retry slot");
+    if (g !== group || !round || name === selected || !higherThan(round, replacement.round)) continue;
+    assert.ok(!rest.length && higherThan(manifest.round, round), "unexpected higher retained retry slot");
     const slot = join(root, name);
     physical(slot);
-    if (!readdirSync(slot).length) continue;
-    const fleet = readFleet(slot, round, { priorSelection: true }), prior = priorAttempts.find((row) => row.round === round);
+    const prior = remaining.get(round);
+    if (!prior && !readdirSync(slot).length) continue; // No reservation was saved after placement refusal.
+    const fleet = readFleet(slot, round, { priorSelection: true }), saved = readGroup(fleet, group);
     assert.ok(prior && fleet.manifest.single?.group === group && fleet.manifest.single.indexSha256 === indexSha256
+      && fleet.manifest.provider.accountId === replacement.accountId && fleet.manifest.commit === prior.commit
       && fleet.manifestSha256 === prior.manifestSha256 && readLaunchIntent(fleet).sha256 === prior.launch
-      && readGroup(fleet, group).stateSha256 === prior.stateSha256, "prior higher retained retry changed");
+      && saved.stateSha256 === prior.stateSha256, "prior higher retained retry changed");
+    if (!saved.state || saved.state.status === "reserved")
+      assert.ok(notCreated(fleet, saved, fleetBatchLock(fleet.root)), "prior higher retained retry no-create custody changed");
+    remaining.delete(round);
   }
+  assert.equal(remaining.size, 0, "approved higher retained retry slot is missing");
   const index = continuationIndex(root);
   assert.equal(digest(index), indexSha256, "continuation index changed");
   for (const { root: saved, round, archives } of JSON.parse(index)) {

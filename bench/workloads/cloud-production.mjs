@@ -445,8 +445,9 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           for (const row of quarantined) recheckCreateQuarantine(root, row, manifest);
           recheckIndexed?.();
           if (settledReplacement) {
+            const checkedPeers = recheckPeers();
             recheckRetainedRetryHistory(root, indexSha256, manifest, settledReplacement, current.subject.continuation.priorAttempts);
-            return recheckPeers();
+            return checkedPeers;
           }
         }
       }

@@ -464,7 +464,7 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
       physical(root); assert.equal(regular(lock, 1024).toString(), owner, "fleet-lock-changed");
       assert.deepEqual(readdirSync(root), [".fleet-operation.lock"]);
       if (single) {
-        continuation.recheck(root, true);
+        continuation.recheck(root, manifest);
       }
       durable(join(root, `fleet-${options.round}.json`), json(manifest));
       assert.deepEqual(readFleet(root, options.round).manifest, manifest);

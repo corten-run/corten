@@ -751,11 +751,13 @@ subsequently retired with verified native-failure evidence and confirmed
 destruction, a still-unqualified group can prepare a normal higher monitored
 retry. The named replacement must hold no operation, launch or recovery lock.
 The controller replays its retirement at admission and binds its state and
-launch digests in the new exact approval. The private fleet worker rechecks
-that proof and the original peer before dispatching create. Its complete,
-same-account census must not list the retired replacement ID, even if renamed
-or untagged; it still requires the exact original allocation and counts it
-toward capacity. These checks are not atomic with the provider POST.
+launch digests in the new exact approval. Before dispatching create, the
+private fleet worker rechecks that proof, the original peer and the approved
+intervening attempts. A no-create attempt must still satisfy its no-create
+custody check. The worker's complete same-account census must not list the
+retired replacement ID, even if renamed or untagged. It still requires the
+exact original allocation and counts it toward capacity. These checks are not
+atomic with the provider POST.
 
 A monitored attempt that reached native setup but then failed can remain locked
 after audited external deletion. Do not clear its locks or mark it collected.

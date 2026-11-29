@@ -12,7 +12,7 @@ import { full } from "./cloud-options.mjs";
 import { createContradiction, createErroredCustody, createErroredReceipt, createRecheckLock, failedSetupRetirementFile, verifyCreateErrored,
   exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifyFailedNativeRetirement, verifyHistoricalFailedNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
-import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, outside, present, readCreateQuarantine, readFleet, readGroup,
+import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
   postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
   recheckRetainedRetryHistory, replacementQuarantine, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
   verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
@@ -123,17 +123,6 @@ function verifyRetryRetirement(saved, processStart, retainedLocks, exitOne) {
     assert.equal(digest(bytes), evidenceSha256, "unresolved custody: retirement receipt changed");
     verifyUnusedEvidence(JSON.parse(bytes), state);
   }
-}
-
-function notCreated(fleet, saved, lock) {
-  if (!fleet.manifest.single || lock !== null || !present(join(fleet.root, "launch-intent.json"))) return false;
-  if (saved.outcome !== "missing" && (saved.state?.status !== "reserved" || saved.outcome !== "ambiguous"
-      || present(join(saved.stateRoot, ".groups-launch.lock")) || present(join(saved.local, "stream-recovery.lock")))) return false;
-  readLaunchIntent(fleet);
-  // Create requires a durable binding before any provider dispatch. A settled
-  // launch with no child directory, or a reservation still before that binding,
-  // cannot have sent create. Never accept "creating" or missing state in a child.
-  return true;
 }
 
 // inspect is a synthetic in-process test seam. On the CLI every accepted result
@@ -542,11 +531,11 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       ...(blocked ? { unresolved: true } : {}), ...(result ? admittedGroup ? { knownResult: true } : { result } : {}),
       ...(canRetry ? { retryable: true } : {}), ...(retained === last && last?.replacementRound ? { replacementRound: last.replacementRound } : {}), attempts: history });
   }
-  const recheck = (operatingRoot, preparing = false) => {
+  const recheck = (operatingRoot, proposed) => {
     assert.ok(!interrupted?.());
     if (admittedGroup) recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
     else assert.equal(continuationIndexSha256(root), indexSha256, "continuation index changed");
-    const prior = (entries) => preparing ? entries.filter((name) => name !== basename(operatingRoot)) : entries;
+    const prior = (entries) => proposed ? entries.filter((name) => name !== basename(operatingRoot)) : entries;
     assert.deepEqual(prior(members()), prior(paths), "continuation slots changed");
     for (const { fleet, proof } of peers) {
       const current = readFleet(fleet.root, fleet.manifest.round, { priorSelection: true });
@@ -582,9 +571,11 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     for (const { fleet, snapshot } of retryEvidence) recheckCollectedGroup(fleet, snapshot);
     for (const check of retainedLocks) check();
     const replacement = settledReplacements.get(admittedGroup);
-    const selected = slots.get(admittedGroup)?.manifest;
-    if (replacement && Number(selected.round.slice(1)) > Number(replacement.round.slice(1)))
-      recheckRetainedRetryHistory(root, indexSha256, selected, replacement, attempts.get(admittedGroup).filter(retryable));
+    const selected = proposed ?? slots.get(admittedGroup)?.manifest;
+    if (replacement && Number(selected.round.slice(1)) > Number(replacement.round.slice(1))) {
+      if (proposed) assert.equal(operatingRoot, join(root, `${admittedGroup}--${proposed.round}`), "proposed retained retry slot differs");
+      recheckRetainedRetryHistory(root, indexSha256, selected, replacement, attempts.get(admittedGroup).filter(retryable), !!proposed);
+    }
   };
   const recheckUnlaunched = (group) => {
     for (const fleet of unlaunched.values()) if (fleet.manifest.single.group === group) {
