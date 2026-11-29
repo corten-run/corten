@@ -170,7 +170,7 @@ fn each_listed(header: &[u8], mut f: impl FnMut(u16, Coding)) {
 
 /// Whether a media type (`essence`, without its parameters) is worth compressing.
 fn compressible(essence: &str) -> bool {
-    (essence.starts_with("text/") && essence != "text/event-stream")
+    essence.starts_with("text/")
         || matches!(
             essence,
             "application/json"
@@ -181,6 +181,11 @@ fn compressible(essence: &str) -> bool {
                 | "application/wasm"
                 | "image/svg+xml"
         )
+}
+
+// Event streams use the flushing stream coder, never a precompressed whole-body variant.
+fn precompressible(essence: &str) -> bool {
+    essence != "text/event-stream" && compressible(essence)
 }
 
 thread_local! {
@@ -299,18 +304,15 @@ pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
     let content_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
     // Read once: every answer passes here, and the checks below ask about the same type.
     let essence = crate::api::media_type(content_type);
+    if !varies_as(essence, headers) || headers.contains_key(header::CONTENT_ENCODING) {
+        return res;
+    }
     if essence == "text/event-stream" {
-        if headers.contains_key(header::CONTENT_ENCODING) || no_transform(headers.get_all(header::CACHE_CONTROL).iter()) {
-            return res;
-        }
         return stream(res, accepts.streamed());
     }
     // A `Media::stream`: a chunk at a time as it comes, never collected, when its type is worth
     // it. Only a body of no stated size can be one, so a buffered answer pays one size check.
     if http_body::Body::size_hint(res.body()).exact().is_none() && res.extensions().get::<crate::answer::Streamed>().is_some() {
-        if !varies_as(essence, headers) || headers.contains_key(header::CONTENT_ENCODING) {
-            return res;
-        }
         // One whose length is too small to be worth it keeps it, as a buffered body does.
         let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
         if length.is_some_and(|n| n < MIN_SIZE) {
@@ -320,11 +322,7 @@ pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
         }
         return stream(res, accepts.streamed());
     }
-    if !varies_as(essence, headers)
-        || headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
-        || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
-    {
+    if headers.contains_key(header::CONTENT_RANGE) || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED) {
         return res;
     }
     let (mut parts, mut body) = res.into_parts();
@@ -611,7 +609,7 @@ impl Precompressed {
     /// could use a compressed form starts making them; it and any request before they are done
     /// get the identity bytes (which `apply` compresses at the fast level).
     pub fn pick(&self, headers: &HeaderMap) -> (Bytes, Option<Coding>) {
-        if !compressible(crate::api::media_type(self.content_type)) || (self.identity.len() as u64) < MIN_SIZE {
+        if !precompressible(crate::api::media_type(self.content_type)) || (self.identity.len() as u64) < MIN_SIZE {
             return (self.identity.clone(), None);
         }
         let Some(coding) = accepted(headers, &[Coding::Brotli, Coding::Gzip]) else {
@@ -718,7 +716,7 @@ fn held_worker() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
 
 /// Sets the headers for a body [`Precompressed::pick`] chose.
 pub(crate) fn encoded_headers(headers: &mut HeaderMap, content_type: &str, coding: Option<Coding>) {
-    if compressible(crate::api::media_type(content_type)) {
+    if precompressible(crate::api::media_type(content_type)) {
         vary(headers);
     }
     if let Some(coding) = coding {
@@ -1171,9 +1169,14 @@ mod tests {
                     assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), payload);
                 }
             }
-            let res = crate::cache::tag(buffered(), &[HeaderValue::from_static("*")], None).await;
-            assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{lines:?}");
-            assert_eq!(res.headers().contains_key(header::VARY), compress, "304: {lines:?}");
+            for kind in ["text/plain", "text/event-stream"] {
+                let buffered = || answer(kind, Body::from(payload.clone()));
+                let full = finish(buffered(), negotiate(&accept("gzip"))).await;
+                let res = crate::cache::tag(buffered(), &[HeaderValue::from_static("*")], None).await;
+                assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{kind}, {lines:?}");
+                assert_eq!(res.headers().get(header::VARY), full.headers().get(header::VARY), "304: {kind}, {lines:?}");
+                assert_eq!(res.headers().contains_key(header::VARY), compress, "304: {kind}, {lines:?}");
+            }
         }
     }
 
