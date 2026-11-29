@@ -1907,9 +1907,9 @@ shared cache keep the rest, or `no-store=1`) or inside a quoted value does not c
 `no-store` beside `must-understand` (with or without a value: a cache that knows the status may
 ignore the `no-store`), which is left as written unless the answer is personal. A `no-store`
 goes out where every reader sees it: several lines are joined into one, and beside a quoted value
-or a byte that is not text it goes out alone (its other directives dropped, so no reader can find
-anything else). A personal answer (it sets a cookie, read a caller, has the CSP nonce, draws a
-form's new submit key, or is a `Cache` answer to a request with credentials) whose header does
+or a byte that is not text Corten drops the other directives, except a bare `no-transform`:
+that still tells Corten not to compress the response. A personal answer (it sets a cookie, read a
+caller, has the CSP nonce, draws a form's new submit key, or is a `Cache` answer to a request with credentials) whose header does
 not count goes out
 `private, no-cache`, or `private, no-store` if any reader could find a `no-store` in its header.
 
@@ -3589,7 +3589,8 @@ middleware made of the failure's header, and on a page Corten never lets be shar
 ([Caching](#caching): in place of a failure Corten made rather than a handler, a refusal, or the router's own
 404, 405, 501 or a named post's 400), where a `no-store` written by hand goes out so as well and none of the failure's
 CDN caching headers is kept. On the page for a handler's own failure, a `no-store` written by hand
-goes out bare unless the page is personal.
+does not add `private` unless the page is personal. The replacement page keeps its own
+`no-transform` if it set one; it does not inherit that directive from the discarded body.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or

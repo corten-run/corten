@@ -644,6 +644,37 @@ async fn a_partial_page_preserves_redaction_on_joined_cache_control() {
 
 #[tokio::test]
 #[cfg(feature = "compress")]
+async fn an_error_page_carries_no_store_but_uses_its_own_compression_policy() {
+    for (failed, replacement, coded) in [("no-store", "NO-TRANSFORM", false), ("no-store, no-transform", "no-cache", true)] {
+        let routes = Table::new()
+            .route("/", get(move || async move { (StatusCode::BAD_REQUEST, [(header::CACHE_CONTROL, failed)], "failed") }));
+        let router = App::new(Routes::from(routes))
+            .error_page(
+                move |_: Failure, req: Req| async move {
+                    req.test_page("Error", html! { <p>{ "replacement ".repeat(512) }</p> }).map(|mut page| {
+                        page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(replacement));
+                        page
+                    })
+                },
+                (),
+            )
+            .router();
+        let req = Request::get("/")
+            .header(header::ACCEPT, "text/html")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let policy = res.headers()[header::CACHE_CONTROL].to_str().unwrap();
+        assert!(policy.split(',').any(|s| s.trim() == "no-store"), "{policy}");
+        assert_eq!(policy.split(',').any(|s| s.trim().eq_ignore_ascii_case("no-transform")), !coded, "{policy}");
+        assert_eq!(res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), coded.then_some("gzip"));
+    }
+}
+
+#[tokio::test]
+#[cfg(feature = "compress")]
 async fn a_page_setting_a_cookie_keeps_no_transform_but_not_a_shared_lifetime() {
     let routes = Table::new().route(
         "/",
