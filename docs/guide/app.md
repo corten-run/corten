@@ -1909,9 +1909,9 @@ ignore the `no-store`), which is left as written unless the answer is personal. 
 goes out where every reader sees it: several lines are joined into one, and beside a quoted value
 or a byte that is not text Corten drops the other directives, except a bare `no-transform`:
 that still tells Corten not to compress the response. A personal answer (it sets a cookie, read a
-caller, has the CSP nonce, draws a form's new submit key, or is a `Cache` answer to a request with credentials) whose header does
-not count goes out
-`private, no-cache`, or `private, no-store` if any reader could find a `no-store` in its header.
+caller, has the CSP nonce, draws a form's new submit key, or is a `Cache` answer to a request with
+credentials) whose header does not count goes out `private, no-cache`, or `private, no-store` if any
+reader could find a `no-store` in its header. Both policies keep a bare `no-transform` from that response.
 
 An answer at a URL that names its content (a hash of its bytes, as an uploaded picture's can be)
 never changes there. `Public::immutable(answer)` sends it as Corten's versioned files are sent,
