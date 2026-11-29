@@ -452,10 +452,8 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
 async fn a_bodiless_request_before_and_after_handoff_has_its_connections_body() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let first = concat!(
-        "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\n",
-        "GET /told HTTP/1.1\r\nhost: localhost\r\nupgrade: x\r\n\r\n",
-    );
+    let first =
+        concat!("GET /told HTTP/1.1\r\nhost: localhost\r\n\r\n", "GET /told HTTP/1.1\r\nhost: localhost\r\nupgrade: x\r\n\r\n",);
     let switching = HYPER_ENDED.replace("switches false", "switches true");
     let last = "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
     let routes = Table::new().route("/told", crate::router::any(told));
