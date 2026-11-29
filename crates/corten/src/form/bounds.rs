@@ -651,10 +651,13 @@ macro_rules! float {
                 let cap = Decimal::fixed_hint(hi, 18)?;
                 let scale = base.exponent.min(spacing_decimal.exponent);
                 let (base, gap) = (base.at(scale)?, spacing_decimal.at(scale)?);
-                let exact_cap = cap.at(scale);
-                let cap_units = exact_cap.or_else(|| {
-                    Some(cap.digits.div_euclid(10_i128.checked_pow((scale - cap.exponent).try_into().ok()?)?))
-                })?;
+                // Count whole grid units toward -infinity, retaining any smaller cap units.
+                let (cap_units, subdivisions) = if cap.exponent < scale {
+                    let subdivisions = 10_i128.checked_pow((scale - cap.exponent) as u32)?;
+                    (cap.digits.div_euclid(subdivisions), subdivisions)
+                } else {
+                    (cap.at(scale)?, 1)
+                };
                 if gap <= 0
                     || cap_units < base
                     || [base, gap, cap_units].iter().any(|v| v.unsigned_abs() >= 1_000_000_000_000_000)
@@ -663,13 +666,12 @@ macro_rules! float {
                 }
                 let last = cap_units - (cap_units - base) % gap;
                 let end = Decimal { digits: last, exponent: scale }.fixed();
-                // All three hints are whole units at this scale. If they fit well inside the
-                // type's decimal round-trip precision, adjacent units round to distinct floats.
-                // An aligned cap needs its exact spelling too: rounding to just the step's
-                // precision can turn it into a different number. Leave a digit for its neighbor.
-                let limit = 10u128.pow(<$t>::DIGITS - 1);
-                if finer_min && exact_cap.is_some() && [base, gap, cap_units].iter().all(|v| v.unsigned_abs() < limit) {
-                    return Some((end, exact_cap == Some(last)));
+                // At the finest scale, keep a spare digit of round-trip precision even for
+                // the neighboring step. Distinct integer units then read as distinct floats:
+                // the last step holds, and the cap holds only if it is exactly that step.
+                let limit = 10u128.pow(<$t>::DIGITS - 1) / subdivisions as u128;
+                if [base, gap, cap_units].iter().all(|v| v.unsigned_abs() < limit) {
+                    return Some((end, cap_units == last && cap.digits % subdivisions == 0));
                 }
                 let value = <Self as Numeric>::read(&end)?;
                 if !(min <= value && value <= self) {
