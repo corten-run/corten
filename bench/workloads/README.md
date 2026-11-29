@@ -270,11 +270,9 @@ For an original that must stay in controlled custody, the
 [grouped results publication exception](../../CONTRIBUTING.md#benchmark-results) instead
 requires independent replay of that original in place, a custody reference, and a separate
 downloadable export with its own digest. Do not record the export as the original or use it to
-qualify a group. `npm run check` fails on a file
-under `bench/` with an archive suffix or over 256 KiB, in any commit of the pull request, unless
-the base's `scripts/bench-size.allow` lists it at that path and blob, or it is a dependency lock
-file at a path `LOCKS` in `scripts/bench-size.mjs` lists, beside its manifest; the
-[contributor guide](../../CONTRIBUTING.md#benchmark-results) has the full rule.
+qualify a group. `npm run check` checks every commit for archives and oversized output.
+Source Markdown has no size cap. See the [benchmark results rules](../../CONTRIBUTING.md#benchmark-results)
+for the distinction between source documentation and saved results.
 
 Corten-only rendering/allocation/default-cost and TCP diagnostics remain separate from
 competitive rankings. The distributed listings-feed run and failover test remain separate,
