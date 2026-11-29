@@ -140,5 +140,163 @@ export async function numberField(page) {
   check("the prefilled tiny stepped value is valid and finite f32 bounds block overflow in both directions",
     otherBounds === "true true true", otherBounds);
   await discount.fill("");
+  await fractionalMinimum(page);
   return { qty, qtyButtons };
+}
+
+/** @param {import("@playwright/test").Page} gallery */
+async function fractionalMinimum(gallery) {
+  const browser = gallery.context().browser();
+  const help = new URL("/help", gallery.url()).href;
+  for (const enabled of [false, true]) {
+    const context = await browser.newContext({ javaScriptEnabled: enabled });
+    const mode = enabled ? "enhanced" : "no JS";
+    try {
+      const page = await context.newPage();
+      await page.goto(help, { waitUntil: "domcontentloaded" });
+      const half = page.getByLabel("Example half size (optional)");
+      const quarter = page.getByLabel("Example quarter size (optional)");
+      const submit = page.getByRole("button", { name: "Check the example ratios" });
+      const state = async () => half.evaluate(i => ({
+        half: i.value, quarter: i.form.elements.namedItem("quarter_size").value, valid: i.form.checkValidity(),
+      }));
+      const initial = await state();
+      check(mode + " fractional prefills are submittable",
+        initial.half === "1.5" && initial.quarter === "0.75" && initial.valid, JSON.stringify(initial));
+
+      if (enabled) {
+        // Wait for a real input handler, not for unrelated resources on the page.
+        await page.waitForFunction(() => {
+          const i = document.querySelector('input[name="half_size"]');
+          i.value = i.min;
+          i.dispatchEvent(new Event("input", { bubbles: true }));
+          return i.previousElementSibling.disabled;
+        });
+        const less = page.getByRole("button", { name: "Decrease half size" });
+        const more = page.getByRole("button", { name: "Increase half size" });
+        await half.evaluate(i => {
+          i.dataset.edits = "";
+          for (const type of ["input", "change"]) i.addEventListener(type, () => { i.dataset.edits += type + " "; });
+        });
+        await more.click();
+        await more.click();
+        check("two Increase clicks across the half base keep 2.5", await half.inputValue() === "2.5", await half.inputValue());
+        await less.click();
+        check("Decrease across the half base keeps 1.5", await half.inputValue() === "1.5", await half.inputValue());
+        const nativePageDown = await half.evaluate(i => {
+          const native = i.cloneNode();
+          native.value = "9.5";
+          native.stepDown(10);
+          return native.value;
+        });
+        check("clipped native PageDown exposes the engine's permitted step",
+          nativePageDown === (browser.browserType().name() === "firefox" ? "0.5" : "1.5"), nativePageDown);
+        for (const [key, value] of [["PageUp", "9.5"], ["PageDown", nativePageDown], ["End", "9.5"], ["Home", "0.5"]]) {
+          await half.press(key);
+          check("half base " + key + " keeps " + value, await half.inputValue() === value, await half.inputValue());
+        }
+        await more.click();
+        const events = await half.getAttribute("data-edits");
+        check("each of the eight half-size edits emits input and change once", events === "input change ".repeat(8), events);
+
+        await quarter.press("Home");
+        const larger = page.getByRole("button", { name: "Increase quarter size" });
+        await larger.click();
+        await larger.click();
+        check("two Increase clicks across the quarter base keep 1.25", await quarter.inputValue() === "1.25", await quarter.inputValue());
+        await quarter.press("End");
+        check("End on the quarter grid stops at 9.75", await quarter.inputValue() === "9.75", await quarter.inputValue());
+        await quarter.press("PageDown");
+        check("unclipped PageDown subtracts ten half steps", await quarter.inputValue() === "4.75", await quarter.inputValue());
+        await quarter.press("PageUp");
+        check("unclipped PageUp adds ten half steps", await quarter.inputValue() === "9.75", await quarter.inputValue());
+        await quarter.evaluate(i => { i.oninput = i.onchange = () => { i.dataset.extraEdit = "yes"; }; });
+        await quarter.press("End");
+        if (await larger.isEnabled()) await larger.click();
+        check("repeating End or Increase at the native last step does not emit edits", await quarter.inputValue() === "9.75" &&
+          await quarter.getAttribute("data-extra-edit") === null, await quarter.inputValue());
+      }
+
+      // Never bypass validation on the success path, including in the no-JS context.
+      const ready = await state();
+      if (ready.valid) {
+        const [response] = await Promise.all([
+          page.waitForResponse(r => new URL(r.url()).pathname === "/help" && r.request().method() === "POST"),
+          submit.click(),
+        ]);
+        const sent = new URLSearchParams(response.request().postData());
+        check(mode + " actual /help POST accepts both sizes", response.status() === 200 &&
+          sent.get("half_size") === "1.5" && sent.get("quarter_size") === (enabled ? "9.75" : "0.75"),
+          response.status() + " " + sent);
+      } else {
+        check(mode + " actual /help POST accepts both sizes", false, JSON.stringify(ready));
+      }
+
+      if (!enabled) {
+        if (ready.valid) {
+          await half.press("ArrowUp");
+          await quarter.press("ArrowUp");
+          const native = await state();
+          check("no JS arrow steps use each fractional base and remain submittable",
+            native.half === "2.5" && native.quarter === "1.25" && native.valid, JSON.stringify(native));
+        }
+        // A forged invalid submission is refused by the real handler and is not reformatted.
+        await half.evaluate(i => { i.value = "2.00"; i.form.noValidate = true; });
+        await quarter.evaluate(i => { i.value = "0.7500"; });
+        const [response] = await Promise.all([
+          page.waitForResponse(r => new URL(r.url()).pathname === "/help" && r.request().method() === "POST"),
+          page.waitForEvent("domcontentloaded"),
+          submit.click(),
+        ]);
+        check("the handler refuses an off-step draft but leaves both typed spellings alone", response.status() === 422 &&
+          await half.inputValue() === "2.00" && await quarter.inputValue() === "0.7500", String(response.status()));
+      } else {
+        // Use a fresh page so neither the POST patch nor the last edited value affects this control.
+        await page.goto(help, { waitUntil: "domcontentloaded" });
+        await page.waitForFunction(() => {
+          const i = document.querySelector('input[name="half_size"]');
+          i.value = i.min;
+          i.dispatchEvent(new Event("input", { bubbles: true }));
+          return i.previousElementSibling.disabled;
+        });
+        await nativeSpellingControl(half, browser.browserType().name());
+      }
+    } finally { await context.close(); }
+  }
+}
+
+/** @param {import("@playwright/test").Locator} half @param {string} engine */
+async function nativeSpellingControl(half, engine) {
+  const limits = await half.evaluate(i => {
+    const nativeForm = document.createElement("form"), native = document.createElement("input");
+    nativeForm.hidden = true;
+    const hints = { min: "1.0000000000000004", max: "1.0000000000000009", step: "0.000000000000000003" };
+    const old = "1.000000000000000888", mathematical = "1.000000000000000898";
+    Object.assign(native, { type: "number", name: "tiny", ...hints });
+    document.body.append(nativeForm); nativeForm.append(native);
+    let sent;
+    nativeForm.onsubmit = e => { e.preventDefault(); sent = new FormData(nativeForm).get("tiny"); };
+    native.value = old; nativeForm.requestSubmit(); const admitted = sent === old;
+    sent = undefined; native.value = mathematical; nativeForm.requestSubmit(); const rejected = sent === undefined;
+    nativeForm.remove();
+
+    const edits = [];
+    i.oninput = () => edits.push("input"); i.onchange = () => edits.push("change");
+    const key = (key) => i.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    Object.assign(i, hints, { value: hints.min }); key("End");
+    const tiny = { text: i.value, edits: edits.splice(0).join(" ") };
+    Object.assign(i, { min: "1e-7", max: "1", step: "1e-7", value: "0.1" }); key("Home");
+    const exponent = { text: i.value, edits: edits.splice(0).join(" "), valid: i.validity.valid };
+    Object.assign(i, { min: "0", max: "0.30000000000000004", step: "0.1", value: "0" }); key("End");
+    return { admitted, rejected, tiny, exponent, oldRoundedEnd: { text: i.value, edits: edits.join(" "), valid: i.validity.valid } };
+  });
+  check("tiny prior native End spelling is preserved, never replaced by the mathematical endpoint", limits.rejected &&
+    limits.admitted === (engine !== "firefox") &&
+    limits.tiny.text === (limits.admitted ? "1.000000000000000888" : "1.0000000000000004") &&
+    limits.tiny.edits === (limits.admitted ? "input change" : ""), JSON.stringify(limits));
+  check("Home keeps a natively valid exponent spelling", limits.exponent.text === "1e-7" && limits.exponent.valid &&
+    limits.exponent.edits === "input change", JSON.stringify(limits.exponent));
+  check("End preserves the old admitted 0.3 instead of the near-grid maximum",
+    limits.oldRoundedEnd.text === "0.3" && limits.oldRoundedEnd.valid && limits.oldRoundedEnd.edits === "input change",
+    JSON.stringify(limits.oldRoundedEnd));
 }

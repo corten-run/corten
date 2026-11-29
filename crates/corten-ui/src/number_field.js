@@ -1,7 +1,7 @@
 // @ts-check
 // NumberField (number_field.rs). The input is a native number input, whose stepUp and stepDown
 // already keep min, max and step; this adds the buttons, press and hold, Page Up and Page Down,
-// Home and End, and the step's decimals. A step sends `input` and `change` like typing does, and
+// Home and End, and decimal padding. A step sends `input` and `change` like typing does, and
 // the input's own on:input (`sync`) then disables a button at its bound, as a form reset does.
 
 import { keep } from "corten";
@@ -80,8 +80,8 @@ export function key(event, input) {
   // they can land on a hinted end, even if the handler refuses it.
   if (input.step === "any") return;
   if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10);
-  else if (event.key === "Home" && input.min !== "") set(input, input.min);
-  else if (event.key === "End" && input.max !== "") set(input, input.max);
+  else if (event.key === "Home" && input.min !== "") step(input, input.min);
+  else if (event.key === "End" && input.max !== "") step(input, input.max);
   else return;
   event.preventDefault();
 }
@@ -99,39 +99,95 @@ export function sync(decrease, input, increase) {
 }
 
 /**
- * Adds `by` steps; false when the value did not change (at a bound, or disabled).
- * @param {HTMLInputElement} input @param {number} by
+ * Adds native steps or selects an end; false when there is no accepted edit.
+ * @param {HTMLInputElement} field @param {number | string} by
  */
-function step(input, by) {
-  if (input.disabled || input.readOnly) return false;
-  const before = input.value;
+function step(field, by) {
+  if (field.disabled || field.readOnly) return false;
+  const before = field.value;
+  // A browser cannot restore the text of an unfinished edit such as "-".
+  const input = !before && field.validity.badInput ? /** @type {HTMLInputElement} */ (field.cloneNode()) : field;
+  const end = typeof by === "string" && by === input.max;
   try {
-    if (by > 0) input.stepUp(by);
+    if (typeof by === "string") input.value = by;
+    else if (by > 0) input.stepUp(by);
     else input.stepDown(-by);
+
+    const native = fits(input);
+    // Outside a finer minimum keep the old admitted rounding. At End keep it even
+    // when the raw maximum passes native validation: the handler can be stricter.
+    const legacy = (!native || end || places(input.min || input.defaultValue) <= places(input.step)) && legacySpelling(input);
+    if (!native && !legacy) {
+      // On the fractional-minimum grid, stepDown from a misaligned maximum lets
+      // the engine find its own preceding step. An old valid spelling wins first.
+      if (end && input.validity.stepMismatch && ordinaryOffset(input)) {
+        input.stepDown();
+      }
+      if (!fits(input)) {
+        if (input === field && input.value !== before) field.value = before;
+        return false;
+      }
+    }
   } catch {
-    return false; // step="any" has no step
-  }
-  return commit(input, before);
-}
-
-/** @param {HTMLInputElement} input @param {string} value */
-function set(input, value) {
-  if (input.disabled || input.readOnly) return;
-  const before = input.value;
-  input.value = value;
-  commit(input, before);
-}
-
-/**
- * Shows the step's decimals and, when the value changed, tells the page as typing would.
- * @param {HTMLInputElement} input @param {string} before
- */
-function commit(input, before) {
-  if (input.value !== "" && input.step !== "any") {
-    input.value = Number(input.value).toFixed((input.step.split(".")[1] ?? "").length);
+    if (input === field && input.value !== before) field.value = before;
+    return false;
   }
   if (input.value === before) return false;
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.dispatchEvent(new Event("change", { bubbles: true }));
+  pad(input);
+  if (input.value === before) return false;
+  if (input !== field) {
+    field.value = "";
+    field.value = input.value;
+  }
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.dispatchEvent(new Event("change", { bubbles: true }));
   return true;
+}
+
+/** Check only native numeric constraints; input events can clear an app's error.
+ * @param {HTMLInputElement} input */
+function fits(input) {
+  const v = input.validity;
+  return input.value !== "" && !v.badInput && !v.rangeUnderflow && !v.rangeOverflow && !v.stepMismatch;
+}
+
+/** Keep the old formatter's spelling only if the browser admits it.
+ * @param {HTMLInputElement} input */
+function legacySpelling(input) {
+  const value = input.value;
+  const digits = (input.step.split(".")[1] ?? "").length;
+  if (!value || digits > 100) return false;
+  const rounded = Number(value).toFixed(digits);
+  if (rounded === value) return false;
+  input.value = rounded;
+  if (fits(input)) return true;
+  input.value = value;
+  return false;
+}
+
+/** @param {string} text */
+function places(text) {
+  return /\.(\d+)$/.exec(text)?.[1]?.length ?? 0;
+}
+
+/** Limit the End fallback to ordinary fixed decimals, not precision-heavy or exponent grids.
+ * @param {HTMLInputElement} input */
+function ordinaryOffset(input) {
+  const { min, max, step } = input;
+  const finer = places(min);
+  return finer > places(step) && !/e/i.test(min + max + step) &&
+    Math.max(Math.abs(Number(min)), Math.abs(Number(max)), Number(step)) < 10 ** (15 - finer);
+}
+
+/** Pad an admitted fixed spelling; don't round away native digits or change its validity.
+ * @param {HTMLInputElement} input */
+function pad(input) {
+  const value = input.value;
+  if (/e/i.test(value)) return;
+  const written = places(value);
+  const digits = Math.max(places(input.min || input.defaultValue), places(input.step));
+  if (written >= digits || digits > 100) return;
+  const number = input.valueAsNumber;
+  input.value = value + (written ? "" : ".") + "0".repeat(digits - written);
+  if (!Object.is(input.valueAsNumber, number) || !fits(input)) input.value = value;
 }

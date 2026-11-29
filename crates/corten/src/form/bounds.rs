@@ -258,13 +258,14 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
     }
 
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
-    /// stays as typed. A programmatic value is shown with the step's decimals, or with any step,
-    /// uses exponent notation if writing it out would take more than 18 digits. This avoids
+    /// stays as typed. A programmatic value uses the step's decimals, including a finer minimum
+    /// when the resulting ordinary decimal is on the grid and still reads as the stored value.
+    /// With any step it uses exponent notation if writing it out would take more than 18 digits. This avoids
     /// native validation problems with long fixed spellings. Like [`super::Entry`], this leaves
     /// out an unset value.
     #[inline]
     pub fn input_value<'a>(&self, entry: &'a super::Entry<T>) -> impl AttrValue + use<'a, T, S> {
-        InputValue { entry, step: self.step }
+        InputValue { entry, bounds: *self }
     }
 
     /// What a typed field reads as when it is a number these bounds hold: `None` when it is blank,
@@ -284,7 +285,7 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
 
 struct InputValue<'a, T, S> {
     entry: &'a super::Entry<T>,
-    step: S,
+    bounds: Bounds<T, S>,
 }
 
 impl<T: Numeric, S: Spacing<T>> AttrValue for InputValue<'_, T, S> {
@@ -293,7 +294,7 @@ impl<T: Numeric, S: Spacing<T>> AttrValue for InputValue<'_, T, S> {
         if let Some(text) = self.entry.text() {
             text.write_attr(name, out);
         } else if let Some(value) = self.entry.value() {
-            self.step.write_value_attr(name, value, out);
+            self.bounds.step.write_value_attr_from(&self.bounds, name, value, out);
         }
     }
 }
@@ -319,6 +320,10 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     fn render_attrs(bounds: &Bounds<T, Self>, out: &mut String);
     #[doc(hidden)]
     fn write_value_attr(self, name: &str, value: T, out: &mut String);
+    #[doc(hidden)]
+    fn write_value_attr_from(self, _bounds: &Bounds<T, Self>, name: &str, value: T, out: &mut String) {
+        self.write_value_attr(name, value, out);
+    }
 }
 
 impl<T: Numeric> Spacing<T> for T {
@@ -338,6 +343,10 @@ impl<T: Numeric> Spacing<T> for T {
 
     fn write_value_attr(self, name: &str, value: T, out: &mut String) {
         quoted(name, &value.shown(self), out);
+    }
+
+    fn write_value_attr_from(self, bounds: &Bounds<T>, name: &str, value: T, out: &mut String) {
+        quoted(name, &value.shown_from(bounds.min, bounds.max, self), out);
     }
 }
 
@@ -409,6 +418,10 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
     /// `12.50`. A whole number as it is.
     #[doc(hidden)]
     fn shown(self, step: Self) -> String;
+    #[doc(hidden)]
+    fn shown_from(self, _min: Self, _max: Self, step: Self) -> String {
+        self.shown(step)
+    }
 }
 
 mod sealed {
@@ -538,10 +551,44 @@ macro_rules! float {
                 let decimals = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
                 format!("{self:.decimals$}")
             }
+
+            fn shown_from(self, min: Self, max: Self, step: Self) -> String {
+                use std::fmt::Write;
+                let mut text = step.to_string();
+                let places = fraction_places(&text);
+                if min != step && min.fract() != 0.0 && min <= self && self <= max && places < 14 {
+                    text.clear();
+                    write!(text, "{min}").unwrap();
+                    let finer = fraction_places(&text);
+                    if places < finer && finer < 15 {
+                        text.clear();
+                        write!(text, "{self:.finer$}").unwrap();
+                        // Check this one proposed spelling. Do not search for another point
+                        // that rounds to the same float or alter a precision-heavy grid.
+                        if let Some(point) = Decimal::ordinary_fixed(&text) {
+                            if text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits())
+                                && Decimal::of(min).zip(Decimal::of(step)).is_some_and(|(min, step)| {
+                                    point.on_fixed_grid(min, step)
+                                })
+                                && (self < max || Decimal::of(max).is_some_and(|max| point.at_most(max)))
+                            {
+                                return text;
+                            }
+                        }
+                    }
+                }
+                text.clear();
+                write!(text, "{self:.places$}").unwrap();
+                text
+            }
         }
     )*};
 }
 float!(f32, f64);
+
+fn fraction_places(text: &str) -> usize {
+    text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
+}
 
 /// A float as the shortest decimal that reads back as it (what `Display` writes): `digits` times
 /// ten to `exponent`. `None` for an infinity or NaN.
@@ -552,6 +599,31 @@ struct Decimal {
 }
 
 impl Decimal {
+    fn ordinary_fixed(text: &str) -> Option<Self> {
+        let w = super::number::written(text)?;
+        // Limit the refinement to 15 written digits (including leading zeros),
+        // well within the fixed-spelling budget of native number inputs.
+        if w.whole.len() + w.fraction.len() > 15 {
+            return None;
+        }
+        let digits = w.whole.iter().chain(w.fraction).fold(0i128, |n, &b| n * 10 + i128::from(b - b'0'));
+        Some(Self { digits: if w.negative { -digits } else { digits }, exponent: -(w.fraction.len() as i32) })
+    }
+
+    fn on_fixed_grid(self, min: Self, step: Self) -> bool {
+        min.at(self.exponent).zip(step.at(self.exponent)).is_some_and(|(base, step)| {
+            step > 0
+                && base.unsigned_abs() < 1_000_000_000_000_000
+                && step < 1_000_000_000_000_000
+                && self.digits.checked_sub(base).is_some_and(|apart| apart >= 0 && apart % step == 0)
+        })
+    }
+
+    fn at_most(self, other: Self) -> bool {
+        let exp = self.exponent.min(other.exponent);
+        self.at(exp).zip(other.at(exp)).is_some_and(|(left, right)| left <= right)
+    }
+
     fn of(value: impl std::fmt::LowerExp) -> Option<Self> {
         use std::fmt::Write;
         // `{:e}` is the shortest decimal in one form, `-4.915205e3`, which fits 32 bytes for an f64.
@@ -846,6 +918,47 @@ mod tests {
         bounds.input_value(&Entry::typed("0.00000000000000000001")).write_attr(" value", &mut out);
         bounds.input_value(&Entry::typed("\"<&")).write_attr(" value", &mut out);
         assert_eq!(out, r#" value="0.00000000000000000001" value="&quot;&lt;&amp;""#);
+    }
+
+    #[test]
+    fn a_finer_minimum_prefills_ordinary_values_that_the_handler_accepts() {
+        let draw = |bounds: Bounds<f64>, value| {
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            out
+        };
+        for (min, step, value, expected) in [(0.5, 1.0, 1.5, "1.5"), (0.25, 0.5, 0.75, "0.75"), (-0.75, 1.0, -0.75, "-0.75")] {
+            let bounds = Bounds::new(min, 10.0).step(step);
+            assert_eq!(draw(bounds, value), format!(r#" value="{expected}""#));
+            assert_eq!(bounds.read(&Entry::typed(expected)), Some(value));
+        }
+
+        let bounds = Bounds::new(1.0000000000000004, 1.0000000000000009).step(3e-18);
+        assert_eq!(draw(bounds, bounds.max()), r#" value="1.000000000000000888""#);
+        assert_eq!(bounds.read(&Entry::typed("1.000000000000000888")), Some(bounds.max()));
+        assert_eq!(draw(Bounds::new(1e-16, 10.0).step(0.1), 1.0), r#" value="1.0""#);
+        assert_eq!(draw(Bounds::new(-1.0, 1.0).step(0.5), -0.0), r#" value="-0.0""#);
+        // Native tolerance can admit the literal cap, but the old End spelling
+        // is the one the handler reads as an actual step.
+        let bounds = Bounds::new(0.0, 0.30000000000000004).step(0.1);
+        assert_eq!(bounds.read(&Entry::typed("0.30000000000000004")), None);
+        assert_eq!(bounds.read(&Entry::typed("0.3")), Some(0.3));
+    }
+
+    #[test]
+    fn fractional_prefill_does_not_guess_another_decimal_that_rounds_to_the_same_f32() {
+        let draw = |bounds: Bounds<f32>, value| {
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            out
+        };
+        let bounds = Bounds::new(0.25, 2e6).step(1.0);
+        assert_eq!(draw(bounds, 1_234_567.25), r#" value="1234567.25""#);
+        assert_eq!(bounds.read(&Entry::typed("1234567.25")), Some(1_234_567.25));
+        // The finer fixed spelling is still off the real grid. That separate alias
+        // problem does not justify replacing the old presentation here.
+        let bounds = Bounds::new(0.025, 2e6).step(0.12);
+        assert_eq!(draw(bounds, 1_000_000.125), r#" value="1000000.12""#);
     }
 
     #[test]

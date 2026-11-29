@@ -9,13 +9,13 @@
 //! | `POST /?do=save` | saving the draft, answered with a toast; without JavaScript, back to the view of the draft it was on, whose toaster says it (`req.redirect_with_notice`) |
 //! | `POST /?do=publish` | publishing the draft: refused (409, the card sold meanwhile), answered with a failed toast |
 //! | `POST /?do=rename` | the rename dialog's form: refused (no name, or the other draft's, which the form's own message says in `FormAlert`), the dialog drawn open; else back to the view of the draft it was on, whose toaster says it was renamed (`req.redirect_with_notice`) |
-//! | `GET /help`, `POST /help` | the menu's link, with plain number inputs showing a precise discount and checking exclusive ends |
+//! | `GET /help`, `POST /help` | the menu's link, with number inputs for exclusive ends and fractional step bases |
 //! | `GET /orders?page=2` | the seller's orders, a page of them: the kit's other components |
 //! | `POST /orders/settings` | the shipping settings: back to the orders, whose toaster says they were saved |
 use corten::{Component, Refusal, form::HintId, i18n::Currency, prelude::*, route::FromUrl};
 use std::time::{Duration, SystemTime};
 
-use corten_ui::{Toast, Toaster};
+use corten_ui::{Number, NumberField, Toast, Toaster};
 
 use crate::gallery::{
     CARD, Condition, Gallery, MarketTab, MenuResult, OrderResult, Period, Pricing, Region, RenameDialog, Sale, SalesPage, Times,
@@ -24,6 +24,7 @@ use crate::orders::{Orders, PAGES, PAYOUTS, SettingsForm};
 use crate::ui::{
     button::{Button, ButtonSize, ButtonVariant},
     nav_bar::{NavActions, NavBar, NavBrand, NavSections},
+    stepper::Stepper,
     toasts::Toasts,
 };
 
@@ -432,10 +433,14 @@ struct ExampleBoundsId;
 struct ExampleBounds {
     minimum_ratio: Entry<f64>,
     maximum_ratio: Entry<f32>,
+    half_size: Entry<f64>,
+    quarter_size: Entry<f64>,
 }
 
 const MINIMUM_RATIO: Bounds<f64, AnyStep> = Bounds::<f64>::any_step(0.001, 1.0).exclusive_min();
 const MAXIMUM_RATIO: Bounds<f32, AnyStep> = Bounds::<f32>::any_step(0.0, 1.0).exclusive_max();
+const HALF_SIZE: Bounds<f64> = Bounds::new(0.5, 10.0).step(1.0);
+const QUARTER_SIZE: Bounds<f64> = Bounds::new(0.25, 10.0).step(0.5);
 
 fn minimum_ratio_rule(t: Msg) -> impl Render + std::fmt::Display {
     t.minimum_ratio_rule(msg::MinimumRatioRule { min: MINIMUM_RATIO.min().to_string(), max: MINIMUM_RATIO.max().to_string() })
@@ -446,7 +451,12 @@ fn maximum_ratio_rule(t: Msg) -> impl Render + std::fmt::Display {
 }
 
 async fn help(req: Req) -> HtmlResult {
-    let example = ExampleBounds { minimum_ratio: 0.002.into(), maximum_ratio: 0.5.into() };
+    let example = ExampleBounds {
+        minimum_ratio: 0.002.into(),
+        maximum_ratio: 0.5.into(),
+        half_size: 1.5.into(),
+        quarter_size: 0.75.into(),
+    };
     help_page(&req, RatioExample { t: req.t(), example: &example, errors: None }, "")
 }
 
@@ -459,6 +469,12 @@ async fn check_bounds(req: Req, Form(form): Form<ExampleBounds>) -> HtmlResult {
     }
     if MAXIMUM_RATIO.read(&form.maximum_ratio).is_none() {
         errors.add(f.maximum_ratio, maximum_ratio_rule(t).to_string());
+    }
+    if !form.half_size.is_blank() && HALF_SIZE.read(&form.half_size).is_none() {
+        errors.add(f.half_size, "Enter a size in steps of one from 0.5.");
+    }
+    if !form.quarter_size.is_blank() && QUARTER_SIZE.read(&form.quarter_size).is_none() {
+        errors.add(f.quarter_size, "Enter a size in half steps from 0.25.");
     }
     let valid = errors.is_empty();
     let result = if valid { "Both ratios are in range." } else { "" };
@@ -543,6 +559,26 @@ fn RatioExample<'a>(t: Msg, example: &'a ExampleBounds, errors: Option<&'a Error
             >
             <p id={HintId(&e.id(f.maximum_ratio))}>{maximum_ratio_rule(t)}</p>
             {e.message(f.maximum_ratio)}
+            <label for={e.id(f.half_size)}>"Example half size (optional)"</label>
+            <Stepper>
+                <NumberField
+                    field={&Number {
+                        value: example.half_size.clone(), attrs: &e.aria(f.half_size),
+                        ..Number::new(e.id(f.half_size), f.half_size, HALF_SIZE, "Decrease half size", "Increase half size")
+                    }}
+                />
+            </Stepper>
+            {e.message(f.half_size)}
+            <label for={e.id(f.quarter_size)}>"Example quarter size (optional)"</label>
+            <Stepper>
+                <NumberField
+                    field={&Number {
+                        value: example.quarter_size.clone(), attrs: &e.aria(f.quarter_size),
+                        ..Number::new(e.id(f.quarter_size), f.quarter_size, QUARTER_SIZE, "Decrease quarter size", "Increase quarter size")
+                    }}
+                />
+            </Stepper>
+            {e.message(f.quarter_size)}
             <button>"Check the example ratios"</button>
         </form>
     }
