@@ -573,15 +573,23 @@ async fn a_limited_private_is_not_private() {
 #[tokio::test]
 #[cfg(feature = "compress")]
 async fn a_partial_page_keeps_no_transform_without_keeping_another_lines_lifetime() {
-    for first in [r#"public, max-age=60, note="x, s-maxage=1", no-transform"#, r#"public, max-age=60, note="x, s-maxage=1""#] {
+    let later = "public, max-age=999, s-maxage=1, No-Transform";
+    let private = r#"private, max-age=60, note="x, s-maxage=1", no-transform"#;
+    for (first, second, expected, coded) in [
+        (br#"public, max-age=60, note="x, s-maxage=1", no-transform"#.as_slice(), later, private, false),
+        (br#"public, max-age=60, note="x, s-maxage=1""#, later, private, false),
+        (b"no-store", later, "private, no-store, no-transform", false),
+        (b"no-store", r#"public, note="no-transform""#, "private, no-store", true),
+        (b"public, max-age=60, note=\"\xe9\", no-transform", "max-age=999", "private, no-transform", false),
+    ] {
         let routes = Table::new().route(
             "/",
             get(move |req: Req| async move {
                 Ok::<_, Error>((
                     Cache::public(std::time::Duration::from_secs(60)),
                     appended([
-                        (header::CACHE_CONTROL, first),
-                        (header::CACHE_CONTROL, "public, max-age=999, s-maxage=1, No-Transform"),
+                        (header::CACHE_CONTROL, HeaderValue::from_bytes(first).unwrap()),
+                        (header::CACHE_CONTROL, HeaderValue::from_static(second)),
                     ]),
                     req.test_page("Partial", html! { <p>{ "unchanged ".repeat(512) }</p> })?,
                 ))
@@ -595,10 +603,12 @@ async fn a_partial_page_keeps_no_transform_without_keeping_another_lines_lifetim
             .unwrap();
         let res = app(routes, None).oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(res.headers()[header::CACHE_CONTROL], r#"private, max-age=60, note="x, s-maxage=1", no-transform"#);
-        assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
-        let bytes = crate::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
-        assert!(bytes.len() > 4096 && bytes.windows(10).any(|part| part == b"unchanged "));
+        assert_eq!(res.headers()[header::CACHE_CONTROL], expected);
+        assert_eq!(res.headers().contains_key(header::CONTENT_ENCODING), coded);
+        if !coded {
+            let bytes = crate::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            assert!(bytes.len() > 4096 && bytes.windows(10).any(|part| part == b"unchanged "));
+        }
     }
 }
 

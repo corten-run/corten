@@ -496,20 +496,20 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     }
     if kept_out {
         // As `NoStore` writes it: `private` too, for a CDN that ignores a bare `no-store`.
-        headers.insert(header::CACHE_CONTROL, PRIVATE_NO_STORE);
+        restrict(headers, PRIVATE_NEVER);
         return;
     }
     if no_store && !must_understand {
         // A personal answer, and one sent as the browser's alone, says `private` too, for a CDN
         // that ignores `no-store`.
         if (personal || partial) && !(is_private && plain) {
-            headers.insert(header::CACHE_CONTROL, PRIVATE_NO_STORE);
+            restrict(headers, PRIVATE_NEVER);
         } else if drew_key {
             // Already a plain `private` with its `no-store`: a lifetime beside them goes, as on
             // every answer that drew a form's new submit key ([`keyed_private`]).
             keyed_private(headers);
         } else if quoted || !text {
-            headers.insert(header::CACHE_CONTROL, NO_STORE);
+            restrict(headers, NEVER);
         } else if lines > 1 {
             let mut joined = Vec::new();
             for line in headers.get_all(header::CACHE_CONTROL) {
@@ -551,7 +551,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         // quoted value, with `must-understand`): stricter than `private, no-cache` for every
         // reading, and `private` for a CDN that ignores `no-store`.
         let no_store = headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
-        headers.insert(header::CACHE_CONTROL, if no_store { PRIVATE_NO_STORE } else { PRIVATE });
+        restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
         return;
     }
     let Some(typed) = typed else { return };
@@ -559,13 +559,19 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         // A `no-store` any reader could find (`no-store=1`, beside `must-understand`) is kept,
         // with `private` for a CDN that ignores a bare one; otherwise the same lifetime.
         if mentioned {
-            headers.insert(header::CACHE_CONTROL, PRIVATE_NO_STORE);
+            restrict(headers, PRIVATE_NEVER);
             return;
         }
         // Use only the first line's lifetime, but honor a compression opt-out on any line.
         if let header::Entry::Occupied(mut entry) = headers.entry(header::CACHE_CONTROL) {
             let later_opt_out = lines > 1 && entry.iter().skip(1).any(no_transform);
-            let browser = private(entry.get().to_str().unwrap_or(""), later_opt_out);
+            let first = entry.get();
+            let browser = match first.to_str() {
+                Ok(text) => private(text, later_opt_out),
+                // As before, do not carry a lifetime from an opaque line.
+                Err(_) if later_opt_out || no_transform(first) => HeaderValue::from_static("private, no-transform"),
+                Err(_) => HeaderValue::from_static("private"),
+            };
             entry.insert(browser);
         }
     }
@@ -640,13 +646,11 @@ pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
 #[inline(never)]
 fn keyed_private(headers: &mut HeaderMap) {
     let policy = if headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes())) {
-        PRIVATE_NO_STORE
+        PRIVATE_NEVER
     } else {
-        PRIVATE
+        REVALIDATE
     };
-    if headers.get(header::CACHE_CONTROL) != Some(&policy) {
-        headers.insert(header::CACHE_CONTROL, policy);
-    }
+    restrict(headers, policy);
 }
 
 /// The mark of an answer that is no handler's own: every failure or refusal Corten makes itself,
@@ -741,7 +745,7 @@ fn settle_unshared(res: &mut Response, drew_key: bool) {
         drop_cdn_caching(headers);
     }
     let no_store = kept_out || headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
-    headers.insert(header::CACHE_CONTROL, if no_store { PRIVATE_NO_STORE } else { PRIVATE });
+    restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
 }
 
 /// Marks and settles a refused write's answer, which goes out without [`settle`], as `settle` does
@@ -1098,6 +1102,27 @@ pub(crate) fn split_unquoted(line: &[u8], at: u8) -> impl Iterator<Item = &[u8]>
 
 fn directive_name(directive: &[u8]) -> &[u8] {
     directive.split(|&b| b == b'=').next().unwrap_or(directive).trim_ascii()
+}
+
+// Each restrictive policy, with and without the independent compression opt-out. Neither
+// form copies a lifetime (or any other directive) from the answer being narrowed.
+const REVALIDATE: (HeaderValue, HeaderValue) = (PRIVATE, HeaderValue::from_static("private, no-cache, no-transform"));
+const PRIVATE_NEVER: (HeaderValue, HeaderValue) = (PRIVATE_NO_STORE, HeaderValue::from_static("private, no-store, no-transform"));
+const NEVER: (HeaderValue, HeaderValue) = (NO_STORE, HeaderValue::from_static("no-store, no-transform"));
+
+fn restrict(headers: &mut HeaderMap, (ordinary, opted_out): (HeaderValue, HeaderValue)) {
+    match headers.entry(header::CACHE_CONTROL) {
+        header::Entry::Vacant(entry) => {
+            entry.insert(ordinary);
+        }
+        header::Entry::Occupied(mut entry) => {
+            if entry.get() == &ordinary && entry.iter().nth(1).is_none() {
+                return;
+            }
+            let policy = if entry.iter().any(no_transform) { opted_out } else { ordinary };
+            entry.insert(policy);
+        }
+    }
 }
 
 /// Whether a field line forbids compression. Most pages carry the default line.
