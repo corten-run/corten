@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { fork, spawnSync } from "node:child_process";
 import fs, { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { accountId, archive, commit, context, harness, metadata, syntheticInspection, syntheticPlacement, userId } from "./cloud-fixtures.mjs";
+import { accountId, archive, commit, context, harness, metadata, syntheticCatalogProvider, syntheticInspection, syntheticPlacement, userId } from "./cloud-fixtures.mjs";
 import { fleetPlan, reservation, tags } from "./cloud-contract.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { digest, extractArchive, treeHash } from "./cloud-local.mjs";
 import { productionMain, productionPlan } from "./cloud-production.mjs";
+import { providerTransport } from "./cloud-provider.mjs";
 import { remoteFiles } from "./cloud-remote.mjs";
 import { verifyFailedExitOneCustody, verifyFailedNativeRetirement } from "./cloud-retirement.mjs";
 import { shellTransport } from "./cloud-transport.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
-import { fleetChildOptions, readFleet, readGroup, verifyFleet } from "./fleet-verify.mjs";
+import { fleetChildOptions, readFleet, readGroup, recheckContinuationPeers, retainedDownloadBinding, retainedDownloadPeer, verifyFleet } from "./fleet-verify.mjs";
+import { fleetMain } from "./fleet.mjs";
 import { continuationAdmission, inspectContinuation } from "./group-continuation.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
@@ -30,7 +33,7 @@ const canonical = (value) => JSON.stringify(value, (_, v) => v && typeof v === "
 function fixture(t, group, flags = {}) {
   const json = group === "json-api", { preplan, handoff, exitOne } = flags;
   const closed = json || handoff || exitOne, phase = closed ? "closed" : "invalid";
-  const single = preplan || handoff || exitOne;
+  const single = preplan || handoff || exitOne || flags.namedReplacement;
   const measured = exitOne ? "7c13920f87b6baa6c7f967027d2eff9358201e4c" : commit;
   const measuredRound = exitOne ? "r78" : round, campaignId = exitOne ? "r78-0123456789abcdef" : campaign;
   const fleetGroup = single ? join(exitOne ? group : `${group}--${measuredRound}`, group) : flags.fleetLayout ? group : undefined;
@@ -42,7 +45,7 @@ function fixture(t, group, flags = {}) {
   const child = fleetPlan({ round: measuredRound, commit: measured, token: "a".repeat(16), sshKey: "42", provider: { accountId, context },
     tokens: single ? { [group]: "1".repeat(16) } : Object.fromEntries(h.saved().selection.groups.map(({ group }, index) => [group, String(index).padStart(16, "0")])) },
   "2026-11-21T00:00:00.000Z", "sfo3", { stagedPlacement: !flags.fleetLayout || single,
-    ...(single ? { single: { group, indexSha256: exitOne ? digest("[]") : "b".repeat(64), checkout: h.repo } } : {}) });
+    ...(single ? { single: { group, indexSha256: exitOne || flags.namedReplacement ? digest("[]") : "b".repeat(64), checkout: h.repo } } : {}) });
   if (exitOne) writeFileSync(join(dirname(root), "index.json"), "[]");
   if (fleetGroup) writeFileSync(join(root, `fleet-${measuredRound}.json`), JSON.stringify(child));
   const token = child.jobs.find((j) => j.group === group).token;
@@ -84,7 +87,7 @@ function fixture(t, group, flags = {}) {
     : handoff ? `bench/marketplace/results/${round}` : "bench/fullstack-browser/work/w37";
   const outputRoots = json ? ["bench/json-api/results/j74", mainRoot] : [mainRoot];
   const plan = { schema: "benchmark-isolated-group-campaign/v1", round: measuredRound, commit: measured, order: [group],
-    bindings: [{ campaignMode: json ? "dedicated-blr1" : "dedicated", request: { group, round: json ? "j75" : exitOne ? "w78" : handoff ? round : "w37", commit: measured },
+    bindings: [{ campaignMode: json && !single ? "dedicated-blr1" : "dedicated", request: { group, round: json ? "j75" : exitOne ? "w78" : handoff ? round : "w37", commit: measured },
       validation: { artifactRoot: mainRoot },
       ...(exitOne ? { preparation: { fixtures: [] }, execution: { invocation: {
         executable: "node", argv: ["bench/client-heavy/run.mjs", "--out", mainRoot], cwd: "repository-root", shell: false } } } : {}) }] };
@@ -258,18 +261,22 @@ function fixture(t, group, flags = {}) {
       inspect: () => assert.fail("native replay must not decide custody"), ...deps }, options) };
 }
 
-function singleFixture(t, flags, group) {
-  const f = fixture(t, group, flags);
-  const { measured: commit, measuredRound: round } = f;
-  const { h, root, wrapper } = f, options = { round, stateDir: h.base, retireFailedNative: true };
-  const fleet = readFleet(root, round), child = fleetChildOptions(fleet, group, "detach");
+function singleIntent(fleet) {
+  const { root, manifest: { round, commit, single: { group } } } = fleet, child = fleetChildOptions(fleet, group, "detach");
   const job = { action: "detach", stateRoot: child.stateDir, controllerCommit: commit, options: child, fleetSha256: fleet.manifestSha256 };
   const subject = { schema: "benchmark-group-fleet-staged-approval/v1", action: "detach", controllerCommit: commit,
     stateRoot: root, requestedRoot: root, round, manifestSha256: fleet.manifestSha256, fleet: fleet.manifest, records: {},
     admission: { mode: "first-group-only", firstGroup: group, gate: "collected-verified-deleted", nativeReadiness: false },
     jobs: [{ group, outcome: "planned", missing: [], options: child, subject: job, approvalSha256: digest(JSON.stringify(job)) }] };
-  const intentPath = join(root, "launch-intent.json"), intent = { schema: "benchmark-group-fleet-staged-launch-intent/v1", subject,
+  return { schema: "benchmark-group-fleet-staged-launch-intent/v1", subject,
     approvalSha256: digest(JSON.stringify(subject)) };
+}
+
+function singleFixture(t, flags, group) {
+  const f = fixture(t, group, flags);
+  const { measured: commit, measuredRound: round } = f;
+  const { h, root, wrapper } = f, options = { round, stateDir: h.base, retireFailedNative: true };
+  const intentPath = join(root, "launch-intent.json"), intent = singleIntent(readFleet(root, round));
   writeFileSync(intentPath, JSON.stringify(intent));
   // A synthetic earlier download has already preserved the original wrapper and extraction.
   const archivePath = join(h.local, "results.tgz"), evidence = "evidence-preplan", extracted = join(h.local, evidence);
@@ -306,6 +313,207 @@ function singleFixture(t, flags, group) {
 }
 
 const preplanFixture = (t, flags) => singleFixture(t, { ...flags, preplan: true }, "fullstack-browser");
+
+function retainedReplacementFixture(t) {
+  const group = "json-api", oldRound = "r36", f = singleFixture(t, { namedReplacement: true, hostId: "124" }, group);
+  const { h, root: namedRoot, intent, intentPath } = f, root = dirname(namedRoot), original = join(root, group);
+  const oldRoot = join(original, group), local = join(oldRoot, `groups-${oldRound}`);
+  const provider = { accountId, context }, token = "2".repeat(16), target = `root@192.0.2.11`;
+  const manifest = fleetPlan({ round: oldRound, commit, token: "b".repeat(16), sshKey: "42", provider, tokens: { [group]: token } },
+    undefined, "sfo3", { stagedPlacement: true, single: { group, checkout: h.repo, indexSha256: digest("[]") } });
+  mkdirSync(local, { recursive: true });
+  mkdirSync(join(original, "receipts"));
+  writeFileSync(join(root, "index.json"), "[]");
+  writeFileSync(join(original, `fleet-${oldRound}.json`), JSON.stringify(manifest));
+  const state = { ...reservation({ group, fleet: manifest, round: oldRound, commit, token }), provider, status: "running",
+    id: "125", ip: "192.0.2.11", createIntentAt: new Date().toISOString(), fullGroupQualified: false,
+    bootstrapReady: { observedAt: new Date().toISOString(), sha256: digest("started") }, launchHostKeySha256: digest(establishedKey) };
+  const binding = { round: oldRound, commit, token, helperSha256: guardianSha256 };
+  const reg = { ...structuredClone(registration), binding, host: { ...registration.host, hostname: state.name } };
+  const id = reg.id;
+  state.control = { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: ["bootstrap"],
+    monitor: { schema: "benchmark-supervised-control/v1", phase: "closed", id, registrationSha256: digest(JSON.stringify(reg)) } };
+  const start = controlRequest(state, "ssh", [target, `systemctl start ${state.unit}`], 60000, "bootstrap");
+  state.control.ledger.push({ request: start, localTerminal: true, code: 0 });
+  const seal = controlRequest(state, "ssh", [target, ":"], 60000, "bootstrap", [start.invocation]);
+  state.control.ledger.push({ request: seal, localTerminal: true, code: 0 });
+  const download = join(local, "results.tgz.download");
+  state.control.ledger.push({ request: controlRequest(state, "scp", [`${target}:/bench/results.tgz`, download], 60000, "collection"),
+    localTerminal: false });
+  const terminal = { id, nativeTerminal: true, campaign: `${oldRound}-${token}`, sealSha256: digest("uncollected seal") };
+  const closedAtMs = Date.now() - 2 * streamLimits.leaseMs - 1000;
+  const put = (name, value) => writeFileSync(join(local, name), JSON.stringify(value));
+  put("state.json", state);
+  put("monitor-registration.json", reg);
+  put("monitor-terminal.json", { ...terminal, binding, localClosed: true, remoteDrained: false });
+  put("monitor-local-closed.json", { binding, id, code: 0, signal: null, remoteDrained: false,
+    closedAtMs, recoverAfterMs: closedAtMs + 2 * streamLimits.leaseMs });
+  put("operation.lock", { pid: retiredPid, at: new Date().toISOString() });
+  writeFileSync(download, "");
+  writeFileSync(join(local, "known_hosts"), establishedKey);
+  writeFileSync(join(local, "monitor-journal.jsonl"), [[1, "registered", reg], [2, "terminal", terminal]].map(([sequence, kind, payload]) =>
+    JSON.stringify({ schema: "benchmark-control-frame/v1", id, sequence, kind, payload }) + "\n").join(""));
+  const fleet = readFleet(original, oldRound), record = join(original, "receipts", "retained-download.json");
+  writeFileSync(join(original, "launch-intent.json"), JSON.stringify(singleIntent(fleet)));
+  writeFileSync(record, JSON.stringify({ schema: "benchmark-retained-download/v1", binding: retainedDownloadBinding(fleet),
+    operatorProofSha256: "e".repeat(64) }));
+  writeFileSync(join(original, "receipts", "retained-download-abandonment.json"), JSON.stringify({
+    schema: "benchmark-retained-download-abandonment/v1", retainedReceiptSha256: digest(readFileSync(record)),
+    successorRound: round, operatorProofSha256: "f".repeat(64) }));
+  intent.subject.continuation = { indexSha256: digest("[]"), indexedCustody: [], verified: [], priorAttempts: [],
+    peers: [retainedDownloadPeer(fleet).proof] };
+  intent.approvalSha256 = digest(JSON.stringify(intent.subject));
+  writeFileSync(intentPath, JSON.stringify(intent));
+  return { f, root, group, state, original, local };
+}
+
+function retainedRetry(t) {
+  const { f, root, group, state, original, local } = retainedReplacementFixture(t), output = [];
+  const next = "r38", args = [next, "--continuation-root", root, "--group", group];
+  const prepare = [...args, "--prepare", "--commit", commit, "--ssh-key", "42", "--account-id", accountId, "--context", context];
+  const preview = [...args, "--detach", "--print-approval"];
+  const compiler = () => true, roleCheck = async () => [];
+  const spawn = (binary, argv, opts) => {
+    assert.equal(binary, "git", "synthetic retry must stop before SSH");
+    return argv[0] === "show"
+      ? { status: 0, stdout: readFileSync(new URL(`../../${argv[1].slice(41)}`, import.meta.url), "utf8").replaceAll("\r\n", "\n") }
+      : f.h.run(binary, argv, opts.timeout);
+  };
+  const deps = { repo: f.h.repo, spawn, catalogProvider: syntheticCatalogProvider(), write: (line) => output.push(JSON.parse(line)),
+    plan: (opts, deps) => productionPlan(opts, { ...deps, compiler, roleCheck }) };
+  const slot = join(root, `${group}--${next}`), childRoot = join(slot, group), owned = { id: Number(state.id), name: state.name,
+    tags: [...tags, state.tag], size_slug: state.host.size, region: { slug: state.host.region },
+    networks: { v4: [{ type: "public", ip_address: state.ip }] } };
+  const originalFiles = ["state.json", "known_hosts", "operation.lock", "results.tgz.download", "monitor-journal.jsonl"].map((name) => join(local, name));
+  originalFiles.push(...["retained-download.json", "retained-download-abandonment.json"].map((name) => join(original, "receipts", name)));
+  const originalBytes = originalFiles.map((file) => readFileSync(file));
+  return { f, root, group, next, slot, childRoot, deps, prepare, preview, args, output, compiler, roleCheck, owned,
+    sameOriginal: () => originalFiles.every((file, i) => readFileSync(file).equals(originalBytes[i])) };
+}
+
+test("a named monitored replacement needs its verified retirement to prepare and preview a higher attempt", async (t) => {
+  const { f, root, group, prepare, preview, deps, output, args, sameOriginal } = retainedRetry(t);
+  await assert.rejects(fleetMain(prepare, deps), /already reserved|unresolved custody/);
+  assert.equal(await f.task().collect(), 1);
+  assert.ok(f.h.saved().destroyedAt);
+  const { report } = await inspectContinuation(root, { repo: f.h.repo, inspect: () => assert.fail("no successful result") });
+  assert.ok(report.eligibleToRun.includes(group));
+  const receipt = join(f.h.local, "failed-native-host.json"), valid = readFileSync(receipt), intent = readFileSync(f.intentPath);
+  const retired = readFileSync(f.h.statePath);
+  const checks = [
+    [f.h.statePath, JSON.stringify({ ...f.h.saved(), destroyedAt: undefined }), /already reserved|unresolved custody/],
+    [f.h.statePath, JSON.stringify({ ...f.h.saved(), deletionIntentAt: undefined }), /requires deletion intent/],
+    [f.intentPath, undefined, /no original group launch intent/],
+    [f.intentPath, (() => {
+      const wrong = JSON.parse(intent); wrong.subject.continuation.peers = [];
+      wrong.approvalSha256 = digest(JSON.stringify(wrong.subject)); return JSON.stringify(wrong);
+    })(), /did not approve this retained receipt/],
+    [receipt, Buffer.concat([valid, Buffer.from("\n")]), /retirement is not verified/],
+    [join(f.root, ".fleet-operation.lock"), "{}", /competing or retained custody/],
+    [join(f.h.base, ".groups-launch.lock"), "{}", /competing or retained custody/],
+    [join(f.h.local, "stream-recovery.lock"), "{}", /retirement is not verified/],
+    [join(f.h.local, "operation.lock"), retainedOperation, /retirement is not verified|settled monitored/],
+    [f.h.statePath, JSON.stringify({ ...f.h.saved(), retirement: undefined, status: "collected", exitCode: 0,
+      collectedAt: f.h.saved().destroyedAt, evidenceOutcome: "validated", validation: {
+        status: "verified", campaign: `${round}-${f.h.saved().token}`, collectionIntegrity: "manifest-verified",
+      } }), /group already verified or pinned/],
+  ];
+  for (const [file, bytes, error] of checks) {
+    const before = existsSync(file) ? readFileSync(file) : undefined;
+    try {
+      if (bytes === undefined) unlinkSync(file); else writeFileSync(file, bytes);
+      await assert.rejects(fleetMain(prepare, deps), error);
+    } finally { if (before === undefined) unlinkSync(file); else writeFileSync(file, before); }
+  }
+  assert.deepEqual(readFileSync(f.h.statePath), retired);
+  await assert.rejects(fleetMain([...prepare, "--offline-handoff"], deps), /offline handoff/);
+  assert.equal(await fleetMain(prepare, deps), 3);
+  assert.equal(await fleetMain(preview, deps), 3);
+  const { subject, approvalSha256 } = output.at(-1), { peers, settledRetainedReplacement: proof } = subject.continuation;
+  assert.equal(proof.id, f.h.saved().id);
+  assert.equal(proof.launch, digest(intent));
+  assert.equal(proof.stateSha256, digest(retired));
+  const provider = f.h.saved().provider;
+  assert.throws(() => recheckContinuationPeers(root, subject.continuation.indexSha256, provider, group, peers, subject.round),
+    /only its named replacement/, "older approval cannot acquire the higher-round authority");
+  assert.throws(() => recheckContinuationPeers(root, subject.continuation.indexSha256, { ...provider, accountId: "other" },
+    group, peers, subject.round, proof), /another provider account/);
+  appendFileSync(f.intentPath, "\n");
+  await assert.rejects(fleetMain([...args, "--detach", "--approve-reviewed-merged-ready", approvalSha256], deps), /fleet-exact-approval-required/);
+  assert.ok(sameOriginal());
+});
+
+test("without a settled replacement only the named round or another group can preview, with the legacy peer bytes", async (t) => {
+  const { f, group, deps, prepare, preview, output, sameOriginal } = retainedRetry(t);
+  const old = JSON.stringify(f.intent.subject.continuation.peers);
+  renameSync(f.root, join(f.h.temp, "not-prepared"));
+  await assert.rejects(fleetMain(prepare, deps), /already reserved/);
+  assert.equal(await fleetMain([round, ...prepare.slice(1)], deps), 3);
+  assert.equal(await fleetMain([round, ...preview.slice(1)], deps), 3);
+  const named = output.at(-1).subject.continuation;
+  assert.equal(JSON.stringify(named.peers), old);
+  assert.equal(Object.hasOwn(named, "settledRetainedReplacement"), false);
+  const other = (args) => args.map((arg) => arg === group ? "hardening" : arg);
+  assert.equal(await fleetMain(other(prepare), deps), 3);
+  assert.equal(await fleetMain(other(preview), deps), 3);
+  assert.equal(JSON.stringify(output.at(-1).subject.continuation), JSON.stringify(named));
+  assert.ok(sameOriginal());
+});
+
+for (const scenario of ["absent", "renamed replacement", "original missing", "original changed", "incomplete census", "wrong account",
+  "account capacity", "dispatch mutation"]) {
+  test(`higher retained retry private dispatch: ${scenario}`, async (t) => {
+    const { f, root, group, next, slot, childRoot, deps, prepare, preview, output, compiler, roleCheck, owned, sameOriginal } = retainedRetry(t);
+    assert.equal(await f.task().collect(), 1);
+    const retired = f.h.saved(), receipt = join(f.h.local, "failed-native-host.json");
+    assert.equal(await fleetMain(prepare, deps), 3);
+    assert.equal(await fleetMain(preview, deps), 3);
+    const { subject, approvalSha256 } = output.at(-1);
+    // Use the exact fleet approval and locks that the private fleet worker
+    // requires, with the existing fake REST boundary in a provider worker.
+    writeFileSync(join(slot, "launch-intent.json"), JSON.stringify({ schema: "benchmark-group-fleet-staged-launch-intent/v1", subject, approvalSha256 }));
+    writeFileSync(join(slot, ".fleet-operation.lock"), JSON.stringify({ pid: process.pid, approvalSha256 }));
+    writeFileSync(join(root, ".continuation-operation.lock"), JSON.stringify({ pid: process.pid, group }));
+    const hosts = join(f.h.temp, "inventory.json"), trace = join(f.h.temp, "trace.jsonl");
+    const rows = scenario === "original missing" ? [] : [scenario === "original changed" ? { ...owned, tags: [] } : owned];
+    if (scenario === "renamed replacement") rows.push({ id: Number(retired.id), name: "renamed-instance", tags: [] });
+    writeFileSync(hosts, JSON.stringify(rows));
+    if (scenario === "incomplete census") writeFileSync(hosts + ".census-first", JSON.stringify({ droplets: rows, meta: { total: 2 } }));
+    if (scenario === "account capacity") writeFileSync(hosts + ".limit", "1");
+    const cli = [next, "--state-dir", childRoot, "--detach", "--commit", commit, "--ssh-key", "42", "--account-id", accountId,
+      "--context", context, "--group", group, "--fleet", join(slot, `fleet-${next}.json`),
+      "--approve-reviewed-merged-ready", subject.jobs[0].approvalSha256];
+    let fired = false;
+    const saved = join(childRoot, `groups-${next}`, "state.json");
+    const run = productionMain(cli, { repo: f.h.repo, compiler, roleCheck, spawn: deps.spawn,
+      interrupted() {
+        if (scenario === "dispatch mutation" && !fired && existsSync(saved) && JSON.parse(readFileSync(saved)).createIntentAt) {
+          appendFileSync(receipt, "\n"); fired = true;
+        }
+        return false;
+      },
+      providerFactory: (options) => providerTransport({ ...options, launch: (_binary, _argv, opts) => {
+        const worker = fileURLToPath(new URL("./fleet-provider-test-worker.mjs", import.meta.url));
+        const observedAccount = scenario === "wrong account" ? "00000000-0000-0000-0000-000000000001" : userId;
+        return fork(worker, ["host-id-mismatch", trace, hosts, childRoot, group, observedAccount, next], { ...opts, cwd: process.cwd(),
+          execArgv: [], env: { ...opts.env, NODE_OPTIONS: "--max-old-space-size=64 --max-semi-space-size=4" } });
+      } }),
+    });
+    const refusal = { absent: /completed create and owned host differ/, "renamed replacement": /retired named replacement host is listed/,
+      "original missing": /owned droplet missing/, "original changed": /tag/, "incomplete census": /census incomplete/,
+      "account capacity": /account capacity/, "dispatch mutation": /refused create before dispatch/, "wrong account": /provider account identity changed/ };
+    await assert.rejects(run, refusal[scenario]);
+    const events = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(events.filter(({ method, path }) => method === "POST" && path === "/v2/droplets").length, scenario === "absent" ? 1 : 0);
+    assert.equal(events.some(({ method, path }) => method === "GET" && path === "/v2/droplets?page=1&per_page=200"), scenario !== "wrong account");
+    assert.ok(!events.some(({ method, path }) => method === "DELETE" || path === `/v2/droplets/${owned.id}`));
+    if (scenario === "dispatch mutation") {
+      assert.ok(fired);
+      assert.equal(JSON.parse(readFileSync(saved)).createIntentAt, undefined);
+    }
+    assert.ok(sameOriginal());
+  });
+}
 
 async function handoffFixture(t, flags = {}) {
   const f = flags.exitOne ? singleFixture(t, flags, "client-heavy")
