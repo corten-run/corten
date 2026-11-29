@@ -1147,8 +1147,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         }
         let access = answer.extensions_mut().remove::<crate::access::Deferred>();
         answer.body_mut().discard();
-        let (wire, warning) = if self.connect {
-            (StatusCode::NOT_IMPLEMENTED, Some("CONNECT tunnels are not supported by Corten's own connection"))
+        use crate::response::IntoResponse;
+        let refuse = |status: StatusCode, warning| {
+            let response =
+                crate::cache::unshared((status, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response());
+            (response, warning)
+        };
+        let (failure, warning) = if self.connect {
+            refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT tunnels are not supported by Corten's own connection"))
         } else {
             let headers = answer.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
@@ -1158,9 +1164,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 return;
             };
             if offer.expects() && !self.continued {
-                (StatusCode::BAD_REQUEST, None)
+                refuse(StatusCode::BAD_REQUEST, None)
             } else if !offer.selects(answer) {
-                (StatusCode::INTERNAL_SERVER_ERROR, Some("a 101 did not carry a valid switch for its current request"))
+                refuse(StatusCode::INTERNAL_SERVER_ERROR, Some("a 101 did not carry a valid switch for its current request"))
             } else {
                 if let Some(feed) = &self.feed {
                     if let Asks::Dropped { ready, took } = feed.looks(cx) {
@@ -1176,16 +1182,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                     }
                     return;
                 }
-                (StatusCode::BAD_REQUEST, None)
+                refuse(StatusCode::BAD_REQUEST, None)
             }
         };
         self.offered = None;
         self.feed = None;
         self.ends = true;
         self.unkept = true;
-        use crate::response::IntoResponse;
-        let failure = (wire, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response();
-        let (parts, _) = crate::cache::unshared(failure).into_parts();
+        let (parts, _) = failure.into_parts();
         *answer.headers_mut() = parts.headers;
         *answer.extensions_mut() = parts.extensions;
         *answer.status_mut() = parts.status;
@@ -1193,7 +1197,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if let Some(access) = access {
             access.write(answer);
         } else if let Some(warning) = warning {
-            tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = wire.as_u16(), "{warning}");
+            tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = parts.status.as_u16(), "{warning}");
         }
     }
 
