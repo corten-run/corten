@@ -281,7 +281,7 @@ test("balanced gated dry run builds, verifies and turns q on the head; a failed 
   ok("git", "init", "-q");
   writeFileSync(join(dir, "Cargo.lock"), "version = 4\n");
   ok("git", "add", "Cargo.lock");
-  ok("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture base");
+  ok("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture base");
   const commit = ok("git", "rev-parse", "HEAD");
   const cpus = ok("taskset", "-cp", String(process.pid)).split(": ").at(-1).split(",").flatMap((range) => {
     const [lo, hi = lo] = range.split("-").map(Number);
