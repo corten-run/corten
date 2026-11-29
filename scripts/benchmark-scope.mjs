@@ -7,8 +7,12 @@ const tooling = [".node-version", "package.json", "package-lock.json", ".dockeri
   "scripts/benchmark-scope.mjs", "scripts/benchmark-scope.test.mjs", "scripts/steady.mjs"];
 const rustInputs = ["Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain", "rust-toolchain.toml", "crates"];
 // Exact paths only. Other workloads files can supply shared parity inputs.
-const fleetControllerFiles = new Set(["CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet.mjs", "fleet.test.mjs", "fleet-production.test.mjs",
-  "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs"].map(name => "bench/workloads/" + name));
+const workloadFilesForCortenOnly = new Set(["README.md", "CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet.mjs", "fleet.test.mjs", "fleet-production.test.mjs",
+  "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
+  "cloud-account-diagnostics.test.mjs", "cloud-control-controller.test.mjs", "cloud-controller.test.mjs",
+  "cloud-failed-native.test.mjs", "cloud-fleet.test.mjs", "cloud-grouped-failure.test.mjs", "cloud-preplan-archive.test.mjs",
+  "cloud-production.test.mjs", "cloud-provider-worker.test.mjs", "cloud-public-errors.test.mjs", "cloud-recovery.test.mjs",
+  "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
 const catalogShared = [...tooling, ".github/workflows/catalog.yml", "bench/load-tool.mjs",
   // The classic TypeScript compiler native replay's binding parser loads, and its package.
   "bench/typescript.mjs", "bench/package.json", "bench/package-lock.json",
@@ -42,7 +46,7 @@ export function selectScope(allApps, paths) {
   for (const path of paths) {
     if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
-    } else if (fleetControllerFiles.has(path) || path === "bench/live/apps/corten/Cargo.lock" || path === "bench/marketplace/corten/Cargo.lock") {
+    } else if (workloadFilesForCortenOnly.has(path) || path === "bench/live/apps/corten/Cargo.lock" || path === "bench/marketplace/corten/Cargo.lock") {
       // Only Corten builds from the root context and uses the two Rust locks. Other files beside
       // the locks can be shared parity drivers. Keep the harness and both JSON jobs.
       selected.add("corten");

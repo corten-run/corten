@@ -222,6 +222,10 @@ are hyper's, as all are with the switch off. So a request's body is read by hype
 a WebSocket's handshake and a tunnel are hyper's too: a route sees the same `Upgrade` and the same
 socket.
 
+The [request-cost kit](../../bench/request-cost/README.md#the-cases) has switch-on cases to
+help evaluate the connection. Its `post-own` and `get-handed-own` rows measure requests after
+handoff, not the handoff itself.
+
 The app is given the same requests, and its clients are answered in correct HTTP with the head
 hyper writes: the same lines in the same order. This is not a promise of hyper's bytes for every
 answer. A test sends both connections the same streams of bytes, well formed and not, and
@@ -3580,7 +3584,9 @@ goes out bare unless the page is personal.
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or
 `private, no-store`), with no CDN caching headers or `ETag`. This applies even if the error page
-discards the key or refuses and Corten sends plain text instead.
+discards the key or refuses and Corten sends plain text instead. When a refused write's
+error page draws a key on another thread with `req.rendered`, it also loses its `ETag`,
+even if the page discards the rendered text.
 
 Subject to those cache rules, the page for a handler's own failure (its 404, its `Error`) keeps
 what a middleware wrote, `CDN-Cache-Control` and `Surrogate-Control` included, as the handler's
@@ -3635,7 +3641,9 @@ lookup: the page shows who the handler saw (a sign-out that removed the session 
 still shows them signed in), and a lookup that failed because the store was down is not tried
 again. A middleware's own request extensions do not reach it: the handler took that request,
 and keeping them for a failure would copy every request's. Who is asking is a `Caller`, and a
-trace span goes in `App::layer`, around the error page too. A request id a middleware makes can
+trace span goes in `App::layer`, around the error page too. Start the span there, name it
+from `MatchedPath` in middleware when a route matches, and record the final status back in
+the layer. A request id a middleware makes can
 go on the answer as a header (which the error page keeps), but the page's body cannot show it.
 When the lookup itself fails, an optional caller is `None` there, so the page is drawn signed
 out rather than not at all. Keeping the credentials for it is measured below.

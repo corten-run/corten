@@ -39,6 +39,8 @@ const pct = (x, d = 2) => (x == null || !Number.isFinite(x) ? "-" : (100 * x).to
  * earlier kits' placement.txt has neither line and is read as before.
  */
 export function readPilot(dir) {
+  const resolved = join(dir, "..", "plan", "resolved.json");
+  if (existsSync(resolved) && JSON.parse(readFileSync(resolved, "utf8")).balancedPhase) throw new Error("size.mjs reads individual placements; use pilot.mjs on the balanced-phase results directory");
   const out = [];
   out.skipped = [];
   for (const p of readdirSync(dir).filter((d) => /^p\d+$/.test(d)).sort()) {

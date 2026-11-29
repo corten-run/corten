@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { EventEmitter, once } from "node:events";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { durable, readRegular, syncDirectory, tree } from "./evidence.mjs";
@@ -11,6 +12,7 @@ import { deploymentSha256 } from "../deployments.mjs";
 import { executableIdentity, executableProofFailure, executableProofFailureMessage, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
 import { browserContainers } from "../../fullstack-browser/contract.mjs";
 import { commandCpuSet as boundCommandCpuSet, cpuRanges, cpuSetWithin, liveApplication, liveGroup, nativeControlPartition } from "./native-roles.mjs";
+import { browserSealRefusal, validBrowserSeal } from "./process.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const serial = (v) => `${JSON.stringify(v)}\n`;
@@ -23,6 +25,7 @@ const observationOperations = new WeakMap();
 const executableRecheckReasons = new WeakMap();
 const executableSuccessors = new WeakMap();
 const inlineImages = new WeakMap();
+const dockerExecutableOwners = new WeakMap();
 const censusImage = (record) => record.executableRef ?? inlineImages.get(record);
 function observing(operation, action) {
   try { return action(); }
@@ -391,7 +394,7 @@ export function captureNativeCpuScope(info) {
 }
 
 /** Actual read-only Linux snapshot. Never reads a PID/path supplied by saved evidence. */
-export function captureBrowserParticipant(id, executables = new Map(), pending, deadline) {
+export function captureBrowserParticipant(id, executables = new Map(), pending, deadline, trackOwnership) {
   // A container's first process renames itself or execs its entrypoint just
   // after Docker reports it running. Only that identity churn on a container
   // Docker started within the continuity window is rechecked: the whole capture
@@ -405,7 +408,7 @@ export function captureBrowserParticipant(id, executables = new Map(), pending, 
     // Bind identity before the executable transaction commits: a rejected
     // capture must pin no executable.
     const capture = () => {
-      const record = readBrowserParticipant(id, executables, pending, bound ? undefined : began, deadline);
+      const record = readBrowserParticipant(id, executables, pending, bound ? undefined : began, deadline, trackOwnership);
       if (bound) startupRecheck(record, bound, attempts);
       return record;
     };
@@ -523,14 +526,18 @@ function startupRecheck(record, bound, attempts) {
     throw error;
   }
 }
-function readBrowserParticipant(id, executables, pending, exitRecheckBegan, deadline) {
+function readBrowserParticipant(id, executables, pending, exitRecheckBegan, deadline, trackOwnership) {
   assert.equal(process.platform, "linux"); assert.match(id, containerId);
   const startedAt = Date.now();
   const inspect = (confirmingExit = false) => {
     const infos = JSON.parse(docker(["container", "inspect", id], deadline));
     if (confirmingExit) assert.ok(Array.isArray(infos));
     assert.equal(infos.length, 1);
-    assert.equal(infos[0].Id, id); return containerState(infos[0]);
+    assert.equal(infos[0].Id, id);
+    const state = containerState(infos[0]), labels = infos[0].Config?.Labels;
+    if (trackOwnership)
+      dockerExecutableOwners.set(state, labels?.["agent.owner"] === "codex" ? labels["agent.task"] : null);
+    return state;
   };
   let stage = "inspect-open", container, stat, identity;
   try {
@@ -600,6 +607,7 @@ function readBrowserParticipant(id, executables, pending, exitRecheckBegan, dead
         throw new ClosingDockerExit({ startedAt, endedAt, container: closingContainer, kernel: null });
     }
     assert.deepEqual(closingContainer, container, "Docker participant changed during kernel observation");
+    if (trackOwnership) assert.ok(dockerExecutableOwners.get(closingContainer) === dockerExecutableOwners.get(container));
     stage = "boot-id";
     return { startedAt, endedAt: Date.now(), container,
       kernel: { bootId: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), stat, cgroup, ancestors, ...observed } };
@@ -687,13 +695,13 @@ export function lockBrowserDocker(gate, removal = false, deadline, reserveMs = 0
   }
 }
 
-function browserDocker(excluded, executables, pending, noteGap, noteRecheck, deadline) {
+function browserDocker(excluded, executables, pending, noteGap, noteRecheck, deadline, trackOwnership) {
   const inventory = docker(["container", "ls", "-aq", "--no-trunc"], deadline).split("\n").filter(Boolean).sort();
   assert.equal(new Set(inventory).size, inventory.length); inventory.forEach((id) => assert.match(id, containerId));
   const participants = [], gaps = [];
   for (const id of inventory.filter((id) => !excluded.has(id))) {
     try {
-      const record = captureBrowserParticipant(id, executables, pending, deadline);
+      const record = captureBrowserParticipant(id, executables, pending, deadline, trackOwnership);
       if (startupRechecks.has(record)) noteRecheck(startupRechecks.get(record));
       participants.push(record);
     }
@@ -703,6 +711,80 @@ function browserDocker(excluded, executables, pending, noteGap, noteRecheck, dea
     }
   }
   return { inventory, participants, gaps };
+}
+
+// Only committed samples contribute origins. A command-scope sighting or even
+// one foreign/retained Docker origin makes the ref ineligible for early sealing.
+export function browserExecutableOrigins() {
+  const origins = new Map(), participants = new Map();
+  let latest, commonProcesses, retirement, recurred = false;
+  const wasPresent = () => latest.inventory.some((id) => retirement.ids.has(id)) || latest.participants.some(({ container }) =>
+    retirement.images.has(container.imageId) || participants.get(container.id)?.task === retirement.task);
+  function recheck() {
+    assert.ok(latest && latest.gaps.length === 0 && !recurred, browserSealRefusal);
+    assert.ok(!wasPresent(), browserSealRefusal);
+    for (const ref of retirement.refs) {
+      const seen = origins.get(ref);
+      assert.ok(seen && [...seen].every((id) => retirement.owned.has(id) && participants.get(id)?.task === retirement.task), browserSealRefusal);
+    }
+  }
+  return {
+    observe(common, docker, owner = (container) => dockerExecutableOwners.get(container)) {
+      latest = docker; commonProcesses = common;
+      for (const { executableRef } of common) origins.set(executableRef, null);
+      for (const { container, kernel } of docker.participants) {
+        const { id, imageId } = container, task = owner(container) ?? null, before = participants.get(id);
+        if (!before) participants.set(id, { imageId, task });
+        else if (before.imageId !== imageId || before.task !== task) before.task = null;
+        for (const process of kernel?.processes ?? []) {
+          const { executableRef } = process;
+          if (!origins.has(executableRef)) origins.set(executableRef, new Set());
+          origins.get(executableRef)?.add(id);
+        }
+      }
+      if (retirement && wasPresent()) recurred = true;
+      return recurred;
+    },
+    select(task, images, containers) {
+      assert.equal(retirement, undefined);
+      const wanted = new Set(images), owned = new Set(containers), ids = new Set(owned);
+      for (const [id, origin] of participants) if (wanted.has(origin.imageId) || origin.task === task) ids.add(id);
+      const refs = [...origins].filter(([, seen]) => seen && [...seen].every((id) => {
+        const origin = participants.get(id);
+        return owned.has(id) && wanted.has(origin.imageId) && origin.task === task;
+      })).map(([ref]) => ref);
+      retirement = { task, images: wanted, ids, owned, refs };
+      recheck();
+      return refs;
+    },
+    onlyLeader(pid) { return commonProcesses?.length === 1 && processIdentity(commonProcesses[0].stat).pid === pid; },
+    recheck,
+  };
+}
+
+async function checkBrowserOriginalImages(task, images, signal) {
+  if (!images.length) return;
+  const stdout = await new Promise((resolve, reject) => {
+    let result, failure;
+    const child = execFile("docker", ["--host", "unix:///var/run/docker.sock", "image", "inspect", ...images], {
+      encoding: "utf8", signal, killSignal: "SIGKILL", maxBuffer: 16 * 2 ** 20, windowsHide: true,
+      env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" },
+    }, (error, output) => { failure = error; result = output; });
+    // execFile can call back on abort before this exact child and its pipes close.
+    child.once("close", (status, reason) => {
+      if (failure) reject(failure);
+      else if (status !== 0 || reason || typeof result !== "string") reject(new Error(browserSealRefusal));
+      else resolve(result);
+    });
+    // The supervisor's checkpoint/join timers own this wait, not the child pipes.
+    child.unref();
+    for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe?.unref?.();
+  });
+  const infos = JSON.parse(stdout);
+  assert.ok(Array.isArray(infos) && infos.length === images.length, browserSealRefusal);
+  const expected = new Set(images);
+  assert.ok(infos.every(({ Id, Config }) => expected.delete(Id) && Config?.Labels?.["agent.owner"] === "codex"
+    && Config.Labels["agent.task"] === task), browserSealRefusal);
 }
 
 /** Own one fresh delegated child cgroup. Set only the bound command cpuset, never new quotas. */
@@ -723,6 +805,8 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   const controllers = readFileSync(join(root, parent, "cgroup.subtree_control"), "utf8").trim().split(/\s+/);
   assert.ok(["cpu", "cpuset", "memory"].every((key) => controllers.includes(key)), "required accounting controllers must be delegated and enabled");
   const browser = binding.request.group === "fullstack-browser";
+  const browserSeal = browser && browserDockerGate && invocation === binding.execution?.invocation ? browserExecutableOrigins() : null;
+  const sealSamples = browserSeal && new EventEmitter();
   const catalog = binding.request.group === "catalog-page";
   const executableCensus = catalog || terminalClockPolicy(binding, invocation, round, "prepare") === "preparation";
   const commandCpus = boundCommandCpuSet(binding);
@@ -818,11 +902,21 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   }
   function sample(timing, terminalGateDeadline) {
     const previous = lastSampleAt;
-    const capture = timing || terminalGateDeadline !== undefined ? () => collectSample(timing, terminalGateDeadline) : collectSample;
+    let scope;
+    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes) => { scope = processes; })
+      : timing || terminalGateDeadline !== undefined ? () => collectSample(timing, terminalGateDeadline) : collectSample;
     const observed = pending ? pending.transaction(capture) : capture();
     // Admission and capture commit precede notification: startup cancellation
     // may dispose the observer, but must not close an active transaction.
     const discontinuity = previous !== null && (observed.at < previous || observed.at - previous > maximumSampleGapMs);
+    if (browserSeal) {
+      if (browserSeal.observe(scope, observed.docker)) {
+        observerError ??= "host-observation-gap";
+        sampleOperation = "docker-inventory";
+        failure(closed ? "finish" : "interval", new Error(browserSealRefusal));
+      }
+      sealSamples.emit("sample", discontinuity || !!observed.docker.gaps.length);
+    }
     if (discontinuity || observed.docker?.gaps.length) {
       if (closed && captureGate) {
         // Finish owns settlement. Do not abort the settled command through
@@ -834,7 +928,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       } else notifyFault();
     }
   }
-  function collectSample(timing, terminalGateDeadline) {
+  function collectSample(timing, terminalGateDeadline, recordScope) {
     sampleOperation = "snapshot";
     if (writer.error) throw writer.error;
     let gateDeadline, observed, observedMono, processes;
@@ -865,7 +959,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
         return key;
       });
       sampleOperation = "docker-inventory";
-      if (captureDocker) observed.docker = browserDocker(excluded, executables, pending, noteDockerGap, noteDockerStartupRecheck, gateDeadline);
+      if (captureDocker) observed.docker = browserDocker(excluded, executables, pending, noteDockerGap, noteDockerStartupRecheck, gateDeadline, browserSeal);
     } catch (error) {
       // A failed capture can spend the continuity budget before reaching the
       // success-path deadline checks. Keep its diagnostic when reporting the gap.
@@ -886,6 +980,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     admitInlineLookups();
     if (executableCensus || inline) previousCensusProcesses = processes;
     samples++; lastSampleAt = observed.at; lastSampleMono = observedMono;
+    recordScope?.(processes);
     return observed;
   }
   // The fresh bootstrap still waits for IPC outside this empty command scope.
@@ -947,6 +1042,27 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     // Explicitly await appends in controls; enqueue/capture is not storage proof.
     drain() { return writer.drain(); },
     get pendingStorage() { return writer.settled; },
+    async sealBrowserExecutables({ task, images, containers }, checkpointSignal) {
+      const sealSignal = signal ? AbortSignal.any([signal, checkpointSignal]) : checkpointSignal;
+      const check = () => {
+        sealSignal.throwIfAborted();
+        assert.ok(browserSeal && attached && !closed && !observerError && !firstDockerGap && !writer.error && excluded.size === 0
+          && validBrowserSeal(task, images, containers), browserSealRefusal);
+      };
+      check();
+      try {
+        await checkBrowserOriginalImages(task, images, sealSignal);
+        const [gap] = await once(sealSamples, "sample", { signal: sealSignal });
+        check(); assert.ok(!gap && browserSeal.onlyLeader(pid), browserSealRefusal);
+        const refs = browserSeal.select(task, images, containers);
+        await pending.retire(refs, sealSignal, () => {
+          check(); assert.ok(browserSeal.onlyLeader(pid), browserSealRefusal); browserSeal.recheck();
+        });
+      } catch (error) {
+        if (!closed && error?.operation) failure("executables", error);
+        throw error;
+      }
+    },
     async finish(result, retainTerminalClock = false, onSettled) {
       assert.equal(closed, false); closed = true; stopSampling(); releaseStartup();
       const abortContradictsResult = () => signal?.aborted && !result.cancelled && !result.forced;
