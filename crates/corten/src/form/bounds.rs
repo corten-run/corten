@@ -811,14 +811,25 @@ impl Decimal {
     }
 
     fn fixed(self) -> Option<Buf> {
-        use std::fmt::Write;
-        let mut out = Buf { bytes: [0; 32], len: 0 };
-        let places = (-self.exponent) as usize;
-        let parts = 10_u128.pow(places as u32);
-        let digits = self.digits.unsigned_abs();
-        let whole = digits / parts;
-        let sign = if self.digits < 0 { "-" } else { "" };
-        if places == 0 { write!(out, "{sign}{whole}") } else { write!(out, "{sign}{whole}.{:0places$}", digits % parts) }.ok()?;
+        // Callers bound the coefficient to 18 digits. Write it once and place the
+        // decimal point, keeping the scale's zeroes even when the whole part is zero.
+        let mut buf = [0; 20];
+        let digits = crate::ascii::digits(u64::try_from(self.digits.unsigned_abs()).ok()?, &mut buf);
+        let places = usize::try_from(self.exponent.checked_neg()?).ok()?;
+        let whole = digits.len().saturating_sub(places);
+        let sign = usize::from(self.digits < 0);
+        let dot = sign + whole.max(1);
+        let len = dot + usize::from(places != 0) + places;
+        let mut out = Buf { bytes: [b'0'; 32], len };
+        let text = out.bytes.get_mut(..len)?;
+        if sign != 0 {
+            text[0] = b'-';
+        }
+        text[sign..sign + whole].copy_from_slice(&digits[..whole]);
+        if places != 0 {
+            text[dot] = b'.';
+            text[len - (digits.len() - whole)..].copy_from_slice(&digits[whole..]);
+        }
         Some(out)
     }
 
@@ -1320,6 +1331,23 @@ mod tests {
         let padded = value.shown_from(0.5, 2e6, 0.01, Some(["0.5000", "0.01"]));
         assert_eq!(padded, "1000000.1000");
         assert_eq!(padded.parse::<f32>().unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn a_fixed_grid_point_keeps_its_sign_digits_and_scale() {
+        for power in 0..18 {
+            let ten = 10_i128.pow(power);
+            for digits in [ten - 1, ten, ten + 1, 999_999_999_999_999_999] {
+                for digits in [digits, -digits] {
+                    for places in 0..=18 {
+                        let point = Decimal { digits, exponent: -places };
+                        let text = point.fixed().unwrap();
+                        assert_eq!(Decimal::fixed_hint(text.as_ref(), 19), Some(point), "{}", text.as_ref());
+                        assert!(!text.as_ref().trim_start_matches('-').starts_with("00"));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
