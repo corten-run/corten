@@ -517,7 +517,8 @@ fn bare_lf_among_trailers(body: &[u8]) -> bool {
                 at = end + 1;
             }
         }
-        let Some(next) = at.checked_add(size).filter(|next| body.get(*next..).is_some_and(|rest| rest.starts_with(b"\r\n"))) else {
+        let Some(next) = at.checked_add(size).filter(|next| body.get(*next..).is_some_and(|rest| rest.starts_with(b"\r\n")))
+        else {
             return false;
         };
         at = next + 2;
@@ -1410,8 +1411,7 @@ fn own_and_hyper_answer_every_stream_alike() {
         found.streams,
         found.failures[0]
     );
-    // The list lets through a few streams, not the run.
-    assert!(found.listed * 100 < found.streams, "{} of {} streams differ by a listed class", found.listed, found.streams);
+    bounded(&found);
     // The run is of streams that reach the app, and that reach the end of what was sent.
     assert!(found.answered * 2 > found.streams, "the app answered in {} of {} streams", found.answered, found.streams);
     assert!(found.asked * 4 > found.streams, "the last request was sent on {} of {} streams", found.asked, found.streams);
@@ -1458,7 +1458,20 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
     report(seed, &all);
     assert_eq!(all.streams, streams, "every stream was sent");
     assert!(all.failures.is_empty(), "{} of {} streams fail the gate", all.failures.len(), all.streams);
-    assert!(all.listed * 100 < all.streams, "{} of {} streams differ by a listed class", all.listed, all.streams);
+    bounded(&all);
+}
+
+/// The list lets through a few streams of a run made at random, not the run, and a few of each
+/// class: the first class (a refusal of a long head) in fewer than one stream of 200, and each of
+/// the stricter two in fewer than one of 2,000. A run of 255,174 streams at `a5496b2f8` listed 235,
+/// 9 and 30; the suite's run of 8,174 lists 6, none and 1.
+fn bounded(found: &Found) {
+    let first = found.listed - found.bare_lfs - found.both_framings;
+    let classes =
+        [(LIMIT_OR_GRAMMAR, first, 200), (BARE_LF, found.bare_lfs, 2_000), (BOTH_FRAMINGS, found.both_framings, 2_000)];
+    for (class, listed, one_in) in classes {
+        assert!(listed * one_in < found.streams, "{listed} of {} streams differ by {class:?}", found.streams);
+    }
 }
 
 /// The judge fails what the gate says it fails: a difference is never taken for none, and a

@@ -1023,7 +1023,8 @@ fn hypers() -> Vec<String> {
         with("POST", "upgrade: echo\r\ncontent-length: 5\r\ncontent-length: 6", "hello"),
         with("POST", "upgrade: echo\r\ntransfer-encoding: chunked", "5\r\nhello\r\n0\r\n\r\n"),
         with("POST", "Transfer-Encoding: gzip\r\nupgrade: echo", "hello"),
-        with("POST", "upgrade: echo\r\ncontent-length: 5\r\ntransfer-encoding: chunked", "0\r\n\r\n"),
+        // Not one with a length and chunks too: that is refused before it would be handed over
+        // (`a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper`).
         with("POST", "upgrade: echo\r\ncontent-length: 5\r\nexpect: 100-continue", "hello"),
         format!("CONNECT /tunnel HTTP/1.1\r\n{HOST}\r\nthrough"),
         format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}\r\n"),

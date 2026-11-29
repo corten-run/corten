@@ -574,7 +574,12 @@ async fn a_chunked_body_is_read_and_refused_as_hyper_does() {
         ("a size past 64 bits", "10000000000000000\r\nhello\r\n0\r\n\r\n".to_owned(), Does::Fails, "failed after 0"),
         // Past 64 bits by a size that, cut to them, is the chunk behind it: read as a whole body
         // by arithmetic that wraps, refused by hyper as a size too large.
-        ("a size past 64 bits that wraps to its chunk", "10000000000000005\r\nhello\r\n0\r\n\r\n".to_owned(), Does::Fails, "failed after 0"),
+        (
+            "a size past 64 bits that wraps to its chunk",
+            "10000000000000005\r\nhello\r\n0\r\n\r\n".to_owned(),
+            Does::Fails,
+            "failed after 0",
+        ),
         ("a bare LF behind a size", "5\nhello\r\n0\r\n\r\n".to_owned(), Does::Fails, "failed after 0"),
         ("a bare CR behind a size", "5\rhello\r\n0\r\n\r\n".to_owned(), Does::Fails, "failed after 0"),
         ("a bare LF in an extension", "5;a\nhello\r\n0\r\n\r\n".to_owned(), Does::Fails, "failed after 0"),
