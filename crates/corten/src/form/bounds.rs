@@ -861,11 +861,11 @@ impl Decimal {
 
     fn fixed_hint(text: &str, limit: usize) -> Option<Self> {
         let w = super::number::written(text)?;
-        if w.exponent != 0 || w.whole.len() + w.fraction.len() > limit {
+        if w.exponent != 0 || w.whole.len() + w.fraction.len() > limit.min(18) {
             return None;
         }
-        let digits = w.whole.iter().chain(w.fraction).fold(0i128, |n, &b| n * 10 + i128::from(b - b'0'));
-        Some(Self { digits: if w.negative { -digits } else { digits }, exponent: -(w.fraction.len() as i32) })
+        let digits = w.whole.iter().chain(w.fraction).fold(0i64, |n, &b| n * 10 + i64::from(b - b'0'));
+        Some(Self { digits: i128::from(if w.negative { -digits } else { digits }), exponent: -(w.fraction.len() as i32) })
     }
 
     fn fixed(self) -> Option<Buf> {
@@ -1416,6 +1416,15 @@ mod tests {
                 check(-v);
             }
         }
+    }
+
+    #[test]
+    fn a_fixed_hint_keeps_all_eighteen_digits_and_respects_a_smaller_limit() {
+        for (text, sign) in [("99999999999999999.9", 1), ("-99999999999999999.9", -1)] {
+            assert_eq!(Decimal::fixed_hint(text, 18), Some(Decimal { digits: sign * 999_999_999_999_999_999, exponent: -1 }));
+            assert_eq!(Decimal::fixed_hint(text, 15), None);
+        }
+        assert_eq!(Decimal::fixed_hint("9999999999999999999", usize::MAX), None);
     }
 
     #[test]
