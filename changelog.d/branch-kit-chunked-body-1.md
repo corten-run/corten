@@ -1,1 +1,0 @@
-- Both measurement kits can send chunked HTTP/1.1 request bodies, and placement checks the same bytes that wrk sends. ([#2413 Neither measurement kit can send a chunked request body, so the chunked decoder on Corten's own HTTP/1.1 connection has no count and no cycles reading](https://github.com/corten-run/corten/issues/2413))

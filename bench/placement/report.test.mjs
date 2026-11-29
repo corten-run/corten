@@ -90,7 +90,7 @@ test("a chunked plan declares every body byte and cannot supply its own framing"
   has(withRequest({ ...usable, method: undefined, body: undefined, batch: undefined }), "request.chunked requires request.body");
   for (const header of ["cOnTeNt-LeNgTh: 3", "TRANSFER-ENCODING: chunked"])
     has(withRequest({ ...usable, headers: [header] }), "no framing or connection headers");
-  for (const chunked of [true, [], [0, 3], [-1, 4], [1.5, 1.5], [Number.MAX_SAFE_INTEGER + 1]])
+  for (const chunked of [true, [], [0, 3], [-1, 4], [1.5, 1.5], [Number.MAX_SAFE_INTEGER + 1], [, 3], ["1", 2]])
     has(withRequest({ ...usable, chunked }), "request.chunked: a nonempty list of positive integer byte sizes");
   for (const chunked of [[1, 1], [3, 1]])
     has(withRequest({ ...usable, chunked }), "request.chunked sizes must add up to the UTF-8 byte length of request.body");

@@ -38,9 +38,9 @@ export function chunkedBody(body, sizes) {
   return wire;
 }
 
-// Leading zeros keep the value at 20. Split the last two digits across chunks so a dropped
-// body or one missing the last digit cannot give 23. No whitespace for the handler to trim.
-const chunkedPost = chunkedBody(Buffer.from(`${"0".repeat(2974)}20`), [15, 35, 55, 75, 95, 115, 135, 155, 175, 195, 215, 235, 255, 275, 295, 315, 335, 1]);
+// This counts per-chunk handling: 18 size lines and their line ends, with one nonzero digit
+// per chunk so losing any chunk changes the parsed value. Bulk bytes belong in a placement workload.
+const chunkedPost = chunkedBody(Buffer.from("123456789123456789"), Array(18).fill(1));
 
 /**
  * A name of 40 bytes, as a site's host on a CDN is, one of 4,096 that ends in `_`, one of
@@ -110,7 +110,7 @@ const off = {
   "unstaged-subdomain": { configuration: "api", request: hosted("/unstaged11?a=1&b=2", SUBDOMAIN), body: "3" },
   "screen-json": { configuration: "screen", request: get("/listing", ["Accept: application/json"]), type: "application/json", body: '{"title":"Listing","data":{"name":"Ashen"}}' },
   "post-chunked": {
-    configuration: "api", body: "23",
+    configuration: "api", body: "123456789123456792",
     request: (port) => Buffer.concat([
       Buffer.from(`POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n`),
       chunkedPost,

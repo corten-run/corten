@@ -79,9 +79,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
-      ["f", "23", "37", "4b", "5f", "73", "87", "9b", "af", "c3", "d7", "eb", "ff", "113", "127", "13b"]
-        .map((size) => `${size}\r\n${"0".repeat(parseInt(size, 16))}\r\n`).join("") +
-      `14f\r\n${"0".repeat(334)}2\r\n1\r\n0\r\n0\r\n\r\n`],
+      "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
@@ -169,8 +167,8 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     get: "3",
     post: "23",
     "post-absolute": "23",
-    "post-chunked": "23",
-    "post-chunked-own": "23",
+    "post-chunked": "123456789123456792",
+    "post-chunked-own": "123456789123456792",
     unstaged: "3",
     pipeline: "ok",
     text: "ok",

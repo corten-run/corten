@@ -96,7 +96,7 @@ test("a declared chunked request matches the request-cost case on both switch se
   const port = 8123;
   const request = {
     method: "POST", path: "/baseline11?a=1&b=2", headers: [`Host: localhost:${port}`, "Content-Type: text/plain"],
-    body: `${"0".repeat(2974)}20`, chunked: [...Array.from({ length: 17 }, (_, i) => 15 + 20 * i), 1],
+    body: "123456789123456789", chunked: Array(18).fill(1),
   };
   for (const name of ["post-chunked", "post-chunked-own"]) assert.deepEqual(wireBytes(request, port), cases[name].request(port), name);
 });
