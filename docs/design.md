@@ -14073,9 +14073,11 @@ rules something out.
     `Cache-Control: private, no-store`. The differential gate allows only the exact CONNECT
     replacement or a whole parser refusal after an unused Upgrade or a refused `CONNECT` where
     hyper sent a strict prefix of the refusal, before the last request of a stream or in the
-    answer to it. The prefix must reach the status code, or replaying the same writes over a
-    wide pipe to hyper must reproduce Corten's complete outcome. In both cases the bytes before
-    the refusal must agree. Corten's refusal is judged on the whole capture, and both
+    answer to it. The judge reads the last accepted request's version from the shared request
+    prefix. The whole refusal must have that version, with no `Connection` line on HTTP/1.0.
+    The prefix must reach the status code, or replaying the same writes over a wide pipe to
+    hyper must reproduce Corten's complete outcome. In both cases the bytes before the refusal
+    must agree. Corten's refusal is judged on the whole capture, and both
     connections must close in the snapshot in which its end arrived; hyper's tunnel head must
     be complete, with CRLF line ends. A refusal hyper cut there of a head that reaches the
     limit, with the other of the first class's two statuses (stream 28203 of the long run
@@ -14208,7 +14210,8 @@ rules something out.
     switch. Every 257th random index also generates a separate valid echo or WebSocket switch,
     sometimes pipelined behind an ordinary GET, over different pipe sizes and split at a seeded
     byte. Both connections must send the same 101 and echo the same opaque bytes; no listed class
-    applies to those streams. The original corpus indices are unchanged.
+    applies to those streams. An additional switch does not change its ordinary stream's index;
+    the kept HTTP/1.0 fixtures extend the fixed section before the generated streams.
 
     The required `rust` check uses `rust-release` to run the ignored
     test with the fixed streams and 250,000 made at random. In that canonical run the test
