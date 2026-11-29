@@ -2178,10 +2178,17 @@ async fn a_refused_write_s_page_is_not_shared() {
         let router = App::new(Routes::from(Table::new().route("/", get(|| async { "home" }).post(|| async { "saved" }))))
             .error_page(
                 move |_: Failure, req: Req| async move {
-                    if request_mark {
-                        // Model a render observed only by the request; the body has no key.
-                        req.signal().mark_key_drawn();
-                    }
+                    let req = if request_mark {
+                        // Only the request sees this draw. The refusal body stays the same.
+                        tokio::task::spawn_blocking(move || {
+                            drop(req.rendered(crate::SubmitKey::field(KeyedWrite::FIELDS.submit)).into_string());
+                            req
+                        })
+                        .await
+                        .unwrap()
+                    } else {
+                        req
+                    };
                     let form = html! {
                         <form method="post">if keyed { {crate::SubmitKey::field(KeyedWrite::FIELDS.submit)} }</form>
                     };
