@@ -703,12 +703,14 @@ The binding checks the whole closed monitor journal: the saved registration,
 progress and lease records, and the terminal frame for this round. An audit
 journal is not eligible. It also requires the absent collector PID, the
 retained lock and original zero-byte destination, and only
-the original download outstanding. A PID check does not establish process-tree
-closure. The other group's normal preview and launch approval bind this
-receipt. Its complete provider census must still contain the exact original
-host with unchanged ownership and placement, and the host still counts toward
-capacity. A change to the receipt or local custody refuses at the create
-dispatch fence. Offline handoff, retry of the old group, collection, cleanup
+the original download outstanding. If the collector saved the original hash in
+`results.tgz.expected.sha256`, keep it unchanged too. The binding pins that file
+when present; it does not treat a recorded hash as a downloaded archive.
+A PID check does not establish process-tree closure. The other group's normal
+preview and launch approval bind this receipt. Its complete provider census must
+still contain the exact original host with unchanged ownership and placement,
+and the host still counts toward capacity. A change to the receipt or local
+custody refuses at the create dispatch fence. Offline handoff, retry of the old group, collection, cleanup
 and publication are not authorized by this receipt.
 
 If the original download cannot be recovered, a separate independent review can

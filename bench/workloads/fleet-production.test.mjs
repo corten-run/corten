@@ -973,7 +973,7 @@ test("continuation child refuses a historical staged lock acquired after parent 
   assert.equal(p.saved(path.join(group, group)).createIntentAt, undefined);
 });
 
-for (const scenario of ["different group", "named replacement", "changed replacement", "duplicate abandonment"]) test(`a retained terminal download checks a ${scenario}`, { timeout: 90000 }, async (t) => {
+for (const scenario of ["different group", "named replacement", "named replacement after guarded download", "changed replacement", "duplicate abandonment"]) test(`a retained terminal download checks a ${scenario}`, { timeout: 90000 }, async (t) => {
   const first = "json-api", second = "localized-marketplace", denied = "hardening", changed = "live-delivery", revoked = "recoverable-live";
   const p = fixture(t, "success", undefined, scenario === "changed replacement" ? {
     path: [first, "receipts", "retained-download-abandonment.json"], retainedReceipt: true, group: first, round: "r22",
@@ -1007,8 +1007,17 @@ for (const scenario of ["different group", "named replacement", "changed replace
   }
   const slot = path.join(p.h.base, first), { local, savePath, state, download, lock } = interruptDownload(slot, "r21");
   await assert.rejects(prepare(second), /unresolved custody/);
+  const observationName = "results.tgz.expected.sha256", observation = path.join(local, observationName);
+  const observed = scenario === "named replacement after guarded download";
+  const hashLine = `${"a".repeat(64)}  results.tgz\n`;
+  if (observed) {
+    fs.writeFileSync(observation, `${hashLine}\n`, { flag: "wx" });
+    assert.throws(() => retainedDownloadBinding(readFleet(slot, "r21")));
+    fs.writeFileSync(observation, hashLine);
+  }
   const record = path.join(slot, "receipts", "retained-download.json"), binding = retainedDownloadBinding(readFleet(slot, "r21"));
-  for (const name of ["RESULTS.TGZ", "STATE.JSON.TMP", "STREAM-RECOVERY.LOCK", "MONITOR-INVALID.JSON"]) {
+  assert.equal(Object.hasOwn(binding.files, observationName), observed);
+  for (const name of ["RESULTS.TGZ", "results.tgz.synced", "results.tgz.expected.sha256.tmp", "STATE.JSON.TMP", "STREAM-RECOVERY.LOCK", "MONITOR-INVALID.JSON"]) {
     const conflict = path.join(local, name);
     fs.writeFileSync(conflict, "", { flag: "wx" });
     try { assert.throws(() => retainedDownloadBinding(readFleet(slot, "r21")), /conflicting launch, recovery or collection custody/, name); }
@@ -1016,7 +1025,8 @@ for (const scenario of ["different group", "named replacement", "changed replace
   }
   fs.writeFileSync(record, JSON.stringify({ schema: "benchmark-retained-download/v1", binding, operatorProofSha256: "e".repeat(64) }), { flag: "wx" });
   const original = p.events().filter((row) => row.group === first);
-  const protectedFiles = [savePath, lock, download, record], before = protectedFiles.map((file) => fs.readFileSync(file));
+  const protectedFiles = [savePath, lock, download, record, ...(observed ? [observation] : [])], before = protectedFiles.map((file) => fs.readFileSync(file));
+  if (observed) assert.equal(await prepare(second), 3, "a valid original hash does not block a different monitored group");
   await assert.rejects(prepare(first, "r22"), /already reserved/);
   if (scenario !== "different group") {
     const abandonment = path.join(slot, "receipts", "retained-download-abandonment.json");
@@ -1093,6 +1103,11 @@ for (const scenario of ["different group", "named replacement", "changed replace
       await assert.rejects(prepare(second), /named replacement launch did not approve this retained receipt/);
     } finally { fs.writeFileSync(abandonment, JSON.stringify(named)); }
     assert.ok(protectedFiles.every((file, i) => fs.readFileSync(file).equals(before[i])), "old custody remains byte-identical after replacement");
+    if (observed) {
+      fs.writeFileSync(observation, `${"b".repeat(64)}  results.tgz\n`);
+      assert.throws(() => checkPeers("r22"), /retained download binding differs/);
+      assert.equal(p.events().filter(({ method }) => method === "POST").length, 2);
+    }
     return;
   }
   await assert.rejects(prepare(second, undefined, ["--offline-handoff"]), /offline handoff/);

@@ -417,9 +417,10 @@ export function continuationPeer(fleet) {
 
 const retainedDownloadFile = "retained-download.json";
 const retainedAbandonmentFile = "retained-download-abandonment.json";
+const archiveObservation = "results.tgz.expected.sha256";
 
 function retainedDownloadConflict(name) {
-  if (name === "operation.lock" || name === "results.tgz.download") return false;
+  if (name === "operation.lock" || name === "results.tgz.download" || name === archiveObservation) return false;
   const key = name.toLowerCase().replace(/[. ]+$/, "");
   return key === "monitor-invalid.json" || key.endsWith(".lock") || key.startsWith("state.json.")
     || key === "results.tgz" || key.startsWith("results.tgz.");
@@ -436,12 +437,14 @@ export function retainedDownloadBinding(fleet) {
     && !state.validation && !state.collectedAt && !state.deletionIntentAt && !state.destroyedAt,
   "retained download requires an uncollected bound group");
   const noConflicts = () => {
+    const names = readdirSync(local);
     assert.ok(!present(join(root, ".fleet-operation.lock")) && !present(join(stateRoot, ".groups-launch.lock"))
       && ![externalFailedHostFile, createQuarantineFile, quarantineWitnessFile].some((name) => present(join(root, "receipts", name)))
-      && !readdirSync(local).some(retainedDownloadConflict),
+      && !names.some(retainedDownloadConflict),
     "retained download has conflicting launch, recovery or collection custody");
+    return names.includes(archiveObservation);
   };
-  noConflicts();
+  const hasObservation = noConflicts();
   const snapshot = () => {
     const operations = lockEvidence(join(local, "operation.lock"));
     const { pid, at, ...extra } = JSON.parse(operations.bytes);
@@ -451,6 +454,11 @@ export function retainedDownloadBinding(fleet) {
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "retained download collector PID is not absent");
     const files = Object.fromEntries(["monitor-registration.json", "monitor-terminal.json", "monitor-local-closed.json",
       "results.tgz.download", "known_hosts"].map((name) => [name, lockEvidence(join(local, name), 131072)]));
+    if (hasObservation) {
+      const observation = lockEvidence(join(local, archiveObservation), 128);
+      full(observation.bytes.toString("latin1"), /[a-f0-9]{64}  results\.tgz\n/, "retained download archive hash observation invalid");
+      files[archiveObservation] = observation;
+    }
     const closed = JSON.parse(files["monitor-local-closed.json"].bytes);
     assert.ok(Date.parse(at) >= closed.closedAtMs && Date.parse(at) >= Date.parse(state.createIntentAt),
       "retained lock must belong to the later collection");
@@ -463,7 +471,7 @@ export function retainedDownloadBinding(fleet) {
     && Object.keys(first.files).every((name) => stillSame(first.files[name], last.files[name])),
   "retained download records changed");
   const intentSha256 = readLaunchIntent(fleet).sha256;
-  noConflicts();
+  assert.equal(noConflicts(), hasObservation, "retained download archive hash observation changed");
   const pin = ({ sha256, stamp }) => digest(JSON.stringify([sha256, stamp.map(String)]));
   return { group: single.group, round, manifestSha256, stateSha256, intentSha256,
     id: state.id, ip: state.ip, registration: digest(JSON.stringify(registration)), operation: pin(first.operations),
