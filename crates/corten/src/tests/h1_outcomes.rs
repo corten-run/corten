@@ -317,8 +317,8 @@ async fn write_and_flush_errors_end_the_connection_before_the_request_behind_the
         let body_end = body_at + WRITE_BODY.len();
         assert!(WRITE_BODY.len() > crate::h1::FLUSH_AT);
         // This answer forces own to send before dispatching the sentinel. hyper flushes every
-        // answer before dispatching the next one (Choice 78). The write fails at a fixed byte;
-        // the flush fails wherever that operation first happens after reaching the body.
+        // answer before dispatching the next one (docs/design.md#choice-own-http1). The write
+        // fails at a fixed byte; the flush fails at the first flush after reaching the body.
         let from = body_at + 17;
         for fail in [Fail::Write(from), Fail::Flush(from)] {
             let (wire, ran, written) = written_exchange(own, Some(fail)).await;
@@ -366,7 +366,7 @@ async fn a_large_always_ready_response_to_a_departing_reader_is_a_valid_prefix()
             assert!(framed(&large_head, "case", ("content-length", b"4194304")).is_empty());
             before.extend(large_head);
             // The entire answer fits without the client making space. Only cooperative yields
-            // can affect where it is cut, not a write blocked on pipe capacity (Choice 78).
+            // can affect where it is cut, not a write blocked on pipe capacity (docs/design.md#choice-own-http1).
             assert!(before.len() + FULL < capacity);
             let mut data = vec![0; FIRST];
             tokio::time::timeout(SOON, client.read_exact(&mut data)).await.unwrap().unwrap();
@@ -428,8 +428,8 @@ async fn a_body_error_between_the_flush_thresholds_cuts_only_the_reply_that_bega
         let prior = wire.len() - rest.len();
         assert_eq!(polled.load(Relaxed), PIECES + 1, "own: {own}; the producer reached the error unblocked");
         assert_eq!(*ran.lock().unwrap(), ["before", "case"], "own: {own}");
-        // Choice 78: own crosses its byte threshold and sends after one frame of lookahead.
-        // hyper can hold all the ready frames until the error, so it sends none of this reply.
+        // Own crosses its byte threshold and sends after one frame of lookahead. hyper can hold
+        // all the ready frames until the error and sends none of this reply (docs/design.md#choice-own-http1).
         if own {
             let chunks = framed(rest, "case", ("transfer-encoding", b"chunked"));
             assert_eq!(chunks, chunk.repeat(PIECES - 1));
