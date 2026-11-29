@@ -320,15 +320,19 @@ jemalloc, one connection): the shortest request the counting kit sends, to a rou
 18,354 to 17,096, and a 12 KB page from 33,220 to 32,186, each with three allocations fewer.
 In that comparison, browser headers left instructions within a third of a percent either way,
 with three allocations fewer, and a request with a body cost what it did. A request whose head
-is longer than 2,560 bytes costs more than it did: one with a `Host` name
-of 4,096 bytes goes from 22,503 to 24,313, since Corten's connection reads less at first than
-hyper does and takes such a head in two reads. A
-connection waiting for a request holds 7,424 bytes where hyper's holds 8,471. Separate
+is longer than 2,560 bytes cost more: one with a `Host` name of 4,096 bytes went from 22,503 to
+24,313, since Corten's connection reads less at first than hyper does and takes such a head in
+two reads. A connection waiting for a request held 7,424 bytes where hyper's held 8,471. Separate
 [placement runs](../design.md#choice-own-http1) measured cycles before the revised handoff,
 not latency. The instruction counts do not measure latency either.
 
 Corten's own connection now takes common browser header names by their bytes, without changing
-which names it accepts or how an app reads them. Requests handed to hyper do not use this path.
+which names it accepts or how an app reads them. With the switch on in both builds,
+[`bench/request-cost`](../../bench/request-cost/README.md) measured `dfc2ea497` against
+`a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per request (5.64%
+fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from 211,055 to
+209,734 instructions (0.63% fewer) and 23 to 20 allocations. Requests handed to hyper do not
+use this path.
 
 ## Access logs
 

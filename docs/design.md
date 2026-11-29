@@ -13618,6 +13618,21 @@ rules something out.
     27 more on a scratch head shaped as Go writes one, and 34 fewer on Chromium's navigation
     with every name lowered.
 
+    Counted by `bench/request-cost` from `dfc2ea497` to `a68bf1b5c`, with the switch on in both
+    builds: `get-browser-own` went from 23,497 to 22,172 instructions per request (5.64%
+    fewer) and 16 to 13 allocations; the compressed `page-browser-own` from 211,055 to
+    209,734 instructions (0.63% fewer) and 23 to 20 allocations. The other switch-on cases used
+    no more instructions or allocations. `get-own`, `unstaged-own` and `pipeline-own` each
+    saved 75 instructions, `unstaged-any-long-own` saved 77, and `pipeline-own` saved 76 at a
+    depth of 16, with eight allocations per request on both builds in each of three
+    supplemental runs. `post-own` was unchanged and `get-handed-own` differed by one instruction;
+    those two read requests served by hyper after the handoff. All 29 cases gave the same
+    answers on the two builds with `Date` and `ETag` masked. Across 5,000 idle connections,
+    the switch-on medians for allocator live growth were unchanged: 36,619,424 bytes after
+    one request, 37,259,424 after three browser requests and 23,901,024 before any byte. The
+    switch-off idle medians also held; the largest switch-off instruction rise was one
+    instruction, with allocations unchanged.
+
     Before the kit had switch-on cases of its own, scratch cases of the shortest request with
     one line more were counted at `7fd1cd46a` against `2f8984ddc`, with the switch on by a call
     added to the probe. They read what each name is worth, less the 75 instructions
@@ -13793,6 +13808,14 @@ rules something out.
     debug check, each committed nowhere; the slots on uncommitted builds from `2f8984ddc` with
     the switch on, and the values taken alone on builds of the same kind; the older resident
     idle readings, hosted at `309a2a1dc` and local at `53c46ce23`, `bb900a05f` and `7fd1cd46a`);
+    measured (the current kit on `dfc2ea497` and `a68bf1b5c`: three Callgrind readings per
+    instruction row, 1,000 requests per allocation reading at depth one, and three runs per
+    idle case and build, with 5,000 connections from one address and 4,096-byte pages; the
+    probes' 29 answers matched with `Date` and `ETag` masked);
+    measured (the gate on `a68bf1b5c`, seed 20261124: the standard run sent 5,454 streams,
+    of which 5,452 answered alike, the app answering in 4,018, with two listed and none
+    failed; the long release run sent 252,454, with 252,272 alike, the app answering in
+    178,556, with 182 listed and none failed; one run each);
     platform (the names Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2 send over HTTP/1.1
     on requests without a body, each in its case, as `scripts/request-heads.mjs` reads them
     through Playwright 1.65.1, one capture; that a browser on HTTP/2 or HTTP/3 sends names in
@@ -13952,7 +13975,10 @@ rules something out.
     2026-11-27, the byte shares calculated from the four retained field blocks and the field
     lines checked against the test arrays at `131137f1e` (the second reviewer reran the capture
     and found that its lines matched the same four arrays);
-    2026-11-27, http 1.5.0's `HeaderName` as `Cargo.lock` has it read against `field_name`.
+    2026-11-27, http 1.5.0's `HeaderName` as `Cargo.lock` has it read against `field_name`;
+    2026-11-29, the committed request-cost kit, with switch-off and switch-on cases, answers
+    and allocator live-byte idle readings on `dfc2ea497` and `a68bf1b5c`, and the standard
+    and long differential gate runs at `a68bf1b5c`.
 
 ## Rules
 
