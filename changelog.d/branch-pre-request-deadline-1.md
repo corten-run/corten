@@ -1,0 +1,1 @@
+- Benchmark operators now see when the command budget expired before the next provider request started, rather than a generic provider error. [#1710 The cloud provider engine reports provider-command, not deadline, when an action's budget runs out before its request starts](https://github.com/corten-run/corten/issues/1710).

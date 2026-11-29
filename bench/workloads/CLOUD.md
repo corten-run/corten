@@ -2700,6 +2700,9 @@ The public classification survives cached teardown and failed create reconciliat
 diagnostic only and changes no action schema, ownership proof, retry, deadline,
 approval, uncertainty or lock-release rule. Missing/invalid diagnostics remain
 generic errors, not evidence about the provider's response.
+`provider-request-deadline` means that the command budget had expired before the
+next HTTP request started. It says nothing about earlier requests in that command
+and does not authorize a retry.
 For native account-request failures, the optional closed `detail` is the rejection
 site: `internal-refusal`, `connect`, `send`, `request-error`, `response-error`,
 `response-aborted`, `response-status`, `body-limit`, `invalid-json`, `deadline` or
