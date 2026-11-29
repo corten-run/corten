@@ -446,9 +446,10 @@ fn refusal_alike(outcome: &Outcome) -> Option<Outcome> {
     if !empty_refusal(&sent[at..], code) {
         return None;
     }
-    // Keep every other byte in its phase. Do not equate cuts within the differing status text.
+    // Keep every other byte in its phase. Both statuses begin " 4", as the mask does, so a cut
+    // there stays where it is. Do not equate cuts within the text that differs behind it.
     let cut = outcome.before.0.len();
-    let cut = if cut <= status {
+    let cut = if cut <= status + 2 {
         cut
     } else if cut >= end {
         status + MASK.len() + (cut - end)
@@ -635,8 +636,43 @@ fn before_answer(sent: &[u8], index: usize) -> Option<&[u8]> {
 
 const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
+/// Whether `body` is a chunked body as a server writes one (sizes in hex, no extensions, no
+/// trailers), whole or cut short anywhere, with nothing behind its end.
+fn chunked_or_cut(body: &[u8]) -> bool {
+    let line_end = |rest: &[u8]| b"\r\n".starts_with(&rest[..rest.len().min(2)]);
+    let mut at = 0;
+    loop {
+        let rest = &body[at..];
+        let digits = rest.iter().take_while(|byte| byte.is_ascii_hexdigit()).count();
+        if rest.len() == digits {
+            return true;
+        }
+        if digits == 0 || !line_end(&rest[digits..]) {
+            return false;
+        }
+        let Some(size) = std::str::from_utf8(&rest[..digits]).ok().and_then(|size| usize::from_str_radix(size, 16).ok()) else {
+            return false;
+        };
+        let Some(data) = rest.get(digits + 2..) else { return true };
+        if size == 0 {
+            return data.len() <= 2 && line_end(data);
+        }
+        let Some(behind) = data.get(size..) else { return true };
+        if !line_end(behind) {
+            return false;
+        }
+        if behind.len() < 2 {
+            return true;
+        }
+        at += digits + 2 + size + 2;
+    }
+}
+
 /// The end of the captured final response, or zero when none began. A streaming body can be
-/// cut short when the app was already writing, but the head must be complete and use CRLF.
+/// cut short when the app was already writing, but the head must be complete and use CRLF, and
+/// nothing may be behind the body the head frames: more than its length (fewer is a cut, or the
+/// answer to a `HEAD`, whose method the judge does not see), anything behind the last chunk, or
+/// any byte behind a status that has no body. A body with neither framing runs to the close.
 fn bare_lf_reply(wire: &[u8]) -> Option<usize> {
     let final_reply = wire.strip_prefix(CONTINUE).unwrap_or(wire);
     if final_reply.is_empty() {
@@ -644,8 +680,17 @@ fn bare_lf_reply(wire: &[u8]) -> Option<usize> {
     }
     let mut headers = [httparse::EMPTY_HEADER; 100];
     let mut response = httparse::Response::new(&mut headers);
-    response_head(final_reply, &mut response)?;
-    response.code.is_some_and(|code| code >= 200).then_some(wire.len())
+    let body = &final_reply[response_head(final_reply, &mut response)?..];
+    let code = response.code.filter(|code| *code >= 200)?;
+    let value = |name: &str| response.headers.iter().find(|field| field.name.eq_ignore_ascii_case(name)).map(|field| field.value);
+    let framed = if value("transfer-encoding").is_some() {
+        chunked_or_cut(body)
+    } else if let Some(length) = value("content-length") {
+        std::str::from_utf8(length).ok().and_then(|length| length.parse().ok()).is_some_and(|length: usize| body.len() <= length)
+    } else {
+        body.is_empty() || !matches!(code, 204 | 304)
+    };
+    framed.then_some(wire.len())
 }
 
 /// `reaches_limit`: the head the servers refused is as long as the app's limit on a head, or
@@ -1833,6 +1878,54 @@ fn judge_lists_a_bare_lf_refusal_with_an_interrupted_streaming_reply() {
     let hyper = split_reply("", &format!("{head}4\r\na\nbc\r\n0\r\n\r\n"));
     let own = split_reply(head, "4\r\na\n");
     assert_eq!(judge(&hyper, &own, false, Some((BARE_LF, 0))), Verdict::Listed(BARE_LF));
+    // Cut anywhere.
+    for cut in ["4", "4\r", "4\r\na\nbc", "4\r\na\nbc\r", "4\r\na\nbc\r\n0\r\n", "4\r\na\nbc\r\n0\r\n\r"] {
+        let own = split_reply(head, cut);
+        assert_eq!(judge(&hyper, &own, false, Some((BARE_LF, 0))), Verdict::Listed(BARE_LF), "{cut:?}");
+    }
+}
+
+/// The close behind the answer is the one that counts, so a byte that is no part of the answer
+/// must not move the answer's end into the later snapshot and borrow its close.
+#[test]
+fn judge_does_not_list_bytes_behind_a_framed_bare_lf_reply() {
+    let hyper = split_reply("", OK_REPLY);
+    let class = Some((BARE_LF, 0));
+    let chunked = "HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\ntransfer-encoding: chunked\r\n\r\n";
+    let replies = [
+        format!("{BAD_REQUEST}{EMPTY_REFUSAL_HEAD}"),
+        "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi".to_owned(),
+        format!("{chunked}2\r\nhi\r\n0\r\n\r\n"),
+        "HTTP/1.1 204 No Content\r\n\r\n".to_owned(),
+    ];
+    for reply in replies {
+        // Whole in the first snapshot with its close behind it: listed.
+        let mut own = split_reply(&reply, "");
+        own.closed = true;
+        assert_eq!(judge(&hyper, &own, false, class), Verdict::Listed(BARE_LF), "{reply:?}");
+        // Open behind the answer, then a stray byte and a close: not listed.
+        let verdict = judge(&hyper, &split_reply(&reply, "x"), false, class);
+        assert!(matches!(verdict, Verdict::Unlisted(_)), "{reply:?}: {verdict:?}");
+    }
+    for misframed in ["x\r\n", "\r\n", "2\r\nhix", "2;a\r\nhi\r\n", "0\r\nx"] {
+        let verdict = judge(&hyper, &split_reply(chunked, misframed), false, class);
+        assert!(matches!(verdict, Verdict::Unlisted(_)), "{misframed:?}: {verdict:?}");
+    }
+}
+
+/// Both refusals' status lines are the same up to ` 4`, so a snapshot taken there keeps its place;
+/// one taken inside the text that differs is not equated with anything.
+#[test]
+fn judge_lists_a_head_limit_refusal_split_in_the_shared_start_of_its_status() {
+    let (bad, long) = (format!("{BAD_REQUEST}{EMPTY_REFUSAL_HEAD}"), format!("{LONG_HEAD}{EMPTY_REFUSAL_HEAD}"));
+    let split = |reply: &str, at: usize| split_reply(&reply[..at], &reply[at..]);
+    for at in 0..="HTTP/1.1 4".len() {
+        assert_eq!(judge(&split(&bad, at), &split(&long, at), true, None), Verdict::Listed(LIMIT_OR_GRAMMAR), "{at}");
+        assert_eq!(judge(&split(&long, at), &split(&bad, at), true, None), Verdict::Listed(LIMIT_OR_GRAMMAR), "{at}");
+    }
+    let at = "HTTP/1.1 40".len();
+    assert!(matches!(judge(&split(&bad, at), &split(&long, at), true, None), Verdict::Unlisted(_)));
+    assert!(matches!(judge(&split(&bad, at), &split(&long, at - 1), true, None), Verdict::Unlisted(_)));
 }
 
 /// A stricter class is the class of the bytes of the request Corten's connection refused, not
