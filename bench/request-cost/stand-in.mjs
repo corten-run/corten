@@ -1,5 +1,5 @@
 // What run.test.mjs runs in place of the probe, of valgrind running it and of callgrind_control:
-// a server that answers the kit's GET cases as the probe does and writes dumps that say what it
+// a server that answers the kit's requests as the probe does and writes dumps that say what it
 // was asked to do since the dump before, so a test can tell which dump a count read and what
 // was in its window. Nothing here counts anything.
 //
@@ -7,7 +7,7 @@
 //   node stand-in.mjs control -d <pid>                                         callgrind_control
 //
 // Both keep their notes in the directory $STAND_IN: `started.json` (the options, the
-// allocator's settings and the `HOSTS` the server was last started with), `control-<pid>` (the port a dump is
+// allocator's settings, and the `HOSTS` and `PROBE_OWN_HTTP1` the server was last started with), `control-<pid>` (the port a dump is
 // asked for on), `controls` (how often the control was run) and `parts.json` (what each dump of
 // the last server held). A dump is callgrind's in name and shape: with `--separate-threads=yes`
 // a file a thread, `<out>.<part>-01` and `-02`, and `<out>-01` and `-02` when the server is
@@ -28,6 +28,11 @@
 //   STAND_IN_NOT_FOUND_FROM=<n>  the server's nth request and those after it are answered 404
 //   STAND_IN_FIXED_JSON=1        the screen ignores Accept, even for the document control
 //   STAND_IN_DEAF_AFTER=<n>      after its nth run the control exits 0 and asks for nothing
+//   STAND_IN_NO_OWN=1            started with PROBE_OWN_HTTP1, it refuses as a probe built without
+//                                the switch does, and serves nothing
+//   STAND_IN_READY_MODE         announce this mode instead, or omit it with `legacy`
+//   STAND_IN_REFUSES_OFF=1       refuse even if the switch was not asked for
+//   STAND_IN_REFUSAL, STAND_IN_EXIT: replace the refusal line or its status
 //   STAND_IN_CLOSE_ON_SWEEP=<n>  close one held connection before replying to the nth sweep
 //   STAND_IN_SWEEP_LOG=1         emit ordinary stdout lines before the allocator reply
 //   STAND_IN_BAD_SWEEP=<n>        write an invalid observer frame before the nth valid reply
@@ -63,10 +68,15 @@ function serve() {
   const out = options.find((option) => option.startsWith("--callgrind-out-file="))?.slice("--callgrind-out-file=".length);
   writeFileSync(
     join(/** @type {string} */ (state), "started.json"),
-    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
+    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
   );
+  // As the probe built without its own-http1 feature refuses the switch.
+  if (process.env.STAND_IN_NO_OWN && (process.env.PROBE_OWN_HTTP1 !== undefined || process.env.STAND_IN_REFUSES_OFF)) {
+    process.stderr.write(`${process.env.STAND_IN_REFUSAL ?? "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1"}\n`);
+    process.exit(Number(process.env.STAND_IN_EXIT ?? "1"));
+  }
   /** @type {Record<string, Record<string, string>>} */
-  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, pages: { "GET /text": "ok" } };
+  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, pages: { "GET /text": "ok" } };
   const notFoundFrom = Number(process.env.STAND_IN_NOT_FOUND_FROM ?? Infinity);
 
   const fresh = () => ({ requests: 0, opened: 0, closed: 0, mostInARead: 0 });
@@ -134,8 +144,17 @@ function serve() {
     let unread = "";
     socket.on("data", (chunk) => {
       unread += chunk.latin1Slice();
-      const heads = unread.split("\r\n\r\n");
-      unread = /** @type {string} */ (heads.pop());
+      const heads = [];
+      for (;;) {
+        const end = unread.indexOf("\r\n\r\n");
+        if (end < 0) break;
+        const head = unread.slice(0, end);
+        const length = Number(/^content-length:[ \t]*(\d+)\r?$/im.exec(head)?.[1] ?? 0);
+        const next = end + 4 + length;
+        if (unread.length < next) break;
+        heads.push(head);
+        unread = unread.slice(next);
+      }
       part.mostInARead = Math.max(part.mostInARead, heads.length);
       for (const head of heads) {
         seen.push(head);
@@ -235,7 +254,8 @@ function serve() {
   server.listen(Number(port), "127.0.0.1", () => {
     control.listen(0, "127.0.0.1", () => {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
-      process.stderr.write(`READY ${configuration} on ${port}\n`);
+      const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
+      process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}\n`);
     });
   });
 }
