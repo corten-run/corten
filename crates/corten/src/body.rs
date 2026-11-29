@@ -25,8 +25,8 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
-    /// The rest of the body, when it is held whole.
-    fn whole(self: Pin<&mut Self>) -> Option<Bytes> {
+    /// The rest of the body in its box, when it is held whole.
+    fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
         None
     }
 
@@ -61,8 +61,8 @@ impl http_body::Body for Whole {
 }
 
 impl Piece for Whole {
-    fn whole(self: Pin<&mut Self>) -> Option<Bytes> {
-        Some(std::mem::take(&mut self.get_mut().0))
+    fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
+        Some(&mut self.get_mut().0)
     }
 
     fn held(&self) -> Option<&Bytes> {
@@ -97,6 +97,12 @@ impl Body {
             None => Some(&EMPTY),
             Some(body) => body.held(),
         }
+    }
+
+    /// The bytes in an existing whole-body box, without polling.
+    #[cfg(feature = "compress")]
+    pub(crate) fn held_mut(&mut self) -> Option<&mut Bytes> {
+        self.0.as_mut()?.as_mut().whole_mut()
     }
 
     /// The size in bytes of what its box holds, none for an empty body. A box of a value with no
@@ -305,7 +311,8 @@ impl Stream for BodyDataStream {
 pub(crate) async fn to_bytes(body: Body, max: usize) -> Result<Bytes, BoxError> {
     use futures_util::StreamExt;
     let Some(mut inner) = body.0 else { return Ok(Bytes::new()) };
-    if let Some(bytes) = inner.as_mut().whole() {
+    if let Some(bytes) = inner.as_mut().whole_mut() {
+        let bytes = std::mem::take(bytes);
         return if bytes.len() > max { Err("length limit exceeded".into()) } else { Ok(bytes) };
     }
     let mut pieces = Body(Some(inner)).into_data_stream();

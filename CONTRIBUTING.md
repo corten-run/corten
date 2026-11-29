@@ -649,7 +649,13 @@ establish a general ranking.
          `cargo test --release -p corten-run --lib -- staged_page_future_sizes --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
-      5. A change whose changed code no case of the kit runs as the requests it is for do.
+      5. A change whose changed code no case of the kit runs as the requests it is for do. A
+         change to Corten's own HTTP/1.1 connection (`App::own_http1`) is run by the kit's
+         cases with the switch on, the ones whose names end in `-own`, where they send the
+         requests it is for; it is of this kind where they do not, and of any other kind here
+         it is, as when it changes when the connection writes to its socket (the second). The
+         maintainer ruled so on 2026-11-27
+         ([design Choice 76](docs/design.md#choice-counted-or-measured)).
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.
@@ -957,7 +963,7 @@ establish a general ranking.
       apply to a run read across placements as to any other: every counter at 100%; the user and
       kernel split and, when the change adds or moves code, user L1 instruction-cache misses per
       request, reported across placements as cycles are; and the affected-route, memory and
-      waiting measurements. The plan states:
+      waiting measurements. The plan states (with the exceptions for balanced-phase blocks below):
 
       1. Placements: each side is compiled once, and its K placements are that build's final link
          run again with one more object, a function of a declared size that nothing calls (a pad),
@@ -1058,6 +1064,29 @@ establish a general ranking.
          limit of the reading and refuses none: what one such place costs a request no reading says,
          and each side's list in the pull request shows which functions the limit covers.
 
+      **Balanced-phase blocks.** A workload's new plan may declare `"balancedPhase": true` before
+      its pilot's first turn, with a link to the earlier ordinary pilot and its diagnostic and the
+      pilot record's SHA-256 in `phaseFrom`. With `--phase-from`, the kit verifies the same setup,
+      workload and R, eligibility, no K through 254 and a positive descriptive line-phase screen
+      ([design Choice 72](docs/design.md#choice-placement-runs)). Replay re-verifies admission only
+      if given the ordinary pilot results with `report.mjs --phase-from`; otherwise it labels the
+      admission as recorded at resolution. The author cites the maintainer's approval; reviewers
+      check approval, publication before the first turn and no earlier binding
+      miss. A changed plan cannot turn a decided miss into a pass. K is 5 to 254 **blocks** per
+      comparison, each four placement pairs. The base uses list p, and the head and the A/A's
+      second side use list q. Each side visits phases 0, 16, 32 and 48 once per block; the offset
+      difference visits each page quarter once. In pad-list order, each four-block rotation covers
+      all 16 ordered combinations and each 64-block cycle uses all 256 aligned differences once.
+      These cycles are not prefixes of seeded execution order; pad sizes never repeat in either order.
+      For each of the R recorded repetitions, average each side's four costs per request before
+      taking their ratio, then take the median of those R changes per block. Use block medians
+      for the unchanged sizing and bounds, including the same-run A/A in both directions. Size
+      only from a balanced-phase A/A checked by the kit; report the four phases separately as
+      diagnostics, not as bounds or alternate readings. If a block verdict passes, identify any
+      same-phase cycle median at or above +1% beside that verdict without changing the verdict.
+      An incomplete block gives its comparison no bound. Do not declare a block A/A as recording
+      a single-placement spread.
+
       The margin stays +1% with no floor: the workload meets it when the change's bound across
       placements is under +1% and its A/A resolves. A placement that fails a check above, or has
       fewer than R valid pairs, leaves its comparison with no bound, which does not pass; no
@@ -1095,7 +1124,8 @@ establish a general ranking.
       is not rejected, the smoothed resample alone when it is. The K the plan declares must
       itself meet 5% under each model used, for each workload it covers, and admit the pad lists
       above; when no K the pads allow does, the plan declares none and does not read that
-      workload across placements, and it never takes a smaller K than the models ask. The size is
+      workload across placements. An ordinary pilot's sizing refusal can support a new
+      balanced-phase plan only under the conditions above. No plan takes a smaller K than the models ask. The size is
       that setup, workload and R's, not a constant (the Choice's fourth run took 100 placements on
       `old`, and its medians, at a standard deviation of 2.05%, give an estimated 69 by the
       smoothed resample, where the normal model, which they reject, gives 91); K = 30 is not to be
