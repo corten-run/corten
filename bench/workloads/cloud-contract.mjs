@@ -126,10 +126,11 @@ function fleetHost(region, regions = fleetRegions) {
 function fleetSelection(single) {
   const current = selection();
   if (!single) return current;
-  exact(single, ["group", "indexSha256", "checkout", ...["offlineHandoff", "loadLayout"].filter((key) => single[key] !== undefined)]);
+  exact(single, ["group", "indexSha256", "checkout", ...["offlineHandoff", "loadLayout", "replacesQuarantineSha256"].filter((key) => single[key] !== undefined)]);
   if (single.offlineHandoff !== undefined) assert.equal(single.offlineHandoff, true, "offline handoff marker");
   assert.ok(groupNames.includes(single.group), "unknown independent group");
   if (single.loadLayout !== undefined) assert.ok(jsonFleetPlacementFor(single.group, single.loadLayout), "unknown independent group load layout");
+  if (single.replacesQuarantineSha256 !== undefined) full(single.replacesQuarantineSha256, /[a-f0-9]{64}/, "create quarantine replacement digest");
   full(single.indexSha256, /[a-f0-9]{64}/, "continuation index digest");
   full(single.checkout, /[^\r\n\0]{1,4096}/, "measured checkout");
   return { ...current, groups: current.groups.filter(({ group }) => group === single.group) };
@@ -679,12 +680,17 @@ export function installBenchmarkUnit(s) {
 }
 
 // Fixed source-bound entry point. No caller-provided command or adapter filtering.
-// Only file reconstruction for destroyed native failures needs the r27/r41
-// single-group roster. Do not admit it to reservation, launch or live custody.
+// Only file reconstruction for destroyed native failures accepts these exact
+// former single-group rosters. Reservation, launch and live custody stay strict.
+const retiredRosterDigests = Object.freeze({
+  "localized-marketplace": "b374b8f7bb9600efb0f06abc30dd08bbbaf97ef8fafb7e3858e83fd5d32570a8", // r27/r41
+  "json-api": "18f956a01ac4e7fca9c50366d2f3117088b520804b408d553ba69e5298b957ce", // r67/r99/r105
+});
 export function validateRemoteFileState(s) {
+  const group = s.fleet?.single?.group;
   const priorSelection = s.status === "retired" && s.destroyedAt && s.retirement?.kind === "native-failed"
-    && s.schema === "benchmark-dedicated-group-host/v1" && s.fleet?.single?.group === "localized-marketplace"
-    && s.fleet.selection && digest(s.fleet.selection) === "b374b8f7bb9600efb0f06abc30dd08bbbaf97ef8fafb7e3858e83fd5d32570a8";
+    && s.schema === "benchmark-dedicated-group-host/v1" && Object.hasOwn(retiredRosterDigests, group)
+    && s.fleet.selection && digest(s.fleet.selection) === retiredRosterDigests[group];
   return validateState(s, s.round, { priorSelection });
 }
 

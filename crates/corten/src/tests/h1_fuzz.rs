@@ -1724,12 +1724,10 @@ async fn an_answer_that_waits_for_its_client_is_cut_when_the_client_closes_its_s
 /// run did, while Corten's connection looked only after a wait); here the client's end is in the
 /// pipe with the request before the server is given the connection.
 ///
-/// That is the rule where a read says all that has arrived, as a pipe's does. A socket just
-/// accepted can say less: tokio takes it for readable before its first event has come, so the
-/// first read can take the requests with nothing yet known of the client's end behind them, and
-/// then the last request is answered as well, by both connections alike, which learn of the end
-/// when their task next waits. On a connection the server already holds, a socket says what a
-/// pipe does (`tests::h1::answers_made_are_sent_before_the_connection_closes` has both).
+/// That is the rule where the read can see the client's end, as it can in this pipe. A TCP read
+/// can take the requests before the half-close is observed, even on a connection the server
+/// already holds. Then the last request may be answered as well on either connection
+/// (`tests::h1::answers_made_are_sent_before_the_connection_closes` has both cases).
 #[tokio::test(start_paused = true)]
 async fn a_request_that_comes_with_its_clients_end_is_answered_by_neither() {
     let get = |path: &str| format!("GET {path} HTTP/1.1\r\nhost: localhost\r\n\r\n");

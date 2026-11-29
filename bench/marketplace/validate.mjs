@@ -8,9 +8,9 @@ import { parseStatsSample, summarizeSamples } from "../catalog/stats.mjs";
 import { records } from "./fixtures.mjs";
 import { admitted } from "./feature-contract.mjs";
 import { qualificationValidator, validateSummary } from "./report.mjs";
-import { imageProvenance, inventory, loadPhases, parseArgs, passPlan, phaseEnd, readLoadSummary, readOutcome, resultSchema, roundIdentity, sources, timedProfilesFor, upstreamErrors, v5Schema } from "./run-contract.mjs";
+import { browserRowsSchema, imageProvenance, inventory, loadPhases, parseArgs, passPlan, phaseEnd, profileEncoding, rawPassName, readLoadSummary, readOutcome, resultSchema, roundIdentity, sources, timedProfilesFor, upstreamErrors, v5Schema } from "./run-contract.mjs";
 import { validateLoadExecution } from "./load-evidence.mjs";
-import { evidenceVersion, k6Image, loadEnvironment, maxStatsSamples, nodeImage, producerSchema, sourceTree, upstreamInterpretation, validateLocaleCounters } from "./raw-contract.mjs";
+import { encodingSampleWindowMs, evidenceVersion, k6Image, loadCommand, loadEnvironment, maxStatsSamples, nodeImage, producerSchema, readLoadWithCoding, sourceTree, upstreamInterpretation, validateEncodingSamples, validateLocaleCounters } from "./raw-contract.mjs";
 import { savedFiles } from "./saved-files.mjs";
 import { assertSameEvidence, verifyK6Provenance } from "../load-tool.mjs";
 
@@ -60,15 +60,16 @@ function replay({ folder, round, commit }) {
   const pinned = (image, pin) => assert.ok(image === pin, `retained image is not this checkout's pin ${pin}; validate from a checkout of the measured commit ${commit}`);
   const files = savedFiles(folder), s = files.json("summary.json");
   assert.equal(s.round, round, "wrong saved round"); assert.equal(s.commit, commit, "wrong saved commit");
-  assert.ok([v5Schema, resultSchema].includes(s.schema), "saved replay requires a native raw result format");
+  assert.ok([v5Schema, resultSchema, browserRowsSchema].includes(s.schema), "saved replay requires a native raw result format");
+  const browserRows = s.schema === browserRowsSchema;
   const timedProfiles = timedProfilesFor(s.schema);
   assert.equal(s.evidenceVersion, evidenceVersion, "raw receipts absent or unsupported; summary-only evidence is not validated");
-  assert.equal(s.split, undefined, "validate each native split part, not its merged summary");
+  if (!browserRows) assert.equal(s.split, undefined, "validate each native split part, not its merged summary");
   validateSummary(s);
   const validateQualificationRecord = s.options.group ? qualificationValidator(s.measurement) : null;
   const { featureProfile, qualificationSettings } = s.measurement;
   const args = [round, ...(s.options.build === true ? ["--build"] : []), ...(s.options.group ? ["--group", s.options.group] : []),
-    ...(s.options.part ? ["--part", `${s.options.part.index}/${s.options.part.of}`] : [])];
+    ...(s.options.part ? ["--part", `${s.options.part.index}/${s.options.part.of}`] : []), ...(browserRows ? ["--browser-rows"] : [])];
   for (const [key, flag] of [["passes", "--passes"], ["duration", "--duration"], ["warmup", "--warmup"], ["rate", "--rate"], ["startupTimeout", "--startup-timeout"]]) args.push(flag, String(s.options[key]));
   assert.deepEqual(s.options, parseArgs(args, inventory), "saved settings differ from the native runner's allowed options");
   const firstLoad = Math.min(...Object.values(s.apps).flatMap((a) => Object.values(a.runs).flatMap((rs) => rs.map((r) => time(r.startedAt)))));
@@ -87,8 +88,9 @@ function replay({ folder, round, commit }) {
   for (const app of measuredApps) for (const profile of timedProfiles) assert.equal(runsOf(app, profile.key).length, s.apps[app].runs[profile.key].length, "extra run outside serial plan");
   assert.match(s.runId, new RegExp(`^marketplace-${round}-[a-f0-9]{10}$`));
   const source = files.json("source.json");
-  assert.deepEqual(source, { evidenceVersion, commit, tree: sourceTree(commit), dirty: false, finishedCommit: commit, finishedDirty: false });
-  assert.equal(s.schema, producerSchema(source.tree), "saved schema differs from the measured producer schema");
+  same(source, { evidenceVersion, commit, tree: sourceTree(commit), dirty: false, finishedCommit: commit, finishedDirty: false,
+    ...(browserRows ? { browserRows: true } : {}) }, "saved source and browser rows selection differ");
+  assert.equal(s.schema, producerSchema(source.tree, { browserRows }), "saved schema differs from the measured producer schema");
   const fixture = files.text("fixture.json");
   assert.equal(createHash("sha256").update(fixture).digest("hex"), s.fixtureSha256, "wrong saved fixture bytes");
   assert.deepEqual(JSON.parse(fixture), records(), "saved fixture differs from the workload");
@@ -211,25 +213,67 @@ function replay({ folder, round, commit }) {
     mounts(c, [["/repo", repoMount], ["/results", outputRoot, false]]);
   }
   const images = files.json("images.json"); exactKeys(images, s.options.apps);
+  const gates = new Map();
+  if (browserRows) {
+    // Gates run serially in source/app order, with the app removed before the next
+    // gate. The CPU sidecar starts only after the last gate. Include excluded apps:
+    // their starts still bound an earlier gate, even if they have no sample.
+    let nextStart = Math.min(time(cpu.state.StartedAt), firstLoad);
+    for (const source of [...sources].reverse()) for (const app of [...s.options.apps].reverse()) {
+      const base = `${source}/${app}`;
+      const checkedApp = appRuntime(files.json(`${base}/app-container.json`), app, source);
+      const start = time(checkedApp.state.StartedAt);
+      assert.ok(start <= nextStart, "checked apps do not follow the serial gate order");
+      gates.set(base, { checkedApp, nextStart });
+      nextStart = start;
+    }
+  }
   for (const app of s.options.apps) {
     const a = s.apps[app], i = images[app]; imageId(i.id); assert.equal(i.id, a.imageId, "raw app image differs");
     assert.deepEqual(imageProvenance(i.labels, commit, false), { builtCommit: a.builtCommit, builtDirty: a.builtDirty });
     if (s.options.group) assert.equal(i.labels["run.corten.marketplace.profile"], featureProfile);
     for (const source of sources) {
       const base = `${source}/${app}`;
-      const checkedApp = appRuntime(files.json(`${base}/app-container.json`), app, source);
+      const gate = gates.get(base);
+      const checkedApp = gate?.checkedApp ?? appRuntime(files.json(`${base}/app-container.json`), app, source);
+      let qualification;
       if (s.options.group) {
         const q = validateQualificationRecord(files.json(`${base}/qualification.json`));
         assert.deepEqual(q, a.qualification[source], "saved qualification differs from raw probes");
-        checker(files.json(`${base}/qualification-container.json`), checkedApp, source, "qualify", "qualification", 512 * 2 ** 20);
+        qualification = files.json(`${base}/qualification-container.json`);
+        checker(qualification, checkedApp, source, "qualify", "qualification", 512 * 2 ** 20);
         if (!q.eligible) continue;
       }
       assert.deepEqual(files.json(`${base}/checks.json`), a.checks[source], "saved browser/content gate differs from raw check result");
-      checker(files.json(`${base}/check-container.json`), checkedApp, source, "check", "checks", 2 * 2 ** 30);
+      const check = files.json(`${base}/check-container.json`);
+      checker(check, checkedApp, source, "check", "checks", 2 * 2 ** 30);
+      if (browserRows) {
+        assert.ok(terminalSampleAt(qualification.state.FinishedAt) <= time(check.state.StartedAt), "qualification did not finish before parity");
+        const text = files.text(`${base}/encoding-samples.json`);
+        assert.ok(Buffer.byteLength(text) <= 4096, "encoding sample receipt exceeds its byte bound");
+        let sample;
+        try { sample = JSON.parse(text); } catch { throw new Error("invalid encoding sample receipt JSON"); }
+        assert.ok(record(sample) && sameKeys(sample, ["identity", "startedAt", "finishedAt", "checkedAfter", "samples"]), "invalid encoding sample receipt");
+        same(sample.identity, { app, source, appId: checkedApp.id, imageId: checkedApp.imageId }, "encoding sample app/source differs from the checked container");
+        assert.ok(typeof sample.startedAt === "string" && typeof sample.finishedAt === "string", "invalid encoding sample clock");
+        const start = time(sample.startedAt), end = time(sample.finishedAt);
+        assert.ok(new Date(start).toISOString() === sample.startedAt && new Date(end).toISOString() === sample.finishedAt, "invalid encoding sample clock");
+        assert.ok(start >= terminalSampleAt(check.state.FinishedAt) && end >= start && end <= firstLoad && end - start <= encodingSampleWindowMs,
+          "encoding sample is not a bounded untimed observation after parity");
+        const after = sample.checkedAfter;
+        assert.ok(record(after) && sameKeys(after, ["appId", "startedAt", "observedAt"]) &&
+          after.appId === checkedApp.id && after.startedAt === checkedApp.state.StartedAt, "encoding sample did not recheck the same app lifetime");
+        assert.ok(typeof after.observedAt === "string", "invalid encoding sample recheck clock");
+        const observed = time(after.observedAt);
+        assert.ok(new Date(observed).toISOString() === after.observedAt, "invalid encoding sample recheck clock");
+        assert.ok(end <= observed && observed < gate.nextStart, "encoding sample is outside the checked app's available lifetime");
+        validateEncodingSamples(sample.samples);
+        same(sample.samples, a.encodingSamples[source], "encoding samples differ from raw receipt");
+      }
     }
     if (s.options.group && !admitted(a)) continue;
     for (const profile of timedProfiles) for (const run of a.runs[profile.key]) {
-      const base = `${profile.source}/${app}/p${run.pass}-${profile.locale ?? "neutral"}-${profile.target}`;
+      const base = `${profile.source}/${app}/${rawPassName(s.schema, profile, run.pass)}`;
       const coldReceipt = files.json(`${base}/cold-container.json`);
       assert.ok(!used.has(coldReceipt.id), "cold start reused an app container");
       const coldApp = appRuntime(coldReceipt, app, profile.source);
@@ -253,7 +297,8 @@ function replay({ folder, round, commit }) {
       for (const phase of loadPhases) {
         if (run.stopped && loadPhases.indexOf(phase) > loadPhases.indexOf(run.stopped.phase)) break;
         const raw = files.json(`${base}/${phase}-receipt.json`);
-        assert.deepEqual(raw.identity, { app, source: profile.source, locale: profile.locale, target: profile.target, pass: run.pass, phase });
+        same(raw.identity, { app, source: profile.source, locale: profile.locale, target: profile.target, pass: run.pass, phase,
+          ...(browserRows ? { encoding: profileEncoding(profile) } : {}) }, "raw phase identity differs");
         assert.equal(raw.evidenceVersion, evidenceVersion);
         const start = time(raw.seen.phaseStart), end = time(raw.finishedAt);
         assert.ok(start >= previous && end >= start && end <= time(run.finishedAt), "raw phase clock/order differs"); previous = end;
@@ -276,11 +321,12 @@ function replay({ folder, round, commit }) {
         assert.equal(k6.name, `${s.runId}-k6`); assert.ok(!loadIds.has(k6.id), "load phase reused a k6 container"); loadIds.add(k6.id);
         assert.equal(k6.network, network.name); mounts(k6, [["/bench", benchMount]]);
         assert.deepEqual(k6.env, loadEnvironment(s, profile, phase, coldApp.name));
-        assert.deepEqual(k6.cmd, ["run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json", "/bench/marketplace/load.js"]);
+        same(k6.cmd, loadCommand(profile), "k6 argv differs from the saved profile");
         const k6Summary = files.json(`${base}/${phase}.json`);
         const clock = files.json(`${base}/${phase}-clock.json`), seconds = phase === "warmup" ? s.options.warmup : s.options.duration;
+        const browserEvidence = browserRows ? readLoadWithCoding(k6Summary, profile.encoding === "browser") : undefined;
         validateLoadExecution({ load: k6, summary: k6Summary, clock, start, end, seconds });
-        const traffic = readLoadSummary(k6Summary);
+        const traffic = browserEvidence?.traffic ?? readLoadSummary(k6Summary);
         validateLocaleCounters(profile, k6Summary.metrics, clock.testRunDurationMs, seconds, k6.env);
         const rawCounters = files.json(`${base}/${phase}-cpu.json`);
         const counted = Object.fromEntries(Object.keys(raw.before).filter((n) => raw.after[n] !== undefined).map((n) => [n, { usec: raw.after[n] - raw.before[n] }]));
@@ -324,6 +370,7 @@ function replay({ folder, round, commit }) {
           assert.deepEqual(raw.seen.sidecars, sidecars.map((c) => ({ name: c.name, startedAt: c.state.StartedAt, state: c.state })), "stop sidecar identities/state differ from runtime receipts");
         }
         const metrics = stop ? null : readOutcome(k6Summary);
+        if (metrics && browserEvidence?.coding) Object.assign(metrics, browserEvidence.coding);
         if (participants.length) {
           // Even an app stop needs the two artifacts that only a successful
           // sampler stop writes together. It never needs full-phase coverage.

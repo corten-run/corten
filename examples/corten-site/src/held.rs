@@ -14,7 +14,7 @@ const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 20] = [
+const HELD: [(&str, &str, &str, &str); 21] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -59,7 +59,7 @@ const HELD: [(&str, &str, &str, &str); 20] = [
         "round browser-2 measured 29.5 ms for Corten, and three reruns of that step on one CPU model gave 4.9, 20.7 and 6.3 ms",
     ),
     (CERT, "corten-run 0.3", MANIFEST, "version = \"0.3."),
-    (SURFACE, "16.3 KB gzipped", README, "A 16.3 KB (gzip) runtime."),
+    (SURFACE, "16.7 KB gzipped", README, "A 16.7 KB (gzip) runtime."),
     (
         AFTER,
         "Firefox 147 and later, Safari 26.2 and later",
@@ -74,6 +74,12 @@ const HELD: [(&str, &str, &str, &str); 20] = [
     ),
     (AFTER, "You need Rust 1.89 or later", MANIFEST, "rust-version = \"1.89\""),
     (AFTER, "Corten is 0.3: usable and tested", README, "Corten is 0.3: usable and tested, on Rust 1.89 or later"),
+    (
+        AFTER,
+        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
+        README,
+        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
+    ),
     (
         AFTER,
         "the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses",

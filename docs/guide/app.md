@@ -252,7 +252,7 @@ The app is given the same requests, and its clients are answered in correct HTTP
 hyper writes: the same lines in the same order. This is not a promise of hyper's bytes for every
 answer. A test sends both connections the same streams of bytes, well formed and not, and
 compares what comes back byte for byte, `Date` aside; what it sends and what it does not is in
-the Choice, and the differences known are the ones listed here. Every limit above holds as it
+the Choice. Every limit above holds as it
 does with hyper: the header and send timeouts, the size of a head and its 100 headers, the cap on
 connections, the deadline, and shutdown's grace. The host check answers these requests as it
 answers any other ([below](#host-names)). What differs:
@@ -384,9 +384,12 @@ answers any other ([below](#host-names)). What differs:
     the first one posts. No client that follows HTTP sends both. So with the switch on, a
     client or proxy that does send both has its request refused with 400 before any handler is
     called, where with the switch off the handler is given the body its chunks frame.
+14. A request without a body that Corten answers arrives with `Body::empty()`, where hyper gives
+    the handler a body that has already ended. Both hold nothing and report that they have ended
+    with length 0; only the body's `Debug` text differs for the handler.
 
-What it saves, counted in instructions a request over a socket (release build, jemalloc, one
-connection, at `a5496b2f8`): the shortest request the counting kit sends, to a route that says
+Instruction counts per request over a socket at `a5496b2f8` (release build, jemalloc, one
+connection): the shortest request the counting kit sends, to a route that says
 `unstaged` and answers two bytes, goes from 10,587 to 9,424, a staged API route's `GET` from
 18,354 to 17,184, and a 12 KB page from 33,220 to 32,272, each with three allocations fewer. A
 request with the header lines a browser sends costs as many instructions as it did, to within
@@ -398,8 +401,9 @@ request whose head is longer than 2,560 bytes costs more than it did: one with a
 of 4,096 bytes goes from 22,503 to 24,400, since Corten's connection reads less at first than
 hyper does and takes such a head in two reads. A
 connection waiting for a request holds 7,423 bytes where hyper's holds 8,471, after a request
-with a body as after one without. No time has been
-measured yet, so this is less work for a short request and not yet a claim that it is faster.
+with a body as after one without. Separate [placement runs](../design.md#choice-own-http1)
+measured cycles before the revised handoff and before bodies were read here, not latency; none
+has been taken since. The instruction counts do not measure latency either.
 
 ## Access logs
 
@@ -1299,6 +1303,24 @@ tells it apart, 21 to 27 instructions here. The first three rows are also what s
 pass is taken. What is sent is the same either way, so no test of answers fails when it is not:
 a change to the last stage counts these rows again.
 
+An answer given its scope's lines this way brought its `Content-Type` at most, and none of the
+scope's lines is part of an `ETag` or leaves an answer without one, so its
+[`ETag`](#the-pages-the-app-keeps) is made without looking through its lines: the hash takes
+its body and its type, as it did. Any other answer's lines are searched as before, and the tag
+is the same bytes either way. Counted over a socket with
+[`bench/request-cost`](../../bench/request-cost/README.md) (instructions a request, the median
+of three counts, `e87ad02da` before and `10bfc8a21` after):
+
+| Request | Before | After |
+|---|---|---|
+| a short text from a page route, a browser's request headers (`text-browser`): tagged, lines given in one pass | 25,840 | 25,275 |
+| the same without them (`text`): not tagged | 17,193 | 17,194 |
+| a short text from a route under an API (`get`): not tagged | 18,352 | 18,353 |
+| a 12 KB page compressed for a browser (`page-browser`): tagged, lines searched | 211,828 | 211,836 |
+
+The cost is one or two instructions on an answer that is not tagged, for the last stage to carry
+whether the pass was taken to where the tag is made, and eight on a tagged page.
+
 ## Your own middleware
 
 Every request goes through the same stages in the same order, outside in, each needing the one
@@ -1406,6 +1428,13 @@ handler's `Option<ClientIp>` does. The tuple is resolved when the crate compiles
 boxed: a middleware that only passes the request on costs about 230 instructions (its `async fn`
 moves the request into its future), where axum's `from_fn` boxes the rest of the stack again
 for every request (about 700).
+
+When forwarding the same request, edit its headers with `req.headers_mut()` or its body with
+`req.body_mut()`, then pass it to `next.run(req)`. If an extractor needs the parts, split
+the request with `req.into_parts()` and pass `Request::from_parts(parts, body)` to `next.run`,
+as [the auction's bid limit](../../examples/auction-room/src/app.rs) does. The original parts
+carry the request's extensions, including its cancellation signal and any caller lookup already
+made. Copying just the method, URI and headers into a new request does not carry those across.
 
 Middleware that belongs to part of the app is given to that part, an area or an API, and runs for
 every request at its prefix, never by a path the middleware compares. A request anywhere else
@@ -1584,6 +1613,13 @@ any `*-cache-control` header and the other caching headers a CDN reads first tha
 visitor's cookie or one-time answer to another. One that sets a cookie carries that with it, as a
 staged answer does: another app of Corten's whose staged middleware relays it inline and takes
 the cookie off still sends it as that visitor's ([Caching](#caching)).
+When an unstaged handler draws a form's new submit key, its answer must not be shared
+([Caching](#caching)). Corten watches handlers that return `Public`, a raw `Response`, an
+app-defined answer type, or a JSON answer (`JsonResponse` can replace its response). It also
+watches these types inside `NoStore` or a tuple, including a tuple whose header part can
+return a raw `Response` on error. A watched answer whose handler drew a key goes out like one
+that sets a cookie, even when another app relays it inline, and loses any `ETag` it was given.
+An unstaged handler returning plain text alone runs without this watch.
 A request for a method the route has no handler for gets a plain 405 with the router's `Allow`,
 or a plain 501 with none when no route in the app has a handler for the method ([error
 pages](#error-pages)), and one whose segment lacks the route's suffix (`/feeds/x` for `/feeds/{name}.xml`) a plain 404,
@@ -1769,7 +1805,7 @@ but an unstaged one):
 | a full document, no `Cookie` or `Authorization`, nothing read a caller | as asked, plus `Vary: cookie` |
 | a request with a `Cookie` or `Authorization`, or one whose handler or middleware read a caller | `private, no-cache` |
 | a client navigation, a form answer or a data client's JSON from a page route | `private`, same lifetime: only the document is shared |
-| a response that sets a cookie, HTML with the request's nonce, or a page that draws a form's new submit key (`SubmitKey::field`) | `private, no-cache`, logged under `corten dev` |
+| a response that sets a cookie, HTML with the request's nonce, a page that draws a form's new submit key (`SubmitKey::field`), or a `Public` answer (or an answer type of the app's own) whose handler drew one, however it rendered it | `private, no-cache`, logged under `corten dev` |
 
 An answer Corten knows is personal goes out without the caching headers a CDN or proxy reads
 before `Cache-Control` that a middleware wrote, whatever its own `Cache-Control` says (none, a
@@ -1795,16 +1831,46 @@ whatever a middleware made of their `Cache-Control` (a `NoStore` one still goes 
 names `no-store` anywhere: `must-understand`, a second line, or `no-store=1` beside a plain
 `private` included). Those names, matched
 exactly, are the whole list (a `Public` answer cannot set one either); any other answer keeps the
-ones a middleware wrote.
+ones a middleware wrote. An answer that draws a submit key loses a tag (`ETag`) too, not only
+the one Corten would make: one the app (`Public::header`), a middleware or a relayed upstream
+gave it names a body whose key the browser may already have sent, and a `304` to it would keep
+that body.
 
 Keeping a personal answer out of a shared cache by any other means is the deployment's: a name
 its CDN is configured to read (RFC 9213 allows any), a layer around the app (`App::layer`, which
 runs after Corten settles the answer), and an edge rule that caches whatever the origin says. A
 submit key marks the answer it is rendered for: a page, a patch, the layout's reads, and a
-`Rendered` placed in one. A live stream's fragments are text rendered
-after its headers went out and carry no mark, so a stream that may draw a key is not `Public`,
-says `Cache-Control: private` itself and carries none of those headers
-([live data](live-data.md)).
+`Rendered` placed in one; one made with `req.rendered` marks the request's answer wherever it is
+placed (in text or `Json<T>` too). A `Public` route's handler is also watched
+for a key it draws any other way, rendered to a string and put in JSON, in text, in a file or
+relay it made, or in a page as `raw` markup, and such an answer goes out as a page that draws
+one does, in every build, with or without the app's kept answers, and on a route that says
+`unstaged` too. So is the handler of an answer type of the app's own (one that implements
+`Answer`), since it may hold a `Public` answer on one branch, and of `NoStore` or a tuple of
+headers around either (a `no-store` there does not take away a CDN's own caching header), or a
+tuple whose header part of the app's own refuses with one, since a refusal is the whole answer.
+That includes a part returning a raw `Response`: it may have been converted from `Public`, so
+a handler that drew a fresh submit key still makes it private.
+So is the handler of a page or a JSON answer (`HtmlResult`, `PageOr`, `JsonResponse`, and
+`JsonResult<T>`, whose `JsonError` may hold a `JsonResponse`): its `DerefMut` lets the handler
+put a `Public` answer it converted in its place (`*page = Public::new(..).into_response()`). The
+stages keep the mark past the app's middleware for an answer that comes back through the `next`
+of the request they gave it: a middleware that makes a new response of that answer does not take
+the mark away, nor one that also gives `next` a request rebuilt without the first one's
+extensions or with a signal of its own (a key `req.rendered` drew into text or `Json<T>`
+included), on whatever thread it calls or polls `next`. A middleware that asks another router
+for an answer of its own (a router it holds, called on its own) and makes a new response of that
+one must keep the response's extensions (`Response::from_parts` with the parts it was given):
+without them this app may tag that answer, keep it, or keep a lifetime a middleware gives it. The watch
+sees what the handler draws itself, before it returns: a key a bare render (`to_html()`) draws in
+a task it spawned, a blocking task or a thread of its own is not seen, nor is one drawn as a
+body is sent after the handler returned (`Media::stream`, a relay's body, a live stream's
+fragments), nor one already in bytes the app relays or in a feed's rows. A render that marks the
+answer itself (a page's, a patch's, one made with `req.rendered`) does not rely on the watch and is
+seen on whatever thread it runs. So a `Public` handler
+draws its forms itself, an answer whose body may draw a key later is not `Public`, says
+`Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
+and a per-visitor key never goes in a feed's rows, snapshot or replay.
 
 A `Public` answer cannot set a cookie the way a private one does: the page inside
 `Public<HtmlResult>` is made for everyone (`HtmlResponse<ForAll>`), and `with_cookie` on it does
@@ -1996,7 +2062,7 @@ else a page could differ by, and the answer nothing made for one request:
 | the request | a `GET` for the whole document, at the URL the router matched | anything the runtime asks for (a navigation's swap, a page fetched whole: a `corten` header), a data client's JSON from a page route, a `HEAD`, a request with a body, a notice sent back, a stream resumed (`Last-Event-ID`), one whose URI a middleware changed or whose target names its host (a proxy's form) |
 | who asks | no `Cookie` (the time zone's alone does not count: a `Public` page is written in UTC), no `Authorization`, no caller read by a middleware | any other cookie, `Authorization`, a caller read |
 | the answer | a `200` page of a known size, with a lifetime | an error, a redirect, a stream, a lifetime of zero, a page larger than an eighth of the bound, the first answer for a URL once the kept pages are within an eighth of the bound |
-| what it carries | | more than 1,024 distinct header names as the route's stages leave it (before the app's middleware and outer stages see the answer, so a name they add or remove does not count), a `Set-Cookie`, the request's nonce, a form's new submit key (drawn by the handler itself: one drawn by a task it spawned, a render it handed to a blocking task or a thread of its own is not seen), a `Vary` of the app's own |
+| what it carries | | more than 1,024 distinct header names as the route's stages leave it (before the app's middleware and outer stages see the answer, so a name they add or remove does not count), a `Set-Cookie`, the request's nonce, a form's new submit key (drawn by the handler itself: one a bare `to_html()` draws in a task it spawned, a blocking task or a thread of its own is not seen; one `req.rendered` or a page's render draws is seen on any thread), a `Vary` of the app's own |
 
 Nothing is kept under `corten dev`, so the log says instead what a release build does with a
 `Public` route's answer to a `GET`: that it would keep it, and for how long, while its store has
@@ -3592,9 +3658,14 @@ middleware made of the failure's header, and on a page Corten never lets be shar
 CDN caching headers is kept. On the page for a handler's own failure, a `no-store` written by hand
 goes out bare unless the page is personal.
 
-That page for a handler's own failure (its 404, its `Error`) keeps what a middleware wrote,
-`CDN-Cache-Control` and `Surrogate-Control` included, as the handler's answer would: whether it
-may be shared is the app's policy. So a middleware that tells a CDN to keep every answer must not
+If Corten observes the error page draw a new submit key in one of its polls, the response follows
+the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or
+`private, no-store`), with no CDN caching headers or `ETag`. This applies even if the error page
+discards the key or refuses and Corten sends plain text instead.
+
+Subject to those cache rules, the page for a handler's own failure (its 404, its `Error`) keeps
+what a middleware wrote, `CDN-Cache-Control` and `Surrogate-Control` included, as the handler's
+answer would. So a middleware that tells a CDN to keep every answer must not
 do so for an error page that reads the raw `Cookie` or `Authorization` header itself (an
 extractor of the app's own, with no `Caller`): a CDN would keep one visitor's page and give it to
 the next. Have such a middleware leave failures alone (`res.status().is_client_error()` or

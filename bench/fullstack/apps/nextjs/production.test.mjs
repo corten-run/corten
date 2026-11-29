@@ -2,6 +2,7 @@
 // Kept separate from fast unit tests because these checks need a built app and Chromium.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -10,6 +11,8 @@ import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { chromium } from "@playwright/test";
+import { collectBrowserDOM, replayBrowserDOM } from "../../../fullstack-browser/native-browser-dom.mjs";
+import { installResourceObserver } from "../../../fullstack-browser/resources.mjs";
 import { qualify } from "../../../marketplace/qualify.mjs";
 
 const directory = fileURLToPath(new URL(".", import.meta.url));
@@ -232,7 +235,7 @@ test(`Chromium ${profile || "default"}: native 404 hydration and valid navigatio
       });
       const page = await context.newPage(), errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      const healthyPolicy = async (status, path) => {
+      const healthyPolicy = async (status, path, appRouter = false) => {
         const response = await page.goto(base + path, { waitUntil: "networkidle" });
         assert.equal(response.status(), status, path);
         const policy = response.headers()["content-security-policy"];
@@ -247,7 +250,9 @@ test(`Chromium ${profile || "default"}: native 404 hydration and valid navigatio
         }
         assert.deepEqual(await page.evaluate(() => globalThis.cspViolations), [], path);
         assert.deepEqual(errors, [], path);
-        await page.waitForFunction(() => Number.isFinite(globalThis.__hydratedAt) || globalThis.next?.router?.isReady);
+        await page.waitForFunction((app) => app
+          ? Number.isFinite(globalThis.__hydratedAt) && Array.isArray(globalThis.__next_f)
+          : globalThis.next?.router?.isReady, appRouter);
         const scripts = await page.locator("script").evaluateAll((nodes) => nodes.map((node) => ({
           nonce: node.nonce, executable: !node.type || node.type === "module" || node.type.includes("javascript"),
         })));
@@ -260,6 +265,9 @@ test(`Chromium ${profile || "default"}: native 404 hydration and valid navigatio
       const first = await healthyPolicy(404, "/marketplace/en-US/missing");
       const second = await healthyPolicy(404, "/marketplace/fr-FR/missing");
       if (profile) assert.notEqual(first, second, "404 nonces must be fresh, not a build artifact");
+      const firstFallback = await healthyPolicy(404, "/missing-app-route", true);
+      const secondFallback = await healthyPolicy(404, "/another-missing-app-route", true);
+      if (profile) assert.notEqual(firstFallback, secondFallback, "App Router 404 nonces must be fresh");
       await page.getByRole("link", { name: "Card Market", exact: true }).click();
       await page.waitForURL(base + "/");
       await page.getByRole("heading", { name: "Popular items", exact: true }).waitFor();
@@ -270,6 +278,53 @@ test(`Chromium ${profile || "default"}: native 404 hydration and valid navigatio
       assert.deepEqual(errors, []);
       await healthyPolicy(200, "/marketplace/fr-FR/item_1");
       await context.close();
+    } finally { await browser.close(); }
+  }, { NODE_ENV: "production" });
+});
+
+test("Chromium records and replays the Marketplace 404 in both JavaScript modes", { timeout: 60000 }, async () => {
+  await fixtureApp(profile, async (base) => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      for (const javaScriptEnabled of [false, true]) {
+        const context = await browser.newContext({ javaScriptEnabled });
+        try {
+          await context.addInitScript(installResourceObserver);
+          const page = await context.newPage(), path = "/marketplace/fr-FR/item_missing";
+          assert.equal((await page.goto(base + "/marketplace/en-US/item_1")).status(), 200);
+          const response = await page.goto(base + path);
+          assert.equal(response.status(), 404);
+          assert.equal(page.url(), base + path);
+          assert.equal(await page.locator("html").getAttribute("lang"), "en");
+          if (javaScriptEnabled) {
+            const announcer = 'next-route-announcer [role="alert"][aria-live="assertive"]';
+            await page.waitForFunction((selector) => document.querySelector(selector) !== null, announcer);
+          }
+          assert.equal(await page.getByRole("heading", { name: "Not found", exact: true }).isVisible(), true);
+          const scope = await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope);
+          const scenario = `fixture-fr-FR-desktop-${javaScriptEnabled ? "js" : "no-js"}`;
+          const identity = { context: randomUUID(), case: scenario, action: scenario + "-9", scope,
+            originatingResponse: { requestId: randomUUID(), sha256: createHash("sha256").update(await response.body()).digest("hex") } };
+          const cdp = await context.newCDPSession(page);
+          const frame = await cdp.send("Page.getFrameTree").then(({ frameTree }) => frameTree.frame).finally(() => cdp.detach());
+          const observed = await collectBrowserDOM(page, identity);
+          assert.equal(observed.failure, null);
+          const { observer, readInterval, url } = observed;
+          assert.deepEqual(replayBrowserDOM(observed, { ...identity, observer, readInterval, url },
+            { frameId: frame.id, loaderId: frame.loaderId }), {
+            kind: "missing-item", page: null, error: { code: "not-found", text: "Not found", tag: "h1" },
+            articleCount: 0, extractionComplete: true,
+          });
+          assert.equal((await response.allHeaders())["cache-control"], "private, no-store");
+          await page.getByRole("link", { name: "Go to popular items" }).click();
+          await page.waitForURL(base + "/");
+          await page.getByRole("heading", { name: "Popular items", exact: true }).waitFor();
+          const valid = "/marketplace/fr-FR/item_1";
+          assert.equal((await page.goto(base + valid)).status(), 200);
+          assert.equal(await page.locator("html").getAttribute("lang"), "fr-FR");
+          await page.locator(`article.marketplace form[method="post"][action="${valid}"]`).waitFor();
+        } finally { await context.close(); }
+      }
     } finally { await browser.close(); }
   }, { NODE_ENV: "production" });
 });

@@ -8,8 +8,10 @@ import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { allApps as apps } from "./apps.mjs";
+import { admitCount, beginCount, checkCountCollection, countFinish, countIdentity, readCount } from "./count-admission.mjs";
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
 import { maxPasses } from "./passes.mjs";
+import { roundsIn } from "./trend.mjs";
 import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
@@ -156,8 +158,12 @@ test("a count call that exits 4, or is stopped or killed before count.mjs saw it
     assert.match(log[3], /^skip count: .*, so the round stops here and nothing more runs on this host$/);
     for (const after of ["reset", "progress end count", "call conform.mjs", "progress start conform", "build", "progress start summary", "call summarize.mjs", "done", "progress finished"]) assert.ok(!log.includes(after), `${after} after ${JSON.stringify(result)}`);
   }
-  // The controls: a count that ends 0 or with an ordinary error goes on to every step, the summary and the finish.
-  for (const code of [0, 1]) {
+  // A settled ordinary failure stops too, without classifying it as an unconfirmed perf.
+  const failed = await runRound((script) => (script === "count.mjs" ? { code: 1 } : {}));
+  await assert.rejects(failed.run, /count\.mjs exited with 1; the round stopped in its count step/);
+  assert.deepEqual(failed.log, ["progress start count", "open count", "call count.mjs"]);
+  {
+    const code = 0;
     const { run, log } = await runRound((script) => (script === "count.mjs" ? { code } : {}));
     await run;
     assert.deepEqual(log.filter((l) => l.startsWith("progress") || l.startsWith("call") || l === "build" || l === "done"), [
@@ -668,7 +674,7 @@ test("droplet.mjs uploads none of a round's progress files or logs from the work
   for (const member of ["./bench/fullstack/round.mjs", "./bench/fullstack/results-r1.progress.bak", "./bench/browser/results-r1.log", "./bench/fullstack/results/r1/run.log", "./x/bench/fullstack/results-r1.progress"]) assert.ok(!hostOnlyFile(member), member);
 });
 
-test("droplet.mjs on a reused droplet holds the round's launch from its custody check through its unit's start, clears what that round left only under it, and uploads no progress file", { skip: process.platform === "win32" && "stands in for ssh with a shell script" }, async () => {
+test("droplet.mjs on a reused droplet holds the round's launch from its custody check through its unit's start, clears what that round left only under it, and uploads no progress file", { skip: process.platform === "win32" && "stands in for ssh with a shell script" }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "relaunch-droplet-"));
   try {
     // droplet.mjs and what it imports, in a tree of their own with a fixture, so the launch
@@ -678,7 +684,9 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
     const fullstack = join(tree, "bench", "fullstack");
     mkdirSync(join(fullstack, "fixtures"), { recursive: true });
     mkdirSync(join(tree, "bench", "live"));
-    for (const file of ["droplet.mjs", "apps.mjs", "conformance.mjs", "inventory.mjs", "pack.mjs", "passes.mjs", "round.mjs", "count-perf.mjs"]) copyFileSync(join(import.meta.dirname, file), join(fullstack, file));
+    for (const file of ["droplet.mjs", "apps.mjs", "conformance.mjs", "inventory.mjs", "pack.mjs", "passes.mjs", "round.mjs", "count-perf.mjs", "count-admission.mjs"]) copyFileSync(join(import.meta.dirname, file), join(fullstack, file));
+    writeFileSync(join(fullstack, "trend.mjs"), `import { writeFileSync } from "node:fs";
+if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROGRESS_AFTER_PUBLISH, "t finished " + "0".repeat(32) + "\\n");`);
     copyFileSync(join(import.meta.dirname, "..", "live", "apps.mjs"), join(tree, "bench", "live", "apps.mjs"));
     writeFileSync(join(fullstack, "fixtures", "items.json"), JSON.stringify({ item_1: { id: "item_1" } }));
     writeFileSync(join(fullstack, "results-r1.progress"), "t boot\nt finished\n");
@@ -707,11 +715,15 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
       // FAKE_DROP_WATCH: the watch's look at the round (its script reads /proc/uptime) gets no
       // answer, as from a droplet that stopped answering; other calls go through.
       'case "$last" in */proc/uptime*) if [ -n "$FAKE_DROP_WATCH" ]; then echo "ssh: connect to host 203.0.113.9 port 22: Connection timed out" >&2; exit 255; fi ;; esac',
+      'script=$(printf "%s" "$script" | sed "s#/proc/uptime#$FAKE_REMOTE/uptime#g")',
+      'if [ -f "$FAKE_REMOTE/progress-read-error" ]; then script="$(printf "%s\\n%s" \'tail() { command tail "$@"; return 1; }\' "$script")"; fi',
+      'if [ -f "$FAKE_REMOTE/progress-lookup-error" ]; then script="$(printf "%s\\n%s" \'find() { return 1; }\' "$script")"; fi',
       // FAKE_START_IN_DOWNLOAD: a download's archive step makes that file, as a start of the unit
       // that ran while the results were packed (the systemctl stand-in then reads it active).
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
       'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; echo "Connection to 203.0.113.9 closed by remote host." >&2; exit 255 ;; esac; fi',
+      'p="$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; if [ -n "$FAKE_RESTORE_FINISH" ] && grep -qx "t finished $FAKE_PROGRESS_AFTER_COPY" "$p"; then case "$last" in *"tail -n 1 -- "*) bash -c "$script"; rc=$?; printf "t finished %s\\n" "$FAKE_RESTORE_FINISH" > "$p"; exit "$rc" ;; esac; fi',
       'exec bash -c "$script"',
       "",
     ].join("\n"), { mode: 0o755 });
@@ -722,6 +734,9 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
       "for last; do :; done",
       'eval "src=\\${$(($# - 1))}"',
       'case "$src" in *:/tmp/results.tgz) cp "$FAKE_REMOTE/results.tgz" "$last" ;; *) cp "$src" "$FAKE_REMOTE$(printf "%s" "${last#*:}")" ;; esac',
+      'if [ -n "$FAKE_PROGRESS_AFTER_COPY" ]; then printf "t finished %s\\n" "$FAKE_PROGRESS_AFTER_COPY" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; fi',
+      'if [ -n "$FAKE_COPY_HOOK" ]; then sh "$FAKE_COPY_HOOK" || exit 1; fi',
+      'if [ -d "$FAKE_READY_RESULT" ]; then mkdir -p "$(dirname "$FAKE_RESULT")" && mv "$FAKE_READY_RESULT" "$FAKE_RESULT" || exit 1; fi',
       "",
     ].join("\n"), { mode: 0o755 });
     // doctl fails unless FAKE_DOCTL_CREATE or FAKE_DOCTL_LIST is set: then it lists no droplet (or
@@ -732,6 +747,8 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
       "#!/bin/sh",
       'printf "doctl %s\\n=====\\n" "$*" >> "$FAKE_LOG"',
       '[ -n "$FAKE_DOCTL_CREATE$FAKE_DOCTL_LIST" ] || exit 1',
+      'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_CHANGE_ON_DELETE" ]; then printf "t finished %s\\n" "$FAKE_CHANGE_ON_DELETE" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; exit 1; fi ;; esac',
+      'case "$*" in "compute droplet delete"*) if [ -f "$FAKE_DELETE_HOOK" ]; then sh "$FAKE_DELETE_HOOK"; rm -- "$FAKE_DELETE_HOOK"; exit 1; fi ;; esac',
       'case "$*" in "account get"*|"compute droplet-action power-cycle"*) [ -n "$FAKE_DOCTL_ACCOUNT" ] && exit 0 ;; esac',
       'case "$*" in',
       '  "compute droplet list"*) [ -z "$FAKE_DOCTL_LIST" ] || echo "$FAKE_DOCTL_LIST" ;;',
@@ -767,6 +784,7 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
       mkdirSync(join(remote, "bench", "bench", "fullstack"), { recursive: true });
       mkdirSync(join(remote, "systemd"), { recursive: true });
       mkdirSync(join(remote, "cgroup"), { recursive: true });
+      writeFileSync(join(remote, "uptime"), "600.00 600.00\n");
       writeFileSync(join(remote, "cgroup", "cgroup.controllers"), "cpu io memory pids\n");
       writeFileSync(remoteLog, log);
       if (progress !== null) writeFileSync(remoteProgress, progress);
@@ -778,6 +796,7 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
       if (hook) writeFileSync(join(root, "hook"), hook);
       for (const file of ["log", "systemctl", "started", "jobs", "flips", "download-start"]) rmSync(join(root, file), { force: true });
       rmSync(join(fullstack, "results"), { recursive: true, force: true });
+      rmSync(join(fullstack, "diagnostics"), { recursive: true, force: true });
       const argv = [...(fast ? ["--import", fastTimers] : []), join(fullstack, "droplet.mjs"), "r1", ...(collect ? ["--collect"] : [...(create ? ["--ssh-key", "1"] : ["--host", "203.0.113.9"]), ...extra, ...(detach ? ["--detach"] : [])])];
       return { argv, options: { cwd: tree, encoding: /** @type {const} */ ("utf8"), env: { ...env, ...(create ? { FAKE_DOCTL_CREATE: "1" } : {}), ...(collect ? { FAKE_DOCTL_LIST: "4242 corten-bench-r1 203.0.113.9" } : {}), ...fake } } };
     };
@@ -1091,6 +1110,135 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
     assert.match(finished.stdout, /downloading the results/, `${finished.stdout}${finished.stderr}`);
     assert.ok(finished.downloaded, finished.calls.join("\n---\n").slice(0, 2000));
     assert.ok(finished.deleted, finished.calls.join("\n---\n").slice(0, 2000));
+    assert.equal(finished.status, 1);
+    assert.ok(!existsSync(join(fullstack, "results", "r1")));
+    const legacy = (/** @type {string} */ timestamp) => timestamp + " finished\n";
+    for (const [label, original, phase, change, status, deletes] of /** @type {const} */ ([
+      ["legacy finish changed before delete", legacy("t1"), "COPY", "echo 't2 finished' > \"$p\"", 3, 0],
+      ["legacy finish became failed", legacy("t1"), "COPY", "echo 't2 failed' > \"$p\"", 3, 0],
+      ["legacy finish changed after first delete failed", legacy("t1"), "DELETE", "echo 't2 finished' > \"$p\"", 3, 1],
+      ["unchanged legacy finish allows a delete retry", legacy("t1"), "DELETE", ":", 1, 2],
+      ["confirmed absent progress stays absent", null, "COPY", ":", 1, 1],
+      ["absent progress becomes unreadable", null, "COPY", "mkdir -- \"$p\"", 3, 0],
+      ["unreadable progress is not an absent baseline", "directory", "COPY", "rmdir -- \"$p\"", 3, 0],
+      ["failed progress read with matching bytes", legacy("t1"), "COPY", 'touch "$FAKE_REMOTE/progress-read-error"', 3, 0],
+      ["failed lookup does not confirm absence", null, "COPY", 'touch "$FAKE_REMOTE/progress-lookup-error"', 3, 0],
+    ])) await t.test(label, () => {
+      const { argv, options } = prepare({ log: done, progress: original === "directory" ? null : original, collect: true });
+      if (original === "directory") mkdirSync(remoteProgress);
+      const hook = join(root, "progress-hook");
+      writeFileSync(hook, "p=" + quote(remoteProgress) + "\n" + change + "\n");
+      Object.assign(options.env, { ["FAKE_" + phase + "_HOOK"]: hook });
+      if (phase === "DELETE") argv.unshift("--import", "data:text/javascript,Atomics.wait%20%3D%20()%20%3D%3E%20'timed-out'");
+      const r = spawnSync(process.execPath, argv, { ...options, timeout: 120_000 });
+      const out = r.stdout + r.stderr;
+      assert.match(out, /archive kept at/, out);
+      assert.ok(!existsSync(join(fullstack, "results", "r1")), out);
+      assert.equal(callsOf().filter((c) => c.startsWith("doctl compute droplet delete")).length, deletes, out);
+      assert.equal(r.status, status, out);
+    });
+    for (const mode of ["failed", "plain finish", "torn finish", "different run", "occupied", "new start", "new finish", "archive replacement", "legacy replacement", "after publish", "after delete error", "no count", "new count", "stale summary"]) {
+      const local = join(fullstack, "results", "r1");
+      const remoteResult = join(dirname(remoteProgress), "results", "r1");
+      const { argv, options } = prepare({ log: done, collect: true });
+      const id = beginCount(remoteResult);
+      const old = JSON.stringify({ "corten/json": countRows(123456) });
+      const instructions = join(remoteResult, "instructions.json");
+      writeFileSync(instructions, old);
+      writeFileSync(join(remoteResult, "other-raw.txt"), "partial evidence\n");
+      if (["occupied", "new start", "new finish", "after publish", "after delete error", "new count", "stale summary"].includes(mode)) {
+        const file = join(root, "fresh.json");
+        writeFileSync(file, JSON.stringify({ "corten/json": countRows(1000) }));
+        admitCount(remoteResult, id, file, ["corten/json"], 3);
+        writeFileSync(join(remoteResult, "summary.json"), JSON.stringify({
+          countAdmission: countIdentity(readCount(remoteResult)),
+          instructions: { "corten/json": { user: mode === "stale summary" ? 123456 : 1000, kernel: 1000, kernelLoad: "second", runs: 3, failed: 0 } },
+        }));
+      } else writeFileSync(join(remoteResult, "summary.json"), JSON.stringify({
+        countAdmission: countIdentity(readCount(remoteResult)), instructions: mode === "no count" ? {} : { "corten/json": { user: 123456 } },
+      }));
+      writeFileSync(remoteProgress, `t boot ${id}\n` + (mode === "failed" ? "t failed\n" : ["plain finish", "legacy replacement"].includes(mode) ? "t finished\n"
+        : `t finished ${mode === "different run" ? "0".repeat(32) : id}${mode === "torn finish" ? "" : "\n"}`));
+      if (mode === "occupied") {
+        mkdirSync(local, { recursive: true });
+        writeFileSync(join(local, "instructions.json"), old);
+      }
+      if (mode === "new start") Object.assign(options.env, { FAKE_FLIP: join(root, "flips"), FAKE_FLIP_AT: "3" });
+      if (["new finish", "archive replacement", "legacy replacement"].includes(mode)) Object.assign(options.env, { FAKE_PROGRESS_AFTER_COPY: "0".repeat(32) });
+      if (mode === "new finish") Object.assign(options.env, { FAKE_RESTORE_FINISH: id });
+      if (mode === "after publish") Object.assign(options.env, { FAKE_PROGRESS_AFTER_PUBLISH: remoteProgress });
+      if (mode === "after delete error") {
+        argv.unshift("--import", "data:text/javascript,Atomics.wait%20%3D%20()%20%3D%3E%20'timed-out'");
+        Object.assign(options.env, { FAKE_CHANGE_ON_DELETE: "0".repeat(32) });
+      }
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      const message = `${mode}: ${r.stdout}${r.stderr}`;
+      const changed = ["new start", "new finish", "archive replacement", "legacy replacement", "after publish", "after delete error"].includes(mode);
+      if (mode === "new finish") assert.equal(r.progress, `t finished ${id}\n`, "the old finish returned after the contradictory snapshot");
+      assert.equal(r.status, changed ? 3 : mode === "no count" || mode === "new count" ? 0 : 1, message);
+      assert.equal(r.calls.filter((c) => c.startsWith("doctl compute droplet delete")).length, changed && mode !== "after delete error" ? 0 : 1, message);
+      const kept = join(fullstack, "diagnostics");
+      const [entry] = readdirSync(kept);
+      const archive = join(kept, entry, "results.tgz");
+      const raw = (/** @type {string} */ name) => spawnSync("tar", ["-xOzf", archive, `r1/${name}`], { encoding: "utf8" }).stdout;
+      assert.equal(raw("other-raw.txt"), "partial evidence\n", message);
+      if (mode === "no count") {
+        assert.equal(raw("instructions.json"), old, message);
+        assert.ok(!existsSync(join(local, "instructions.json")), message);
+        assert.equal(readCount(local)?.rows, null, message);
+      } else if (["new count", "after publish", "after delete error"].includes(mode)) assert.equal(readCount(local)?.rows["corten/json"][0].userPerRequest, 1000, message);
+      else if (mode === "stale summary") {
+        assert.ok(!existsSync(local), message);
+        assert.equal(JSON.parse(raw("instructions.json"))["corten/json"][0].userPerRequest, 1000, message);
+        assert.equal(JSON.parse(raw("summary.json")).instructions["corten/json"].user, 123456, message);
+      }
+      else if (mode === "occupied") {
+        assert.equal(readFileSync(join(local, "instructions.json"), "utf8"), old, message);
+        assert.deepEqual(readdirSync(local), ["instructions.json"], message);
+      } else assert.ok(!existsSync(local), message);
+    }
+    // A local save failure on --attach reaches the fallback partial-download path. It cannot
+    // collect from or delete a replacement finish, even with the same ended unit snapshot.
+    {
+      const original = "1".repeat(32);
+      const { argv, options } = prepare({ collect: true, progress: `t finished ${original}\n`, log: done, fake: { FAKE_PROGRESS_AFTER_COPY: "0".repeat(32) } });
+      argv[argv.indexOf("--collect")] = "--attach";
+      const fault = 'import fs from "node:fs"; import {syncBuiltinESMExports} from "node:module"; const sync = fs.fsyncSync; fs.fsyncSync = (...args) => { fs.fsyncSync = sync; syncBuiltinESMExports(); throw Error("fixture: archive sync failed"); }; syncBuiltinESMExports();';
+      argv.unshift("--import", `data:text/javascript,${encodeURIComponent(fault)}`);
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /fixture: archive sync failed/);
+      assert.equal(r.progress, `t finished ${"0".repeat(32)}\n`);
+      assert.equal(r.calls.filter((c) => c.startsWith("scp ")).length, 1, r.stdout);
+      assert.ok(!r.deleted, r.stdout);
+    }
+    // A managed directory appears during the suite's first scp, after any local preflight
+    // but before tar extracts. Neither suite's Fullstack-side files may enter that directory.
+    for (const suite of ["browser", "harden"]) {
+      const { argv, options } = prepare({ log: suite === "browser" ? "browser suite done\n" : done, collect: true });
+      argv.push("--suite", suite);
+      const local = join(fullstack, "results", "r1");
+      const ready = join(root, "ready-result");
+      const id = beginCount(ready);
+      writeFileSync(join(ready, "summary.json"), JSON.stringify({ countAdmission: countIdentity(readCount(ready)), instructions: {} }));
+      const suiteDir = join(dirname(remoteProgress), "results", "r1");
+      mkdirSync(suiteDir, { recursive: true });
+      writeFileSync(join(suiteDir, "summary.json"), '{"sentinel":123456}');
+      writeFileSync(join(suiteDir, "hardening.json"), "{}");
+      if (suite === "browser") {
+        const browser = join(remote, "bench", "bench", "browser", "results", "r1");
+        mkdirSync(browser, { recursive: true });
+        writeFileSync(join(browser, "separate.txt"), "browser results");
+      }
+      Object.assign(options.env, { FAKE_READY_RESULT: ready, FAKE_RESULT: local, FAKE_DOCTL_LIST: `4242 corten-bench-${suite}-r1 203.0.113.9` });
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.ok(r.deleted && r.downloaded);
+      assert.deepEqual(readdirSync(local).sort(), ["count-admission.json", "summary.json"]);
+      assert.equal(checkCountCollection(local, id)?.id, id);
+      assert.equal(readFileSync(join(fullstack, "results", ".suites", suite, "r1", "summary.json"), "utf8"), '{"sentinel":123456}');
+      if (suite === "browser") assert.equal(readFileSync(join(tree, "bench", "browser", "results", "r1", "separate.txt"), "utf8"), "browser results");
+    }
     // A launch whose start settled but whose unit was not then read as active, going on from a step
     // with the earlier run's "all done" still in its log: the watch reads the unit active and keeps
     // watching; interrupted after three looks it has downloaded and destroyed nothing.
@@ -1235,6 +1383,7 @@ test("an unattended run-all.mjs whose count step's start is written short writes
       const here = join(copy, "fullstack");
       const stand = (/** @type {string} */ script) => writeFileSync(join(here, script), `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(join(here, "ran.txt"))}, ${JSON.stringify(script)} + "\\n");\nprocess.exit(0);\n`);
       for (const script of ["count.mjs", "conform.mjs", "summarize.mjs"]) stand(script);
+      fakeCountOutput(here);
       // fs.writeSync as the kernel may answer it: the count step's start line takes only 10 bytes,
       // and the next write after it takes the rest ("short") or fails ("enospc").
       const patch = join(root, mode, "short-write.mjs");
@@ -1255,7 +1404,7 @@ syncBuiltinESMExports();
       const scratch = join(root, mode, "tmp");
       mkdirSync(scratch);
       const child = spawn(process.execPath, ["--import", pathToFileURL(patch).href, join(here, "run-all.mjs"), "r1", "10", "count", "conform", "--unattended"], {
-        cwd: here, env: { PATH: dirname(process.execPath), HOME: scratch, TMPDIR: scratch, BENCH_APP_CPUS: "1" }, stdio: ["ignore", "pipe", "pipe"],
+        cwd: here, env: { PATH: dirname(process.execPath), HOME: scratch, TMPDIR: scratch, BENCH_APP_CPUS: "1", BENCH_APPS: "corten" }, stdio: ["ignore", "pipe", "pipe"],
       });
       let said = "";
       for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (said += d));
@@ -1267,7 +1416,7 @@ syncBuiltinESMExports();
         assert.equal(exit, 0, said);
         // The start line is whole, on its own line, and names this boot.
         assert.equal(lines[1].split(" ").slice(1).join(" "), `start count ${boot}`, text);
-        assert.deepEqual(lines.map((l) => l.split(" ").slice(1, 3).join(" ")), ["boot", "start count", "end count", "start conform", "end conform", "start summary", "finished"], text);
+        assert.deepEqual(lines.map(stepEvent), ["boot", "start count", "end count", "start conform", "end conform", "start summary", "finished"], text);
         assert.deepEqual(ran, ["count.mjs", "conform.mjs", "summarize.mjs"], said);
       } else {
         assert.equal(exit, 1, said);
@@ -1297,7 +1446,94 @@ function importClosure(/** @type {string} */ entry) {
   return [...seen];
 }
 
-test("an unattended run-all.mjs whose count exits 4 starts no later step and does not finish; one whose count exits 0 or 1 goes on", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, async () => {
+const stepEvent = (/** @type {string} */ line) => {
+  const [, step = "", what] = line.split(" ");
+  return step === "boot" || step === "finished" || !what ? step : `${step} ${what}`;
+};
+const countRows = (/** @type {number} */ n) => Array.from({ length: 3 }, () => ({
+  userPerRequest: n, kernelPerRequest: n, failed: 0, requests: 5000, kernelPass: { failed: 0, requests: 5000 },
+}));
+function fakeCountOutput(/** @type {string} */ here) {
+  const file = join(here, "count.mjs");
+  const stand = readFileSync(file, "utf8");
+  writeFileSync(file, 'import { writeFileSync } from "node:fs";\n'
+    + stand.replace("process.exit(0);", `writeFileSync(process.argv.at(-1).slice("--count-output=".length), ${JSON.stringify(JSON.stringify({ "corten/page": countRows(1000), "corten/json": countRows(1000) }))});\nprocess.exit(0);`));
+}
+
+test("summary rebuild and trend never use unadmitted counts, while legacy offline reading is unchanged", () => {
+  const root = mkdtempSync(join(tmpdir(), "count-replay-"));
+  try {
+    const source = join(import.meta.dirname, "summarize.mjs");
+    const bench = resolve(import.meta.dirname, "..");
+    for (const file of importClosure(source)) {
+      const copy = join(root, relative(bench, file));
+      mkdirSync(dirname(copy), { recursive: true });
+      copyFileSync(file, copy);
+    }
+    const results = join(root, "fullstack", "results");
+    const round = "r1";
+    const dir = join(results, round);
+    mkdirSync(dir, { recursive: true });
+    const commit = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" });
+    assert.equal(commit.status, 0, commit.stderr);
+    writeFileSync(join(dir, "commit.txt"), commit.stdout);
+    const old = JSON.stringify({ "corten/json": countRows(123456) });
+    writeFileSync(join(dir, "instructions.json"), old);
+    const other = { corten: { failed: "unrelated build evidence" } };
+    writeFileSync(join(dir, "build.json"), JSON.stringify(other));
+    const rebuild = () => {
+      const r = spawnSync(process.execPath, [join(root, relative(bench, source)), round], { encoding: "utf8", timeout: 15_000, env: { ...process.env, BENCH_TIER: "defaults", BENCH_APPS: "corten" } });
+      assert.equal(r.status, 0, r.stderr);
+      const summary = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
+      assert.deepEqual(summary.build, other);
+      return summary;
+    };
+    const trendSummary = () => roundsIn(results)[0].summary;
+    const trend = () => trendSummary().instructions;
+    const legacy = rebuild();
+    assert.ok(!Object.hasOwn(legacy, "countAdmission"));
+    assert.equal(legacy.instructions["corten/json"].user, 123456);
+    assert.deepEqual(trend(), legacy.instructions);
+    const id = beginCount(dir);
+    assert.deepEqual(trend(), {}, "still on the old summary, before rebuilding");
+    assert.deepEqual(rebuild().instructions, {});
+    assert.equal(checkCountCollection(dir, id)?.rows, null, "an empty instruction section is a valid managed non-count outcome");
+    assert.equal(readFileSync(join(dir, "instructions.json"), "utf8"), old);
+    const file = join(root, "fresh.json");
+    const rows = { "corten/json": [3000, 400, 1000].map((n) => countRows(n)[0]), "corten/page": { failed: "no container" } };
+    writeFileSync(file, JSON.stringify(rows));
+    assert.throws(() => admitCount(dir, id, file, ["corten/json"], 3), /each requested target/);
+    assert.deepEqual(trend(), {});
+    admitCount(dir, id, file, ["corten/json", "corten/page"], 3);
+    const fresh = rebuild();
+    assert.deepEqual(fresh.instructions, {
+      "corten/json": { user: 1000, kernel: 1000, kernelLoad: "second", runs: 3, failed: 0 },
+      "corten/page": { failed: "no container" },
+    });
+    assert.deepEqual(checkCountCollection(dir, id)?.rows, rows);
+    assert.deepEqual(trend(), fresh.instructions);
+    const summaryPath = join(dir, "summary.json");
+    const saved = { ...fresh, instructions: { ...fresh.instructions, "corten/json": { ...fresh.instructions["corten/json"], user: 123456 } } };
+    writeFileSync(summaryPath, JSON.stringify(saved));
+    assert.equal(saved.countAdmission, countIdentity(readCount(dir)));
+    assert.deepEqual(readCount(dir)?.rows, rows, "only the saved summary changed");
+    assert.equal(checkCountCollection(dir, id), null);
+    assert.deepEqual(trend(), {});
+    assert.deepEqual(trendSummary().build, other);
+    assert.equal(JSON.parse(readFileSync(summaryPath, "utf8")).instructions["corten/json"].user, 123456, "trend does not rewrite evidence");
+    assert.deepEqual(rebuild().instructions, fresh.instructions);
+    assert.deepEqual(checkCountCollection(dir, id)?.rows, rows);
+    assert.deepEqual(trend(), fresh.instructions);
+    writeFileSync(join(dir, "instructions.json"), old);
+    assert.deepEqual(trend(), {}, "a standalone write cannot certify itself for the managed round");
+    rmSync(join(dir, "count-admission.json"));
+    assert.deepEqual(rebuild().instructions, {}, "a managed summary cannot fall back to legacy after a receipt is lost");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an unattended count must settle successfully and write fresh rows before any later step", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, async () => {
   const bench = resolve(import.meta.dirname, "..");
   const root = mkdtempSync(join(tmpdir(), "run-all-halt-"));
   try {
@@ -1311,33 +1547,45 @@ test("an unattended run-all.mjs whose count exits 4 starts no later step and doe
       // Stand-ins for the step's scripts: each records that it ran; count.mjs exits with the code under test.
       const stand = (/** @type {string} */ name, /** @type {string} */ exit) => writeFileSync(join(here, name), `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(join(here, "ran.txt"))}, ${JSON.stringify(name)} + "\\n");\nprocess.exit(${exit});\n`);
       stand("count.mjs", String(code));
+      if (code === 0) fakeCountOutput(here);
       stand("conform.mjs", "0");
       stand("summarize.mjs", "0");
+      const result = join(here, "results", "r1");
+      mkdirSync(result, { recursive: true });
+      const sentinel = JSON.stringify({ "corten/json": countRows(123456) });
+      writeFileSync(join(result, "instructions.json"), sentinel);
+      writeFileSync(join(result, "build.json"), "{}");
       const scratch = join(root, String(code), "tmp");
       mkdirSync(scratch);
       // No docker on PATH: the clean slate's docker calls fail and change nothing.
       const child = spawn(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "count", "conform", "--unattended"], {
-        cwd: here, env: { PATH: dirname(process.execPath), HOME: scratch, TMPDIR: scratch, BENCH_APP_CPUS: "1" }, stdio: ["ignore", "pipe", "pipe"],
+        cwd: here, env: { PATH: dirname(process.execPath), HOME: scratch, TMPDIR: scratch, BENCH_APP_CPUS: "1", BENCH_APPS: "corten" }, stdio: ["ignore", "pipe", "pipe"],
       });
       let said = "";
       for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (said += d));
       const exit = await new Promise((done) => child.on("close", done));
       const ran = readFileSync(join(here, "ran.txt"), "utf8").split("\n").filter(Boolean);
       const lines = readFileSync(join(here, "results-r1.progress"), "utf8").split("\n").filter(Boolean);
-      const progress = lines.map((l) => l.split(" ").slice(1, 3).join(" "));
+      const progress = lines.map(stepEvent);
       // The count step's start names the boot it started in.
       assert.equal(lines.find((l) => l.split(" ")[1] === "start")?.split(" ").slice(1).join(" "), `start count ${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}`);
-      if (code === 4) {
+      if (code !== 0) {
         assert.equal(exit, 1, said);
         assert.deepEqual(ran, ["count.mjs"], said);
         assert.deepEqual(progress, ["boot", "start count", "failed"], said);
-        assert.match(readFileSync(join(here, "results", "r1", "skipped.txt"), "utf8"), /step count skipped: count\.mjs exited 4: a perf it started was not seen to end, so the round stops here/);
+        if (code === 4) assert.match(readFileSync(join(result, "skipped.txt"), "utf8"), /step count skipped: count\.mjs exited 4: a perf it started was not seen to end, so the round stops here/);
+        else assert.match(said, /count\.mjs exited with 1; the round stopped in its count step/);
         assert.ok(!said.includes("all done"), said);
+        assert.equal(readCount(result)?.rows, null);
+        assert.equal(readFileSync(join(result, "instructions.json"), "utf8"), sentinel);
+        assert.equal(readFileSync(join(result, "build.json"), "utf8"), "{}");
       } else {
         assert.equal(exit, 0, said);
         assert.deepEqual(ran, ["count.mjs", "conform.mjs", "summarize.mjs"], said);
         assert.deepEqual(progress, ["boot", "start count", "end count", "start conform", "end conform", "start summary", "finished"], said);
         assert.ok(!existsSync(join(here, "results", "r1", "skipped.txt")), said);
+        assert.equal(countFinish(lines.at(-1)), readCount(result)?.id);
+        assert.equal(readCount(result)?.rows["corten/json"][0].userPerRequest, 1000);
       }
     }
   } finally {
@@ -1350,7 +1598,8 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
   const root = mkdtempSync(join(tmpdir(), "run-all-restart-"));
   const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
   try {
-    for (const [name, at] of [["same", boot], ["legacy", ""], ["other", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"], ["cut", null]]) {
+    const otherBoot = boot === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    for (const [name, at] of [["same", boot], ["legacy", ""], ["other", otherBoot], ["other-mismatched", otherBoot], ["cut", null]]) {
       const copy = join(root, name, "bench");
       for (const file of importClosure(join(import.meta.dirname, "run-all.mjs"))) {
         mkdirSync(dirname(join(copy, relative(bench, file))), { recursive: true });
@@ -1361,7 +1610,17 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
       for (const script of ["count.mjs", "conform.mjs", "summarize.mjs"]) stand(script);
       // A start before this one, which stopped in its count step: run-all.mjs killed, or the host restarted.
       // "cut": a start line written short, with no end, as a write before appendLine could leave it.
-      writeFileSync(join(here, "results-r1.progress"), at === null ? "t boot\nt start co" : `t boot\nt ${`start count ${at}`.trimEnd()}\n`);
+      const result = join(here, "results", "r1");
+      const id = beginCount(result);
+      const sentinel = JSON.stringify({ "corten/json": countRows(123456) });
+      if (name === "other-mismatched") {
+        const output = join(here, "old.json");
+        writeFileSync(output, sentinel);
+        admitCount(result, id, output, ["corten/json"], 3);
+      } else writeFileSync(join(result, "instructions.json"), sentinel);
+      const original = name === "other" ? ` ${id}` : name === "other-mismatched" ? ` ${"0".repeat(32)}` : "";
+      writeFileSync(join(here, "results-r1.progress"), at === null ? "t boot\nt start co"
+        : `t boot${original}\nt ${`start count ${at}`.trimEnd()}\n`);
       const scratch = join(root, name, "tmp");
       mkdirSync(scratch);
       const child = spawn(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "count", "conform", "--unattended"], {
@@ -1371,13 +1630,19 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
       for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (said += d));
       const exit = await new Promise((done) => child.on("close", done));
       const ran = existsSync(join(here, "ran.txt")) ? readFileSync(join(here, "ran.txt"), "utf8").split("\n").filter(Boolean) : [];
-      const progress = readFileSync(join(here, "results-r1.progress"), "utf8").split("\n").filter(Boolean).map((l) => l.split(" ").slice(1, 3).join(" "));
+      const lines = readFileSync(join(here, "results-r1.progress"), "utf8").split("\n").filter(Boolean);
+      const progress = lines.map(stepEvent);
       const skipped = readFileSync(join(here, "results", "r1", "skipped.txt"), "utf8");
-      if (name === "other") {
+      if (name.startsWith("other")) {
         assert.equal(exit, 0, said);
         assert.deepEqual(ran, ["conform.mjs", "summarize.mjs"], said);
         assert.deepEqual(progress, ["boot", "start count", "boot", "start conform", "end conform", "start summary", "finished"], said);
         assert.match(skipped, /step count skipped: the droplet restarted while it ran/);
+        const finish = countFinish(lines.at(-1));
+        assert.equal(finish, readCount(result)?.id);
+        assert.equal(finish === id, name === "other");
+        assert.equal(readCount(result)?.rows, null);
+        assert.equal(readFileSync(join(result, "instructions.json"), "utf8"), sentinel);
       } else {
         assert.equal(exit, 1, `${name}: ${said}`);
         assert.deepEqual(ran, [], `${name}: ${said}`);
@@ -1521,7 +1786,7 @@ test("an unattended run-all.mjs whose count exits 4 while a descendant holds its
     assert.notEqual(exit, "pending", `run-all.mjs did not end within ${bound} ms of a count that exited 4: ${said}`);
     assert.equal(exit, 1, said);
     assert.deepEqual(readFileSync(join(here, "ran.txt"), "utf8").split("\n").filter(Boolean), ["count.mjs"], said);
-    assert.deepEqual(readFileSync(join(here, "results-r1.progress"), "utf8").split("\n").filter(Boolean).map((l) => l.split(" ").slice(1, 3).join(" ")), ["boot", "start count", "failed"], said);
+    assert.deepEqual(readFileSync(join(here, "results-r1.progress"), "utf8").split("\n").filter(Boolean).map(stepEvent), ["boot", "start count", "failed"], said);
     assert.match(readFileSync(join(here, "results", "r1", "skipped.txt"), "utf8"), /step count skipped: count\.mjs exited 4: a perf it started was not seen to end/);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -1704,7 +1969,8 @@ test("count.mjs counts user and kernel instructions in two perf sessions, never 
   }
   for (const set of PROBE_SETS) assert.doesNotThrow(() => perfProbeArgs(["-C", "1"], set));
   assert.throws(() => passEvents("both"), /unknown perf pass/);
-  assert.deepEqual(perfProbeArgs(["-C", "1"], ["instructions:k"]), ["stat", "-C", "1", "-x", ",", "--log-fd", "1", "-e", "instructions:k", "--", "sleep", "1"]);
+  // The probe asks for a row a CPU (-A) as the count does, so it sees each row named as the count will (#2232).
+  assert.deepEqual(perfProbeArgs(["-C", "1"], ["instructions:k"]), ["stat", "-C", "1", "-A", "-x", ",", "--log-fd", "1", "-e", "instructions:k", "--", "sleep", "1"]);
 });
 
 test("perf's CPUs are every CPU or a CPU list, so nothing else (another -e) reaches its arguments in a count or a probe", () => {
@@ -1723,7 +1989,8 @@ test("perf's CPUs are every CPU or a CPU list, so nothing else (another -e) reac
   }
 });
 
-const mainText = (cacheEvent = "L1-icache-load-misses:u") => [
+// Constructed count rows, with the default cache name captured on perf 6.8.12 with -A (#2232).
+const mainText = (cacheEvent = "L1-icache-load-misses [cpu]") => [
   "# started on bench host",
   "CPU1,12345,,instructions:u,app.scope,60000,100.00,",
   "CPU1,5678,,cycles:u,app.scope,60000,100.00,",
@@ -1737,7 +2004,8 @@ const pass = (text, requests = 10, failed = 0) => ({ counts: parsePerCpuCounts(t
 const measure = (/** @type {any} */ collect, /** @type {any} */ warn, /** @type {any} */ expected = {}) => measurePerfCounts(collect, warn, { cpus: [1], ...expected });
 
 test("count.mjs reads each count over its own pass's load", () => {
-  for (const cacheEvent of ["L1-icache-load-misses", "L1-icache-load-misses:u"]) {
+  // The two aliases captured on perf 6.8.12, with and without -A, and the name as asked (constructed).
+  for (const cacheEvent of ["L1-icache-load-misses [cpu]", "L1-icache-load-misses", "L1-icache-load-misses:u"]) {
     assert.deepEqual(countRow(pass(mainText(cacheEvent)), pass(kernelInstructions)), {
       requests: 10, failed: 0, kernelPass: { requests: 10, failed: 0 }, userPerRequest: 1235, kernelPerRequest: 123,
       userCyclesPerRequest: 568, kernelCyclesPerRequest: 0, userL1iMissesPerRequest: 9,
@@ -1790,6 +2058,64 @@ test("a count's events are summed over each CPU perf was given, and kept only wh
   const row = countRow({ counts: parsePerCpuCounts(real.replaceAll("instructions:u", "instructions:k").replaceAll(",pt,", ",app.scope,"), [0, 1]), requests: 10, failed: 0 }, { counts: parsePerCpuCounts(real.replaceAll("instructions:u", "instructions:k"), [0, 1]), requests: 10, failed: 0 });
   assert.equal(row.kernelPerRequest, null);
   assert.equal(row.perfDiagnostics["instructions:k"], "CPU 1: <not counted>");
+});
+
+// perf 6.8.12's rows under the count's own arguments (`-A -x , --log-fd 1 --delay=-1
+// --control=fd:3,4 -e <set> -G <cgroup>` once an event, enabled and disabled on its control
+// descriptor), captured for a cgroup that ran a loop on CPU 1. In this capture perf 6.8.12 omits the
+// cache event's modifier and, with -A, adds its PMU's name in brackets (#2232).
+const capturedMain = [
+  "CPU1,3377767514,,cycles:u,system.slice/fix2232-load.scope,1003410720,100.00,,",
+  "CPU1,10411677,,cycles:k,system.slice/fix2232-load.scope,1003410720,100.00,,",
+  "CPU1,9950791311,,instructions:u,system.slice/fix2232-load.scope,1003410720,100.00,2.95,insn per cycle",
+  "CPU1,168544,,L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,1003410720,100.00,,",
+].join("\n");
+const capturedKernel = "CPU1,5867300,,instructions:k,system.slice/fix2232-load.scope,1002123385,100.00,,";
+// The same, given CPUs 0 and 1: the cgroup never ran on CPU 0, so its counters never ran.
+const capturedTwoCpus = [
+  "CPU0,<not counted>,,cycles:u,system.slice/fix2232-load.scope,0,100.00,,",
+  "CPU1,3384523830,,cycles:u,system.slice/fix2232-load.scope,1005516174,100.00,,",
+  "CPU0,<not counted>,,cycles:k,system.slice/fix2232-load.scope,0,100.00,,",
+  "CPU1,10837258,,cycles:k,system.slice/fix2232-load.scope,1005516174,100.00,,",
+  "CPU0,<not counted>,,instructions:u,system.slice/fix2232-load.scope,0,100.00,,",
+  "CPU1,9939947865,,instructions:u,system.slice/fix2232-load.scope,1005516174,100.00,2.94,insn per cycle",
+  "CPU0,<not counted>,,L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,0,100.00,,",
+  "CPU1,173282,,L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,1005516174,100.00,,",
+].join("\n");
+
+test("a count reads perf's instruction-cache row by the name perf prints it with -A, and no other name (#2232)", async () => {
+  const l1i = "L1-icache-load-misses:u";
+  assert.deepEqual(parsePerCpuCounts(capturedMain, [1]).get(l1i), { count: 168544, runningPct: 100, error: null });
+  const row = countRow({ counts: parsePerCpuCounts(capturedMain, [1]), requests: 10, failed: 0 }, { counts: parsePerCpuCounts(capturedKernel, [1]), requests: 10, failed: 0 });
+  assert.deepEqual([row.userL1iMissesPerRequest, row.userPerRequest, row.kernelPerRequest, row.perfRunningPct[l1i], row.perfDiagnostics], [16854, 995079131, 586730, 100, {}]);
+  // Through both passes, as count.mjs reads them.
+  const measured = await measure((p) => ({ text: p === "main" ? capturedMain : capturedKernel, summary: countSummary(10) }), assert.fail);
+  assert.equal(measured.userL1iMissesPerRequest, 16854);
+  // None of these names is read as the event the kit asked for.
+  for (const other of [
+    "L1-icache-load-misses [cpu_core]", // constructed; v6.8 uses the slash form for hybrid PMUs
+    "cpu_core/L1-icache-load-misses/", // v6.8 source: "%s/%s/"
+    "cpu/L1-icache-load-misses/u", // captured on perf 6.8.12 when asked by this name
+    "L1-dcache-load-misses [cpu]", "L1-icache-loads [cpu]", // other events, using v6.8's bracket form
+  ]) {
+    const text = capturedMain.replace("L1-icache-load-misses [cpu]", other);
+    assert.equal(parsePerCpuCounts(text, [1]).get(l1i), undefined, other);
+    const kept = countRow({ counts: parsePerCpuCounts(text, [1]), requests: 10, failed: 0 }, { counts: parsePerCpuCounts(capturedKernel, [1]), requests: 10, failed: 0 });
+    assert.equal(kept.userL1iMissesPerRequest, null, other);
+    assert.equal(kept.perfDiagnostics[l1i], "no perf row", other);
+  }
+  // 7e5996294's guarantee holds for the row read so: a CPU it was given that did not count, a CPU
+  // with no row (CPU 0's dropped from the capture), a row with no running percentage (CPU 1's
+  // emptied), and a CPU given the event twice, bare and with its PMU's name.
+  assert.equal(parsePerCpuCounts(capturedTwoCpus, [0, 1]).get(l1i)?.error, "CPU 0: <not counted>");
+  const noRow = capturedTwoCpus.split("\n").filter((l) => !l.startsWith("CPU0,<not counted>,,L1-icache")).join("\n");
+  assert.equal(parsePerCpuCounts(noRow, [0, 1]).get(l1i)?.error, "no row for CPU 0");
+  const noPct = capturedMain.replace("L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,1003410720,100.00", "L1-icache-load-misses [cpu],system.slice/fix2232-load.scope,1003410720,");
+  const unpct = countRow({ counts: parsePerCpuCounts(noPct, [1]), requests: 10, failed: 0 }, { counts: parsePerCpuCounts(capturedKernel, [1]), requests: 10, failed: 0 });
+  assert.equal(unpct.userL1iMissesPerRequest, null);
+  assert.equal(unpct.perfDiagnostics[l1i], "missing or invalid perf running percentage");
+  const twice = `${capturedMain}\nCPU1,168544,,L1-icache-load-misses,system.slice/fix2232-load.scope,1003410720,100.00,,`;
+  assert.equal(parsePerCpuCounts(twice, [1]).get(l1i)?.error, "two rows for CPU 1");
 });
 
 test("a count's CPUs are -C's list or every online CPU, and a count with none to read runs no load", async () => {
@@ -1949,7 +2275,7 @@ test("count.mjs records partial and missing optional coverage without reporting 
       userInstructions,
       "CPU1,5678,,cycles:u,app.scope,60000,8.00,",
       "CPU1,1200,,cycles:k,app.scope,60000,100.00,",
-      "CPU1,87,,L1-icache-load-misses:u,app.scope,60000,,",
+      "CPU1,87,,L1-icache-load-misses [cpu],app.scope,60000,,",
     ].join("\n"), summary: countSummary(10) };
   }, assert.fail);
   assert.equal(row.userCyclesPerRequest, null);
@@ -2136,21 +2462,79 @@ test("count.mjs falls back to user instructions when an optional event makes per
 });
 
 test("the probe refuses a set perf cannot count or does not answer for, and notes main's whole set the count falls back from", () => {
-  const counted = (names) => ({ status: 0, signal: null, stdout: names.map((e) => `1000,,${e},1000000,100.00,,`).join("\n"), stderr: "" });
+  // Constructed rows a CPU (-A, no cgroup), with the cache name captured on perf 6.8.12.
+  const shown = (/** @type {string} */ e) => (e === "L1-icache-load-misses:u" ? "L1-icache-load-misses [cpu]" : e);
+  const counted = (names) => ({ status: 0, signal: null, stdout: names.map((e) => `CPU1,1000,,${shown(e)},1000000,100.00,,`).join("\n"), stderr: "" });
   for (const names of PROBE_SETS) assert.deepEqual(probeVerdict(names, counted(names)), { refuse: null, note: null });
   // A required event not counted (a counter the VM does not expose still exits 0), a nonzero exit, no answer.
-  assert.match(probeVerdict(["instructions:k"], { status: 0, stdout: "<not supported>,,instructions:k,0,100.00,,", stderr: "" }).refuse, /gave no count for instructions:k/);
+  assert.match(probeVerdict(["instructions:k"], { status: 0, stdout: "CPU1,<not supported>,,instructions:k,0,100.00,,", stderr: "" }).refuse, /gave no count for instructions:k/);
   assert.match(probeVerdict(["instructions:u"], { status: 1, stdout: "", stderr: "perf_event_open failed" }).refuse, /exited 1: perf_event_open failed/);
   assert.match(probeVerdict(["instructions:u"], { status: null, signal: "SIGKILL", stdout: "", stderr: "", error: "did not finish within 30 s" }).refuse, /did not finish within 30 s/);
   // An optional event of main's whole set may be unusable, as in a count.
   const main = passEvents("main");
-  assert.deepEqual(probeVerdict(main, { status: 0, stdout: "1000,,instructions:u,1,100.00,,\n<not supported>,,cycles:k,0,100.00,,", stderr: "" }), { refuse: null, note: null });
+  assert.deepEqual(probeVerdict(main, { status: 0, stdout: "CPU1,1000,,instructions:u,1,100.00,,\nCPU1,<not supported>,,cycles:k,0,100.00,,", stderr: "" }), { refuse: null, note: null });
   // main's whole set failing by itself is what the count repeats its first load for; one that
   // did not answer within its bound is refused, as any set is.
   const failed = probeVerdict(main, { status: 129, stdout: "", stderr: "event syntax error: 'L1-icache-load-misses:u'" });
   assert.equal(failed.refuse, null);
-  assert.match(failed.note, /exited 129: event syntax error.*the count repeats its first load with instructions:u alone/);
+  assert.match(failed.note, /exited 129: event syntax error.*the count goes on with the events it reads, and repeats its first load with instructions:u alone where that is unusable/);
   assert.match(probeVerdict(main, { status: null, stdout: "", stderr: "", error: "no answer: it did not finish within 30 s" }).refuse, /no answer/);
+});
+
+test("the probe reads each CPU's row by the names a count reads, notes for a round and refuses for count-pairs.mjs an event a count would not read (#2232)", () => {
+  // perf 6.8.12's probe output with -A on CPU 1, each set as count.mjs gives it (captured).
+  const captured = {
+    "instructions:u": "CPU1,9876399085,,instructions:u,1001211953,100.00,,",
+    "instructions:k": "CPU1,5921134,,instructions:k,1001364859,100.00,,",
+    [passEvents("main").join(",")]: [
+      "CPU1,3369019072,,cycles:u,1001547691,100.00,,",
+      "CPU1,10993968,,cycles:k,1001551530,100.00,,",
+      "CPU1,9924163428,,instructions:u,1001541331,100.00,2.95,insn per cycle",
+      "CPU1,189026,,L1-icache-load-misses [cpu],1001534115,100.00,,",
+    ].join("\n"),
+  };
+  const out = (/** @type {string} */ stdout) => ({ status: 0, signal: null, stdout, stderr: "" });
+  for (const every of [false, true]) {
+    for (const names of PROBE_SETS) assert.deepEqual(probeVerdict(names, out(`${captured[names.join(",")]}\n`), every), { refuse: null, note: null }, names.join(","));
+  }
+  // main's whole set with its cache row under a name a count does not read (another PMU's, as perf
+  // 6.8 to 6.12 print one, or perf 6.13's form, from their source; edited from the capture), or with
+  // its cache event <not supported> (edited from the capture): a round's count goes on, recording no
+  // L1i, so its probe notes it; count-pairs.mjs needs every event, so its probe refuses it.
+  const main = passEvents("main");
+  for (const [row, why] of [
+    ["L1-icache-load-misses [armv8_pmuv3_0]", `printed a row for "L1-icache-load-misses [armv8_pmuv3_0]", which a count does not read as an event of the set`],
+    ["cpu/L1-icache-load-misses/", `printed a row for "cpu/L1-icache-load-misses/", which a count does not read as an event of the set`],
+  ]) {
+    const text = captured[main.join(",")].replace("L1-icache-load-misses [cpu]", row);
+    assert.deepEqual(probeVerdict(main, out(text)), { refuse: null, note: `perf stat -e ${main.join(",")} ${why}; the count goes on with the events it reads, and repeats its first load with instructions:u alone where that is unusable` }, row);
+    assert.deepEqual(probeVerdict(main, out(text), true), { refuse: `perf stat -e ${main.join(",")} ${why}`, note: null }, row);
+  }
+  const unsupported = captured[main.join(",")].replace("CPU1,189026,,L1-icache-load-misses [cpu]", "CPU1,<not supported>,,L1-icache-load-misses [cpu]");
+  assert.deepEqual(probeVerdict(main, out(unsupported)), { refuse: null, note: null });
+  assert.deepEqual(probeVerdict(main, out(unsupported), true), { refuse: `perf stat -e ${main.join(",")} gave no count for L1-icache-load-misses:u: CPU 1: <not supported>`, note: null });
+  // No row at all for an event the set holds, under EVERY_EVENT: refused (CPU 1's cycles:k row dropped).
+  assert.match(String(probeVerdict(main, out(captured[main.join(",")].split("\n").filter((l) => !l.includes("cycles:k")).join("\n")), true).refuse), /gave no count for cycles:k: no row for it$/);
+  // In v6.8 source a hybrid PMU uses "%s/%s/": a required event under that name is refused too.
+  assert.match(String(probeVerdict(["instructions:u"], out("CPU1,9876399085,,cpu_core/instructions:u/,1001211953,100.00,,")).refuse), /printed a row for "cpu_core\/instructions:u\/"/);
+  // A required event that did not count on one of its CPUs gave no count, naming that CPU (CPU 1's
+  // row from the kernel set's probe, captured; CPU 0's edited, in the form of the <not counted>
+  // rows a captured count printed, less their cgroup).
+  assert.equal(probeVerdict(["instructions:k"], out("CPU0,<not counted>,,instructions:k,0,100.00,,\nCPU1,5921134,,instructions:k,1001364859,100.00,,")).refuse, "perf stat -e instructions:k gave no count for instructions:k: CPU 0: <not counted>");
+  // perf's totals with no CPU column (main's whole set probed without -A, captured) are no rows a
+  // count reads: instructions:u has none, a note for a round; under EVERY_EVENT the set's first
+  // event, cycles:u, already has none and refuses it.
+  const totals = [
+    "3371703422,,cycles:u,1001713984,100.00,,",
+    "11014109,,cycles:k,1001713188,100.00,,",
+    "9875347976,,instructions:u,1001701573,100.00,2.93,insn per cycle",
+    "175727,,L1-icache-load-misses,1001692230,100.00,,",
+  ].join("\n");
+  assert.match(String(probeVerdict(main, out(totals)).note), /gave no count for instructions:u: no row for it/);
+  assert.match(String(probeVerdict(main, out(totals), true).refuse), /gave no count for cycles:u: no row for it$/);
+  // A row with no event name is skipped, as a count skips it (perf writes a second metric of an event so in CSV; constructed).
+  assert.deepEqual(probeVerdict(["instructions:u"], out(`${captured["instructions:u"]}\nCPU1,,,,,,0.50,frontend cycles idle`), true), { refuse: null, note: null });
+  // The probe reads names and counts only: not one row a CPU, nor running times, which the count checks (parsePerCpuCounts).
 });
 
 test("a bounded run kills a command past its bound and gives up one that does not exit, instead of waiting it out", async () => {
@@ -2209,6 +2593,80 @@ test("a bounded run never signals a group whose leader was reaped, and gives up 
   assert.deepEqual(quiet, []);
 });
 
+/**
+ * Whether process `pid` is gone: no such process, or one that has exited but that its parent has
+ * not reaped yet (a zombie, as in a container whose init does not reap) or is reaping now. Linux's
+ * /proc says which, and elsewhere ps's process state. On Linux that is the state of the process's
+ * main thread, so a process whose main thread exited while others run reads as gone; the processes
+ * this is asked about are single-threaded children or Node processes, which keep theirs. The
+ * process can be reaped between the signal check and the read, so a stat file that is no longer
+ * there (ENOENT, or ESRCH from a read of one just gone), and a ps that finds no such process, read
+ * as gone; any other failure is thrown.
+ * @param {number} pid
+ * @param {{ signal?: (pid: number, signal: 0) => unknown, read?: (path: string) => string, ps?: (pid: number) => { status: number | null, stdout?: string | null, stderr?: string | null, error?: Error }, platform?: string }} [steps]
+ */
+function processGone(pid, {
+  signal = (p, s) => process.kill(p, s),
+  read = (path) => readFileSync(path, "utf8"),
+  ps = (p) => spawnSync("ps", ["-o", "stat=", "-p", String(p)], { encoding: "utf8" }),
+  platform = process.platform,
+} = {}) {
+  try { signal(pid, 0); } catch (error) {
+    if (error?.code === "ESRCH") return true;
+    throw error;
+  }
+  if (platform === "linux") {
+    let stat;
+    try { stat = read(`/proc/${pid}/stat`); } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ESRCH") return true;
+      throw error;
+    }
+    // The state follows the command name's closing parenthesis; the name may hold ") Z" itself.
+    // Z is a zombie; X (x on old kernels) is one its parent is reaping, before its PID goes.
+    return "ZXx".includes(stat[stat.lastIndexOf(")") + 2]);
+  }
+  const answer = ps(pid);
+  if (answer.error) throw answer.error;
+  const state = (answer.stdout ?? "").trim();
+  // ps exits 1 and prints nothing when it finds no such process.
+  if (answer.status === 1 && state === "" && (answer.stderr ?? "").trim() === "") return true;
+  assert.equal(answer.status, 0, `ps -p ${pid} failed: ${answer.stderr ?? ""}`);
+  return /^Z/.test(state);
+}
+
+test("a process reaped between the signal check and the stat read reads as gone, and a live one does not", () => {
+  const failure = (code) => Object.assign(new Error(code), { code });
+  const alive = () => true;
+  const vanished = (code) => () => { throw failure(code); };
+  // The race: the signal finds the zombie, its parent reaps it, then the read finds no stat file.
+  assert.equal(processGone(4242, { signal: alive, read: vanished("ENOENT"), platform: "linux" }), true);
+  assert.equal(processGone(4242, { signal: alive, read: vanished("ESRCH"), platform: "linux" }), true);
+  // Any other read failure is not evidence the process is gone.
+  assert.throws(() => processGone(4242, { signal: alive, read: vanished("EACCES"), platform: "linux" }), /EACCES/);
+  // A zombie is gone; a running or sleeping process is not.
+  assert.equal(processGone(4242, { signal: alive, read: () => "4242 (node) Z 1 4242 4242 0 -1", platform: "linux" }), true);
+  // One its parent is reaping, between the zombie and the PID going, is gone too.
+  for (const state of ["X", "x"])
+    assert.equal(processGone(4242, { signal: alive, read: () => `4242 (sleep) ${state} 1 7 1 0 -1`, platform: "linux" }), true, state);
+  for (const state of ["R", "S", "D"])
+    assert.equal(processGone(4242, { signal: alive, read: () => `4242 (a (b) Z) ${state} 1 4242 4242 0 -1`, platform: "linux" }), false, state);
+  // No such process at the signal check is gone before any read.
+  assert.equal(processGone(4242, { signal: vanished("ESRCH"), read: () => assert.fail("no read"), platform: "linux" }), true);
+  // A process the test may not signal still exists: that is an error, not gone.
+  assert.throws(() => processGone(4242, { signal: vanished("EPERM"), read: () => assert.fail("no read"), platform: "linux" }), /EPERM/);
+  // Elsewhere: ps finding no such process is gone, a zombie is gone, a running process is not, and
+  // a ps that fails some other way is an error.
+  assert.equal(processGone(4242, { signal: alive, ps: () => ({ status: 1, stdout: "", stderr: "" }), platform: "darwin" }), true);
+  assert.equal(processGone(4242, { signal: alive, ps: () => ({ status: 0, stdout: "Z+\n" }), platform: "darwin" }), true);
+  assert.equal(processGone(4242, { signal: alive, ps: () => ({ status: 0, stdout: "Ss\n" }), platform: "darwin" }), false);
+  assert.throws(() => processGone(4242, { signal: alive, ps: () => ({ status: 1, stdout: "", stderr: "ps: illegal option\n" }), platform: "darwin" }), /illegal option/);
+  assert.throws(() => processGone(4242, { signal: alive, ps: () => ({ status: null, error: failure("ENOENT") }), platform: "darwin" }), /ENOENT/);
+});
+
+test("a running process, read through the real /proc or ps, is not gone", { skip: process.platform === "win32" && "reads /proc or ps" }, () => {
+  assert.equal(processGone(process.pid), false);
+});
+
 test("on POSIX a bounded run kills the probe's whole group at its bound, and does not wait out a descendant that holds its output after the leader exits", { skip: process.platform === "win32" && "process groups are POSIX" }, async () => {
   // A leader and the child it started, both in its group, both sleeping past the bound: both are killed.
   const killed = await runBounded(process.execPath, ["-e", "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); console.log(c.pid); setTimeout(() => {}, 60000);"], { timeoutMs: 1000, graceMs: 3000 });
@@ -2216,13 +2674,17 @@ test("on POSIX a bounded run kills the probe's whole group at its bound, and doe
   assert.equal(killed.signal, "SIGKILL");
   const descendant = Number(killed.stdout.trim());
   assert.ok(descendant > 0, killed.stdout);
-  // Gone, or a zombie its new parent has not reaped yet (in a container whose init does not reap):
-  // Linux's /proc says so, and elsewhere ps's process state.
-  const zombie = () => process.platform === "linux"
-    ? /^\S+ \(.*\) Z/.test(readFileSync(`/proc/${descendant}/stat`, "utf8"))
-    : /^Z/.test((spawnSync("ps", ["-o", "stat=", "-p", String(descendant)], { encoding: "utf8" }).stdout ?? "").trim());
-  const gone = () => { try { process.kill(descendant, 0); } catch { return true; } return zombie(); };
-  assert.ok(gone(), `the leader's child ${descendant} still runs`);
+  // Gone, or a zombie its new parent has not reaped yet. The run settles when the last copy of its
+  // output closes, which a dying process does before it becomes a zombie, so the child is given 2 s
+  // to get there: far less than the minute it would sleep if the group kill had missed it.
+  // The first reading of it gone stands: a number reused after that is another process.
+  const until = performance.now() + 2000;
+  let gone = processGone(descendant);
+  while (!gone && performance.now() < until) {
+    await new Promise((done) => setTimeout(done, 10));
+    gone = processGone(descendant);
+  }
+  assert.ok(gone, `the leader's child ${descendant} still runs 2 s after the run settled`);
   // A leader that exits 0 at once while a self-bounded child holds its stdout: given up a grace after
   // the exit, not when the child ends, and the group is not signalled after the leader was reaped.
   const started = Date.now();

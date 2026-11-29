@@ -9,7 +9,7 @@ use super::*;
 use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// How long a client waits for a server that should answer, or close, at once.
@@ -82,7 +82,7 @@ async fn one(client: &mut TcpStream) -> String {
 
 /// `count` answers that say their lengths, as `client` receives them: in one read or in several,
 /// which is the server's to choose.
-async fn several(client: &mut TcpStream, count: usize) -> String {
+pub(super) async fn several(client: &mut (impl AsyncRead + Unpin), count: usize) -> String {
     let mut got = Vec::new();
     let mut buf = vec![0u8; 16 * 1024];
     loop {
@@ -849,45 +849,61 @@ async fn an_answer_its_client_has_not_taken_stays_with_the_connection() {
 /// server refuses, in one that closes, or with the client's side closed, has every answer before
 /// that point reach the client, on both connections.
 ///
-/// With the client's side closed, that point is the last request: it has the client's end right
-/// behind it, and a request read with nothing behind it but its client's end is answered by
-/// neither connection (each looks for the end before it answers: `h1_fuzz` has the rule over a
-/// pipe). So of five requests sent with the client's end to a server that holds the connection
-/// (it has answered a request on it and waits for the next), four are answered. On a connection
-/// just accepted the fifth may be answered too, by both alike: tokio takes an accepted socket for
-/// readable before its first event has come, so a first read can take the requests with nothing
-/// yet said of the client's end, which each connection then learns only when its task next
-/// waits. There the four are what is asserted, and that the fifth, where there is one, is whole.
+/// A pipe gives the server the five requests and the client's end together. Both connections
+/// answer exactly four: when they look past the last request, the end is already there. Over
+/// TCP the server can read the requests before it sees the half-close, whether the socket was
+/// just accepted or already held. Either four or five answers can then reach the client. In
+/// both cases the test checks that the connection closes and the answers are whole and in order.
 #[tokio::test]
 async fn answers_made_are_sent_before_the_connection_closes() {
+    let app = || {
+        App::new(Routes::from(
+            Table::new()
+                .route("/", get(|req: Request<Body>| async move { req.uri().query().unwrap_or("hi").to_owned() }))
+                .route("/close", get(|| async { ([(header::CONNECTION, "close")], "bye") })),
+        ))
+    };
+    let bodies = ["first", "second", "third", "fourth", "fifth"];
+    let requests = bodies.map(|body| format!("GET /?{body} HTTP/1.1\r\n{HOST}\r\n"));
+    let sent = requests.concat();
     let mut answers = Vec::new();
     for own in BOTH {
-        let served = Served::start(App::new(routes()), own).await;
-        let mut got = Vec::new();
+        let served = Served::start(app(), own).await;
         let refused = format!("{}GET / HTTP/1.1\r\nx : 1\r\n\r\n", GET.repeat(5));
-        got.push(served.closed(&refused).await);
-        assert_eq!(statuses(&got[0]), [200, 200, 200, 200, 200, 400], "own: {own}");
+        let refused = served.closed(refused).await;
+        assert_eq!(statuses(&refused), [200, 200, 200, 200, 200, 400], "own: {own}");
         let closing = format!("{}GET /close HTTP/1.1\r\n{HOST}\r\n{GET}", GET.repeat(5));
-        got.push(served.closed(&closing).await);
-        assert_eq!(statuses(&got[1]), [200; 6], "own: {own}");
-        let mut client = TcpStream::connect(served.addr).await.unwrap();
-        client.write_all(GET.as_bytes()).await.unwrap();
-        let each = one(&mut client).await.len();
-        client.write_all(GET.repeat(5).as_bytes()).await.unwrap();
+        let closing = served.closed(closing).await;
+        assert_eq!(statuses(&closing), [200; 6], "own: {own}");
+
+        let mut held = TcpStream::connect(served.addr).await.unwrap();
+        let mut expected = Vec::new();
+        for (request, body) in requests.iter().zip(bodies) {
+            held.write_all(request.as_bytes()).await.unwrap();
+            let answer = one(&mut held).await;
+            assert_eq!(statuses(&answer), [200], "own: {own}: {answer}");
+            assert_eq!(answer.split_once("\r\n\r\n").unwrap().1, body, "own: {own}: {answer}");
+            expected.push(dateless(&answer));
+        }
+        for (when, mut client) in [("held", held), ("just accepted", TcpStream::connect(served.addr).await.unwrap())] {
+            client.write_all(sent.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            let (left, closed) = read(&mut client, SOON).await;
+            let count = statuses(&left).len();
+            assert!(closed && matches!(count, 4 | 5), "own: {own}, {when}: {left}");
+            assert_eq!(dateless(&left), expected[..count].concat(), "own: {own}, {when}: {count} whole answers in order");
+        }
+
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        client.write_all(sent.as_bytes()).await.unwrap();
         client.shutdown().await.unwrap();
-        let (left, closed) = read(&mut client, SOON).await;
-        assert!(closed && statuses(&left) == [200; 4], "own: {own}, a connection the server holds: {left}");
-        assert_eq!(left.len(), 4 * each, "own: {own}: four answers, whole");
-        got.push(left);
-        let mut client = TcpStream::connect(served.addr).await.unwrap();
-        client.write_all(GET.repeat(5).as_bytes()).await.unwrap();
-        client.shutdown().await.unwrap();
-        let (left, closed) = read(&mut client, SOON).await;
-        let answered = statuses(&left).len();
-        assert!(closed && (answered == 4 || answered == 5), "own: {own}, a connection just accepted: {left}");
-        assert_eq!(left.len(), answered * each, "own: {own}: {answered} answers, whole");
-        got.push(left[..4 * each].to_owned());
-        answers.push(got.iter().map(|got| dateless(got)).collect::<Vec<_>>());
+        let connect = super::h1_fuzz::serve_app(app(), own, 32 * 1024);
+        connect.send(server).unwrap();
+        let mut left = String::new();
+        tokio::time::timeout(SOON, client.read_to_string(&mut left)).await.unwrap().unwrap();
+        assert_eq!(statuses(&left), [200; 4], "own: {own}, known end: {left}");
+        assert_eq!(dateless(&left), expected[..4].concat(), "own: {own}: four whole answers in order");
+        answers.push((dateless(&refused), dateless(&closing), expected));
         served.stop().await;
     }
     assert_eq!(answers[1], answers[0]);
