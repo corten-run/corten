@@ -14030,15 +14030,21 @@ rules something out.
     in a 101, not the offered list. A relay can supply its upstream's selection instead.
     The own connection commits only a final 101 carrying this request's `Switch`, after middleware.
     That response needs an offered protocol and `Connection: upgrade` (RFC 9110 7.8), no response
-    `close` option (RFC 9112 9.6 requires closure after a response that sends it), and for WebSocket
-    a single matching `Sec-WebSocket-Accept` (RFC 6455 4.1, 4.2.2 and 11.3.3). An invalid selection
-    or a missing or stale marker gives an empty 500 and closes. An unrequested bare 101 still
+    `close` option (RFC 9112 9.6 requires closure after a response that sends it). A WebSocket 101
+    selects unversioned `websocket` alone and needs a single matching `Sec-WebSocket-Accept`
+    (RFC 6455 4.1, 4.2.2 and 11.3.3). The helper on both connections and the own commit use the
+    same check for a single version 13 and a single key that is the canonical base64 of 16 bytes
+    (RFC 6455 4.2.1, 11.3.1 and 11.3.5). An invalid selection or a missing or stale marker gives
+    an empty 500 and closes. An unrequested bare 101 still
     sends just its head and closes. A non-101 final response cancels pending work and stays HTTP.
     These final-response checks are stricter than hyper's. Checking in `Upgrade::switch` would
     precede `Switch::header` and middleware; moving the guards to the shared answer future would
     require carrying the hyper request's offer and commit identity through the router without
     changing raw hyper upgrades. The switch-off connection keeps hyper's `OnUpgrade`; a raw hyper
-    upgrade handle is not present on the own connection.
+    upgrade handle is not present on the own connection. Hyper can fulfill a pending upgrade on a
+    later ordinary close, so the helper waits to register with hyper until `Switch` is converted to
+    a response. Dropping the typed answer, returning an error, or panicking before that conversion
+    cannot run the work. A middleware's replacement after conversion is still bound only by hyper.
 
     A request with `Connection: upgrade, close` can switch on either connection. RFC 9112 9.6
     requires no more HTTP requests and closure after the final response, not the interim 101;
@@ -14077,9 +14083,10 @@ rules something out.
     prefix. The whole refusal must have that version, with no `Connection` line on HTTP/1.0.
     The prefix must reach the status code, or replaying the same writes over a wide pipe to
     hyper must reproduce Corten's complete outcome. In both cases the bytes before the refusal
-    must agree. Corten's refusal is judged on the whole capture, and both
-    connections must close in the snapshot in which its end arrived; hyper's tunnel head must
-    be complete, with CRLF line ends. A refusal hyper cut there of a head that reaches the
+    must agree. A cut Date masks only bytes shaped like the value the servers write; its CR and
+    any bytes behind it remain in the prefix. Corten's refusal is judged on the whole capture,
+    and both connections must close in the snapshot in which its end arrived. Hyper's tunnel
+    head must be complete, with CRLF line ends. A refusal hyper cut there of a head that reaches the
     limit, with the other of the first class's two statuses (stream 28203 of the long run
     below: 400 begun by hyper, 431 whole from Corten), is of the first class only where the
     same replay sent whole what the cut began and differs from Corten's outcome by that class
@@ -14194,7 +14201,11 @@ rules something out.
     read that finished the previous body. The limit still bounds the size of a head Corten
     accepts. That class is of the head that was refused and not of the stream:
     the bytes sent from where the first request neither server answered begins are as many as
-    the limit, and no head ends in the first that many of them. (Two reviews found the gate had
+    the limit, and no head ends in the first that many of them. The judge also needs independent
+    evidence of malformed grammar: an error from `httparse` other than too many header fields,
+    or, for a syntactically complete head, a 400 from hyper with a larger head limit and no body
+    or later request to refuse. Both the direct and replayed comparison require that evidence.
+    (Two reviews found the gate had
     compared the whole stream's length, which let a short head's refusal through behind requests
     that were long together, and had compared text read leniently, which lets bytes that only
     read alike through. A later one found it still counted to the end of everything sent and not of
@@ -14898,7 +14909,12 @@ rules something out.
     listed, none failed, above), the standard gate at `d10bc730f` (8,174 streams, 8,160 alike,
     14 listed, none failed), stream 28203 reduced and
     judged by the head-limit and cut-refusal classes above, and a switch whose client closes its side
-    behind it compared on both connections.
+    behind it compared on both connections;
+    2026-11-29, the judge changes kept in `da1c51005` and `744d54468`: a Date cut inside its value
+    or at its CR still matches, a wrong byte behind that CR does not, and a merely long head does
+    not justify 400, in the plain or replayed comparison. The test build before the WebSocket
+    fixes kept the prior standard and canonical release totals, including the replay of stream
+    28203 (seed 20261124, 14 and 738 listed respectively, none failed).
 
 ## Rules
 
@@ -15289,14 +15305,15 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
-    The own connection never hands over a `CONNECT` socket and never writes a `2xx` for it. An
-    app's final `2xx` or 101 is replaced by an empty, non-cacheable `501 Not Implemented` and
-    connection close, with a `corten::h1` warning giving both statuses. A refused `CONNECT` stays an ordinary
+    With `own_http1(true)`, Corten never hands over a `CONNECT` socket or writes a `2xx` for
+    it, even after a kept HTTP/1.0 request. An app's final `2xx` or 101 is replaced by an empty,
+    non-cacheable `501 Not Implemented` and connection close. For a replaced `CONNECT` or
+    invalid 101, the access event records the wire status if access logging is enabled;
+    otherwise a `corten::h1` warning gives both statuses. A refused `CONNECT` stays an ordinary
     response. On hyper's connection a `2xx` still opens a tunnel with no body, `Content-Length`
     or `Transfer-Encoding` (RFC 9110 9.3.6); apps that use `hyper::upgrade::on` directly for it
-    must keep the opt-in off. A `CONNECT` tunnel route is reached only in origin form
-    (`CONNECT /tunnel`): the authority form a client sends (`CONNECT host:443`) names no path a
-    route can match, so it is a `404` ([Choice 25](#choice-axum-router), migration step 1).
+    must keep the opt-in off. The authority form a client sends (`CONNECT host:443`) names no path
+    a route can match, so it is a `404` ([Choice 25](#choice-axum-router), migration step 1).
 14. <a id="limit-http1"></a>Connections are HTTP/1.1. An app with live streams needs an HTTP/2
     proxy or CDN even when it ends TLS itself. The connection bounds, measured tradeoff and
     reopening criteria are in [Choice 25](#choice-axum-router), protocol step 2; configuration

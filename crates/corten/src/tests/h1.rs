@@ -138,19 +138,22 @@ pub(super) fn undated(got: &[u8]) -> Vec<u8> {
     undated_at(got, got.len()).0
 }
 
+/// Whether a complete or cut value has the shape of the Date the servers emit.
+pub(super) fn date_value_matches(value: &[u8], complete: bool) -> bool {
+    const SHAPE: &[u8; 29] = b"Aaa, 00 Aaa 0000 00:00:00 GMT";
+    value.len() <= SHAPE.len()
+        && (!complete || value.len() == SHAPE.len())
+        && value.iter().zip(SHAPE).all(|(byte, shape)| match shape {
+            b'0' => byte.is_ascii_digit(),
+            b'A' => byte.is_ascii_uppercase(),
+            b'a' => byte.is_ascii_lowercase(),
+            _ => byte == shape,
+        })
+}
+
 /// [`undated`], also mapping a snapshot's end at `cut` into the normalized capture. The
 /// placeholder takes the place of the first value byte; the rest of the value takes no room.
 pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
-    const SHAPE: &[u8; 29] = b"Aaa, 00 Aaa 0000 00:00:00 GMT";
-    let dated = |value: &[u8]| {
-        value.len() == SHAPE.len()
-            && value.iter().zip(SHAPE).all(|(byte, shape)| match shape {
-                b'0' => byte.is_ascii_digit(),
-                b'A' => byte.is_ascii_uppercase(),
-                b'a' => byte.is_ascii_lowercase(),
-                _ => byte == shape,
-            })
-    };
     let (mut out, mut rest) = (Vec::with_capacity(got.len()), got);
     let mut split = cut;
     while let Some(head) = find(rest, b"HTTP/1.") {
@@ -162,7 +165,7 @@ pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
             let (this, behind) = rest.split_at(line);
             rest = behind;
             match this.strip_prefix(b"date: ").and_then(|value| value.strip_suffix(b"\r\n")) {
-                Some(value) if dated(value) => {
+                Some(value) if date_value_matches(value, true) => {
                     let value_end = got.len() - rest.len() - b"\r\n".len();
                     let removed_from = value_end - value.len() + 1;
                     split -= cut.min(value_end).saturating_sub(removed_from);

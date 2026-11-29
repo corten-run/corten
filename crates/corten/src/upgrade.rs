@@ -71,8 +71,7 @@ pub struct Upgrade {
     on: On,
     protocol: HeaderValue,
     websocket: bool,
-    key: Option<HeaderValue>,
-    version: Option<HeaderValue>,
+    websocket_key: Result<HeaderValue, BadHandshake>,
 }
 
 /// Kept as the error's source so its response can carry the handshake's required headers,
@@ -186,9 +185,8 @@ impl Upgrade {
         } else {
             HeaderValue::from_str(item).expect("a validated protocol is a header value")
         };
-        let key = parts.headers.get(header::SEC_WEBSOCKET_KEY).cloned();
-        let version = parts.headers.get(header::SEC_WEBSOCKET_VERSION).cloned();
-        Ok(Upgrade { on, protocol, websocket, key, version })
+        let websocket_key = websocket_key(&parts.headers).cloned();
+        Ok(Upgrade { on, protocol, websocket, websocket_key })
     }
 
     /// The client's first offered protocol, with its original case and optional version. Empty
@@ -203,8 +201,9 @@ impl Upgrade {
     /// matched without regard to case (RFC 6455 4.2.1). The 101 names only `websocket`, the
     /// protocol selected, rather than echoing the client's list (RFC 9110 7.8).
     ///
-    /// A handshake that is not a WebSocket's is a 400; one not version 13, or with no version,
-    /// is a 426 with `Sec-WebSocket-Version: 13`, `Upgrade: websocket` and `Connection: upgrade`,
+    /// A handshake needs exactly one `Sec-WebSocket-Key`, the standard base64 of 16 bytes,
+    /// or it gets a 400. One without exactly one `Sec-WebSocket-Version: 13` gets a 426
+    /// with `Sec-WebSocket-Version: 13`, `Upgrade: websocket` and `Connection: upgrade`,
     /// including on the app's error page. Given a 400 with [`Error::with_status`], it keeps only
     /// `Sec-WebSocket-Version: 13`; any other status (a 404 that hides the socket) carries none of
     /// them.
@@ -217,14 +216,12 @@ impl Upgrade {
             return Err(Error::corten(format!("the request asks to switch to {:?}, not websocket", self.protocol()))
                 .with_status(StatusCode::BAD_REQUEST));
         }
-        if self.version.as_ref().is_none_or(|v| v.as_bytes() != b"13") {
-            return Err(Error::corten(WrongVersion).with_status(StatusCode::UPGRADE_REQUIRED));
-        }
-        // 16 random bytes, base64: 24 characters, the last two padding.
-        let key = match &self.key {
-            Some(key) if key.len() == 24 && key.as_bytes().ends_with(b"==") => key.as_bytes(),
-            _ => {
-                return Err(Error::corten("a WebSocket handshake needs a Sec-WebSocket-Key").with_status(StatusCode::BAD_REQUEST))
+        let key = match &self.websocket_key {
+            Ok(key) => key.as_bytes(),
+            Err(BadHandshake::Version) => return Err(Error::corten(WrongVersion).with_status(StatusCode::UPGRADE_REQUIRED)),
+            Err(BadHandshake::Key) => {
+                return Err(Error::corten("a WebSocket handshake needs one Sec-WebSocket-Key, the base64 of 16 bytes")
+                    .with_status(StatusCode::BAD_REQUEST))
             }
         };
         let mut headers = HeaderMap::with_capacity(3);
@@ -247,13 +244,13 @@ impl Upgrade {
         headers.entry(header::UPGRADE).or_insert(self.protocol);
         let mut res = StatusCode::SWITCHING_PROTOCOLS.into_response();
         *res.headers_mut() = headers;
-        match self.on {
-            On::Hyper(on) => {
+        let start_hyper: Option<Box<dyn FnOnce() + Send>> = match self.on {
+            On::Hyper(on) => Some(Box::new(|| {
                 tokio::spawn(async move {
                     let Ok(upgraded) = on.await else { return };
                     work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run).await;
                 });
-            }
+            })),
             On::Native(native) => {
                 let mut pending = native.0.pending.lock().expect("never poisoned");
                 if matches!(*pending, Pending::Open) {
@@ -262,9 +259,10 @@ impl Upgrade {
                     }));
                     res.extensions_mut().insert(Commit(native.clone()));
                 }
+                None
             }
-        }
-        Switch(res)
+        };
+        Switch { res, start_hyper }
     }
 }
 
@@ -296,8 +294,7 @@ struct Commit(Native);
 
 struct Offer {
     protocols: Vec<HeaderValue>,
-    key: Option<HeaderValue>,
-    version: Option<HeaderValue>,
+    websocket_key: Option<HeaderValue>,
     pending: Mutex<Pending>,
 }
 
@@ -325,8 +322,7 @@ impl Offered {
         }
         let native = Native(Arc::new(Offer {
             protocols: headers.get_all(header::UPGRADE).iter().cloned().collect(),
-            key: headers.get(header::SEC_WEBSOCKET_KEY).cloned(),
-            version: headers.get(header::SEC_WEBSOCKET_VERSION).cloned(),
+            websocket_key: websocket_key(headers).ok().cloned(),
             pending: Mutex::new(Pending::Open),
         }));
         extensions.insert(native.clone());
@@ -347,7 +343,7 @@ impl Offered {
             return false;
         }
         let offer = &self.native.0;
-        let mut selected = false;
+        let (mut selected, mut websocket) = (false, false);
         for value in headers.get_all(header::UPGRADE) {
             let Ok(value) = value.to_str() else { return false };
             for name in protocols(value) {
@@ -361,13 +357,16 @@ impl Offered {
                 {
                     return false;
                 }
-                if name.eq_ignore_ascii_case("websocket") && !offer.accepts_websocket(headers) {
-                    return false;
-                }
                 selected = true;
+                websocket |= name.eq_ignore_ascii_case("websocket");
             }
         }
+        // Unlike a generic Upgrade list, a client checks the WebSocket answer against one token.
         selected
+            && (!websocket
+                || (single_header(headers, header::UPGRADE)
+                    .is_some_and(|value| value.as_bytes().trim_ascii().eq_ignore_ascii_case(b"websocket"))
+                    && offer.accepts_websocket(headers)))
     }
 
     fn close(&self) -> Pending {
@@ -392,15 +391,38 @@ impl Drop for Offered {
 
 impl Offer {
     fn accepts_websocket(&self, headers: &HeaderMap) -> bool {
-        self.version.as_ref().is_some_and(|v| v == "13")
-            && self.key.as_ref().is_some_and(|key| {
-                let key = key.as_bytes();
-                let mut values = headers.get_all(header::SEC_WEBSOCKET_ACCEPT).iter();
-                key.len() == 24
-                    && key.ends_with(b"==")
-                    && values.next().is_some_and(|v| v.as_bytes() == accept(key).as_bytes())
-                    && values.next().is_none()
-            })
+        self.websocket_key.as_ref().is_some_and(|key| {
+            single_header(headers, header::SEC_WEBSOCKET_ACCEPT)
+                .is_some_and(|value| value.as_bytes() == accept(key.as_bytes()).as_bytes())
+        })
+    }
+}
+
+fn single_header(headers: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
+}
+
+enum BadHandshake {
+    Key,
+    Version,
+}
+
+fn websocket_key(headers: &HeaderMap) -> Result<&HeaderValue, BadHandshake> {
+    if single_header(headers, header::SEC_WEBSOCKET_VERSION).is_none_or(|version| version.as_bytes() != b"13") {
+        return Err(BadHandshake::Version);
+    }
+    let key = single_header(headers, header::SEC_WEBSOCKET_KEY).ok_or(BadHandshake::Key)?;
+    let [first @ .., last, b'=', b'='] = key.as_bytes() else { return Err(BadHandshake::Key) };
+    // The final sextet of the base64 of 16 bytes has two data bits and four zero pad bits.
+    if first.len() == 21
+        && first.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+        && matches!(last, b'A' | b'Q' | b'g' | b'w')
+    {
+        Ok(key)
+    } else {
+        Err(BadHandshake::Key)
     }
 }
 
@@ -470,12 +492,17 @@ fn sha1(data: &[u8]) -> [u8; 20] {
 
 /// The answer that switches the connection: a 101, from [`Upgrade::websocket`] or
 /// [`Upgrade::switch`]. Its work starts once the 101 is sent.
-pub struct Switch(Response);
+pub struct Switch {
+    res: Response,
+    // Hyper can fulfill an unused OnUpgrade on a later ordinary close. Do not wait on it if
+    // the handler dropped this Switch, returned an error, or panicked instead of answering it.
+    start_hyper: Option<Box<dyn FnOnce() + Send>>,
+}
 
 impl Switch {
     /// The answer with one more header, such as the `Sec-WebSocket-Protocol` the route chose.
     pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        self.0.headers_mut().insert(name, value);
+        self.res.headers_mut().insert(name, value);
         self
     }
 }
@@ -487,7 +514,10 @@ impl IntoResponse for Switch {
     }
 
     fn into_response(self) -> Response {
-        self.0
+        if let Some(start) = self.start_hyper {
+            start();
+        }
+        self.res
     }
 }
 
@@ -537,7 +567,7 @@ impl<A: IntoResponse> IntoResponse for SwitchOr<A> {
 
     fn into_response(self) -> Response {
         match self {
-            SwitchOr::Switch(switch) => switch.0,
+            SwitchOr::Switch(switch) => switch.into_response(),
             SwitchOr::Answer(answer) => answer.into_response(),
         }
     }

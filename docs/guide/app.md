@@ -2832,10 +2832,11 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    offer, case-insensitively (RFC 6455, 4.2.1). Its 101 sends only `Upgrade: websocket`: a 101
    names the selected protocol, not the offer (RFC 9110, 7.8).
 
-   A WebSocket handshake with a version other than 13 gets a 426 with
+   `websocket()` requires exactly one `Sec-WebSocket-Key`: the standard base64 of 16 bytes, with
+   padding and no nonzero padding bits. A missing, invalid or repeated key gets a 400. A
+   handshake without exactly one `Sec-WebSocket-Version: 13` gets a 426 with
    `Sec-WebSocket-Version: 13`, `Upgrade: websocket` and `Connection: upgrade`, kept on the
-   error page and JSON failures; one with no version is taken as one of another version, which
-   tells the client which to send. A handler that gives that error a 400 (`with_status`) keeps
+   error page and JSON failures. A handler that gives that error a 400 (`with_status`) keeps
    only `Sec-WebSocket-Version: 13`; any other status (a 404 that hides the socket) carries none
    of the three. A route that does not take `Upgrade` never switches: only an `Upgrade` makes
    the 101, so a socket opens only where a route declared one. A URL that is a socket and also
@@ -2863,12 +2864,11 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
 
 With `own_http1(true)`, the final response after middleware must still carry this request's
 `Switch`. A declined or replaced non-101 answer stays HTTP. A requested 101 with no matching
-`Switch`, a missing `Connection: upgrade`, an unoffered protocol, a response `close` option,
-or a missing, incorrect or repeated `Sec-WebSocket-Accept` is replaced by an empty 500 and
-the connection closes. RFC 9110, 7.8 requires selecting an offered protocol and sending the
-`upgrade` option; RFC 9112, 9.6 requires closure after a response that says `close`; RFC 6455,
-4.1, 4.2.2 and 11.3.3 require the single matching accept field. The hyper path does not
-validate a relayed or middleware-modified 101 this way. A bare 101 when there was no offer
+`Switch`, a missing `Connection: upgrade`, an unoffered protocol or a response `close` option
+is replaced by an empty 500 and the connection closes (RFC 9110, 7.8; RFC 9112, 9.6). A WebSocket
+101 must select only unversioned `websocket`, with a valid request handshake and exactly one
+matching `Sec-WebSocket-Accept` (RFC 6455, 4.1, 4.2.2 and 11.3.3), or it gets the same 500.
+The hyper path does not validate a relayed or middleware-modified 101 this way. A bare 101 when there was no offer
 sends just a head and closes without handing over anything. A switch sends no HTTP body,
 `Content-Length`, `Transfer-Encoding` or `Trailer`, even if middleware added one. Work begins
 only after that head and any preceding replies have been flushed.
