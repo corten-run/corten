@@ -491,9 +491,14 @@ struct Conn<I> {
     /// left unread. (One that failed as the app read it closes the connection without a word, as
     /// with hyper, which stops reading there and does not note that it will close.)
     unkept: bool,
-    offered: Option<Offered>,
-    connect: bool,
-    continued: bool,
+    switch: Option<SwitchRequest>,
+}
+
+/// State for checking the handler's final response. Only a committed upgrade
+/// survives that check; an ordinary request leaves this absent.
+pub(crate) enum SwitchRequest {
+    Connect,
+    Upgrade(Offered),
 }
 
 /// What a client that waits to be told to send its body is told (`Expect: 100-continue`), as
@@ -525,9 +530,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             feed: None,
             ends: false,
             unkept: false,
-            offered: None,
-            connect: false,
-            continued: false,
+            switch: None,
             io,
             inbox: Inbox::new(),
             partial: 0,
@@ -594,10 +597,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             return Err(Instead::Hypers);
         }
         let bytes = self.inbox.take(scanned.len);
-        self.connect = scanned.method == Method::CONNECT;
         let Head { parts, keep_alive } =
-            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut self.feed, self.limit, &mut self.offered)?;
-        self.continued = false;
+            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut self.feed, self.limit, &mut self.switch)?;
         let asked = Asked { head: parts.method == Method::HEAD, http11: parts.version == Version::HTTP_11, keep_alive };
         let answering = if self.feed.is_some() {
             service.call(self.request(parts))
@@ -857,7 +858,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 if std::mem::take(&mut feed.reading().expects) && tells {
                     self.lend();
                     self.out.extend_from_slice(GO_ON);
-                    self.continued = true;
+                    if let Some(SwitchRequest::Upgrade(offer)) = &mut self.switch {
+                        offer.expects = false;
+                    }
                 }
                 if self.feed(Some(cx)) {
                     Fed::Again
@@ -1081,9 +1084,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             return Poll::Ready(Err(left));
         }
         let mut turns = 0;
+        let mut running = answering.as_mut().as_pin_mut().expect("the handler is still running");
         loop {
-            if let Poll::Ready(Ok(mut answer)) = answering.as_mut().as_pin_mut().expect("the handler is still running").poll(cx) {
-                if self.offered.is_some() || self.connect || answer.status() == StatusCode::SWITCHING_PROTOCOLS {
+            if let Poll::Ready(Ok(mut answer)) = running.as_mut().poll(cx) {
+                if self.switch.is_some() || answer.status() == StatusCode::SWITCHING_PROTOCOLS {
                     self.final_switch(cx, &mut answer, &mut asked);
                 }
                 answering.set(None);
@@ -1131,7 +1135,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         turn: &mut u32,
     ) -> Written {
         use http_body::Body;
-        if (closing.load(Relaxed) || self.unkept) && self.offered.is_none() {
+        if (closing.load(Relaxed) || self.unkept) && self.switch.is_none() {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
@@ -1157,8 +1161,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     fn final_switch(&mut self, cx: &mut Context<'_>, answer: &mut http::Response<Answered>, asked: &mut Asked) {
         let status = answer.status();
         let switching = status == StatusCode::SWITCHING_PROTOCOLS;
-        if !(switching || self.connect && status.is_success()) {
-            self.offered = None;
+        let connect = matches!(self.switch, Some(SwitchRequest::Connect));
+        if !(switching || connect && status.is_success()) {
+            self.switch = None;
             return;
         }
         let access = answer.extensions_mut().remove::<crate::access::Deferred>();
@@ -1169,17 +1174,17 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 crate::cache::unshared((status, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response());
             (response, warning)
         };
-        let (failure, warning) = if self.connect {
+        let (failure, warning) = if connect {
             refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT tunnels are not supported by Corten's own connection"))
         } else {
             let headers = answer.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);
-            let Some(offer) = &self.offered else {
+            let Some(SwitchRequest::Upgrade(offer)) = &self.switch else {
                 self.feed = None;
                 return;
             };
-            if offer.expects() && !self.continued {
+            if offer.expects {
                 refuse(StatusCode::BAD_REQUEST, None)
             } else if !offer.selects(answer) {
                 refuse(StatusCode::INTERNAL_SERVER_ERROR, Some("a 101 did not carry a valid switch for its current request"))
@@ -1201,7 +1206,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 refuse(StatusCode::BAD_REQUEST, None)
             }
         };
-        self.offered = None;
+        self.switch = None;
         self.feed = None;
         self.ends = true;
         self.unkept = true;
@@ -1490,7 +1495,7 @@ where
         let mut first = true;
         // How many requests have been answered since the task last waited.
         let mut turn = 0;
-        let next = 'requests: loop {
+        'requests: loop {
             // Asked before a head is read, as hyper asks, and not with the request in hand: what is
             // held across a wait is held by every connection, in this future.
             if poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
@@ -1511,7 +1516,7 @@ where
                             conn.close().await;
                             return None;
                         }
-                        break 'requests Next::Hyper(service);
+                        break 'requests;
                     }
                     Err(Instead::Refused(refusal)) => {
                         conn.refuse(refusal).await;
@@ -1558,12 +1563,12 @@ where
                 conn.close().await;
                 return None;
             };
-            if last && conn.offered.is_some() {
+            if last && conn.switch.is_some() {
                 drop(body);
                 // Never poll the HTTP reader again after writing this head. Release the work only
                 // after the same watched IO has finished flushing it (and all earlier answers).
                 conn.send().await.ok()?;
-                break 'requests Next::Switch(conn.offered.take().expect("the offer was checked"));
+                break 'requests;
             }
             if coding != Coding::Length(0) {
                 let mut ahead = None;
@@ -1638,6 +1643,11 @@ where
                 }
                 return None;
             }
+        }
+        let next = match conn.switch {
+            Some(SwitchRequest::Upgrade(offer)) => Next::Switch(offer),
+            Some(SwitchRequest::Connect) => unreachable!("a CONNECT never hands over the socket"),
+            None => Next::Hyper(service),
         };
         Some((conn.io, conn.inbox.rest(), next))
     };
