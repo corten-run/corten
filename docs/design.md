@@ -12228,7 +12228,10 @@ rules something out.
     fail on its counts, from one that is counted, and leaves nobody saying a change is none of
     the kinds a count cannot judge.
 
-    Stands on: bet (a change of none of the listed kinds whose count stays inside the budget
+    Stands on: bet (for an exceptional-path correctness fix, verified replies, representative
+    ordinary controls and independent review can support accepting its measured cost without
+    bounding its cycles: none of these proves an unmeasured path is unaffected);
+    bet (a change of none of the listed kinds whose count stays inside the budget
     costs a request under +1% of its cycles, which nothing has measured, the figure being a
     proposal; a difference between two commits inside the budget is the change's and not the
     build's, which the kit's page says is not known; the list names the ways a change costs

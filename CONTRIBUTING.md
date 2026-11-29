@@ -191,7 +191,7 @@ its exact commit and supplies a base for **later** pushes, not a rerun at the sa
 failed push after a transient lookup error only when an eligible ancestor exists. These CI
 checks establish no Catalog or Evidence coverage.
 
-All of these must pass before a pull request is ready. Run each command separately (shown for
+These are the local commands for the checks above. When running one locally, run it separately (shown for
 PowerShell from the repository root; in another shell use `$PWD` for `${PWD}`,
 `checkout=$(basename "$PWD")` for the first line, and, for the three lines from `$env:SITE_HELD` to
 `Remove-Item`, the one line
@@ -683,9 +683,12 @@ establish a general ranking.
       **Accepting a correctness cost.** A maintainer may accept the cost of fixing incorrect
       behavior or a privacy failure confined to an exceptional request path without a dedicated
       cycle study. Keep `Request path: measured`. Show a regression test that fails on base and
-      passes on head; measure both the affected case and an ordinary unaffected request on both
-      revisions. Give the tool, runs, costs, and what they do not measure. The ordinary path
-      must stay inside the counted budgets above. Keep all readings, including any miss.
+      passes on head. On base and head, verify the replies and measure equivalent requests:
+      the affected case, its nearest unaffected counterpart, and ordinary requests through
+      the same machinery up to the branch. Say which ordinary paths those controls cover.
+      Report the tool, runs, costs, and what they do not measure. Keep the ordinary-path
+      instruction, allocation and idle-memory budgets above; a missing relevant measurement
+      is not a pass. Keep all readings, including any miss.
       An independent reviewer checks the fix, its scope and the evidence. Before merge, record
       the maintainer's decision on the PR for the exact head: what cost is accepted, on which
       path, why it is necessary, and what remains unmeasured. Without that decision the usual
