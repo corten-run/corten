@@ -1467,8 +1467,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
 /// 9 and 30; the suite's run of 8,174 lists 6, none and 1.
 fn bounded(found: &Found) {
     let first = found.listed - found.bare_lfs - found.both_framings;
-    let classes =
-        [(LIMIT_OR_GRAMMAR, first, 200), (BARE_LF, found.bare_lfs, 2_000), (BOTH_FRAMINGS, found.both_framings, 2_000)];
+    let classes = [(LIMIT_OR_GRAMMAR, first, 200), (BARE_LF, found.bare_lfs, 2_000), (BOTH_FRAMINGS, found.both_framings, 2_000)];
     for (class, listed, one_in) in classes {
         assert!(listed * one_in < found.streams, "{listed} of {} streams differ by {class:?}", found.streams);
     }
