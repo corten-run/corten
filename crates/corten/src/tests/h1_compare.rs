@@ -1,0 +1,550 @@
+//! Fixed HTTP/1.1 boundary comparisons beside the generated gate. Check both what reaches the
+//! client and which tagged requests the connection dispatches to the app.
+
+use super::h1::{find, undated, Dice};
+use super::h1_fuzz::{app, exchange, last_request, mutate, serve_app, Outcome, Piped, Sent, Stream, WIDE};
+use super::{header, http, Duration, OuterFn, Request, ServiceExt, StatusCode};
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
+use tokio::sync::{mpsc, Notify};
+
+const HEAD_LIMIT: usize = 32 * 1024;
+const TAG: &str = "x-compare-tag";
+const END: &str = "\r\n\r\n";
+const QUIET: Duration = Duration::from_millis(1);
+const SOON: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct IoNotes {
+    first_read: Mutex<Option<(usize, usize)>>,
+    write_pending: AtomicBool,
+}
+
+/// The same pipe, recording the first read's offered and filled lengths and the most recent
+/// write poll. The wrapper preserves the pipe's IO behavior and does not add any waits.
+struct ObservedIo {
+    pipe: DuplexStream,
+    notes: Option<Arc<IoNotes>>,
+}
+
+impl AsyncRead for ObservedIo {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let offered = buf.remaining();
+        let result = Pin::new(&mut self.pipe).poll_read(cx, buf);
+        let took = offered - buf.remaining();
+        if let Some(notes) = self.notes.as_ref().filter(|_| took != 0) {
+            notes.first_read.lock().unwrap().get_or_insert((offered, took));
+        }
+        result
+    }
+}
+
+impl AsyncWrite for ObservedIo {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.pipe).poll_write(cx, bytes);
+        self.record_write(&result);
+        result
+    }
+
+    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.pipe).poll_write_vectored(cx, bufs);
+        self.record_write(&result);
+        result
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.pipe.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.pipe).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.pipe).poll_shutdown(cx)
+    }
+}
+
+impl ObservedIo {
+    fn record_write(&self, result: &Poll<io::Result<usize>>) {
+        if let Some(notes) = &self.notes {
+            notes.write_pending.store(result.is_pending(), Relaxed);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Ledger {
+    calls: Mutex<Vec<(String, usize)>>,
+    turn: AtomicUsize,
+    called: Notify,
+}
+
+struct Server {
+    connect: mpsc::UnboundedSender<DuplexStream>,
+    ledger: Arc<Ledger>,
+    next_notes: Arc<Mutex<Option<Arc<IoNotes>>>>,
+}
+
+impl Server {
+    fn new(own: bool, limit: usize, observe: bool) -> Self {
+        let ledger = Arc::new(Ledger::default());
+        let layer = OuterFn({
+            let ledger = ledger.clone();
+            move |req: Request, inner: crate::Router| {
+                // The gate's final request has a tag in its target instead of a header.
+                let tag = req.headers().get(TAG).cloned().unwrap_or_else(|| {
+                    assert_eq!(req.uri().path_and_query().unwrap().as_str(), "/seen?last=0");
+                    http::HeaderValue::from_static("last")
+                });
+                let not_modified = req.uri().path() == "/empty";
+                ledger.calls.lock().unwrap().push((tag.to_str().unwrap().to_owned(), ledger.turn.load(Relaxed)));
+                ledger.called.notify_one();
+                async move {
+                    let mut answer = inner.oneshot(req).await.unwrap();
+                    if not_modified {
+                        *answer.status_mut() = StatusCode::NOT_MODIFIED;
+                        answer.headers_mut().insert(header::ETAG, http::HeaderValue::from_static("\"v1\""));
+                    }
+                    answer.headers_mut().insert(TAG, tag);
+                    answer
+                }
+            }
+        });
+        let app = app().layer(layer);
+        let next_notes = Arc::new(Mutex::new(None));
+        let connect = if observe {
+            let (connect, accepted) = mpsc::unbounded_channel();
+            let next = next_notes.clone();
+            let wrap = move |pipe| {
+                let notes = next.lock().unwrap().take();
+                std::future::ready(Ok::<_, std::convert::Infallible>((ObservedIo { pipe, notes }, ())))
+            };
+            let app = app.own_http1(own).max_request_head(limit);
+            tokio::spawn(crate::app::run(vec![Piped(accepted)], wrap, app, std::future::pending()));
+            connect
+        } else {
+            serve_app(app, own, limit)
+        };
+        Self { connect, ledger, next_notes }
+    }
+
+    fn pair(limit: usize) -> [Self; 2] {
+        [false, true].map(|own| Self::new(own, limit, false))
+    }
+
+    fn observed_pair(limit: usize) -> [Self; 2] {
+        [false, true].map(|own| Self::new(own, limit, true))
+    }
+
+    fn observe_next(&self) -> Arc<IoNotes> {
+        let notes = Arc::new(IoNotes::default());
+        let prior = self.next_notes.lock().unwrap().replace(notes.clone());
+        assert!(prior.is_none(), "the previous connection took its recorder");
+        notes
+    }
+
+    fn take_calls(&self) -> Vec<(String, usize)> {
+        std::mem::take(&mut *self.ledger.calls.lock().unwrap())
+    }
+}
+
+fn head(method: &str, target: &str, tag: &str, fields: &str) -> String {
+    format!("{method} {target} HTTP/1.1\r\nhost: localhost\r\n{TAG}: {tag}\r\n{fields}\r\n")
+}
+
+fn sized_head(method: &str, path: &str, tag: &str, bytes: usize) -> String {
+    let overhead = head(method, path, tag, "x-pad: \r\n").len();
+    head(method, path, tag, &format!("x-pad: {}\r\n", "v".repeat(bytes - overhead)))
+}
+
+fn stream(writes: Vec<Vec<u8>>) -> Stream {
+    assert!(writes.iter().all(|write| !write.is_empty() && write.len() < WIDE));
+    Stream { index: 0, writes, closes: false, pipe: WIDE }
+}
+
+fn split(sent: &str, at: usize) -> Stream {
+    let (left, right) = sent.as_bytes().split_at(at);
+    let stream = stream(vec![left.to_vec(), right.to_vec()]);
+    assert_eq!(stream.writes[0].len(), at);
+    assert_eq!(stream.writes.concat(), sent.as_bytes());
+    stream
+}
+
+#[derive(Clone, Copy)]
+enum Reply {
+    Text,
+    Head,
+    Json,
+    NoContent,
+    NotModified,
+    Seen,
+    UriTooLong,
+    TooLarge,
+}
+
+use Reply::*;
+
+impl Reply {
+    fn refused(self) -> bool {
+        matches!(self, UriTooLong | TooLarge)
+    }
+}
+
+/// Prove each answer is complete, not just that the two connections send the same bytes. These
+/// fixtures use only sized or bodiless answers, including HEAD with a nonzero advertised length.
+fn check_answers(label: &str, mut wire: &[u8], expected: &[(&str, Reply)]) {
+    for &(tag, reply) in expected {
+        let (status, length, body) = match reply {
+            Text => (200, Some(b"2".as_slice()), b"hi".as_slice()),
+            Head => (200, Some(b"2".as_slice()), b"".as_slice()),
+            Json => (200, Some(b"11".as_slice()), br#"{"ok":true}"#.as_slice()),
+            NoContent => (204, None, b"".as_slice()),
+            NotModified => (304, None, b"".as_slice()),
+            Seen => (200, Some(b"28".as_slice()), b"".as_slice()),
+            UriTooLong => (414, Some(b"0".as_slice()), b"".as_slice()),
+            TooLarge => (431, Some(b"0".as_slice()), b"".as_slice()),
+        };
+        let mut fields = [httparse::EMPTY_HEADER; 32];
+        let mut parsed = httparse::Response::new(&mut fields);
+        let httparse::Status::Complete(end) = parsed.parse(wire).unwrap() else {
+            panic!("{label}, {tag}: incomplete answer head");
+        };
+        assert_eq!(parsed.code, Some(status), "{label}, {tag}: status");
+        let field = |name| {
+            let mut values = parsed.headers.iter().filter(|field| field.name == name);
+            let first = values.next().map(|field| field.value);
+            assert!(values.next().is_none(), "{label}, {tag}: repeated {name}");
+            first
+        };
+        assert_eq!(field(TAG), (!tag.is_empty()).then_some(tag.as_bytes()), "{label}, {tag}: response tag");
+        assert_eq!(field("content-length"), length, "{label}, {tag}: content-length");
+        assert_eq!(field("transfer-encoding"), None, "{label}, {tag}: transfer-encoding");
+        if matches!(reply, NotModified) {
+            assert_eq!(field("etag"), Some(b"\"v1\"".as_slice()), "{label}, {tag}: etag");
+        }
+        let size = if matches!(reply, Seen) { 28 } else { body.len() };
+        let (got, rest) = wire[end..].split_at_checked(size).unwrap_or_else(|| panic!("{label}, {tag}: incomplete body"));
+        if matches!(reply, Seen) {
+            assert!(got.starts_with(b"seen ") && got.ends_with(b" body 0"), "{label}, {tag}: bad fingerprint");
+            assert!(got[5..21].iter().all(u8::is_ascii_hexdigit), "{label}, {tag}: bad fingerprint");
+        } else {
+            assert_eq!(got, body, "{label}, {tag}: body");
+        }
+        wire = rest;
+    }
+    assert!(wire.is_empty(), "{label}: {} unexpected bytes after the answers", wire.len());
+}
+
+fn closes_before_sentinel(expected: &[(&str, Reply)]) -> bool {
+    expected.last().is_some_and(|(_, reply)| reply.refused())
+}
+
+fn check_wire(label: &str, outcome: &Outcome, expected: &[(&str, Reply)]) {
+    let refused = closes_before_sentinel(expected);
+    assert_eq!(outcome.closed, refused, "{label}: close before sending the sentinel");
+    assert!(outcome.closed_after, "{label}: no close after the final answer");
+    check_answers(label, &outcome.before.0, expected);
+    check_answers(label, &outcome.after.0, if refused { &[] } else { &[("last", Seen)] });
+}
+
+fn check_tags<'a>(label: &str, calls: &[(String, usize)], wanted: impl IntoIterator<Item = &'a str>) {
+    let tags = calls.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>();
+    assert_eq!(tags, wanted.into_iter().collect::<Vec<_>>(), "{label}: dispatch order and count");
+}
+
+fn check_calls(label: &str, calls: &[(String, usize)], expected: &[(&str, Reply)]) {
+    let tags = expected.iter().filter(|(_, reply)| !reply.refused()).map(|(tag, _)| *tag);
+    check_tags(label, calls, tags.chain((!closes_before_sentinel(expected)).then_some("last")));
+}
+
+async fn compare(servers: &[Server; 2], label: &str, stream: &Stream, expected: &[(&str, Reply)]) -> [Vec<(String, usize)>; 2] {
+    let (hyper, own) = (exchange(&servers[0].connect, stream).await, exchange(&servers[1].connect, stream).await);
+    assert_eq!(own, hyper, "{label}: wire bytes and close, with only Date normalized");
+    let calls = servers.each_ref().map(Server::take_calls);
+    for (name, wire, calls) in [("hyper", &hyper, &calls[0]), ("own", &own, &calls[1])] {
+        let label = format!("{label}, {name}");
+        check_wire(&label, wire, expected);
+        check_calls(&label, calls, expected);
+    }
+    calls
+}
+
+/// Take only the answers ready while the client is holding the next write. Paused time advances
+/// once the server and the reader are both waiting, so the timeout is not a wall-clock delay.
+async fn read_quiet(client: &mut DuplexStream, label: &str) -> Sent {
+    let mut wire = Vec::new();
+    let read = async {
+        let mut bytes = [0; 4096];
+        loop {
+            let count = client.read(&mut bytes).await.unwrap();
+            if count == 0 {
+                break;
+            }
+            wire.extend_from_slice(&bytes[..count]);
+        }
+    };
+    assert!(tokio::time::timeout(QUIET, read).await.is_err(), "{label}: closed before the next write");
+    Sent(undated(&wire))
+}
+
+async fn staged_pipeline(
+    server: &Server,
+    label: &str,
+    sent: &str,
+    at: usize,
+    expected: &[(&str, Reply)],
+    early: usize,
+) -> [Sent; 3] {
+    let (mut client, peer) = tokio::io::duplex(WIDE);
+    server.connect.send(peer).unwrap();
+    let (left, right) = sent.split_at(at);
+    assert_eq!(left.matches(END).count(), early, "{label}: complete heads in the first write");
+    let mut wires = [Sent::default(), Sent::default()];
+    let writes = [("first write", left, &expected[..early]), ("second write", right, &expected[early..])];
+    for (received, (phase, write, expected)) in wires.iter_mut().zip(writes) {
+        let label = format!("{label}, {phase}");
+        client.write_all(write.as_bytes()).await.unwrap();
+        *received = read_quiet(&mut client, &label).await;
+        check_answers(&label, &received.0, expected);
+        check_tags(&label, &server.take_calls(), expected.iter().map(|(tag, _)| *tag));
+    }
+    client.write_all(last_request(0).as_bytes()).await.unwrap();
+    let mut wire = Vec::new();
+    tokio::time::timeout(SOON, client.read_to_end(&mut wire)).await.expect("the sentinel closes the connection").unwrap();
+    wire = undated(&wire);
+    check_answers(label, &wire, &[("last", Seen)]);
+    check_tags(label, &server.take_calls(), ["last"]);
+    let [first, second] = wires;
+    [first, second, Sent(wire)]
+}
+
+#[tokio::test(start_paused = true)]
+async fn mixed_pipeline_ends_around_the_first_read_sizes() {
+    // Corten's FIRST and locked hyper 1.12.0's INIT_BUFFER_SIZE, respectively.
+    const CORTEN_READ: usize = 2_560;
+    const HYPER_READ: usize = 8_192;
+    let servers = Server::observed_pair(HEAD_LIMIT);
+    let prefix = head("GET", "/json", "json", "") + &head("HEAD", "/", "head", "");
+    let suffix = head("GET", "/none", "none", "");
+    let expected = [("json", Json), ("head", Head), ("seam", Text), ("none", NoContent)];
+    for at in [CORTEN_READ, HYPER_READ] {
+        for offset in [-1, 0, 1] {
+            let end = at.checked_add_signed(offset).unwrap();
+            let padded = sized_head("GET", "/", "seam", end - prefix.len());
+            assert_eq!(prefix.len() + find(padded.as_bytes(), END.as_bytes()).unwrap() + END.len(), end);
+            let sent = format!("{prefix}{padded}{suffix}");
+            assert!(sent.len() > at, "the first write can fill the read at the selected boundary");
+            let label = format!("read {at}, request ends at {end}");
+            let notes = servers.each_ref().map(Server::observe_next);
+            compare(&servers, &label, &stream(vec![sent.as_bytes().to_vec()]), &expected).await;
+            for (name, note, offered) in [("hyper", &notes[0], HYPER_READ), ("own", &notes[1], CORTEN_READ)] {
+                assert_eq!(
+                    *note.first_read.lock().unwrap(),
+                    Some((offered, offered.min(sent.len()))),
+                    "{label}, {name}: first read offered and taken in the single write"
+                );
+            }
+
+            let early = if offset <= 0 { 3 } else { 2 };
+            let hyper = staged_pipeline(&servers[0], &format!("{label}, hyper"), &sent, at, &expected, early).await;
+            let own = staged_pipeline(&servers[1], &format!("{label}, own"), &sent, at, &expected, early).await;
+            assert_eq!(own, hyper, "{label}: split replies, with only Date normalized");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn mixed_pipelines_dispatch_at_most_sixteen_before_another_task_runs() {
+    let servers = Server::pair(HEAD_LIMIT);
+    // This is a fairness ceiling, not a check of exactly where either connection yields.
+    // The notified task's turn can also advance when a connection waits for another reason.
+    let watchers = servers.each_ref().map(|server| {
+        let ledger = server.ledger.clone();
+        tokio::spawn(async move {
+            loop {
+                ledger.called.notified().await;
+                ledger.turn.fetch_add(1, Relaxed);
+            }
+        })
+    });
+    for count in [15, 16, 17, 33] {
+        let tags = (0..count).map(|i| format!("turn-{i:02}")).collect::<Vec<_>>();
+        let mut sent = String::new();
+        let expected = tags
+            .iter()
+            .enumerate()
+            .map(|(i, tag)| {
+                let (method, path, reply) = [("GET", "/", Text), ("GET", "/json", Json), ("HEAD", "/", Head)][i % 3];
+                sent.push_str(&head(method, path, tag, ""));
+                (tag.as_str(), reply)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sent.matches(END).count(), count);
+        assert!(sent.len() < crate::h1::FIRST, "all heads fit in the first read");
+        let label = format!("pipeline of {count}");
+        let calls = compare(&servers, &label, &stream(vec![sent.into_bytes()]), &expected).await;
+        for (name, calls) in [("hyper", &calls[0]), ("own", &calls[1])] {
+            let longest = calls[..count].chunk_by(|a, b| a.1 == b.1).map(<[_]>::len).max().unwrap();
+            assert!(longest <= 16, "{label}, {name}: {longest} dispatches without another task's turn");
+        }
+    }
+    for watcher in watchers {
+        watcher.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn complete_heads_at_other_limits() {
+    for limit in [512usize, 4_096, 16_384, 65_536] {
+        let servers = Server::pair(limit);
+        for offset in [-1, 0, 1] {
+            let size = limit.checked_add_signed(offset).unwrap();
+            let probe = sized_head("GET", "/", "limit", size);
+            assert_eq!(find(probe.as_bytes(), END.as_bytes()).unwrap() + END.len(), size);
+            for behind in [false, true] {
+                let mut sent = String::new();
+                let mut expected = Vec::new();
+                if behind {
+                    sent.push_str(&head("GET", "/json", "prior", ""));
+                    expected.push(("prior", Json));
+                }
+                sent.push_str(&probe);
+                expected.push(if offset > 0 { ("", TooLarge) } else { ("limit", Text) });
+                let label = format!("head of {size}, cap {limit}, behind an answer: {behind}");
+                compare(&servers, &label, &stream(vec![sent.into_bytes()]), &expected).await;
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn target_and_header_name_at_and_over_the_limit_in_separate_writes() {
+    let servers = Server::pair(128 * 1024);
+    let target = |len| format!("/seen?p={}", "v".repeat(len - "/seen?p=".len()));
+    for extra in [0, 1] {
+        let (target_len, name_len) = (65_534 + extra, 65_535 + extra);
+        let (target, name) = (target(target_len), "n".repeat(name_len));
+        let cases = [
+            ("target", target_len, head("GET", &target, "target", ""), target, UriTooLong),
+            ("name", name_len, head("GET", "/seen", "name", &format!("{name}: 1\r\n")), name, TooLarge),
+        ];
+        for (tag, len, sent, field, refusal) in cases {
+            assert_eq!(field.len(), len);
+            let start = find(sent.as_bytes(), field.as_bytes()).unwrap();
+            let expected = [if extra == 0 { (tag, Seen) } else { ("", refusal) }];
+            for offset in [1, len / 2, len - 1] {
+                let label = format!("{tag} of {len} bytes split {offset} bytes into its field");
+                compare(&servers, &label, &split(&sent, start + offset), &expected).await;
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_fixed_edits_of_ordinary_header_lines() {
+    let servers = Server::pair(HEAD_LIMIT);
+    let first = |fields| head("GET", "/seen", "one", fields);
+    let second = |fields| head("GET", "/seen", "two", fields);
+    let cases = [
+        (
+            "duplicate x-a then swap it with x-b",
+            [4, 17],
+            [first("x-a: 1\r\nx-b: 2\r\n"), first("x-a: 1\r\nx-a: 1\r\nx-b: 2\r\n"), first("x-b: 2\r\nx-a: 1\r\nx-a: 1\r\n")],
+            &[("one", Seen)][..],
+        ),
+        (
+            "drop x-b then swap x-c and x-d in the next request",
+            [105, 713],
+            [
+                first("x-a: 1\r\nx-b: 2\r\n") + &second("x-c: 3\r\nx-d: 4\r\n"),
+                first("x-a: 1\r\n") + &second("x-c: 3\r\nx-d: 4\r\n"),
+                first("x-a: 1\r\n") + &second("x-d: 4\r\nx-c: 3\r\n"),
+            ],
+            &[("one", Seen), ("two", Seen)][..],
+        ),
+    ];
+    for (label, [a, b], [base, first, second], expected) in cases {
+        let once = mutate(&mut Dice(a), base.into_bytes());
+        assert_eq!(once, first.as_bytes(), "{label}: first edit");
+        let twice = mutate(&mut Dice(b), once);
+        assert_eq!(twice, second.as_bytes(), "{label}: second edit");
+        compare(&servers, label, &stream(vec![twice]), expected).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn not_modified_head_and_get_in_every_order() {
+    let servers = Server::pair(HEAD_LIMIT);
+    let cases = [("GET", "/empty", "not-modified", NotModified), ("HEAD", "/", "head", Head), ("GET", "/", "get", Text)];
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let requests = order.map(|i| cases[i]);
+        let sent = requests.iter().map(|&(method, path, tag, _)| head(method, path, tag, "")).collect::<String>();
+        let expected = requests.map(|(_, _, tag, reply)| (tag, reply));
+        let label = format!("304, HEAD, GET ordering {order:?}");
+        compare(&servers, &label, &stream(vec![sent.into_bytes()]), &expected).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_client_does_not_hold_up_a_second_client() {
+    const PIPE: usize = 4_096;
+    let mut wires = Vec::new();
+    let tags = (0..48).map(|i| format!("stalled-{i:02}")).collect::<Vec<_>>();
+    let stalled = tags
+        .iter()
+        .enumerate()
+        .map(|(i, tag)| {
+            let fields = if i + 1 == tags.len() { "connection: close\r\n" } else { "" };
+            head("GET", "/", tag, fields)
+        })
+        .collect::<String>();
+    let stalled_answers = tags.iter().map(|tag| (tag.as_str(), Text)).collect::<Vec<_>>();
+    let progressing = head("GET", "/json", "progress-json", "") + &head("GET", "/", "progress-text", "");
+    let expected = [("progress-json", Json), ("progress-text", Text)];
+    assert!(stalled.len() < PIPE, "the whole stalled pipeline fits without waiting on writes");
+    for (name, server) in ["hyper", "own"].into_iter().zip(Server::observed_pair(HEAD_LIMIT)) {
+        // A separate connection gives the length including this build's default app headers.
+        // The gate replaces the 29-byte Date value with one byte.
+        let sample = stream(vec![head("GET", "/", &tags[0], "").into_bytes()]);
+        let sample = exchange(&server.connect, &sample).await;
+        check_wire(name, &sample, &[(&tags[0], Text)]);
+        check_calls(name, &server.take_calls(), &[(&tags[0], Text)]);
+        assert!(find(&sample.before.0, b"\r\ndate: -\r\n").is_some());
+        let each = sample.before.0.len() + 28;
+
+        let (mut client, peer) = tokio::io::duplex(PIPE);
+        client.write_all(stalled.as_bytes()).await.unwrap();
+        let notes = server.observe_next();
+        server.connect.send(peer).unwrap();
+        tokio::time::sleep(QUIET).await;
+        assert!(notes.write_pending.load(Relaxed), "{name}: the stalled client's server write is pending");
+        let started = server.take_calls();
+        // In docs/design.md#choice-own-http1, hyper starts at most one beyond what the socket
+        // takes; Corten's connection also buffers up to 16 KiB before waiting. A smaller bound is valid.
+        let bound = if name == "hyper" { PIPE / each + 1 } else { (PIPE + crate::h1::FLUSH_AT).div_ceil(each) };
+        assert!(bound < tags.len(), "{name}: the client sent enough requests to reach backpressure");
+        assert!((1..=bound).contains(&started.len()), "{name}: {} dispatches, bound {bound}", started.len());
+        check_tags(name, &started, tags[..started.len()].iter().map(String::as_str));
+
+        let wire = exchange(&server.connect, &stream(vec![progressing.as_bytes().to_vec()])).await;
+        assert!(notes.write_pending.load(Relaxed), "{name}: the write is still pending after the second client finished");
+        check_wire(name, &wire, &expected);
+        check_calls(name, &server.take_calls(), &expected);
+
+        // Only now does the stalled client read. Its last request asked to close, so the whole
+        // pipeline must finish and the write must stop waiting, not just disappear.
+        let mut drained = Vec::new();
+        tokio::time::timeout(SOON, client.read_to_end(&mut drained)).await.expect("the stalled pipeline drains").unwrap();
+        let drained = Sent(undated(&drained));
+        check_answers(name, &drained.0, &stalled_answers);
+        check_tags(name, &server.take_calls(), tags[started.len()..].iter().map(String::as_str));
+        assert!(!notes.write_pending.load(Relaxed), "{name}: the stalled client's write resumed");
+        wires.push((wire, drained));
+    }
+    assert_eq!(wires[0], wires[1], "both clients' complete answers and close");
+}
