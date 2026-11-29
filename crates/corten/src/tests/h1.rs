@@ -2570,19 +2570,19 @@ fn lines(headers: &::http::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+fn usual_name_spellings() -> impl Iterator<Item = String> {
+    USUAL_NAMES.iter().flat_map(|(lower, capitals)| {
+        let mixed = lower.chars().enumerate().map(|(at, c)| if at % 2 == 1 { c.to_ascii_uppercase() } else { c }).collect();
+        [lower.to_string(), capitals.to_string(), lower.to_ascii_uppercase(), mixed]
+    })
+}
+
 /// Every name the connection takes by its bytes, in both spellings it takes and in two it leaves
 /// to `http` (upper case and mixed), and names it does not take, those close to one it does
 /// included, is the `HeaderName` `http` makes of it: equal to it, with its text, and found in the
 /// map by it, so a request reads as it did when `HeaderName::from_bytes` made every name.
 #[test]
 fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
-    let mixed = |name: &str| -> String {
-        name.chars().enumerate().map(|(at, c)| if at % 2 == 1 { c.to_ascii_uppercase() } else { c }).collect()
-    };
-    let mut names: Vec<String> = Vec::new();
-    for (lower, capitals) in USUAL_NAMES {
-        names.extend([lower.to_string(), capitals.to_string(), lower.to_ascii_uppercase(), mixed(lower)]);
-    }
     let others = [
         "x-a",
         "X-Trace-Number",
@@ -2604,8 +2604,7 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
         "Hos",
         "corten-page",
     ];
-    names.extend(others.map(str::to_owned));
-    for name in names {
+    for name in usual_name_spellings().chain(others.map(str::to_owned)) {
         let head = built(&format!("GET / HTTP/1.1\r\n{name}: v\r\n\r\n")).expect(&name);
         let made = ::http::HeaderName::from_bytes(name.as_bytes()).unwrap();
         let (got, value) = head.parts.headers.iter().next().expect(&name);
@@ -2614,6 +2613,46 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
         assert_eq!(value, "v", "{name}");
         assert_eq!(head.parts.headers.get(&made), Some(value), "{name}");
         assert_eq!(head.parts.headers.len(), 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
+    for own in BOTH {
+        let (seen, mut heads) = tokio::sync::mpsc::unbounded_channel();
+        let app = App::new(Routes::from(Table::new().route(
+            "/",
+            get(move |request: Request<Body>| {
+                seen.send(request.into_parts().0.headers).unwrap();
+                async { "seen" }
+            }),
+        )));
+        let server = Served::start(app, own).await;
+        let near = ["Sec-CH-UA", "Sec-Fetch-Sit", "sec-fetch-sites"];
+        for spelling in usual_name_spellings().chain(near.map(str::to_owned)) {
+            let name = ::http::HeaderName::from_bytes(spelling.as_bytes()).unwrap();
+            // Host must occur exactly once. The other names can be repeated with distinct values.
+            let (fields, expected): (String, &[&[u8]]) = if name == header::HOST {
+                (format!("{spelling}: localhost\r\n"), &[b"localhost"])
+            } else {
+                (format!("{HOST}{spelling}: first\r\n{name}: second\r\n"), &[b"first", b"second"])
+            };
+            let mut client = TcpStream::connect(server.addr).await.unwrap();
+            client.write_all(format!("GET / HTTP/1.1\r\n{fields}\r\n").as_bytes()).await.unwrap();
+            let answer = one(&mut client).await;
+            assert_eq!(statuses(&answer), [200], "own={own}, {spelling}: {answer}");
+            let headers = heads.try_recv().expect("the request reached the app");
+            let got = headers.keys().find(|got| **got == name).unwrap_or_else(|| panic!("own={own}, {spelling}: {headers:?}"));
+            assert_eq!(got.as_str(), name.as_str(), "own={own}, {spelling}");
+            let values: Vec<_> = headers.get_all(&name).iter().map(|value| value.as_bytes()).collect();
+            assert_eq!(values, expected, "own={own}, {spelling}");
+        }
+        for space in [' ', '\t'] {
+            let answer = server.closed(format!("GET / HTTP/1.1\r\n{HOST}Accept{space}: */*\r\n\r\n")).await;
+            assert_eq!(statuses(&answer), [400], "own={own}, pre-colon {space:?}: {answer}");
+            assert!(matches!(heads.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
+        }
+        server.stop().await;
     }
 }
 
