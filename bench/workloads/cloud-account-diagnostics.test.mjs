@@ -93,6 +93,21 @@ function checkFailure(error, diagnostic, uncertain = true) {
   return true;
 }
 
+test("an exhausted pre-request budget is distinct from an invalid clock and never sends", async () => {
+  for (const [command, after, code] of [
+    [account, 130, "provider-request-deadline"],
+    [["compute", "droplet", "delete", "123", "--force", "--context", context], 131, "provider-request-deadline"],
+    [account, 99, "provider-command"],
+  ]) {
+    let time = 100, calls = 0;
+    const run = createProviderEngine({ repo: resolve("."), now: () => time,
+      spawn() { time = after; return { status: 0, stdout: Buffer.from(credential) }; },
+      request() { calls++; assert.fail("request must not start"); } });
+    await assert.rejects(run(command, 30), (error) => checkFailure(error, { code }));
+    assert.equal(calls, 0);
+  }
+});
+
 test("account request native rejection sites have closed details without reading errors or retrying", async (t) => {
   for (const detail of details) await t.test(detail, async (t) => {
     const observed = state(); let cancelled = false;

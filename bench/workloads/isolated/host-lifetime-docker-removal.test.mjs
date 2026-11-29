@@ -121,6 +121,186 @@ function probe(gate, mode = "-x") {
   } finally { closeSync(fd); }
 }
 
+async function browserSealFixture(t) {
+  const { gate } = anchor(t), f = await fixture(t, [], true, undefined, 0, false, null, gate);
+  const task = "browser-01234567-abc", image = "sha256:" + "b".repeat(64), pid = 5000, scope = `/system.slice/docker-${id}.scope`;
+  const labels = { "agent.owner": "codex", "agent.task": task };
+  let present = true;
+  f.nextPid = pid;
+  const zeroTime = "0001-01-01T00:00:00Z";
+  const state = { Status: "created", Pid: 0, Running: false, Paused: false, Restarting: false,
+    Dead: false, OOMKilled: false, ExitCode: 0, StartedAt: zeroTime, FinishedAt: zeroTime };
+  f.docker = (argv) => argv[3] === "ls" ? present ? id : ""
+    : JSON.stringify([{ Id: id, Image: image, State: state, RestartCount: 0, Config: { Labels: labels } }]);
+  f.override = (path) => {
+    if (path === `/proc/${pid}/cgroup`) return `0::${scope}\n`;
+    if (path === `/sys/fs/cgroup${scope}/cgroup.procs`) return `${pid}\n`;
+    if (path === `/sys/fs/cgroup${scope}/cgroup.events`) return "populated 1\n";
+  };
+  const tick = async () => { f.clock += 100; await f.tick(); };
+  await tick();
+  assert.equal(f.samples().at(-1).docker.participants[0].kernel, null);
+  Object.assign(state, { Status: "running", Pid: pid, Running: true, StartedAt: new Date(f.clock).toISOString() });
+  await tick();
+  const sampled = f.samples().at(-1).docker.participants[0].kernel.processes[0];
+  assert.ok(!f.reads.some((path) => path === `/proc/${pid}/mountinfo`), "the timed observation does not classify storage mounts");
+  present = false;
+  return { gate, f, task, image, labels, sampled, tick };
+}
+
+function imageInspectionChild() {
+  return Object.assign(new EventEmitter(), { unref() {} });
+}
+
+test("Browser checkpoint waits for image inspect close after its abort callback", { ...linux, timeout: 15000 }, async (t) => {
+  const { f, task, image } = await browserSealFixture(t), child = imageInspectionChild();
+  const controller = new AbortController();
+  let result;
+  t.mock.method(childProcess, "execFile", (_file, _args, options, callback) => {
+    options.signal.addEventListener("abort", () => callback(new Error("image inspect aborted")), { once: true });
+    return child;
+  });
+  syncBuiltinESMExports();
+  const running = f.seal({ task, images: [image], containers: [id] }, controller.signal).catch((error) => { result = error; });
+  try {
+    controller.abort();
+    await new Promise(setImmediate);
+    assert.equal(result, undefined, "callback rejection is not child closure");
+  } finally { child.emit("close", null, "SIGKILL"); await running; }
+  assert.equal(result?.message, "image inspect aborted");
+});
+
+for (const mode of ["EMFILE", "ENFILE", "pending input"]) {
+  test(`Browser hash helper joins close after ${mode}`, { ...linux, timeout: 15000 }, async (t) => {
+    const { f, task, image, labels, tick } = await browserSealFixture(t);
+    const controller = new AbortController(), child = imageInspectionChild();
+    t.mock.method(childProcess, "execFile", (_file, _args, _options, callback) => {
+      const inspect = imageInspectionChild();
+      queueMicrotask(() => { callback(null, JSON.stringify([{ Id: image, Config: { Labels: labels } }])); inspect.emit("close", 0, null); });
+      return inspect;
+    });
+    const { promise: started, resolve: startedRead } = Promise.withResolvers();
+    const hasPipes = mode === "pending input";
+    let kills = 0, closed = false, failure;
+    child.pid = hasPipes ? 5001 : undefined;
+    child.stdin = child.stdout = null;
+    child.kill = (signal) => { assert.equal(signal, "SIGKILL"); kills++; return true; };
+    if (hasPipes) {
+      child.stdin = new PassThrough(); child.stdout = new PassThrough();
+      child.stdin.unref = child.stdout.unref = () => {};
+      child.stdin.end = () => { startedRead(); }; // The input write has not drained.
+    }
+    t.mock.method(childProcess, "spawn", () => {
+      if (!hasPipes) queueMicrotask(() => {
+        // Capture the missing handler as a test failure rather than an uncaught
+        // asynchronous error terminating the whole test file.
+        if (child.listenerCount("error")) child.emit("error", Object.assign(new Error("spawn refused"), { code: mode }));
+        startedRead();
+      });
+      return child;
+    });
+    syncBuiltinESMExports();
+    const finished = f.seal({ task, images: [image], containers: [id] }, controller.signal)
+      .then(() => { closed = true; }, (error) => { closed = true; failure = error; });
+    try {
+      await new Promise(setImmediate); await tick(); await started;
+      if (hasPipes) {
+        controller.abort();
+        assert.equal(kills, 1);
+        assert.equal(child.stdin.destroyed, true);
+      } else assert.ok(child.listenerCount("error"), "spawn failure must have an error listener even with no pipes");
+      await Promise.resolve(); assert.equal(closed, false);
+    } finally { child.emit("close", 1, null); await finished; }
+    assert.equal(failure?.operation, "executable-hash-helper");
+    if (!hasPipes) assert.equal(failure.code, mode);
+  });
+}
+
+test("official Browser checkpoint hashes off the census gate and leaves periodic samples live", { ...linux, timeout: 15000 }, async (t) => {
+  const { gate, f, task, image, labels, sampled, tick } = await browserSealFixture(t);
+  t.mock.method(childProcess, "execFile", (file, args, _options, callback) => {
+    assert.equal(file, "docker"); assert.deepEqual(args, ["--host", "unix:///var/run/docker.sock", "image", "inspect", image]);
+    const child = imageInspectionChild();
+    queueMicrotask(() => { callback(null, JSON.stringify([{ Id: image, Config: { Labels: labels } }])); child.emit("close", 0, null); });
+    return child;
+  });
+  const spawn = childProcess.spawn;
+  const { promise: helperDone, resolve: entered } = Promise.withResolvers(), { promise: release, resolve: letReturn } = Promise.withResolvers();
+  const unreferenced = new Set();
+  t.mock.method(childProcess, "spawn", (...args) => {
+    const child = spawn(...args), emit = child.emit;
+    if (args[1]?.[1] === "--hash-open-executables") {
+      for (const [name, handle] of Object.entries({ process: child, stdin: child.stdin, stdout: child.stdout })) {
+        const unref = handle.unref;
+        handle.unref = function () { unreferenced.add(name); return unref.call(this); };
+      }
+      child.emit = function (event, ...values) {
+        if (event !== "close") return emit.call(this, event, ...values);
+        entered(); release.then(() => emit.call(this, event, ...values)); return true;
+      };
+    }
+    return child;
+  });
+  syncBuiltinESMExports();
+  let acknowledged = false;
+  const seal = f.seal({ task, images: [image], containers: [id] }, AbortSignal.timeout(5000)).then(() => { acknowledged = true; });
+  try {
+    await new Promise(setImmediate);
+    assert.equal(acknowledged, false, "must wait for a fresh ordinary sample");
+    await tick(); await Promise.race([helperDone, seal]);
+    assert.equal(acknowledged, false); assert.equal(probe(gate), 0);
+    assert.deepEqual(unreferenced, new Set(["process", "stdin", "stdout"]));
+    const before = f.samples().length;
+    for (let i = 0; i < 12; i++) await tick();
+    assert.equal(f.samples().length - before, 12); assert.equal(acknowledged, false);
+  } finally { letReturn(); await seal; }
+  f.unlinkNextExecutable();
+  assert.equal((await f.finish()).status, "verified");
+  assert.ok(f.proof().executables.some((entry) => entry.ref === sampled.executableRef));
+});
+
+for (const mismatch of ["owner", "task", "id"]) {
+  test(`Browser checkpoint does not retire a pin with the wrong original image ${mismatch}`, linux, async (t) => {
+    const { f, task, image, labels, sampled, tick } = await browserSealFixture(t);
+    const info = { Id: image, Config: { Labels: { ...labels } } };
+    if (mismatch === "id") info.Id = "sha256:" + "c".repeat(64);
+    else info.Config.Labels[`agent.${mismatch}`] = "foreign";
+    t.mock.method(childProcess, "execFile", (_file, _args, _options, callback) => {
+      const child = imageInspectionChild();
+      queueMicrotask(() => { callback(null, JSON.stringify([info])); child.emit("close", 0, null); });
+      return child;
+    });
+    syncBuiltinESMExports();
+    await Promise.all([
+      assert.rejects(f.seal({ task, images: [image], containers: [id] }, AbortSignal.timeout(5000)),
+        { message: "Browser executable cleanup checkpoint unconfirmed" }),
+      new Promise(setImmediate).then(tick),
+    ]);
+    // Unlinking an unretired descriptor must still fail the strict final seal.
+    f.unlinkNextExecutable();
+    await assert.rejects(f.finish(), { message: `host-executable-proof-incomplete: executable-hash-before: identity-ctime (${sampled.executableRef})` });
+  });
+}
+
+test("a Browser checkpoint refusal does not suppress owned original-image removal", async (t) => {
+  const task = "browser-01234567-abc", image = "sha256:" + "b".repeat(64), owned = new OwnedDocker(task);
+  const operations = [];
+  owned.containers.add(id); owned.participants.set(id, {}); owned.images.add("original-tag"); owned.imageIds.set("original-tag", image);
+  owned.remove = async (value) => { operations.push(["container", value]); owned.containers.delete(value); };
+  const replacement = t.mock.method(childProcess, "spawn", (file, args) => {
+    assert.equal(file, "docker"); operations.push(args);
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    queueMicrotask(() => { child.stdout.end(); child.stderr.end(); child.emit("close", 0, null); });
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    const errors = await owned.cleanup(async (...args) => { operations.push(args); throw new Error("untrusted detail"); });
+    assert.deepEqual(operations, [["container", id], [task, [image], [id]], ["image", "rm", image]]);
+    assert.deepEqual(errors, ["Browser executable cleanup checkpoint unconfirmed"]);
+  } finally { replacement.mock.restore(); syncBuiltinESMExports(); }
+});
+
 for (const group of ["live-delivery", "recoverable-live"]) {
   test(`${group}: the 100 ms census fences an exact owned removal and keeps its terminal anchor`, linux, async (t) => {
     const { gate, close } = anchor(t), peer = reopenBrowserDockerGate(gate);

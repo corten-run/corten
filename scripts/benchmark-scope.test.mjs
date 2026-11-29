@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -265,20 +265,36 @@ test("CI dispatch validates its explicit ancestor and Release keeps the original
   }
 });
 
-async function localImports(entries) {
-  const cwd = fileURLToPath(root);
+async function localImports(entries, cwd = fileURLToPath(root)) {
   const { metafile } = await build({
     absWorkingDir: cwd, entryPoints: entries.flatMap(pattern => {
       const files = globSync(pattern, { cwd });
       assert.ok(files.length > 0, "no entry points for " + pattern);
       return files;
     }), bundle: true, platform: "node", format: "esm", packages: "external", write: false,
-    outdir: "unused", metafile: true, logLevel: "silent",
+    // Keep the install path used by the checkout even when it links to a shared install.
+    preserveSymlinks: true, outdir: "unused", metafile: true, logLevel: "silent",
   });
   // The bench package's installed files are its lock's, which must select the harness itself.
   return [...new Set(Object.keys(metafile.inputs).filter(path => !path.startsWith("node_modules/"))
     .map(path => path.startsWith("bench/node_modules/") ? "bench/package-lock.json" : path))];
 }
+
+test("linked installs leave the bench lock and repository inputs in scope", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "corten-scope-imports-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const cwd = join(temp, "checkout");
+  mkdirSync(join(cwd, "bench"), { recursive: true });
+  for (const [logical, target] of [["node_modules", "root-install"], ["bench/node_modules", "bench-install"]]) {
+    const install = join(temp, target);
+    mkdirSync(install);
+    writeFileSync(join(install, "dep.mjs"), "export {};\n");
+    symlinkSync(install, join(cwd, logical), process.platform === "win32" ? "junction" : "dir");
+  }
+  writeFileSync(join(cwd, "node_modules-helper.mjs"), "export {};\n");
+  writeFileSync(join(cwd, "entry.mjs"), 'import "./node_modules/dep.mjs"; import "./bench/node_modules/dep.mjs"; import "./node_modules-helper.mjs";\n');
+  assert.deepEqual((await localImports(["entry.mjs"], cwd)).sort(), ["bench/package-lock.json", "entry.mjs", "node_modules-helper.mjs"]);
+});
 
 test("every local module used by the Catalog harness starts the harness", async () => {
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {

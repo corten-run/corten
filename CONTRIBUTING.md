@@ -152,7 +152,8 @@ Changes to shared benchmark inputs or the workflow, and manual runs, test all 20
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
 also select everything. An `aspnet-aot` change runs the JSON jobs.
 Run `node --test scripts/benchmark-scope.test.mjs` to check both selectors, including
-the imports of the Catalog parity commands for each app.
+the imports of the Catalog parity commands for each app. The test also works when a
+worktree links its root and benchmark installs to their counterparts in another checkout.
 Both scope jobs compare a pull request merge commit with its first parent, using the full Git
 diff rather than GitHub's path-filter file list. Newer pull request runs still cancel earlier
 runs of the same workflow. Pushes to `main` have separate groups: GitHub can admit them out of
