@@ -837,6 +837,11 @@ between them. There is no extra setup host and no `--admit-remaining` action.
 The continuation does not grant approval; the existing exact merged-source,
 native readiness, independent review and operator approval requirements apply.
 
+After publishing terminal, the campaign has up to 30 seconds to verify the
+monitored SSH drain, with the same one-second bound on each probe. A terminal
+result or a closed local monitor is not that proof. An expired wait still
+refuses collection as a qualified result.
+
 If prepare or detach refuses before writing intent, `fleet-operation-failed`
 can name the failing stage: `continuation-admission`, `prepare-reservation`,
 `initial-plan` or `locked-plan` (including exact approval checks), or
