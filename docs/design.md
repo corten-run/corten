@@ -13717,9 +13717,14 @@ rules something out.
     connections cover a failing and a panicking body, an error between the two flush thresholds,
     short and overlong bodies, trailers, a `101` nobody asked for, and a head with invalid framing);
     a request with a body over a pipe that holds little (above); a stream longer than one of
-    hyper's reads, 8,192 bytes, but for heads at the limit (one fixed test crosses it, with a
-    body left unread); more than one change to a stream, more than two limits on a head, and a
-    target over 65,534 bytes or a header name of 64 KiB (a fixed test sends the name); a
+    hyper's reads, 8,192 bytes, but for heads at the limit (one fixed test crosses it with a
+    body left unread; `h1_compare.rs` records each connection's first read and checks which
+    mixed heads are answered before the next write; its fairness check allows at most 16
+    dispatches before another task runs, without pinning the exact yield); more than one change
+    to a stream, more than two limits on a head, and a target over 65,534 bytes or a header name
+    of 64 KiB (fixed tests compose edits to ordinary fields, but composed edits that change
+    framing or refusal stay uncovered; fixed tests bracket four more head limits and send the
+    longest accepted target and name and one byte more in pieces); a
     client's end that comes with its request, but where a handler's wait or a body's ends as
     its client closes, and a client's end while a write waits for it (a fixed test sends
     each); an answer of megabytes that nothing waits in, to a client that leaves partway (a
@@ -13728,7 +13733,9 @@ rules something out.
     half-closes and checks that the reply stays incomplete); which handlers ran, since it compares
     what is sent and not what the app was asked, and here a pipeline's handlers run before the answers
     ahead of them have gone (above; fixed tests check this for a client that reads nothing and
-    record dispatch order and count for fixed response outcomes); a write or flush that fails
+    record dispatch order and count for fixed response outcomes, and the fixed comparisons
+    check tagged dispatch order as well as wire bytes, including all orders of `304`, `HEAD`
+    and ordinary answers); a write or flush that fails
     (a fixed test injects each on both connections); TLS, which no test in the crate has with
     the switch on or off, since the crate
     has no TLS library among its dependencies or its tests' (one fixed test hands a connection
@@ -13736,7 +13743,10 @@ rules something out.
     until it is flushed, which is not TLS:
     `a_connection_over_a_wrapped_io_is_handed_to_hyper_as_a_plain_one_is`); shutdown (fixed
     tests begin it while an answer streams, before a handoff, and while an answer waits for
-    its client); several connections at once;
+    its client); several connections at once (a fixed comparison verifies that a client that has
+    sent its requests and reads nothing, so that the server's write to it waits, does not hold
+    up a second client on the same server, and that both get all their answers once the first
+    client begins to read);
     and anything in real time, which the tests of the timeouts cover on a socket. It is taken out again if a difference from hyper
     is found that the gate cannot be made to hold, if hyper's own connection comes within the
     counts above (its server gains a flush rule that is safe for pipelines, or stops allocating
@@ -13892,6 +13902,8 @@ rules something out.
     the merge: five full library suites with no failures, and 200 runs of the shutdown test
     under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
     count at `06a627979` and the limits of the tagged `post` and `deep` placement rows;
+    2026-11-28, the fixed, tagged comparisons in `crates/corten/src/tests/h1_compare.rs` on
+    both connections and the first read and dispatch loop in the locked hyper 1.12.0 source;
     2026-11-28, the fixed response outcomes on both connections at `ae643d990`
     (`tests::h1_outcomes`).
 
