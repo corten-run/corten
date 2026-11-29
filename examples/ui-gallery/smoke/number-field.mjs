@@ -417,6 +417,8 @@ async function typedEnd(page, enabled, engine) {
     ["dense", "0.000000000999999999999999900", "End", 9.999999999999999e-10, true],
     ["dense", "9.9999999999999990e-10", "End", 9.999999999999999e-10, true],
     ["undershoot", "1.000000000000001e-11", "PageUp", 1.000000000000012e-11, true],
+    ["isolated_zero", "0", "End", 0, true],
+    ["isolated_zero", "0", "PageUp", 0, true],
   ])) {
     await page.goto(url);
     await ready(name);
@@ -443,6 +445,14 @@ async function typedEnd(page, enabled, engine) {
   await page.goto(url);
   await ready("fine");
   const resized = page.getByLabel("fine", { exact: true });
+  await resized.evaluate(i => {
+    i.value = "9.999999997e-10";
+    i.dataset.edits = "";
+    i.oninput = i.onchange = e => { i.dataset.edits += e.type; };
+  });
+  await resized.press("PageUp");
+  check("Page Up never reduces a draft between the last step and the literal cap",
+    await resized.inputValue() === "9.999999997e-10" && await resized.getAttribute("data-edits") === "");
   await resized.evaluate(i => {
     i.max = "2e-9";
     i.value = "0";

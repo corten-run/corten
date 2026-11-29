@@ -136,7 +136,8 @@ function step(field, by, drawn) {
 
     const native = fits(input);
     const legacy = !hint && !scientificStep && (!native || end || places(input.min || input.defaultValue) <= places(input.step)) && legacySpelling(input);
-    if ((!native && !legacy) || (beforeValid && sameEnd(before, input.value, true))) {
+    const backwards = by === 10 && hint && before !== "" && Number(input.value) < Number(before);
+    if ((!native && !legacy) || backwards || (beforeValid && sameEnd(before, input.value, true))) {
       if (input === field && input.value !== before) field.value = before;
       return false;
     }

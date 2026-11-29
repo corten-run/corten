@@ -1058,7 +1058,11 @@ struct FloatSteps {
 impl FloatSteps {
     fn last_index(&self, cap: Decimal) -> Option<i128> {
         let units = if cap.exponent < self.exponent {
-            cap.digits.div_euclid(10_i128.checked_pow((self.exponent - cap.exponent) as u32)?)
+            match 10_i128.checked_pow((self.exponent - cap.exponent) as u32) {
+                Some(scale) => cap.digits.div_euclid(scale),
+                // The divisor is larger than any coefficient: floor is -1 or 0.
+                None => -i128::from(cap.digits < 0),
+            }
         } else {
             cap.at(self.exponent)?
         };
@@ -1513,6 +1517,16 @@ mod tests {
 
     #[test]
     fn endpoint_bounds_match_the_input_even_at_shortest_decimal_ties() {
+        fn exact(text: &str) -> (bool, i128, i64) {
+            let n = super::super::number::written(text).unwrap();
+            let mut digits = n.whole.iter().chain(n.fraction).fold(0_i128, |a, b| a * 10 + i128::from(*b - b'0'));
+            let mut scale = n.exponent - n.fraction.len() as i64;
+            while digits != 0 && digits % 10 == 0 {
+                digits /= 10;
+                scale += 1;
+            }
+            (n.negative, digits, scale)
+        }
         let mut actual = String::new();
         let mut check = |v: f32| {
             actual.clear();
@@ -1523,7 +1537,21 @@ mod tests {
             bounds.number_field_attrs(&Entry::default()).render_attrs(&mut actual);
             let mut native = String::new();
             bounds.render_attrs(&mut native);
-            assert_eq!(actual, native, "{:08x}", v.to_bits());
+            if !(0.0 < v && v < 1.0 && v.to_string().len() > 19) {
+                assert_eq!(actual, native, "{:08x}", v.to_bits());
+                return;
+            }
+            let rendered: Vec<_> = actual.split('"').skip(1).step_by(2).collect();
+            let plain: Vec<_> = native.split('"').skip(1).step_by(2).collect();
+            assert_eq!((rendered.len(), plain.len()), (3, 3));
+            let mut end = String::new();
+            bounds.number_field_attrs(&Entry::default()).write_attr(" data-step-end", &mut end);
+            let hint: Vec<_> = end.split('"').nth(1).unwrap().split(',').collect();
+            assert_eq!(&hint[..3], rendered.as_slice());
+            for (drawn, fixed) in rendered.iter().zip(plain) {
+                assert!(drawn.contains('e'));
+                assert_eq!(exact(drawn), exact(fixed), "{:08x}", v.to_bits());
+            }
         };
         for v in [0.0, 0.025, 0.12, 312_985.0 + 0.125, 1_000_000.0, 16_777_215.0, 16_777_216.0, f32::INFINITY, f32::NAN] {
             check(v);
