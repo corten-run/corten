@@ -483,11 +483,10 @@ async fn a_head_with_a_length_and_chunks_is_refused_where_hyper_reads_the_chunks
     assert_eq!(did(&ours), refused, "{}", brief(&ours));
 }
 
-/// Both framings are refused even on an HTTP/1.0 keep-alive handoff, an `Upgrade`, or a `CONNECT`.
-/// Behind a declined upgrade the connection still enforces its own framing rules; only a real
-/// HTTP/1.0 handoff leaves the requests that follow to hyper.
+/// Both framings are refused on an `Upgrade`, a `CONNECT`, or a kept HTTP/1.0 connection.
+/// An unused offer or a kept HTTP/1.0 request does not change how the next head is read.
 #[tokio::test(start_paused = true)]
-async fn a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper() {
+async fn framing_checks_hold_for_switches_and_kept_http_1_0() {
     let pair = pair();
     let refused = (vec![(400, false)], false);
     for lines in [
@@ -504,9 +503,9 @@ async fn a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper
         let tunnel = format!("CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n{lines}\r\n{HELLO}");
         let (_, ours) = pair.send(&[&tunnel], false).await;
         assert_eq!(did(&ours), refused, "CONNECT, {lines:?}: {}", brief(&ours));
-        let handed = format!("POST /framing HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n{lines}\r\n{HELLO}");
-        let (_, ours) = pair.send(&[&handed], false).await;
-        assert_eq!(did(&ours), refused, "HTTP/1.0 handoff, {lines:?}: {}", brief(&ours));
+        let kept = format!("POST /framing HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n{lines}\r\n{HELLO}");
+        let (_, ours) = pair.send(&[&kept], false).await;
+        assert_eq!(did(&ours), refused, "HTTP/1.0 keep-alive, {lines:?}: {}", brief(&ours));
     }
     let next =
         format!("POST /framing HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n{HELLO}");
@@ -517,7 +516,8 @@ async fn a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper
     let behind = format!("GET / HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n{next}");
     let (theirs, ours) = pair.send(&[&behind], false).await;
     assert!(find(&theirs.before.0, b"body=5").is_some(), "hyper's: {}", brief(&theirs));
-    assert_eq!(ours, theirs, "behind an HTTP/1.0 handoff");
+    assert_eq!(did(&ours), (vec![(200, true), (400, false)], false), "behind kept HTTP/1.0: {}", brief(&ours));
+    assert!(find(&ours.before.0, b"HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\n").is_some(), "{}", brief(&ours));
 }
 
 /// An HTTP/1.0 request with a body is read as any other, and its connection ends with it.

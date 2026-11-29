@@ -14128,9 +14128,9 @@ rules something out.
     compiler's: a function with one caller is inlined where one with two
     may not be, and the second connection gave functions on hyper's path a second caller. Sharing
     its types with hyper's path cost 64 to 156 a request in all (`f92fb906d` against `main` at
-    `ba6a7fe56`); the 2 to 12 were what was left with types
-    of its own for Corten's connection and for hyper's once a connection is handed over
-    (`crates/corten/src/h1/handoff.rs`), and with the router's future, its fix and the mark for a
+    `ba6a7fe56`); the 2 to 12 were what was left with distinct types for Corten's connection
+    and the former handoff. Corten's connection still uses its distinct IO and future wrapper
+    (`crates/corten/src/h1/apart.rs`). Those 2 to 12 were measured with the router's future, its fix and the mark for a
     missing `Host` inlined always: the drop of the router's future, kept out of
     line, and hyper's connection future laid out otherwise. Since then `main` has put hyper's
     connection inside the wrapper that keeps its deadline timer

@@ -516,7 +516,8 @@ async fn http_1_0_tokens_keep_the_native_connection() {
         ("", false),
         ("connection: x-keep-alive-y\r\n", false),
         ("connection: , upgrade ,\r\nCONNECTION: , KeEp-AlIvE , keep-alive\r\n", true),
-        ("connection: close, Keep-Alive\r\n", false),
+        ("connection: close, upgrade, Keep-Alive\r\nUpgrade: echo\r\n", false),
+        ("connection: upgrade, x-keep-alive-y\r\nUpgrade: echo\r\n", false),
         ("connection: KEEP-ALIVE, cLoSe\r\n", false),
         ("connection: close\r\nconnection: keep-alive\r\n", false),
         ("connection: keep-alive\r\nconnection: close\r\n", false),
@@ -1391,7 +1392,7 @@ async fn own_http_1_never_constructs_a_hyper_connection() {
         (KEPT_POST_10.to_owned() + &last(), vec![200, 200]),
         (format!("GET / HTTP/1.1\r\n{HOST}connection: upgrade\r\nUpgrade: echo\r\n\r\n{}", last()), vec![200, 200]),
         (format!("GET / HTTP/1.0\r\n{HOST}connection: upgrade, close\r\nUpgrade: echo\r\n\r\n"), vec![200]),
-        (format!("CONNECT / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n"), vec![405]),
+        (format!("CONNECT / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n"), vec![501]),
     ] {
         let got = own.closed(&request).await;
         assert_eq!(HYPER_CONNECTIONS.get(), before, "the own listener constructed a hyper connection for {request:?}");
