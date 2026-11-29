@@ -38,9 +38,9 @@ export function chunkedBody(body, sizes) {
   return wire;
 }
 
-// Split the significant digits across the last two chunks. The same staged handler collects
-// the entire String and trims the padding; neither a dropped body nor one missing a digit gives 23.
-const chunkedPost = chunkedBody(Buffer.from(`${" ".repeat(1563)}20${" ".repeat(1535)}`), [31, 509, 1024, 1536]);
+// Leading zeros keep the value at 20. Split the last two digits across chunks so a dropped
+// body or one missing the last digit cannot give 23. No whitespace for the handler to trim.
+const chunkedPost = chunkedBody(Buffer.from(`${"0".repeat(2974)}20`), [15, 35, 55, 75, 95, 115, 135, 155, 175, 195, 215, 235, 255, 275, 295, 315, 335, 1]);
 
 /**
  * A name of 40 bytes, as a site's host on a CDN is, one of 4,096 that ends in `_`, one of

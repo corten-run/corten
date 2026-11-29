@@ -79,7 +79,9 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
-      `1f\r\n${" ".repeat(31)}\r\n1fd\r\n${" ".repeat(509)}\r\n400\r\n${" ".repeat(1023)}2\r\n600\r\n0${" ".repeat(1535)}\r\n0\r\n\r\n`],
+      ["f", "23", "37", "4b", "5f", "73", "87", "9b", "af", "c3", "d7", "eb", "ff", "113", "127", "13b"]
+        .map((size) => `${size}\r\n${"0".repeat(parseInt(size, 16))}\r\n`).join("") +
+      `14f\r\n${"0".repeat(334)}2\r\n1\r\n0\r\n0\r\n\r\n`],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
