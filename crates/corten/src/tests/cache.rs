@@ -579,6 +579,8 @@ async fn a_partial_page_keeps_no_transform_without_keeping_another_lines_lifetim
         (br#"public, max-age=60, note="x, s-maxage=1", no-transform"#.as_slice(), later, private, false),
         (br#"public, max-age=60, note="x, s-maxage=1""#, later, private, false),
         (b"no-store", later, "private, no-store, no-transform", false),
+        (br#"public, note="a"#, r#"b", max-age=999, NO-TRANSFORM"#, r#"private, note="a, b", no-transform"#, false),
+        (br#"public, note="a"#, r#"NO-TRANSFORM, b", max-age=999"#, r#"private, note="a, NO-TRANSFORM, b""#, true),
         (b"no-store", r#"public, note="no-transform""#, "private, no-store", true),
         (b"public, max-age=60, note=\"\xe9\", no-transform", "max-age=999", "private, no-transform", false),
     ] {

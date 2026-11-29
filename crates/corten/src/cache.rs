@@ -65,7 +65,7 @@
 //! [`crate::App::messages`] unless the handler took the locale from the URL,
 //! [`crate::Req::set_locale`]); the deploy guide names the setting for nginx, Cloudflare and CloudFront.
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use crate::body::Body;
 use crate::response::IntoResponseParts;
@@ -564,12 +564,11 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         }
         // Use only the first line's lifetime, but honor a compression opt-out on any line.
         if let header::Entry::Occupied(mut entry) = headers.entry(header::CACHE_CONTROL) {
-            let later_opt_out = lines > 1 && entry.iter().skip(1).any(no_transform);
             let first = entry.get();
             let browser = match first.to_str() {
-                Ok(text) => private(text, later_opt_out),
+                Ok(text) => private(&field_value(first, entry.iter().skip(1)), text.len()),
                 // As before, do not carry a lifetime from an opaque line.
-                Err(_) if later_opt_out || no_transform(first) => HeaderValue::from_static("private, no-transform"),
+                Err(_) if no_transform(entry.iter()) => HeaderValue::from_static("private, no-transform"),
                 Err(_) => HeaderValue::from_static("private"),
             };
             entry.insert(browser);
@@ -1116,35 +1115,62 @@ fn restrict(headers: &mut HeaderMap, (ordinary, opted_out): (HeaderValue, Header
             entry.insert(ordinary);
         }
         header::Entry::Occupied(mut entry) => {
-            if entry.get() == &ordinary && entry.iter().nth(1).is_none() {
+            if entry.get() == ordinary && entry.iter().nth(1).is_none() {
                 return;
             }
-            let policy = if entry.iter().any(no_transform) { opted_out } else { ordinary };
+            let policy = if no_transform(entry.iter()) { opted_out } else { ordinary };
             entry.insert(policy);
         }
     }
 }
 
-/// Whether a field line forbids compression. Most pages carry the default line.
-pub(crate) fn no_transform(line: &HeaderValue) -> bool {
-    *line != PRIVATE && directives(line.as_bytes()).any(|d| directive_name(d).eq_ignore_ascii_case(b"no-transform"))
+/// RFC 9110 section 5.2: multiple lines have the semantics of their comma-joined value,
+/// even when the boundary is inside a quoted extension. A single line stays borrowed.
+fn field_value<'a>(first: &'a HeaderValue, mut rest: impl Iterator<Item = &'a HeaderValue>) -> Cow<'a, [u8]> {
+    let Some(next) = rest.next() else { return Cow::Borrowed(first.as_bytes()) };
+    let mut value = first.as_bytes().to_vec();
+    for line in std::iter::once(next).chain(rest) {
+        value.extend_from_slice(b", ");
+        value.extend_from_slice(line.as_bytes());
+    }
+    Cow::Owned(value)
 }
 
-/// The first line's lifetime for the browser alone. Nothing else on a later line is copied.
-fn private(text: &str, mut later_opt_out: bool) -> HeaderValue {
-    let mut out = b"private".to_vec();
-    for directive in directives(text.as_bytes()).map(<[u8]>::trim_ascii).filter(|d| !d.is_empty()) {
-        let name = directive_name(directive);
-        if !name.eq_ignore_ascii_case(b"public") && !name.eq_ignore_ascii_case(b"s-maxage") {
-            out.extend_from_slice(b", ");
-            out.extend_from_slice(directive);
-            if later_opt_out && name.eq_ignore_ascii_case(b"no-transform") {
-                later_opt_out = false;
-            }
+pub(crate) fn no_transform<'a>(mut lines: impl Iterator<Item = &'a HeaderValue>) -> bool {
+    let opted_out = |value: &[u8]| directives(value).any(|d| directive_name(d).eq_ignore_ascii_case(b"no-transform"));
+    while let Some(line) = lines.next() {
+        if *line == PRIVATE {
+            continue;
+        }
+        if line.as_bytes().contains(&b'"') {
+            return opted_out(&field_value(line, lines));
+        }
+        if opted_out(line.as_bytes()) {
+            return true;
         }
     }
-    if later_opt_out {
-        out.extend_from_slice(b", no-transform");
+    false
+}
+
+/// Keep directives starting on the first line for the browser alone. Of directives starting
+/// later only a compression opt-out survives; quoted continuations are not new directives.
+fn private(field: &[u8], first_len: usize) -> HeaderValue {
+    let mut out = b"private".to_vec();
+    let mut start = 0;
+    let mut kept_opt_out = false;
+    for raw in directives(field) {
+        let first = start < first_len;
+        start += raw.len() + 1;
+        let directive = raw.trim_ascii();
+        let name = directive_name(directive);
+        if first && !directive.is_empty() && !name.eq_ignore_ascii_case(b"public") && !name.eq_ignore_ascii_case(b"s-maxage") {
+            out.extend_from_slice(b", ");
+            out.extend_from_slice(directive);
+            kept_opt_out |= name.eq_ignore_ascii_case(b"no-transform");
+        } else if !first && !kept_opt_out && name.eq_ignore_ascii_case(b"no-transform") {
+            out.extend_from_slice(b", no-transform");
+            kept_opt_out = true;
+        }
     }
     HeaderValue::try_from(out).unwrap_or(PRIVATE)
 }

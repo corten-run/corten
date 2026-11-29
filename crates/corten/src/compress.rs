@@ -378,7 +378,7 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
 fn stream(res: Response, coding: Option<Coding>) -> Response {
     let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING) || headers.get_all(header::CACHE_CONTROL).iter().any(no_transform) {
+    if headers.contains_key(header::CONTENT_ENCODING) || no_transform(headers.get_all(header::CACHE_CONTROL).iter()) {
         return res;
     }
     let (mut parts, body) = res.into_parts();
@@ -547,7 +547,7 @@ pub(crate) fn varies(content_type: &str, headers: &HeaderMap) -> bool {
 
 /// [`varies`], for a media type already read from its `Content-Type`.
 fn varies_as(essence: &str, headers: &HeaderMap) -> bool {
-    compressible(essence) && !headers.get_all(header::CACHE_CONTROL).iter().any(no_transform)
+    compressible(essence) && !no_transform(headers.get_all(header::CACHE_CONTROL).iter())
 }
 
 /// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. A page's own line
@@ -806,8 +806,8 @@ mod tests {
     fn the_lines_compared_whole_say_what_a_search_of_them_finds() {
         let default = crate::cache::PRIVATE;
         assert!(!default.to_str().unwrap().contains("no-transform"));
-        assert!(!no_transform(&default));
-        assert!(no_transform(&HeaderValue::from_static("private, no-cache, no-transform")));
+        assert!(!no_transform(std::iter::once(&default)));
+        assert!(no_transform(std::iter::once(&HeaderValue::from_static("private, no-cache, no-transform"))));
         for line in [crate::page::VARY, crate::page::VARY_LANGUAGE] {
             // The same line in another case is not compared whole: it is split.
             for line in [line.to_string(), line.to_uppercase()] {
@@ -1135,6 +1135,10 @@ mod tests {
         for (lines, compress) in [
             (vec!["NO-TRANSFORM"], false),
             (vec!["private, no-cache", "No-Transform"], false),
+            (vec![r#"note="a"#, r#"b", NO-TRANSFORM"#], false),
+            (vec![r#"note="a, b", NO-TRANSFORM"#], false),
+            (vec![r#"note="a"#, r#"NO-TRANSFORM, b""#], true),
+            (vec![r#"note="a, NO-TRANSFORM, b""#], true),
             (vec![r#"note="escaped\", comma", nO-trAnsform"#], false),
             (vec![r#"note="mentions, no-transform", x-no-transform"#], true),
             (vec!["public, max-age=60"], true),
