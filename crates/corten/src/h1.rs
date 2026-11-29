@@ -5,9 +5,8 @@
 //!
 //! [`serve`] is one connection: a loop that reads a request's head ([`head`]), calls the
 //! connection's service with it, reads the request's body as the app asks for it ([`body`]),
-//! writes the answer, and goes on to the next request. At the first request it does not answer
-//! itself (one that may switch protocols, a `CONNECT`, or an HTTP/1.0 client's that asks to keep
-//! the connection) it stops, and the rest of the connection is hyper's ([`handoff`]). Everything
+//! writes the answer, and goes on to the next request. At an `Upgrade` or `CONNECT` it stops, and
+//! the rest of the connection is hyper's ([`handoff`]). Everything
 //! around it is unchanged: the service ([`crate::app::Connection`]), the IO it reads and writes
 //! ([`crate::watch::Watched`], and so both timeouts and the connection's place under the cap)
 //! and shutdown.
@@ -138,7 +137,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes, BytesMut};
-use http::{HeaderMap, Method, Version};
+use http::{HeaderMap, Method};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use body::{Asks, Broken, Decoder, Feed, Step};
@@ -454,6 +453,8 @@ struct Conn<I> {
     /// The read that brought the last of those bytes filled what it was offered and no read has
     /// waited since, so the bytes the next read brings came with them ([`Conn::parse`]).
     together: bool,
+    /// The last successfully parsed request's version, or HTTP/1.1 before any request.
+    http11: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -528,6 +529,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             inbox: Inbox::new(),
             partial: None,
             together: false,
+            http11: true,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -588,7 +590,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         }
         let bytes = self.inbox.take(scanned.len);
         let mut said = Said::NOTHING;
+        let http11 = scanned.http11;
         let head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut said)?;
+        self.http11 = http11;
         // The body's reader is made here, where the head is read, and found by the request's
         // answerer in `feed`: a head is then moved as it was before bodies were read.
         if said.framing != Framing::None {
@@ -1322,7 +1326,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if !head::speaks_h2(self.inbox.data()) {
             head::tick();
             self.lend();
-            head::refuse(&mut self.out, refusal.status());
+            head::refuse(&mut self.out, refusal.status(), self.http11);
         }
         self.close().await;
     }
@@ -1425,7 +1429,7 @@ where
         let answer = {
             let mut answering = pin!({
                 let Head { parts, keep_alive } = head;
-                asked = Asked { head: parts.method == Method::HEAD, http11: parts.version == Version::HTTP_11, keep_alive };
+                asked = Asked { head: parts.method == Method::HEAD, http11: conn.http11, keep_alive };
                 // A body is unfinished here only if this request's head framed one (`parse`):
                 // the body of the request before has ended by now (below). The service is
                 // called in two places so that a request with no body is not made first and

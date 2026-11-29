@@ -243,8 +243,8 @@ fn last() -> String {
 /// An answer of each kind, to a request of each kind, is the same bytes from Corten's connection
 /// as from hyper's: the status line, each header's name, value and place, how the body is framed
 /// and what closes the connection. Only the `Date` is left out. The requests with a body are read
-/// and answered by Corten's connection; the one that asks to switch, and the HTTP/1.0 ones that
-/// ask to keep their connection, by hyper on both, behind the answers of Corten's own.
+/// and answered by Corten's connection, as are the HTTP/1.0 ones that keep it. The request that
+/// asks to switch is hyper's on both, behind the answers of Corten's own.
 #[tokio::test]
 async fn an_answer_is_hypers_byte_for_byte() {
     let hyper = Served::start(App::new(routes()), false).await;
@@ -491,6 +491,216 @@ async fn an_http_1_0_client_keeps_its_connection_only_if_it_asks() {
     assert!(!got.contains("transfer-encoding") && !got.contains("content-length"), "{}", &got[..got.len().min(400)]);
     let body = got.split_once("\r\n\r\n").unwrap().1;
     assert_eq!(body.len(), "firstsecondlast".len() + X.len(), "the body as it is, not chunked");
+    own.stop().await;
+}
+
+const KEEP_10: &str = "GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n";
+
+/// Neither a repeated token nor a look-alike hands the socket to hyper. Check each head whole
+/// and across every cut, and count handlers as well as replies to the pipelined request.
+#[tokio::test(start_paused = true)]
+async fn http_1_0_tokens_keep_the_native_connection() {
+    for (lines, kept) in [
+        ("", false),
+        ("connection: x-keep-alive-y\r\n", false),
+        ("connection: , upgrade ,\r\nCONNECTION: , KeEp-AlIvE , keep-alive\r\n", true),
+        ("connection: close, Keep-Alive\r\n", false),
+        ("connection: KEEP-ALIVE, cLoSe\r\n", false),
+        ("connection: close\r\nconnection: keep-alive\r\n", false),
+        ("connection: keep-alive\r\nconnection: close\r\n", false),
+    ] {
+        let head = format!("GET / HTTP/1.0\r\n{lines}\r\n");
+        let sent = format!("{head}GET / HTTP/1.0\r\n\r\n");
+        for cut in 0..head.len() {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
+            let serving = async {
+                let handed = crate::h1::serve(server, Hi(handled.clone()), 32 * 1024, &ending).await;
+                assert!(handed.is_none(), "{lines:?} at {cut}: the connection is native");
+            };
+            let asking = async {
+                client.write_all(&sent.as_bytes()[..cut]).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                client.write_all(&sent.as_bytes()[cut..]).await.unwrap();
+                let mut got = String::new();
+                client.read_to_string(&mut got).await.unwrap();
+                got
+            };
+            let ((), got) = tokio::time::timeout(SOON, async { tokio::join!(serving, asking) }).await.unwrap();
+            let answers = 1 + usize::from(kept);
+            assert_eq!(got.matches("HTTP/1.0 200 OK\r\n").count(), answers, "{lines:?} at {cut}: {got}");
+            assert_eq!(got.matches("connection: keep-alive\r\n").count(), usize::from(kept), "{lines:?} at {cut}: {got}");
+            assert_eq!(handled.load(SeqCst), answers, "{lines:?} at {cut}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn http_1_0_and_1_1_each_set_the_version_of_the_next_parser_refusal() {
+    let own = Served::start(App::new(routes()), true).await;
+    let hyper = Served::start(App::new(routes()), false).await;
+    const BAD: &str = "GET / HTTP/1.1\r\nhost : localhost\r\n\r\n";
+    const BAD_LENGTH: &str = "GET / HTTP/1.1\r\ncontent-length: x\r\n\r\n";
+    let old_refusal = "HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
+    let new_refusal = "HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
+    for (before, bad, versions, refusal) in [
+        (String::new(), BAD, &[][..], new_refusal),
+        (KEEP_10.to_owned(), BAD, &["HTTP/1.0"][..], old_refusal),
+        (KEEP_10.to_owned(), BAD_LENGTH, &["HTTP/1.0"][..], old_refusal),
+        (format!("{GET}{KEEP_10}"), BAD, &["HTTP/1.1", "HTTP/1.0"][..], old_refusal),
+        (format!("{KEEP_10}{GET}"), BAD, &["HTTP/1.0", "HTTP/1.1"][..], new_refusal),
+    ] {
+        let request = before + bad;
+        let got = dateless(&own.closed(&request).await);
+        assert!(got.ends_with(refusal), "{got}");
+        let seen: Vec<_> = got.match_indices(" 200 OK\r\n").map(|(at, _)| &got[at - 8..at]).collect();
+        assert_eq!(seen, versions, "{got}");
+        assert_eq!(got, dateless(&hyper.closed(&request).await), "{request:?}");
+    }
+    own.stop().await;
+    hyper.stop().await;
+}
+
+#[tokio::test]
+async fn http_1_0_framing_and_host_checks_match_hyper() {
+    let own = Served::start(App::new(routes()), true).await;
+    let hyper = Served::start(App::new(routes()), false).await;
+    for (line, headers, body, statuses_expected, length) in [
+        ("GET /", "", "", &[200, 200][..], Some("2")),
+        ("GET /empty", "", "", &[200, 200][..], Some("0")),
+        ("GET /stream", "", "", &[200][..], None),
+        ("GET /length-of-a-stream", "", "", &[200, 200][..], Some("20495")),
+        ("GET /chunked", "", "", &[200, 200][..], Some("2")),
+        ("GET /none", "", "", &[204, 200][..], None),
+        ("GET /not-modified", "", "", &[304, 200][..], None),
+        ("HEAD /", "", "", &[200, 200][..], Some("2")),
+        ("HEAD /stream", "", "", &[200, 200][..], None),
+        ("GET /close", "", "", &[200][..], Some("3")),
+        ("GET /", "host: example.invalid\r\n", "", &[421, 200][..], Some("20")),
+        ("POST /read", "content-length: 5\r\nexpect: 100-continue\r\n", "hello", &[200, 200][..], Some("6")),
+    ] {
+        let request = format!("{line} HTTP/1.0\r\nconnection: keep-alive\r\n{headers}\r\n{body}{}", last());
+        let got = own.closed(&request).await;
+        assert!(got.starts_with("HTTP/1.0 "), "{line}: {got:.400}");
+        assert_eq!(statuses(&got), statuses_expected, "{request:?}: {got:.400}");
+        let (first, behind) = got.split_once("\r\n\r\n").unwrap();
+        assert!(!first.contains("transfer-encoding:") && !first.contains("trailer:"), "{first}");
+        assert_eq!(first.lines().find_map(|line| line.strip_prefix("content-length: ")), length, "{first}");
+        if line.starts_with("HEAD ") || matches!(statuses_expected[0], 204 | 304) {
+            assert!(behind.starts_with("HTTP/1.1 200 OK\r\n"), "{request:?}: {behind:.300}");
+        }
+        if line == "GET /close" {
+            assert!(first.contains("\r\nconnection: close, keep-alive"), "{first}");
+        }
+        if line == "POST /read" {
+            assert!(behind.starts_with("read 5HTTP/1.1 200 OK\r\n"), "{behind}");
+        }
+        assert_eq!(dateless(&got), dateless(&hyper.closed(&request).await), "{request:?}");
+    }
+    let bad = format!("{KEEP_10}POST /read HTTP/1.0\r\ntransfer-encoding: chunked\r\n\r\n{}", last());
+    let got = dateless(&own.closed(&bad).await);
+    assert_eq!(statuses(&got), [200, 400], "{got}");
+    assert!(got.ends_with("HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\ndate: -\r\n\r\n"), "{got}");
+    assert_eq!(got, dateless(&hyper.closed(&bad).await));
+    own.stop().await;
+    hyper.stop().await;
+}
+
+#[tokio::test]
+async fn http_1_0_normalizes_an_application_response() {
+    let old = |connection: Option<&'static str>| async move {
+        let mut answer = "hi".into_response();
+        *answer.version_mut() = ::http::Version::HTTP_10;
+        if let Some(connection) = connection {
+            answer.headers_mut().insert(header::CONNECTION, ::http::HeaderValue::from_static(connection));
+        }
+        answer
+    };
+    let app = || {
+        App::new(Routes::from(
+            Table::new()
+                .route("/old", get(move || old(None)))
+                .route("/keep", get(move || old(Some("Keep-Alive"))))
+                .route("/both", get(move || old(Some("Keep-Alive, Close"))))
+                .route("/last", get(|| async { "last" })),
+        ))
+    };
+    let (own, hyper) = (Served::start(app(), true).await, Served::start(app(), false).await);
+    for (path, line, kept) in
+        [("/old", None, false), ("/keep", Some("Keep-Alive"), true), ("/both", Some("Keep-Alive, Close"), false)]
+    {
+        let request = format!("GET {path} HTTP/1.0\r\nconnection: keep-alive\r\n\r\nGET /last HTTP/1.0\r\n\r\n");
+        let got = own.closed(&request).await;
+        let (head, body) = got.split_once("\r\n\r\n").unwrap();
+        assert_eq!(head.lines().find_map(|line| line.strip_prefix("connection: ")), line, "{got}");
+        assert_eq!(body.contains("HTTP/1.0 200 OK\r\n") && body.ends_with("last"), kept, "{got}");
+        assert_eq!(dateless(&got), dateless(&hyper.closed(&request).await), "{path}");
+    }
+    own.stop().await;
+    hyper.stop().await;
+}
+
+#[tokio::test]
+async fn http_1_0_refusal_after_handoff_uses_hypers_initial_version() {
+    let own = Served::start(App::new(routes()), true).await;
+    let refusal = format!("{KEEP_10}POST /read HTTP/1.1\r\n{HOST}upgrade: echo\r\ncontent-length: x\r\n\r\n");
+    let got = dateless(&own.closed(refusal).await);
+    assert!(got.starts_with("HTTP/1.0 200 OK\r\n"), "{got}");
+    // This malformed head is handed over before its length is read. When the handoff goes
+    // away, this must be an HTTP/1.0 refusal without a Connection line instead.
+    assert!(got.ends_with("HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n"), "{got}");
+    own.stop().await;
+}
+
+#[tokio::test]
+async fn http_1_0_does_not_send_a_switch_or_an_interim_answer() {
+    let (own, hyper) = (Served::start(App::new(routes()), true).await, Served::start(App::new(routes()), false).await);
+    for (path, their_status) in [("/switch", 101), ("/interim", 500)] {
+        let request = format!("GET {path} HTTP/1.0\r\nconnection: keep-alive\r\n\r\n{}", last());
+        let got = dateless(&own.closed(&request).await);
+        assert_eq!(got, "HTTP/1.0 500 Internal Server Error\r\ncontent-length: 0\r\ndate: -\r\n\r\n");
+        let theirs = hyper.closed(&request).await;
+        assert_eq!(statuses(&theirs), [their_status], "{theirs}");
+        let version = if path == "/switch" { "HTTP/1.0 " } else { "HTTP/1.1 " };
+        assert!(theirs.starts_with(version), "{theirs}");
+    }
+    own.stop().await;
+    hyper.stop().await;
+}
+
+#[test]
+fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
+    use crate::h1::head::{write, Asked, Coding, Known};
+    let asked = Asked { head: false, http11: false, keep_alive: true };
+    let encode = |status| {
+        let mut wire = Vec::new();
+        let mut headers = ::http::HeaderMap::new();
+        headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static("1"));
+        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+        (coded, String::from_utf8(wire).unwrap())
+    };
+    let (coded, wire) = encode(StatusCode::OK);
+    assert!(coded.is_err() && wire.is_empty(), "{wire}");
+    let (coded, wire) = encode(StatusCode::NO_CONTENT);
+    assert_eq!(coded.unwrap(), (Coding::Length(0), false));
+    assert_eq!(dateless(&wire), "HTTP/1.0 204 No Content\r\nconnection: keep-alive\r\ndate: -\r\n\r\n");
+}
+
+/// The remaining CONNECT handoff can still open a tunnel through hyper. When it is removed,
+/// this test must hold the native HTTP refusal instead, with no callback and no relayed bytes.
+#[tokio::test]
+async fn http_1_0_connect_is_still_handed_over() {
+    let tunnel = crate::router::any(|mut req: Request<Body>| async move {
+        relay(&mut req);
+        StatusCode::OK
+    });
+    let table = Table::new().route("/tunnel", tunnel);
+    let own = Served::start(App::new(Routes::from(table)), true).await;
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    client.write_all(format!("CONNECT /tunnel HTTP/1.0\r\n{HOST}\r\nthrough").as_bytes()).await.unwrap();
+    let got = until(&mut client, "through").await;
+    assert!(got.starts_with("HTTP/1.0 200 OK\r\n"), "{got}");
+    drop(client);
     own.stop().await;
 }
 
@@ -993,7 +1203,7 @@ const HANDED: &str = "POST /read HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\
 
 /// The requests that are hyper's, by what makes each so: an `Upgrade` line, in any case and
 /// whatever it says, with whatever else its head has (a body, framed well or not, among it),
-/// `CONNECT`, and an HTTP/1.0 request that asks to keep its connection.
+/// or `CONNECT`.
 fn hypers() -> Vec<String> {
     let with = |method: &str, line: &str, body: &str| format!("{method} /read HTTP/1.1\r\n{HOST}{line}\r\n\r\n{body}");
     vec![
@@ -1012,11 +1222,6 @@ fn hypers() -> Vec<String> {
         format!("CONNECT /tunnel HTTP/1.1\r\n{HOST}\r\nthrough"),
         format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}\r\n"),
         format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello"),
-        // An HTTP/1.0 client that asks to keep its connection, however it says so.
-        "GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n".to_owned(),
-        "GET / HTTP/1.0\r\nConnection: close, Keep-Alive\r\n\r\n".to_owned(),
-        "GET / HTTP/1.0\r\nconnection: close\r\nCONNECTION: x-keep-alive-y\r\n\r\n".to_owned(),
-        "POST /read HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\nhello".to_owned(),
     ]
 }
 
@@ -1839,6 +2044,7 @@ async fn the_future_a_connection_is_served_in_is_small() {
     let got = own.closed(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
     assert_eq!(statuses(&got), [200]);
     let size = crate::h1::SERVE.get();
+    println!("connection future: {size} bytes");
     assert!((1..=1_024).contains(&size), "{size} bytes");
     own.stop().await;
 }

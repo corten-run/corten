@@ -1,0 +1,1 @@
+- With `App::own_http1(true)`, persistent HTTP/1.0 clients stay on Corten's connection and receive HTTP/1.0 replies, without chunked coding or trailers ([#2364 Keep HTTP/1.0 connections on Corten's own connection](https://github.com/corten-run/corten/issues/2364)).

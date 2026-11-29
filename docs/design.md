@@ -12388,9 +12388,8 @@ rules something out.
     layer.
 
 78. <a id="choice-own-http1"></a>**An app may ask for an HTTP/1.1 connection of Corten's own
-    (`App::own_http1`, off unless set), which reads its requests and their bodies. hyper still
-    makes every protocol switch, answers a `CONNECT` and an HTTP/1.0 client that keeps its
-    connection, and serves every connection of an app that does not ask.**
+    (`App::own_http1`, off unless set), which reads its requests and their bodies, including
+    on a kept HTTP/1.0 connection. hyper serves every connection of an app that does not ask.**
     [Choice 25](#choice-axum-router), step 2, kept hyper's protocol because framing is
     where a server's worst bugs live and nothing measured pointed at it. This reopened that step
     first for the one kind of request that frames nothing, because something measured did, and
@@ -12468,8 +12467,7 @@ rules something out.
     is one [Choice 76](#choice-counted-or-measured) has measured and not counted: with the switch
     on a connection writes to its socket at other times than hyper's does, no case of the kit asks
     for the switch (the counts with it on are of the kit's probe with that one call added), a
-    connection handed to hyper holds more idle memory than hyper's own (below), which only a
-    connection that switches protocols or speaks HTTP/1.0 now is, and its reason is
+    connection handed to hyper holds more idle memory than hyper's own (below), and its reason is
     a win in cycles. No cycles or times have been taken for it, with bodies or without, so
     it claims no CPU-cost win, and the plan that would read one across placements
     ([Choice 72](#choice-placement-runs)) is not yet declared; when it is, it has the
@@ -12807,7 +12805,7 @@ rules something out.
     both a `Transfer-Encoding` and a `Content-Length` is a 400 here and is not on hyper's
     connection (below). The head frames a body and its
     method does not: one is read on `GET`, `DELETE`, `OPTIONS` and `HEAD` as on `POST`. An
-    HTTP/1.0 request with a `Content-Length` is read, and is its connection's last. Each of
+    HTTP/1.0 request with a `Content-Length` is read whether the connection is kept or not. Each of
     these is a case of `a_bodys_framing_is_read_from_its_head_as_hyper_reads_it` or
     `an_http_1_0_request_with_a_body_is_read_and_ends_its_connection`, and in each the two
     connections sent the same bytes.
@@ -13067,27 +13065,33 @@ rules something out.
     Corten's where the body is held). What the kernel holds for a connection whose body is
     not read is its receive buffer, with either.
 
-    **Where a connection becomes hyper's.** A request is hyper's, with the rest of its
-    connection, when its method is `CONNECT`, or its head has a header named `Upgrade`, or it
-    is an HTTP/1.0 request whose `Connection` asks to keep the connection. `Upgrade` is told
-    by its name alone, in any case, whatever its value and however often it comes: Corten's
-    connection does not read its value, so it cannot read it differently from hyper. hyper
-    has no public constructor for the `OnUpgrade` and `Upgraded` an app that switches
-    protocols is given, so a switch and a tunnel have to be hyper's; and hyper is the one
-    server that answers an HTTP/1.0 client `connection: keep-alive` and goes on, with its
-    rule for the version a refusal behind such a request is answered in. Nothing is taken
-    from the read buffer before that is known. For a request that is hyper's, the answers
-    before it are sent, and the socket is given to hyper with everything read and not
-    answered put back in front, that request's head first, in the allocation it was read
-    into; hyper reads the request itself, with its body if it has one, and serves the
-    connection to its end, so an app that switches protocols gets hyper's `OnUpgrade` and
-    `Upgraded` whichever connection read the requests before. The read that gives hyper the
-    last of those bytes goes on to the socket for the room it has left, as it did when a
-    body was handed over. The handoff is kept by this change and not taken out. Taking it
-    out would take a switch of protocols of Corten's own, which needs either a constructor
-    hyper does not offer or a type of Corten's in the place of hyper's `Upgraded` in every
-    app that switches, and its own answer to `CONNECT` and to HTTP/1.0 keep-alive. None of
-    it was built or counted.
+    **HTTP/1.0 on Corten's connection.** The request defaults to close and opts in with an
+    exact `keep-alive` token, compared without case in the comma-separated lists of all
+    `Connection` fields, with `close` taking precedence wherever it occurs (RFC 9112 9.3).
+    The answer uses HTTP/1.0. As with hyper, an app-authored HTTP/1.0 answer must supply its
+    own keep-alive token, and for an app-authored HTTP/1.1 answer the connection adds one if
+    it still wants to persist. An answer's `close` is honored. A fixed-length answer, `HEAD`
+    or a status without content can delimit itself. A response body with no length ends at EOF
+    even if its header said keep-alive. No chunked coding or trailers are sent. `Host` may be
+    absent and the common host check still checks it when supplied. A fixed-length request body
+    is read, a transfer coding is refused, and `Expect` and `Upgrade` have no protocol effect
+    on HTTP/1.0. A request that parses updates the connection's version; a native parser
+    refusal uses that version, defaulting to HTTP/1.1, with no `Connection` line for HTTP/1.0.
+
+    The ordinary cases are compared with hyper 1.12.0 in `tests/h1.rs` and the split-at-each-byte
+    cases in `tests/h1_fuzz.rs`. Two handler behaviors are not copied: serving an informational
+    status as a final answer returns an HTTP/1.0 500, including an unrequested `101` (hyper sends
+    the `101` and closes, or writes an HTTP/1.1 500 for another informational status);
+    `http_1_0_does_not_send_a_switch_or_an_interim_answer` holds both. A `204` cannot carry
+    `Content-Length` (RFC 9110 8.6), and an explicit length on a sized body must match the bytes
+    the encoder will write before the header can go; hyper can write the app's line as given.
+    `http_1_0_does_not_advertise_a_length_it_cannot_send` holds those outcomes.
+
+    **Where a connection becomes hyper's.** The handoff used to include HTTP/1.0 requests
+    with any `Connection` value containing `keep-alive` as a substring. That test is gone.
+    While the switch handoff is present, its rules for `Upgrade` and `CONNECT`, and the IO and
+    buffered bytes it gives to hyper, are unchanged. Removing the remaining handoff needs the
+    native protocol-switch change; the switch-off server is independent of that path.
 
     **A switch on `App`, off.** `own_http1(enabled)` sits with `header_timeout`, `send_timeout`,
     `max_request_head` and `max_connections`, a boolean as `access_log(enabled)` is, named for
@@ -13257,8 +13261,8 @@ rules something out.
     to hyper holds 10,082 bytes while it waits where hyper's own holds 8,470, the task it began in
     and hyper's connection in an allocation of its own, which keeps a connection that is never
     handed over at 7,423 (measured at `568aa8d1a`, when a request with a body was handed over;
-    since bodies are read here it is the cost of a switch, a `CONNECT` and an HTTP/1.0 client
-    that keeps its connection alone). The harness's attacks that send a body, whose connections
+    the later body and HTTP/1.0 changes no longer hand those requests over by their framing or
+    persistence). The harness's attacks that send a body, whose connections
     were hyper's from their first request then, show what reading bodies here changed: at
     `f02d8511f` huge-chunk peaked at 977 to 997 MiB against 905 to 939 and large-upload at 1,393
     to 1,577 against 1,286 to 1,535 (nine runs each), and four more of the nine such attacks
@@ -13433,6 +13437,13 @@ rules something out.
     no public constructor for `OnUpgrade` or `Upgraded`,
     which is why a switch is handed to it; RFC 9112 6.3 ends a request with neither
     `Content-Length` nor `Transfer-Encoding` at its head);
+    platform (hyper 1.12.0 reads `Connection` tokens and keeps any `close` in
+    `headers.rs` and `proto/h1/role.rs`; `proto/h1/conn.rs` saves the last parsed version,
+    normalizes an HTTP/1.0 reply's `Connection`, and closes after a close-delimited body;
+    RFC 9112 sections 2.3, 3.2, 6.1, 6.3 and 9.3, and RFC 9110 sections 7.8 and 10.1.1);
+    reasoned (the native HTTP/1.0 path reuses the existing framing and host checks and treats
+    a refusal as part of the last version that parsed successfully, not the version in an
+    unaccepted request);
     reasoned (a header told by its name alone cannot be read differently by two servers, so the
     handoff rule cannot disagree with hyper about whether a request asks to switch; the bytes
     hyper is given are the ones the client sent, since none is taken before the rule has
@@ -13466,8 +13477,9 @@ rules something out.
     and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a bare LF among
     a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
     takes the gate's second or third class off its list; `httparse` in hyper's
-    tree and Corten's part versions; a switch of protocols on this connection is proposed, or
-    hyper offers a constructor for `Upgraded`, either of which reopens the handoff; reading a
+    tree and Corten's part versions; native protocol switches land, which removes the remaining
+    handoff and rechecks refusal versions across both protocols; hyper changes how HTTP/1.0
+    persistence or close-delimited answers work; reading a
     body ahead of the app is proposed, which reopens what a connection holds for a body no
     handler reads; a count with the switch off moves away from `main` by more than
     the 48 instructions it was at an earlier head; what tiny-chunk-flood holds more of with the
@@ -13477,7 +13489,9 @@ rules something out.
     than hyper's own, or a way is found to know the client's end without it; or hyper is fixed
     where the gate met it, which lets the gate send bodies over pipes that hold little.
 
-    Last checked: 2026-11-27, with bodies read here: the counts, idle figures and the shortest
+    Last checked: 2026-11-28, hyper 1.12.0's HTTP/1.0 request tokens, response framing and
+    version enforcement read against RFC 9112 and Corten's native connection;
+    2026-11-27, with bodies read here: the counts, idle figures and the shortest
     request's profile with `bench/request-cost` on `a5496b2f8` against `2f8984ddc`, the gate's
     long run on `a5496b2f8`, the nine attacks that send a body with
     `MDA2AV/HttpArena@3388e45` on `a5496b2f8`, and what a connection holds in the middle of a

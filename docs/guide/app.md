@@ -216,11 +216,18 @@ let app = App::new(url::router()).own_http1(true);
 ```
 
 A connection's requests are then read and answered by Corten up to the first one whose head has
-an `Upgrade` header (whatever the header says), or that is a `CONNECT`, or an HTTP/1.0 request
-that asks to keep its connection. The answers before that request are sent, and it and every
-request after it on the connection are hyper's, as all are with the switch off. So a WebSocket's
-handshake and a tunnel are hyper's either way: a route sees the same `Upgrade` and the same
-socket.
+an `Upgrade` header (whatever the header says) or that is a `CONNECT`. The answers before that
+request are sent, and it and every request after it on the connection are hyper's, as all are
+with the switch off.
+
+An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
+`keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
+with an unknown length ends at EOF, even if its `Connection` header says `keep-alive`. A
+fixed-length reply, `HEAD`, or a reply with no content can leave the connection open. Neither
+chunked coding nor trailers are sent on HTTP/1.0. `Host` may be absent, but is checked when
+supplied. A fixed-length request body is read normally, `Transfer-Encoding` is refused with
+400, and `Expect: 100-continue` is ignored. A parser refusal on Corten's connection uses the
+last accepted request's version, or HTTP/1.1 if there has been none.
 
 A request's body is read as hyper reads one. A `Content-Length` is that many bytes, and a
 `Transfer-Encoding` that ends in `chunked` is chunks, with their extensions passed over and
@@ -233,7 +240,7 @@ fit 64 bits, a line that does not end in CR and LF, extensions of 16 KiB or more
 trailers as long together as `max_request_head` or more than 100 of them), or whose client
 closes its side before its end, fails where the handler reads it, and the connection is closed
 behind that request's answer. What the answer is then is the reader's, as with hyper: `Json`,
-`Form`, `String` and `Bytes` answer 400. A client that sent `Expect: 100-continue` is told to
+`Form`, `String` and `Bytes` answer 400. An HTTP/1.1 client that sent `Expect: 100-continue` is told to
 send when the handler first asks for the body, and is told nothing if the handler answers
 without asking. A handler is given a body that says the same of its length and its end, gives
 the same bytes and fails with the same error as hyper's, so `body_limit`, a reader's own limit,
@@ -322,8 +329,7 @@ answers any other ([below](#host-names)). What differs:
    handed to hyper holds about 1.6 KiB more while it waits than one hyper served from the start
    (10,082 bytes against 8,470, measured at `568aa8d1a`, when requests with a body were handed
    over). Bodies are now read by Corten's connection, so that is a cost only of the requests
-   hyper still serves: a switch of protocols, a `CONNECT` and an HTTP/1.0 client that keeps
-   its connection.
+   hyper still serves: a request with an `Upgrade` line or a `CONNECT`.
 7. A body type of the app's own that panics. A panic where a body is asked for its next piece
    ends its answer as a failure does (item 4), with either connection. A body that panics where
    it is asked how long it is or whether it has ended (`size_hint` and `is_end_stream` of

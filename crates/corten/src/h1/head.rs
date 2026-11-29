@@ -39,11 +39,9 @@
 //! `Expect: 100-continue`, the whole value in any case, on the last such line, says the client
 //! waits to be told to send its body ([`Said::expects`]).
 //!
-//! A `CONNECT`, a request with an `Upgrade` line, whatever the line says, and an HTTP/1.0 request
-//! that asks to keep its connection ([`keeps`]) are not this connection's to answer
-//! ([`Scanned::hypers`]): the connection is hyper's from that request on ([`super::handoff`]),
-//! with its body if it has one. So an HTTP/1.0 request answered here is always its connection's
-//! last.
+//! A `CONNECT` or a request with an `Upgrade` line is handed to hyper ([`Scanned::hypers`]).
+//! Otherwise an HTTP/1.0 request stays here, and opts in to keeping the connection with an
+//! exact `keep-alive` token. A `close` token in any `Connection` line takes precedence.
 //!
 //! The answer's head is written as hyper 1.12 writes it (`proto/h1/role.rs`, `Server::encode`,
 //! and `proto/h1/conn.rs`, `enforce_version`): names in lower case in the order the map gives
@@ -138,9 +136,7 @@ pub(crate) struct Scanned {
     /// Where the target is in the head's bytes.
     pub target: (usize, usize),
     pub http11: bool,
-    /// The request is hyper's to answer: it is a `CONNECT`, its head has a line that says the
-    /// connection may switch ([`hypers`]), or it is an HTTP/1.0 request that asks to keep its
-    /// connection ([`keeps`]).
+    /// The request is hyper's to answer: it is a `CONNECT` or has an `Upgrade` line ([`hypers`]).
     pub hypers: bool,
 }
 
@@ -211,20 +207,11 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
         if header.name.len() > MAX_NAME {
             return Err(Refusal::TooLarge);
         }
-        hyper |= hypers(header.name.as_bytes()) || (!http11 && keeps(header.name.as_bytes(), header.value));
+        hyper |= hypers(header.name.as_bytes());
         let (name, value) = (place(header.name.as_bytes())?, place(header.value)?);
         indices.push((name.0, name.1, value.0, value.1));
     }
     Ok(Some(Scanned { len, method, target, http11, hypers: hyper }))
-}
-
-/// Whether a header of an HTTP/1.0 request may ask to keep its connection: a `Connection` line
-/// with `keep-alive` anywhere in it, in any case. Such a request is hyper's too. hyper answers a
-/// head it refuses in the version of the request before it, so a connection that had answered an
-/// HTTP/1.0 request here and went on would be answered differently there; one that does not go
-/// on has no request after it.
-fn keeps(name: &[u8], value: &[u8]) -> bool {
-    name.eq_ignore_ascii_case(b"connection") && value.windows(10).any(|part| part.eq_ignore_ascii_case(b"keep-alive"))
 }
 
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`], which found
@@ -413,6 +400,17 @@ pub(crate) fn write(
             }
         }
         version = Version::HTTP_10;
+        if status == StatusCode::NO_CONTENT {
+            headers.remove(header::CONTENT_LENGTH);
+        } else if can_chunk(status, asked) {
+            // A kept connection must agree with the length it advertised. The 1.1 path keeps
+            // hyper's convention of trusting the app's length for an exactly sized body.
+            if let (Known::Exactly(length), Some(value)) = (body, headers.get(header::CONTENT_LENGTH)) {
+                if digits(value.as_bytes()) != Some(length) {
+                    return Err(Unsendable);
+                }
+            }
+        }
     } else if !keep_alive && !headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "close")) {
         headers.append(header::CONNECTION, HeaderValue::from_static("close"));
     }
@@ -420,14 +418,16 @@ pub(crate) fn write(
     let mut wrote_len = false;
     let mut failed = false;
     let mut last = !keep_alive;
-    if status == StatusCode::SWITCHING_PROTOCOLS {
+    if status == StatusCode::SWITCHING_PROTOCOLS && asked.http11 {
         // To a request that did not ask to switch (one that asks is hyper's): sent, and closed.
         last = true;
     } else if status.is_informational() {
-        // An interim answer cannot be the handler's answer: a 500 in its place, then close.
+        // A handler's final answer cannot be interim or switch an HTTP/1.0 connection.
         headers.clear();
         body = Known::Nothing;
-        version = Version::HTTP_11;
+        if asked.http11 {
+            version = Version::HTTP_11;
+        }
         failed = true;
         last = true;
     }
@@ -634,13 +634,11 @@ fn number(out: &mut Vec<u8>, mut number: u64) {
     out.extend_from_slice(&text[at..]);
 }
 
-/// The head of the answer the server gives a request it refuses, with nothing of the app's: the
-/// status, `connection: close`, an empty body and the date, as hyper writes it. (To a client
-/// whose request before was HTTP/1.0 hyper writes it as `HTTP/1.0`, with no `connection` line;
-/// no connection here goes on after such a request, [`keeps`].)
-pub(crate) fn refuse(out: &mut Vec<u8>, status: StatusCode) {
+/// A parser refusal uses the last successfully parsed version, as hyper does. HTTP/1.1 adds
+/// `connection: close`; HTTP/1.0 needs no connection line.
+pub(crate) fn refuse(out: &mut Vec<u8>, status: StatusCode, http11: bool) {
     let mut headers = HeaderMap::new();
-    let asked = Asked { head: false, http11: true, keep_alive: false };
+    let asked = Asked { head: false, http11, keep_alive: false };
     let _ = write(out, status, Version::HTTP_11, &mut headers, Known::Nothing, asked);
 }
 

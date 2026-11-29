@@ -1272,8 +1272,9 @@ impl<M: Middleware> App<M> {
     /// in the place of hyper's: off unless set. With it on, a connection's requests are read
     /// and answered by Corten, their bodies too (a `Content-Length` or chunks, with
     /// `Expect: 100-continue`), up to the first whose head has an `Upgrade` header, whatever
-    /// the header says, or that is a `CONNECT`, or an HTTP/1.0 request that asks to keep its
-    /// connection. The answers before that request are sent, and it and everything after it on
+    /// the header says, or that is a `CONNECT`. Otherwise HTTP/1.0 requests are answered here,
+    /// including when they keep the connection. The answers before a handoff are sent, and
+    /// that request and everything after it on
     /// the connection are hyper's, as every request is with this off: a WebSocket's handshake
     /// and a tunnel are read by hyper either way.
     ///
