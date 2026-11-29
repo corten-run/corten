@@ -6,13 +6,13 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { accountId, archive, commit, context, harness, metadata, syntheticCatalogProvider, syntheticInspection, syntheticPlacement, userId } from "./cloud-fixtures.mjs";
-import { fleetPlan, reservation, tags } from "./cloud-contract.mjs";
+import { fleetPlan, reservation, selection, tags } from "./cloud-contract.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { digest, extractArchive, treeHash } from "./cloud-local.mjs";
 import { productionMain, productionPlan } from "./cloud-production.mjs";
 import { providerTransport } from "./cloud-provider.mjs";
 import { remoteFiles } from "./cloud-remote.mjs";
-import { verifyFailedExitOneCustody, verifyFailedNativeRetirement } from "./cloud-retirement.mjs";
+import { unusedEvidence, unusedHostScript, verifyFailedExitOneCustody, verifyFailedNativeRetirement } from "./cloud-retirement.mjs";
 import { shellTransport } from "./cloud-transport.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { fleetChildOptions, readFleet, readGroup, recheckContinuationPeers, retainedDownloadBinding, retainedDownloadPeer, verifyFleet } from "./fleet-verify.mjs";
@@ -45,7 +45,7 @@ function fixture(t, group, flags = {}) {
   const child = fleetPlan({ round: measuredRound, commit: measured, token: "a".repeat(16), sshKey: "42", provider: { accountId, context },
     tokens: single ? { [group]: "1".repeat(16) } : Object.fromEntries(h.saved().selection.groups.map(({ group }, index) => [group, String(index).padStart(16, "0")])) },
   "2026-11-21T00:00:00.000Z", "sfo3", { stagedPlacement: !flags.fleetLayout || single,
-    ...(single ? { single: { group, indexSha256: exitOne || flags.namedReplacement ? digest("[]") : "b".repeat(64), checkout: h.repo } } : {}) });
+    ...(single ? { single: { group, indexSha256: flags.indexSha256 ?? (exitOne ? digest("[]") : "b".repeat(64)), checkout: h.repo } } : {}) });
   if (exitOne) writeFileSync(join(dirname(root), "index.json"), "[]");
   if (fleetGroup) writeFileSync(join(root, `fleet-${measuredRound}.json`), JSON.stringify(child));
   const token = child.jobs.find((j) => j.group === group).token;
@@ -314,16 +314,36 @@ function singleFixture(t, flags, group) {
 
 const preplanFixture = (t, flags) => singleFixture(t, { ...flags, preplan: true }, "fullstack-browser");
 
-function retainedReplacementFixture(t) {
-  const group = "json-api", oldRound = "r36", f = singleFixture(t, { namedReplacement: true, hostId: "124" }, group);
+function indexedUnusedRetirement(t, round, group) {
+  const { base: root, repo: checkout } = harness(t);
+  const tokens = Object.fromEntries(selection().groups.map(({ group }, index) => [group, String(index).padStart(16, "0")]));
+  const provider = { accountId, context }, fleet = fleetPlan({ round, commit, token: "a".repeat(16), sshKey: "42", provider, tokens });
+  const { token } = fleet.jobs.find((job) => job.group === group);
+  const ms = Date.now(), at = new Date(ms).toISOString();
+  const state = { ...reservation({ round, commit, token, group, fleet }), provider, status: "retired", fullGroupQualified: false,
+    createIntentAt: at, deletionIntentAt: at, destroyedAt: at, id: "126", ip: "192.0.2.12",
+    retirement: { kind: "unused", evidenceSha256: "a".repeat(64) } };
+  const observation = JSON.stringify({ schema: "benchmark-unused-host/v1", hostId: state.id, unit: state.unit, observedAtMs: ms, unused: true });
+  const proof = JSON.stringify(unusedEvidence(observation, state, unusedHostScript(state), ms, ms));
+  const local = join(root, group, `groups-${round}`);
+  mkdirSync(local, { recursive: true });
+  writeFileSync(join(root, `fleet-${round}.json`), JSON.stringify(fleet));
+  writeFileSync(join(local, "unused-host.json"), proof);
+  writeFileSync(join(local, "state.json"), JSON.stringify({ ...state, retirement: { kind: "unused", evidenceSha256: digest(proof) } }));
+  return { root, checkout, round, commit, archives: {} };
+}
+
+function retainedReplacementFixture(t, indexed = []) {
+  const group = "json-api", oldRound = "r36", index = JSON.stringify(indexed), indexSha256 = digest(index);
+  const f = singleFixture(t, { namedReplacement: true, hostId: "124", indexSha256 }, group);
   const { h, root: namedRoot, intent, intentPath } = f, root = dirname(namedRoot), original = join(root, group);
   const oldRoot = join(original, group), local = join(oldRoot, `groups-${oldRound}`);
   const provider = { accountId, context }, token = "2".repeat(16), target = `root@192.0.2.11`;
   const manifest = fleetPlan({ round: oldRound, commit, token: "b".repeat(16), sshKey: "42", provider, tokens: { [group]: token } },
-    undefined, "sfo3", { stagedPlacement: true, single: { group, checkout: h.repo, indexSha256: digest("[]") } });
+    undefined, "sfo3", { stagedPlacement: true, single: { group, checkout: h.repo, indexSha256 } });
   mkdirSync(local, { recursive: true });
   mkdirSync(join(original, "receipts"));
-  writeFileSync(join(root, "index.json"), "[]");
+  writeFileSync(join(root, "index.json"), index);
   writeFileSync(join(original, `fleet-${oldRound}.json`), JSON.stringify(manifest));
   const state = { ...reservation({ group, fleet: manifest, round: oldRound, commit, token }), provider, status: "running",
     id: "125", ip: "192.0.2.11", createIntentAt: new Date().toISOString(), fullGroupQualified: false,
@@ -360,15 +380,15 @@ function retainedReplacementFixture(t) {
   writeFileSync(join(original, "receipts", "retained-download-abandonment.json"), JSON.stringify({
     schema: "benchmark-retained-download-abandonment/v1", retainedReceiptSha256: digest(readFileSync(record)),
     successorRound: round, operatorProofSha256: "f".repeat(64) }));
-  intent.subject.continuation = { indexSha256: digest("[]"), indexedCustody: [], verified: [], priorAttempts: [],
+  intent.subject.continuation = { indexSha256, indexedCustody: [], verified: [], priorAttempts: [],
     peers: [retainedDownloadPeer(fleet).proof] };
   intent.approvalSha256 = digest(JSON.stringify(intent.subject));
   writeFileSync(intentPath, JSON.stringify(intent));
   return { f, root, group, state, original, local };
 }
 
-function retainedRetry(t, next = "r38") {
-  const { f, root, group, state, original, local } = retainedReplacementFixture(t), output = [];
+function retainedRetry(t, next = "r38", indexed) {
+  const { f, root, group, state, original, local } = retainedReplacementFixture(t, indexed), output = [];
   const args = [next, "--continuation-root", root, "--group", group];
   const prepare = [...args, "--prepare", "--commit", commit, "--ssh-key", "42", "--account-id", accountId, "--context", context];
   const preview = [...args, "--detach", "--print-approval"];
@@ -481,11 +501,29 @@ test("a consumed higher retry with no create permits preparing the next round", 
   assert.ok(sameOriginal());
 });
 
+test("an indexed higher retirement does not require a local retained retry slot", async (t) => {
+  const indexed = indexedUnusedRetirement(t, "r38", "json-api");
+  const { f, root, group, prepare, preview, deps, output, sameOriginal } = retainedRetry(t, "r39", [indexed]);
+  assert.equal(await f.task().collect(), 1);
+  const admission = await continuationAdmission(root, group, deps);
+  assert.ok(admission.rows.find((row) => row.group === group).attempts.some(({ round, outcome }) =>
+    round === indexed.round && outcome === "unused-retired"));
+  assert.equal(await fleetMain(prepare, deps), 3);
+  assert.equal(await fleetMain(preview, deps), 3);
+  const { indexedCustody, priorAttempts } = output.at(-1).subject.continuation;
+  const [custody] = indexedCustody;
+  assert.equal(custody.root, indexed.root);
+  assert.ok(priorAttempts.some(({ round, manifestSha256 }) => round === indexed.round && manifestSha256 === custody.manifestSha256));
+  assert.equal(existsSync(join(root, `${group}--${indexed.round}`)), false);
+  assert.ok(sameOriginal());
+});
+
 for (const scenario of ["absent", "renamed replacement", "original missing", "original changed", "incomplete census", "wrong account",
-  "account capacity", "dispatch mutation", "prior unchanged", "prior removed", "prior fleet locked"]) {
+  "account capacity", "dispatch mutation", "prior unchanged", "prior removed", "prior fleet locked", "indexed prior"]) {
   test(`higher retained retry private dispatch: ${scenario}`, async (t) => {
     const priorRetry = scenario.startsWith("prior ");
-    const retry = retainedRetry(t, priorRetry ? "r39" : "r38");
+    const indexed = scenario === "indexed prior" ? [indexedUnusedRetirement(t, "r38", "json-api")] : undefined;
+    const retry = retainedRetry(t, priorRetry || indexed ? "r39" : "r38", indexed);
     const { f, root, group, next, slot, childRoot, deps, prepare, preview, output, compiler, roleCheck, owned, sameOriginal } = retry;
     assert.equal(await f.task().collect(), 1);
     const retired = f.h.saved(), receipt = join(f.h.local, "failed-native-host.json");
@@ -542,7 +580,7 @@ for (const scenario of ["absent", "renamed replacement", "original missing", "or
     await assert.rejects(run, refusal[scenario] ?? (lateHistoryMutation ? refusal["dispatch mutation"] : refusal.absent));
     const events = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(events.filter(({ method, path }) => method === "POST" && path === "/v2/droplets").length,
-      ["absent", "prior unchanged"].includes(scenario) ? 1 : 0);
+      ["absent", "prior unchanged", "indexed prior"].includes(scenario) ? 1 : 0);
     assert.equal(events.some(({ method, path }) => method === "GET" && path === "/v2/droplets?page=1&per_page=200"), scenario !== "wrong account");
     assert.ok(!events.some(({ method, path }) => method === "DELETE" || path === `/v2/droplets/${owned.id}`));
     if (scenario === "dispatch mutation" || lateHistoryMutation) {

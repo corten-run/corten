@@ -621,10 +621,14 @@ export function recheckContinuationPeers(root, indexSha256, provider, group, pee
 
 // A new higher attempt cannot use an approval beside a newly appeared slot,
 // or beside an intervening attempt whose approved state or launch has changed.
-export function recheckRetainedRetryHistory(root, indexSha256, manifest, replacement, priorAttempts, preparing = false) {
+export function recheckRetainedRetryHistory(root, indexSha256, manifest, replacement, { priorAttempts, indexedCustody }, preparing = false) {
   const { group } = manifest.single;
   assert.ok(!manifest.single.offlineHandoff && replacement.group === group);
-  const approved = priorAttempts.filter(({ round }) => higherThan(round, replacement.round) && higherThan(manifest.round, round));
+  // Indexed custody is checked separately. An indexed and a local attempt
+  // can share a round, but their exact fleet manifests cannot be the same.
+  const indexedManifests = new Set(indexedCustody.map(({ manifestSha256 }) => manifestSha256));
+  const approved = priorAttempts.filter(({ round, manifestSha256 }) => !indexedManifests.has(manifestSha256)
+    && higherThan(round, replacement.round) && higherThan(manifest.round, round));
   const remaining = new Map(approved.map((row) => [row.round, row]));
   assert.equal(remaining.size, approved.length, "duplicate approved retained retry history");
   const selected = `${group}--${manifest.round}`;

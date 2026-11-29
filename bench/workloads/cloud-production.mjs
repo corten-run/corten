@@ -446,7 +446,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           recheckIndexed?.();
           if (settledReplacement) {
             const checkedPeers = recheckPeers();
-            recheckRetainedRetryHistory(root, indexSha256, manifest, settledReplacement, current.subject.continuation.priorAttempts);
+            recheckRetainedRetryHistory(root, indexSha256, manifest, settledReplacement, current.subject.continuation);
             return checkedPeers;
           }
         }

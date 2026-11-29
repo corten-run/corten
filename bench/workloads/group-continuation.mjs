@@ -574,7 +574,8 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     const selected = proposed ?? slots.get(admittedGroup)?.manifest;
     if (replacement && Number(selected.round.slice(1)) > Number(replacement.round.slice(1))) {
       if (proposed) assert.equal(operatingRoot, join(root, `${admittedGroup}--${proposed.round}`), "proposed retained retry slot differs");
-      recheckRetainedRetryHistory(root, indexSha256, selected, replacement, attempts.get(admittedGroup).filter(retryable), !!proposed);
+      recheckRetainedRetryHistory(root, indexSha256, selected, replacement,
+        { indexedCustody, priorAttempts: attempts.get(admittedGroup).filter(retryable) }, !!proposed);
     }
   };
   const recheckUnlaunched = (group) => {
