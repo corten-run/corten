@@ -14103,10 +14103,11 @@ rules something out.
     checks the seed, generated stream count and listed-difference total against its recorded
     expectations. A pull request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. With bodies read here,
-    the canonical total is 269: 209 for a head at the limit, 6 for a bare LF among trailers,
-    and 54 for a head with both framing fields. The run at `17b71e898`, seed 20261124, sent
-    255,174 streams: 254,905 alike, the app answering in 182,400 of those, and none failed the
-    judge or the class bounds. Only the imported expectation of 182 failed. The branch's
+    the run at `17b71e898`, seed 20261124, sent 255,174 streams: 254,905 alike, the app answering
+    in 182,400 of those, and none failed the judge or the class bounds. It listed 269: 209 for
+    a head at the limit, 6 for a bare LF among trailers, and 54 for a head with both framing
+    fields. Only the imported expectation of 182 failed. The run at `659be93f1` passed with
+    the same figures and the corrected pin. The branch's
     generator has 2,720 more fixed streams than the earlier generator and uses the same seed
     with a different grammar for the 250,000 generated streams. It produces 27 more cases of
     the earlier class and 60 in the two body classes; the three class totals equal those on the
@@ -14724,7 +14725,11 @@ rules something out.
     `d2b44049d` (none failed, above), and the `bench/request-cost` comparison of `d2b44049d`
     against `86c6203cd`; 2026-11-29, at `17b71e898`, the canonical long release run with
     269 listed and none outside the list, and the split head behind a body at the limit
-    tested with both defaults and with the reset removed in an uncommitted test build.
+    tested with both defaults and with the reset removed in an uncommitted test build;
+    2026-11-29, the maintainer's write-half-close decision against RFC 9112 section 9.6, and
+    the judge and fixed response tests at `5874940a0`, after reproducing the partial-refusal
+    and split-`Date` failures with the old judge and the missing interim answer in a
+    disposable test build.
 
 ## Rules
 
