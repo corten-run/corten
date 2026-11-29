@@ -35,6 +35,32 @@ test("browser CI keeps its pinned Playwright base and prepares immutable-source 
   assert.match(dockerfile, /if git --no-replace-objects --no-lazy-fetch [^\n]+then exit 1/);
 });
 
+test("the tools image refuses a security source it did not move to the mirror", { skip: process.platform !== "linux" }, t => {
+  const cwd = mkdtempSync(join(tmpdir(), "ci-apt-mirror-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const dockerfile = readFileSync(new URL("test-tools.Dockerfile", import.meta.url), "utf8");
+  const command = dockerfile.replace(/\\\r?\n/g, "").match(/^RUN (.*apt-get.*update.*)$/m)?.[1];
+  assert.ok(command);
+  const sources = join(cwd, "ubuntu.sources"), calls = join(cwd, "calls");
+  writeFileSync(join(cwd, "apt-get"), `#!/bin/sh
+if test "$*" = '--print-uris update'; then
+  sed -n "s|^URIs: \\(.*\\)/$|'\\1/dists/noble-security/InRelease' target 0 |p" "$SOURCES"
+else
+  printf '%s\\n' "$*" >> "$CALLS"
+fi
+`, { mode: 0o700 });
+  const key = "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n";
+  for (const [scheme, status] of [["https", 1], ["http", 0]]) {
+    writeFileSync(sources, `URIs: ${scheme}://security.ubuntu.com/ubuntu/\nSuites: noble-security\n${key}`);
+    const r = spawnSync("/bin/sh", ["-ec", command.replace("/etc/apt/sources.list.d/ubuntu.sources", '"$SOURCES"')],
+      { cwd, env: { PATH: `${cwd}:/usr/bin:/bin`, SOURCES: sources, CALLS: calls }, encoding: "utf8", timeout: 5000 });
+    assert.ifError(r.error); assert.equal(r.status, status, r.stderr);
+    assert.equal(existsSync(calls), status === 0);
+    assert.equal(readFileSync(sources, "utf8"), `URIs: https://${status ? "security.ubuntu.com" : "azure.archive.ubuntu.com"}/ubuntu/\nSuites: noble-security\n${key}`);
+  }
+  assert.match(readFileSync(calls, "utf8"), /update -qq --error-on=any\n.*install -y -qq/);
+});
+
 test("a substituted CI Git archive fails before extraction or another download", { skip: process.platform !== "linux" }, t => {
   const cwd = mkdtempSync(join(tmpdir(), "ci-git-release-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
