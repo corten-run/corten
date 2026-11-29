@@ -666,13 +666,20 @@ macro_rules! float {
                 data.push_str(name);
                 data.push_str("=\"");
                 let lo_start = data.len();
-                min.render(data);
+                let render = |value: Self, out: &mut String| {
+                    if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS {
+                        render_f32_bound(value as f32, out);
+                    } else {
+                        value.render(out);
+                    }
+                };
+                render(min, data);
                 let a = data.len();
                 data.push(',');
-                self.render(data);
+                render(self, data);
                 let b = data.len();
                 data.push(',');
-                step.render(data);
+                render(step, data);
                 let (lo, hi, spacing) = (&data[lo_start..a], &data[a + 1..b], &data[b + 1..]);
                 let endpoint = (|| {
                     let places = fraction_places(spacing);
@@ -740,6 +747,31 @@ macro_rules! float {
     )*};
 }
 float!(f32, f64);
+
+// Match the input's Display spelling. Integers below 2^24 are exact. Two
+// shortest binary32 spellings (at most nine significant digits) can differ
+// on a tie. Their midpoint has at most ten significant digits. A reduced
+// denominator above 2^15 instead gives at least 5^16 in the exact decimal
+// coefficient, without a trailing zero. Such a value cannot be a tie.
+fn render_f32_bound(value: f32, out: &mut String) {
+    // Limit the shortcut to ordinary fixed forms. Display handles the rest,
+    // including signed zero, large integral aliases and scientific notation.
+    if (0.001..16_777_216.0).contains(&value.abs()) {
+        if value.fract() == 0.0 {
+            (value as i32).render(out);
+            return;
+        }
+        if (f64::from(value) * 32768.0).fract() != 0.0 {
+            let mut buffer = zmij::Buffer::new();
+            let text = buffer.format(value);
+            if !text.contains('e') {
+                out.push_str(text);
+                return;
+            }
+        }
+    }
+    value.render(out);
+}
 
 fn fraction_places(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
@@ -1331,6 +1363,27 @@ mod tests {
         let padded = value.shown_from(0.5, 2e6, 0.01, Some(["0.5000", "0.01"]));
         assert_eq!(padded, "1000000.1000");
         assert_eq!(padded.parse::<f32>().unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn endpoint_bounds_match_the_input_even_at_shortest_decimal_ties() {
+        let mut actual = String::new();
+        let mut check = |v: f32| {
+            actual.clear();
+            render_f32_bound(v, &mut actual);
+            assert_eq!(actual, v.to_string(), "{:08x}", v.to_bits());
+        };
+        for v in [0.0, 0.025, 0.12, 312_985.0 + 0.125, 1_000_000.0, 16_777_215.0, 16_777_216.0, f32::INFINITY, f32::NAN] {
+            check(v);
+            check(-v);
+        }
+        for power in 0..=254 {
+            for fraction in [0, 1, 0x12_3456, 0x40_0000, 0x7f_ffff] {
+                let v = f32::from_bits(power << 23 | fraction);
+                check(v);
+                check(-v);
+            }
+        }
     }
 
     #[test]
