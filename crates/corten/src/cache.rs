@@ -1097,12 +1097,12 @@ pub(crate) fn split_unquoted(line: &[u8], at: u8) -> impl Iterator<Item = &[u8]>
 
 /// The same lifetime for the browser alone: `public` and `s-maxage` become `private`.
 fn private(text: &str) -> HeaderValue {
-    let mut out = String::from("private");
-    for directive in text.split(',').map(str::trim).filter(|d| !d.is_empty()) {
-        let name = directive.split('=').next().unwrap_or("").trim();
-        if !name.eq_ignore_ascii_case("public") && !name.eq_ignore_ascii_case("s-maxage") {
-            out.push_str(", ");
-            out.push_str(directive);
+    let mut out = b"private".to_vec();
+    for directive in directives(text.as_bytes()).map(<[u8]>::trim_ascii).filter(|d| !d.is_empty()) {
+        let name = directive.split(|&b| b == b'=').next().unwrap_or(directive).trim_ascii();
+        if !name.eq_ignore_ascii_case(b"public") && !name.eq_ignore_ascii_case(b"s-maxage") {
+            out.extend_from_slice(b", ");
+            out.extend_from_slice(directive);
         }
     }
     HeaderValue::try_from(out).unwrap_or(PRIVATE)

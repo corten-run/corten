@@ -703,7 +703,7 @@ Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, neve
 for event streams ([Choice 32](../design.md#choice-stream-coding)).
 
 To keep Corten from compressing a generated response, set the `no-transform` directive in
-`Cache-Control`. Corten reads all field lines and compares directive names without regard to
+`Cache-Control`. Compression reads all field lines of the outgoing response and compares directive names without regard to
 case. Text inside another directive's quoted value does not turn compression off.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.

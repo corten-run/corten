@@ -571,6 +571,30 @@ async fn a_limited_private_is_not_private() {
 }
 
 #[tokio::test]
+#[cfg(feature = "compress")]
+async fn a_partial_page_keeps_a_quoted_cache_extension_and_the_following_no_transform() {
+    const POLICY: &str = r#"public, max-age=60, note="x, s-maxage=1", no-transform"#;
+    let routes = Table::new().route(
+        "/",
+        get(|req: Req| async move {
+            Ok::<_, Error>((
+                Cache::public(std::time::Duration::from_secs(60)),
+                [(header::CACHE_CONTROL, POLICY)],
+                req.test_page("Partial", html! { <p>{ "unchanged ".repeat(512) }</p> })?,
+            ))
+        }),
+    );
+    let req =
+        Request::builder().uri("/").header("corten", "nav").header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap();
+    let res = app(routes, None).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], r#"private, max-age=60, note="x, s-maxage=1", no-transform"#);
+    assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+    let bytes = crate::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert!(bytes.len() > 4096 && bytes.windows(10).any(|part| part == b"unchanged "));
+}
+
+#[tokio::test]
 async fn a_public_page_is_shared_only_when_nothing_makes_it_personal() {
     let router = app(cached_routes(), None);
     assert_eq!(cache_control(&router, "/", &[]).await, "public, max-age=60");
