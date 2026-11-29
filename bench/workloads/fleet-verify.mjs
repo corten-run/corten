@@ -13,7 +13,7 @@ import { digest, durable, evidenceFileIdentity, fileHash, physical, pinEvidenceT
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
-  exitOneEvidenceFingerprint, exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifyHistoricalFailedNativeRetirement,
+  exitOneEvidenceFingerprint, exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyHistoricalFailedNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
 export const outside = (root, path) => { const r = relative(root, path); return isAbsolute(r) || r === ".." || r.startsWith(`..${sep}`); };
@@ -243,6 +243,17 @@ export function readGroup(fleet, group) {
   }
   return { group, stateRoot, local, state, stateSha256: digest(bytes), outcome: present(join(local, "operation.lock")) ? "busy"
     : ["creating", "preparing", "starting", "running", "collected", "retired"].includes(state.status) ? "available" : "ambiguous" };
+}
+
+export function notCreated(fleet, saved, lock) {
+  if (!fleet.manifest.single || lock !== null || !present(join(fleet.root, "launch-intent.json"))) return false;
+  if (saved.outcome !== "missing" && (saved.state?.status !== "reserved" || saved.outcome !== "ambiguous"
+      || present(join(saved.stateRoot, ".groups-launch.lock")) || present(join(saved.local, "stream-recovery.lock")))) return false;
+  readLaunchIntent(fleet);
+  // Create requires a durable binding before any provider dispatch. A settled
+  // launch with no child directory, or a reservation still before that binding,
+  // cannot have sent create. Never accept "creating" or missing state in a child.
+  return true;
 }
 
 const createQuarantineFile = "create-quarantine.json";
@@ -510,7 +521,50 @@ export function retainedDownloadPeer(fleet) {
     ...(replacement ? { replacement } : {}) }, state };
 }
 
-export function assertContinuationPeerGroups(peers, selected) {
+export function retainedReplacementIntent(fleet, peer, provider) {
+  const { single } = fleet.manifest;
+  assert.ok(single?.group === peer.group && !single.offlineHandoff && fleet.manifest.provider.accountId === provider.accountId,
+    "retained download replacement must be monitored in the original account");
+  const intent = readLaunchIntent(fleet), approved = intent.subject.continuation;
+  assert.equal(approved?.indexSha256, single.indexSha256, "retained download replacement continuation changed");
+  assert.deepEqual(approved?.peers?.filter(({ root }) => root === peer.root), [peer],
+    "named replacement launch did not approve this retained receipt");
+  return intent;
+}
+
+export function settledRetainedReplacement(root, indexSha256, provider, peer) {
+  const round = peer.replacement?.round, group = peer.group;
+  assert.ok(round && dirname(peer.root) === root, "retained download requires its exact named replacement");
+  const slot = join(root, `${group}--${round}`);
+  const read = () => {
+    const fleet = readFleet(slot, round, { priorSelection: true }), saved = readGroup(fleet, group);
+    const { state, local, stateSha256 } = saved;
+    assert.ok(fleet.manifest.single?.indexSha256 === indexSha256 && saved.outcome === "available"
+      && state.status === "retired" && state.retirement.kind === "native-failed" && state.control?.monitor?.phase === "closed"
+      && state.id && state.id !== peer.id && state.createIntentAt && state.deletionIntentAt && state.destroyedAt
+      && Date.parse(state.createIntentAt) <= Date.parse(state.deletionIntentAt)
+      && Date.parse(state.deletionIntentAt) <= Date.parse(state.destroyedAt),
+    "named replacement has no settled monitored native-failure retirement");
+    handoffLocks(local, false, true);
+    const intent = retainedReplacementIntent(fleet, peer, provider);
+    return { saved, snapshot: { round, group, manifestSha256: fleet.manifestSha256, stateSha256, launch: intent.sha256,
+      accountId: provider.accountId, id: state.id, nameSha256: digest(state.name), tagSha256: digest(state.tag) } };
+  };
+  const { saved, snapshot } = read();
+  const receipt = verifyFailedNativeRetirement(saved.local, saved.state);
+  // An ordinary monitored receipt must replay the grouped evidence, not use the
+  // historical ungrouped path. The other receipt versions verify their own scope.
+  if (receipt.schema === "benchmark-failed-native-retirement/v1")
+    assert.equal(receipt.capture.controllerCommit, saved.state.commit, "named replacement retirement is not native grouped evidence");
+  const deletionAt = Date.parse(saved.state.deletionIntentAt), final = receipt.fence ?? receipt;
+  assert.ok(final.finishedAtMs <= deletionAt && deletionAt < final.startedAtMs + 60000, "named replacement deletion proof window differs");
+  assert.deepEqual(read().snapshot, snapshot, "named replacement retirement changed");
+  return snapshot;
+}
+
+const higherThan = (round, earlier) => Number(round?.slice(1)) > Number(earlier.slice(1));
+
+export function assertContinuationPeerGroups(peers, selected, settled = new Map()) {
   const groups = new Map(selected ? [[selected.group, selected.round]] : []), abandonedGroups = new Map();
   for (const { group, proof } of peers) {
     if (proof.replacement) {
@@ -522,15 +576,17 @@ export function assertContinuationPeerGroups(peers, selected) {
     }
   }
   for (const [group, successor] of abandonedGroups)
-    assert.ok(!groups.has(group) || groups.get(group) === successor, "retained download permits only its named replacement round");
+    assert.ok(!groups.has(group) || groups.get(group) === successor
+      || settled.get(group)?.round === successor && higherThan(groups.get(group), successor),
+    "retained download permits only its named replacement round until verified retirement");
 }
 
-export function recheckContinuationPeers(root, indexSha256, provider, group, peers = [], round) {
+export function recheckContinuationPeers(root, indexSha256, provider, group, peers = [], round, replacement) {
   // The selected group cannot have an ordinary peer, but each group can
   // contribute one abandoned allocation in addition to its ordinary host.
   assert.ok(Array.isArray(peers) && peers.length < 2 * selection().groups.length, "too many continuation peers");
-  const bound = [], ids = new Set(), ips = new Set();
-  const states = peers.map((proof) => {
+  const bound = [], ids = new Set(), ips = new Set(), settled = new Map();
+  const current = peers.map((proof) => {
     assert.equal(dirname(proof.root), root, "peer belongs to another continuation");
     const fleet = readFleet(proof.root, proof.round, { priorSelection: true });
     const { single } = fleet.manifest;
@@ -541,11 +597,71 @@ export function recheckContinuationPeers(root, indexSha256, provider, group, pee
     bound.push({ group: single.group, proof });
     assert.ok(!ids.has(proof.id) && !ips.has(proof.ip), "duplicate continuation peer host");
     ids.add(proof.id); ips.add(proof.ip);
-    return single.group === group && peer.proof.replacement
-      ? { ...peer.state, [retainedDownloadReplacement]: peer.proof.replacement.round } : peer.state;
+    return { fleet, ...peer };
   });
-  assertContinuationPeerGroups(bound, { group, round });
-  return states;
+  for (const { fleet, proof } of current) {
+    if (!proof.replacement) continue;
+    const selected = proof.group === group;
+    const live = current.find(({ proof: p, fleet: f }) => f.manifest.single.group === proof.group && !p.replacement);
+    if (!higherThan(selected ? round : live?.proof.round, proof.replacement.round)) continue;
+    const approved = selected ? replacement
+      : readLaunchIntent(live.fleet).subject.continuation?.settledRetainedReplacement;
+    if (!approved) continue; // An older approval cannot acquire the new authority.
+    const snapshot = settledRetainedReplacement(root, indexSha256, provider, proof);
+    assert.deepEqual(approved, snapshot, "approved retained replacement retirement changed");
+    assert.deepEqual(retainedDownloadPeer(readFleet(fleet.root, proof.round, { priorSelection: true }))?.proof, proof,
+      "approved peer changed while checking named replacement retirement");
+    settled.set(proof.group, snapshot);
+  }
+  if (replacement !== undefined) assert.ok(settled.has(group), "settled replacement approval requires the original retained peer");
+  assertContinuationPeerGroups(bound, { group, round }, settled);
+  return current.map(({ proof, state }) => proof.group === group && proof.replacement
+    ? { ...state, [retainedDownloadReplacement]: settled.has(group) ? round : proof.replacement.round } : state);
+}
+
+// A new higher attempt cannot use an approval beside a newly appeared slot,
+// or beside an intervening attempt whose approved state or launch has changed.
+export function recheckRetainedRetryHistory(root, indexSha256, manifest, replacement, { priorAttempts, indexedCustody }, preparing = false) {
+  const { group } = manifest.single;
+  assert.ok(!manifest.single.offlineHandoff && replacement.group === group);
+  // Indexed custody is checked separately. An indexed and a local attempt
+  // can share a round, but their exact fleet manifests cannot be the same.
+  const indexedManifests = new Set(indexedCustody.map(({ manifestSha256 }) => manifestSha256));
+  const approved = priorAttempts.filter(({ round, manifestSha256 }) => !indexedManifests.has(manifestSha256)
+    && higherThan(round, replacement.round) && higherThan(manifest.round, round));
+  const remaining = new Map(approved.map((row) => [row.round, row]));
+  assert.equal(remaining.size, approved.length, "duplicate approved retained retry history");
+  const selected = `${group}--${manifest.round}`;
+  if (preparing) {
+    physical(join(root, selected));
+    assert.deepEqual(readdirSync(join(root, selected)), [".fleet-operation.lock"], "proposed retained retry slot is not empty");
+  }
+  for (const name of readdirSync(root)) {
+    const [g, round, ...rest] = name.split("--");
+    if (g !== group || !round || name === selected || !higherThan(round, replacement.round)) continue;
+    assert.ok(!rest.length && higherThan(manifest.round, round), "unexpected higher retained retry slot");
+    const slot = join(root, name);
+    physical(slot);
+    const prior = remaining.get(round);
+    if (!prior && !readdirSync(slot).length) continue; // No reservation was saved after placement refusal.
+    const fleet = readFleet(slot, round, { priorSelection: true }), saved = readGroup(fleet, group);
+    assert.ok(prior && fleet.manifest.single?.group === group && fleet.manifest.single.indexSha256 === indexSha256
+      && fleet.manifest.provider.accountId === replacement.accountId && fleet.manifest.commit === prior.commit
+      && fleet.manifestSha256 === prior.manifestSha256 && readLaunchIntent(fleet).sha256 === prior.launch
+      && saved.stateSha256 === prior.stateSha256, "prior higher retained retry changed");
+    if (!saved.state || saved.state.status === "reserved")
+      assert.ok(notCreated(fleet, saved, fleetBatchLock(fleet.root)), "prior higher retained retry no-create custody changed");
+    remaining.delete(round);
+  }
+  assert.equal(remaining.size, 0, "approved higher retained retry slot is missing");
+  const index = continuationIndex(root);
+  assert.equal(digest(index), indexSha256, "continuation index changed");
+  for (const { root: saved, round, archives } of JSON.parse(index)) {
+    const fleet = readFleet(saved, round, { priorSelection: true });
+    if (!fleet.manifest.jobs.some((job) => job.group === group)) continue;
+    const state = readGroup(fleet, group).state;
+    assert.ok(!Object.hasOwn(archives, group) && state?.validation?.status !== "verified", "group already verified or pinned; never allocate again");
+  }
 }
 
 function evidenceSnapshot(job, retainPins) {

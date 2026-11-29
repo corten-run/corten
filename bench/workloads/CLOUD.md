@@ -727,8 +727,8 @@ A PID check does not establish process-tree closure. The other group's normal
 preview and launch approval bind this receipt. Its complete provider census must
 still contain the exact original host with unchanged ownership and placement,
 and the host still counts toward capacity. A change to the receipt or local
-custody refuses at the create dispatch fence. Offline handoff, retry of the old group, collection, cleanup
-and publication are not authorized by this receipt.
+custody refuses at the create dispatch fence. This receipt alone does not
+authorize offline handoff, a retry of the old group, collection, cleanup or publication.
 
 If the original download cannot be recovered, a separate independent review can
 abandon that attempt for this campaign and name one higher replacement round for
@@ -742,10 +742,22 @@ successorRound, operatorProofSha256 }`. The proof hash must differ from the firs
 review's. Prepare and approve only the named round, monitored, in the same
 continuation and account. Its approval and dispatch recheck bind both receipts;
 the full census must still see the old allocation and count it toward capacity.
-The old attempt remains `retained-download`, not retired or a result. This does
-not authorize touching it again, running offline, or reserving a second
-replacement. Only the new round's own collected and verified evidence can
-qualify the group.
+The old attempt remains `retained-download`, not retired or a result. Nothing
+here authorizes collecting, repacking or deleting it, or running offline. Only
+the new round's own collected and verified evidence can qualify the group.
+
+If the exact named replacement consumed that unchanged proof and was
+subsequently retired with verified native-failure evidence and confirmed
+destruction, a still-unqualified group can prepare a normal higher monitored
+retry. The named replacement must hold no operation, launch or recovery lock.
+The controller replays its retirement at admission and binds its state and
+launch digests in the new exact approval. Before dispatching create, the
+private fleet worker rechecks that proof, the original peer and the approved
+intervening attempts. A no-create attempt must still satisfy its no-create
+custody check. The worker's complete same-account census must not list the
+retired replacement ID, even if renamed or untagged. It still requires the
+exact original allocation and counts it toward capacity. These checks are not
+atomic with the provider POST.
 
 A monitored attempt that reached native setup but then failed can remain locked
 after audited external deletion. Do not clear its locks or mark it collected.

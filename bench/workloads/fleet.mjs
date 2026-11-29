@@ -378,7 +378,7 @@ export async function fleetMain(args, deps = {}, preIntentFailures) {
       const replacement = replacementQuarantine(quarantined, options.group, options.replacesQuarantineSha256);
       const replacesLatest = replacement && slot?.root === replacement.root && row.outcome === "quarantined-create";
       const retained = row.attempts.some(({ outcome }) => outcome === "retained-download");
-      assert.ok(retained ? row.replacementRound === options.round
+      assert.ok(retained ? row.replacementRound === options.round || row.retryable
         : row.outcome === "missing" || row.retryable || superseding || replacesLatest, "group already reserved; never allocate again");
       assert.ok(replacement || quarantined.every((earlier) => earlier.group !== options.group), "the group's create quarantine must be pinned");
       requireSetupRetryCommit(row.attempts, options.commit);
@@ -464,7 +464,7 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
       physical(root); assert.equal(regular(lock, 1024).toString(), owner, "fleet-lock-changed");
       assert.deepEqual(readdirSync(root), [".fleet-operation.lock"]);
       if (single) {
-        continuation.recheck(root, true);
+        continuation.recheck(root, manifest);
       }
       durable(join(root, `fleet-${options.round}.json`), json(manifest));
       assert.deepEqual(readFleet(root, options.round).manifest, manifest);
