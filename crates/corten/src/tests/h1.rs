@@ -2173,15 +2173,19 @@ async fn a_head_that_is_wrong_is_refused_before_its_end_comes() {
     // end may have come, and what came later was not in hyper's first read either. (The part
     // before the wait fills a first read of Corten's connection, which alone does not make the
     // bytes behind it ones that came with it.)
-    for served in [&hyper, &own] {
-        let mut client = TcpStream::connect(served.addr).await.unwrap();
-        client.write_all(&long.as_bytes()[..crate::h1::FIRST]).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        client.write_all(format!("{}bad name: x\r\n", &long[crate::h1::FIRST..]).as_bytes()).await.unwrap();
-        assert_eq!(read(&mut client, Duration::from_millis(300)).await, (String::new(), false));
-        client.write_all(b"\r\n").await.unwrap();
-        let (answers, closed) = read(&mut client, SOON).await;
-        assert_eq!((statuses(&answers), closed), (vec![400], true), "{answers}");
+    // A later GET can also supply the blank line. It does not ask for a close, so the
+    // refusal itself must close the connection, with no answer to the GET.
+    for end in ["\r\n", GET] {
+        for served in [&hyper, &own] {
+            let mut client = TcpStream::connect(served.addr).await.unwrap();
+            client.write_all(&long.as_bytes()[..crate::h1::FIRST]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            client.write_all(format!("{}bad name: x\r\n", &long[crate::h1::FIRST..]).as_bytes()).await.unwrap();
+            assert_eq!(read(&mut client, Duration::from_millis(300)).await, (String::new(), false));
+            client.write_all(end.as_bytes()).await.unwrap();
+            let (answers, closed) = read(&mut client, SOON).await;
+            assert_eq!((statuses(&answers), closed), (vec![400], true), "ending {end:?}: {answers}");
+        }
     }
     hyper.stop().await;
     own.stop().await;

@@ -48,10 +48,10 @@
 //! 1. A head that reaches the app's limit unfinished and is malformed further on is refused by
 //!    both, with a complete 400 by one and 431 by the other, and nothing else differs. Which one
 //!    hyper answers depends on where its reads ended: 400 if the malformed bytes had arrived with the
-//!    ones before the limit, 431 if they had not. Corten's own connection reads a head no further
-//!    than the limit, and other bytes in reads of other sizes, so the same stream can be cut
-//!    differently for it. The class is of that head and not of the stream: the bytes sent from
-//!    where the first request neither server answered begins are as many as the limit
+//!    ones before the limit, 431 if they had not. Corten's own connection accepts a head no longer
+//!    than the limit, even if a body read buffered more bytes of it. Its reads are of other sizes,
+//!    so the same stream can be cut differently for it. The class is of that head, not the stream:
+//!    the bytes from where the first request neither server answered begins are as many as the limit
 //!    ([`unanswered_from`]), whatever was sent and answered before them, and no head ends in
 //!    the first that many of them ([`head_ends`]), whatever was sent behind it.
 //! 2. A chunked body with an LF that has no CR before it among its trailers is refused by
@@ -406,16 +406,19 @@ enum Verdict {
 /// The first class of difference on the list.
 const LIMIT_OR_GRAMMAR: &str = "a head that reaches the limit and is malformed further on: 400 from one, 431 from the other";
 
+/// The end of a complete response head. The parser also accepts bare LF, which is not
+/// a difference any listed class permits in what the server sends.
+fn response_head<'wire>(wire: &'wire [u8], response: &mut httparse::Response<'_, 'wire>) -> Option<usize> {
+    let httparse::Status::Complete(end) = response.parse(wire).ok()? else { return None };
+    wire[..end].split_inclusive(|byte| *byte == b'\n').all(|line| line.ends_with(b"\r\n")).then_some(end)
+}
+
 /// A server refusal in this gate has a complete head and a single length of zero, no transfer
 /// coding, no app headers and nothing behind it. A status line on its own does not refuse a head.
 fn empty_refusal(wire: &[u8], status: u16) -> bool {
     let mut headers = [httparse::EMPTY_HEADER; 100];
     let mut response = httparse::Response::new(&mut headers);
-    if !wire.ends_with(b"\r\n\r\n")
-        || wire.split_inclusive(|byte| *byte == b'\n').any(|line| !line.ends_with(b"\r\n"))
-        || response.parse(wire) != Ok(httparse::Status::Complete(wire.len()))
-        || response.code != Some(status)
-    {
+    if !wire.ends_with(b"\r\n\r\n") || response_head(wire, &mut response) != Some(wire.len()) || response.code != Some(status) {
         return false;
     }
     let mut lengths = response.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("content-length"));
@@ -430,24 +433,31 @@ fn empty_refusal(wire: &[u8], status: u16) -> bool {
 /// where that answer is the server's own refusal of a head as malformed (400) or as too long
 /// (431). `None` where its last answer is not one of those.
 fn refusal_alike(outcome: &Outcome) -> Option<Outcome> {
-    let alike = |sent: &Sent| {
-        let sent = &sent.0[..];
-        let at = sent.windows(7).rposition(|window| window == b"HTTP/1.")?;
-        let end = at + find(&sent[at..], b"\r\n")?;
-        let (version, status) = (sent.get(at..at + 8)?, sent.get(at + 8..end)?);
-        let code = match status {
-            b" 400 Bad Request" => 400,
-            b" 431 Request Header Fields Too Large" => 431,
-            _ => return None,
-        };
-        empty_refusal(&sent[at..], code).then(|| Sent([&sent[..at], version, b" 4xx", &sent[end..]].concat()))
+    const MASK: &[u8] = b" 4xx";
+    let sent = outcome.wire();
+    let at = sent.windows(7).rposition(|window| window == b"HTTP/1.")?;
+    let status = at + 8;
+    let end = at + find(&sent[at..], b"\r\n")?;
+    let code = match sent.get(status..end)? {
+        b" 400 Bad Request" => 400,
+        b" 431 Request Header Fields Too Large" => 431,
+        _ => return None,
     };
-    let (before, after) = if outcome.after.0.is_empty() {
-        (alike(&outcome.before)?, Sent::default())
+    if !empty_refusal(&sent[at..], code) {
+        return None;
+    }
+    // Keep every other byte in its phase. Do not equate cuts within the differing status text.
+    let cut = outcome.before.0.len();
+    let cut = if cut <= status {
+        cut
+    } else if cut >= end {
+        status + MASK.len() + (cut - end)
     } else {
-        (outcome.before.clone(), alike(&outcome.after)?)
+        return None;
     };
-    Some(Outcome { before, closed: outcome.closed, after, closed_after: outcome.closed_after })
+    let mut before = [&sent[..status], MASK, &sent[end..]].concat();
+    let after = before.split_off(cut);
+    Some(Outcome { before: Sent(before), closed: outcome.closed, after: Sent(after), closed_after: outcome.closed_after })
 }
 
 /// How long a chunked body at the start of `body` is, with its last chunk and its trailers:
@@ -625,16 +635,17 @@ fn before_answer(sent: &[u8], index: usize) -> Option<&[u8]> {
 
 const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
-/// The bare-LF class can end without a final response or cut a streaming body short when the
-/// app was already writing. It cannot list a partial response head as a final answer.
-fn bare_lf_reply(wire: &[u8]) -> bool {
+/// The end of the captured final response, or zero when none began. A streaming body can be
+/// cut short when the app was already writing, but the head must be complete and use CRLF.
+fn bare_lf_reply(wire: &[u8]) -> Option<usize> {
     let final_reply = wire.strip_prefix(CONTINUE).unwrap_or(wire);
     if final_reply.is_empty() {
-        return true;
+        return Some(0);
     }
     let mut headers = [httparse::EMPTY_HEADER; 100];
     let mut response = httparse::Response::new(&mut headers);
-    matches!(response.parse(final_reply), Ok(httparse::Status::Complete(_))) && response.code.is_some_and(|code| code >= 200)
+    response_head(final_reply, &mut response)?;
+    response.code.is_some_and(|code| code >= 200).then_some(wire.len())
 }
 
 /// `reaches_limit`: the head the servers refused is as long as the app's limit on a head, or
@@ -642,11 +653,8 @@ fn bare_lf_reply(wire: &[u8]) -> bool {
 /// where the stream's bytes describe it ([`class_by_bytes`]) and Corten's own count of the
 /// rule's refusals says it refused by it: either alone lists nothing.
 fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<(&'static str, usize)>) -> Verdict {
-    // Closure must be observed in the phase where the final answer arrived. If there is no
-    // final answer (allowed for bare LF only), the original stream must have closed on its own.
-    let closed = if answers(&own.after.0).is_empty() { own.closed } else { own.closed_after };
     match (differs(hyper, own, reaches_limit), stricter) {
-        (Verdict::Unlisted(_), Some((class, index))) if closed => {
+        (verdict @ Verdict::Unlisted(_), Some((class, index))) => {
             let (theirs, ours) = (hyper.wire(), own.wire());
             let (Some(theirs), Some(earlier)) = (before_answer(&theirs, index), before_answer(&ours, index)) else {
                 return Verdict::Unlisted("the bytes before the refused answer differ");
@@ -655,15 +663,19 @@ fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, stricter: Option<(
                 return Verdict::Unlisted("the bytes before the refused answer differ");
             }
             let reply = &ours[earlier.len()..];
-            let framed = match class {
-                BOTH_FRAMINGS => empty_refusal(reply, 400),
+            let end = match class {
+                BOTH_FRAMINGS => empty_refusal(reply, 400).then_some(reply.len()),
                 BARE_LF => bare_lf_reply(reply),
                 _ => unreachable!("not a stricter class: {class}"),
             };
-            if framed {
+            let Some(end) = end else { return Verdict::Unlisted("the refused answer is incomplete or misframed") };
+            // Use the phase containing the end of the captured final answer, not its status line.
+            // Without a final answer, the original stream must have closed on its own.
+            let closed = if end == 0 || earlier.len() + end <= own.before.0.len() { own.closed } else { own.closed_after };
+            if closed {
                 Verdict::Listed(class)
             } else {
-                Verdict::Unlisted("the refused answer is incomplete or misframed")
+                verdict
             }
         }
         (verdict, _) => verdict,
@@ -1752,6 +1764,75 @@ fn the_judge_names_each_kind_of_difference() {
     };
     assert_eq!(format!("{:?}", odd(b"\xff")), format!("{:?}", odd(b"\xfe")));
     assert!(matches!(judge(&odd(b"\xff"), &odd(b"\xfe")), Verdict::Unlisted(_)));
+}
+
+const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\n";
+const LONG_HEAD: &str = "HTTP/1.1 431 Request Header Fields Too Large\r\n";
+const EMPTY_REFUSAL_HEAD: &str = "connection: close\r\ncontent-length: 0\r\n\r\n";
+const OK_REPLY: &str = "HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\n\r\n";
+
+fn split_reply(before: &str, after: &str) -> Outcome {
+    Outcome { before: before.into(), closed: false, after: after.into(), closed_after: true }
+}
+
+#[test]
+fn judge_lists_a_head_limit_refusal_split_across_snapshots() {
+    let bad = split_reply(BAD_REQUEST, EMPTY_REFUSAL_HEAD);
+    let long = split_reply(LONG_HEAD, EMPTY_REFUSAL_HEAD);
+    assert_eq!(judge(&bad, &long, true, None), Verdict::Listed(LIMIT_OR_GRAMMAR));
+    assert_eq!(judge(&long, &bad, true, None), Verdict::Listed(LIMIT_OR_GRAMMAR));
+}
+
+#[test]
+fn judge_does_not_list_trailing_bytes_or_moved_headers_on_a_split_head_limit_refusal() {
+    let tail = format!("{EMPTY_REFUSAL_HEAD}extra");
+    let bad = split_reply(BAD_REQUEST, &tail);
+    let long = split_reply(LONG_HEAD, &tail);
+    assert!(matches!(judge(&bad, &long, true, None), Verdict::Unlisted(_)));
+    assert!(matches!(judge(&long, &bad, true, None), Verdict::Unlisted(_)));
+
+    let bad = split_reply(BAD_REQUEST, EMPTY_REFUSAL_HEAD);
+    let (line, rest) = EMPTY_REFUSAL_HEAD.split_once("\r\n").unwrap();
+    let moved = split_reply(&format!("{LONG_HEAD}{line}\r\n"), rest);
+    assert!(matches!(judge(&bad, &moved, true, None), Verdict::Unlisted(_)));
+}
+
+#[test]
+fn judge_uses_the_close_behind_a_split_final_reply() {
+    let hyper = split_reply("", OK_REPLY);
+    let mut own = split_reply(BAD_REQUEST, EMPTY_REFUSAL_HEAD);
+    let class = Some((BOTH_FRAMINGS, 0));
+    assert_eq!(judge(&hyper, &own, false, class), Verdict::Listed(BOTH_FRAMINGS));
+    own.closed_after = false;
+    assert!(matches!(judge(&hyper, &own, false, class), Verdict::Unlisted(_)));
+}
+
+#[test]
+fn judge_does_not_list_bare_line_ends_in_a_final_reply_head() {
+    let hyper = split_reply("", OK_REPLY);
+    let malformed = |status: &str| {
+        [
+            format!("{status}{EMPTY_REFUSAL_HEAD}").replace("\r\n", "\n"),
+            format!("{status}{}", EMPTY_REFUSAL_HEAD.replacen("\r\n", "\n", 1)),
+        ]
+    };
+    for (bad, long) in malformed(BAD_REQUEST).into_iter().zip(malformed(LONG_HEAD)) {
+        let own = split_reply("", &bad);
+        for class in [BARE_LF, BOTH_FRAMINGS] {
+            let verdict = judge(&hyper, &own, false, Some((class, 0)));
+            assert!(matches!(verdict, Verdict::Unlisted(_)), "{class}: {verdict:?}");
+        }
+        let verdict = judge(&split_reply("", &long), &own, true, None);
+        assert!(matches!(verdict, Verdict::Unlisted(_)), "{verdict:?}");
+    }
+}
+
+#[test]
+fn judge_lists_a_bare_lf_refusal_with_an_interrupted_streaming_reply() {
+    let head = "HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\ntransfer-encoding: chunked\r\n\r\n";
+    let hyper = split_reply("", &format!("{head}4\r\na\nbc\r\n0\r\n\r\n"));
+    let own = split_reply(head, "4\r\na\n");
+    assert_eq!(judge(&hyper, &own, false, Some((BARE_LF, 0))), Verdict::Listed(BARE_LF));
 }
 
 /// A stricter class is the class of the bytes of the request Corten's connection refused, not
