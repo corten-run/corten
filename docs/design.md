@@ -12084,9 +12084,15 @@ rules something out.
     and `close-own` on the switches build spanned 0.053% to 0.066% across three windows a case.
     A follow-up on the same switches binary spanned about 0.13% across five `close-own` windows,
     just over a quarter of the budget. The clock freed all watches in every window; the spread
-    was in serving-thread work, including I/O readiness and timer polling. These measurements
-    do not bound turnover repeatability or change the budget. The budget is not well over what
-    two builds can differ by. The kit's page
+    was in serving-thread work, including I/O readiness and timer polling. That met the
+    condition below on repeats of one binary, and it is decided here: a turnover row keeps the
+    same budget, read on the median of its three windows as every row is. Those medians were at
+    most 12 instructions apart (0.05%) between separate runs of one binary, so a rise of 0.5%
+    is still not the count's own noise; what is given up is a single turnover window resolving
+    the budget, which
+    [#2430 Single windows of the request-cost kit's turnover cases repeat to about 0.13%, wider than a quarter of the budget](https://github.com/corten-run/corten/issues/2430)
+    is for. These measurements do not bound turnover repeatability. The budget is not well over
+    what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
     the build directory (`get` 19,019 against 18,987, 0.17%), which building both sides in one
     directory keeps out, and says of two commits that a difference of a few tens of
@@ -12495,7 +12501,9 @@ rules something out.
     made with no trend reading against the
     one before it and no such count, so the guard this Choice leans on is not there; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
-    by more than a quarter of the budget in a case, so a count no longer resolves it; a placement
+    by more than a quarter of the budget in a kept-connection case, or the medians of three
+    windows do in a turnover case (single turnover windows already do, above), so a count no
+    longer resolves it; a placement
     run is read on the kit's probe, which its page says none has been, and shows what a few tens
     of instructions between two commits are worth; the hosted job counts one binary more than
     a quarter of the budget apart in a case, which fails no job and means its count no longer
