@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const probe = resolve("src/main.rs");
-const call = "    Ok(app.own_http1(true))";
+const call = "    Ok((app.own_http1(own), own))";
+const reasons = new Set(["compiler-artifact", "compiler-message", "build-script-executed", "build-finished"]);
 
 /** The primary span must mark the method in `switched`, not a call elsewhere in the probe. @param {any} span */
 function switchedCall(span) {
@@ -14,7 +15,7 @@ function switchedCall(span) {
   if (word.text !== call || word.text.slice(word.highlight_start - 1, word.highlight_end - 1) !== "own_http1") return false;
   // Follow the call if it moves; if the guard, signature or call changes, update this match too.
   const source = readFileSync(probe, "utf8").split(/\r?\n/);
-  const sites = source.flatMap((line, at) => line === call && source[at - 1] === "fn switched(app: App) -> Result<App, Box<dyn std::error::Error>> {" && source[at - 2] === '#[cfg(feature = "own-http1")]' ? [at + 1] : []);
+  const sites = source.flatMap((line, at) => line === call && source[at - 1] === "fn switched(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {" && source[at - 2] === '#[cfg(feature = "own-http1")]' ? [at + 1] : []);
   return sites.length === 1 && span.line_start === sites[0];
 }
 
@@ -26,7 +27,7 @@ try {
   for (const line of readFileSync(process.argv[2], "utf8").trimEnd().split("\n")) {
     let event;
     try { event = JSON.parse(line); } catch { /* Cargo does not control all stdout. */ }
-    if (typeof event?.reason !== "string") {
+    if (!reasons.has(event?.reason)) {
       process.stderr.write(`${line}\n`);
       unstructured = true;
       continue;

@@ -79,6 +79,25 @@ test("fleet controller changes keep the harness, Corten build, JSON and evidence
   }
 });
 
+test("known cloud controller tests keep their workload checks without building unrelated Catalog apps", () => {
+  const tests = ["account-diagnostics", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
+    "preplan-archive", "production", "provider-worker", "public-errors", "recovery", "setup-recovery"]
+    .map(name => `bench/workloads/cloud-${name}.test.mjs`);
+  const expected = { apps: ["corten"], json: true };
+  const withdrawal = ["bench/workloads/CLOUD.md", "bench/workloads/cloud-fleet.test.mjs", "bench/workloads/droplet.mjs", "changelog.d/pr-2265-1.md"];
+  assert.deepEqual(selectScope(allApps, withdrawal), expected);
+  for (const path of tests) {
+    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
+  assert.deepEqual(selectScope(allApps, [...tests, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
+  for (const shared of ["cloud-production.test.mjs.bak", "cloud-future.test.mjs", "cloud-provider-engine.mjs"])
+    assert.deepEqual(selectScope(allApps, [...tests, "bench/workloads/" + shared]), { apps: allApps, json: true });
+});
+
 test("only Corten consumes its Live and Marketplace Cargo locks; shared inputs still select every app", () => {
   for (const dir of ["bench/live/apps/corten", "bench/marketplace/corten"]) {
     const lock = `${dir}/Cargo.lock`;

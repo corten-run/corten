@@ -85,6 +85,15 @@ other=$(versions "$directory/probe/Cargo.lock" | grep -v '^request-cost-probe ' 
 rm "$directory/locked.txt"
 [ -z "$other" ] || { echo "build.sh: built with versions the commit's Cargo.lock does not have:" >&2; echo "$other" >&2; exit 1; }
 
+# Check the actual connection on each setting before publishing a capable probe for counting.
+if [ "$capability" = with ]; then
+    (
+        unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1
+        "$directory/target/release/probe" 0 check-mode
+        PROBE_OWN_HTTP1=1 "$directory/target/release/probe" 0 check-mode
+    )
+fi
+
 printf '%s\n' "$capability" > "$directory/bin/$commit.own-http1"
 cp "$directory/target/release/probe" "$directory/bin/$commit" || {
     rm -f "$directory/bin/$commit" "$directory/bin/$commit.own-http1"

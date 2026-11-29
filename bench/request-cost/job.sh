@@ -129,7 +129,6 @@ read|diagnose)
       if [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
       within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" < /dev/null || echo "::warning::not every answer from $side"
     done
-    if diff -r "$builds/base/answers" "$builds/head/answers"; then echo "the two builds answer the same"; fi
     echo "answers $((SECONDS - began))" >> "$builds/seconds"
   else
     output=$4

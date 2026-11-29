@@ -241,8 +241,9 @@ for (const skipHead of ["without an executable", "with unbuilt", "past the cutof
     writeFileSync(join(builds, "head/answers/get-own.unsupported"), "an old refusal\n");
     writeFileSync(join(builds, "head/idle-silent-1.json.said"), "an interrupted write\n");
     writeFileSync(join(builds, "head/notes"), "leave unrelated files alone\n");
+    const control = (/** @type {string} */ side, /** @type {string} */ file) => `keep ${skipHead.startsWith("without an executable past") ? "both" : side} ${file}\n`;
     for (const side of ["base", "head"]) for (const file of ["control.http", "control.unsupported"]) {
-      writeFileSync(join(builds, side, "answers", file), `keep ${side} ${file}\n`);
+      writeFileSync(join(builds, side, "answers", file), control(side, file));
     }
     const noExecutable = skipHead.startsWith("without an executable");
     if (noExecutable) rmSync(join(builds, "bin", head));
@@ -251,6 +252,7 @@ for (const skipHead of ["without an executable", "with unbuilt", "past the cutof
     const before = called().length;
     const second = job({ STOP_AT: later(cutoff ? -1 : 3600) }, "read", builds, "3");
     assert.equal(second.status, 0, second.stderr);
+    assert.doesNotMatch(second.stdout + second.stderr, /the two builds answer the same|control\.(?:http|unsupported)/);
     assert.deepEqual(called().slice(before), cutoff ? [] : [`${base} --answers ${join(builds, "base", "answers")}`, `${base} --json --cases get`, `${base} --json --silent`]);
     for (const file of ["answers/get.http", "answers/get-own.unsupported", "count-get.json", "idle-silent-1.json", "idle-silent-1.json.said"]) assert.equal(left(`head/${file}`), null, file);
     assert.equal(left("head/count-get.json.refused"), cutoff && !noExecutable ? "not attempted, the job's time for readings was spent\n" : null);
@@ -260,7 +262,7 @@ for (const skipHead of ["without an executable", "with unbuilt", "past the cutof
       assert.equal(left("base/count-get.json"), null);
     }
     for (const side of ["base", "head"]) for (const file of ["control.http", "control.unsupported"]) {
-      assert.equal(left(`${side}/answers/${file}`), `keep ${side} ${file}\n`);
+      assert.equal(left(`${side}/answers/${file}`), control(side, file));
     }
     assert.equal(left("head/notes"), "leave unrelated files alone\n");
     assert.equal(left("head/commit"), `${head}\n`);
