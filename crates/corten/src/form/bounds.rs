@@ -269,8 +269,11 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
     }
 
     #[doc(hidden)]
-    pub fn number_field_attrs(&self) -> impl Attrs + crate::view::__private::Writes + use<T, S> {
-        NumberFieldAttrs(*self)
+    pub fn number_field_attrs<'a>(
+        &self,
+        entry: &'a super::Entry<T>,
+    ) -> impl Attrs + crate::view::__private::Writes + use<'a, T, S> {
+        NumberFieldAttrs(*self, entry)
     }
 
     /// What a typed field reads as when it is a number these bounds hold: `None` when it is blank,
@@ -315,17 +318,17 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for Bounds<T, S> 
     const WRITES: &'static [&'static str] = &["min", "max", "step"];
 }
 
-struct NumberFieldAttrs<T, S>(Bounds<T, S>);
+struct NumberFieldAttrs<'a, T, S>(Bounds<T, S>, &'a super::Entry<T>);
 
-impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldAttrs<T, S> {
+impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldAttrs<'_, T, S> {
     fn render_attrs(&self, out: &mut String) {
-        S::render_number_field_attrs(&self.0, out);
+        S::render_number_field_attrs(&self.0, self.1, out);
     }
 }
 
-impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldAttrs<T, S> {
-    type Static = Self;
-    const WRITES: &'static [&'static str] = &["min", "max", "step", "data-step-end"];
+impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldAttrs<'_, T, S> {
+    type Static = NumberFieldAttrs<'static, T, S>;
+    const WRITES: &'static [&'static str] = &["value", "min", "max", "step", "data-step-end"];
 }
 
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
@@ -337,7 +340,8 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
     fn render_attrs(bounds: &Bounds<T, Self>, out: &mut String);
     #[doc(hidden)]
-    fn render_number_field_attrs(bounds: &Bounds<T, Self>, out: &mut String) {
+    fn render_number_field_attrs(bounds: &Bounds<T, Self>, entry: &super::Entry<T>, out: &mut String) {
+        bounds.input_value(entry).write_attr(" value", out);
         Self::render_attrs(bounds, out);
     }
     #[doc(hidden)]
@@ -363,17 +367,28 @@ impl<T: Numeric> Spacing<T> for T {
         quoted(" step", &bounds.step, out);
     }
 
-    fn render_number_field_attrs(bounds: &Bounds<T>, out: &mut String) {
+    fn render_number_field_attrs(bounds: &Bounds<T>, entry: &super::Entry<T>, out: &mut String) {
         // Use the decimal hints we just wrote; do not format ordinary bounds twice.
         fn hint(name: &str, value: &impl Render, out: &mut String) -> std::ops::Range<usize> {
             let start = out.len() + name.len() + 2;
             quoted(name, value, out);
             start..out.len() - 1
         }
+        let prefill = if let Some(text) = entry.text() {
+            text.write_attr(" value", out);
+            None
+        } else {
+            entry.value().map(|value| {
+                out.push_str(" value=\"\"");
+                (out.len() - 1, value)
+            })
+        };
         let min = hint(" min", &bounds.min, out);
         let max = hint(" max", &bounds.max, out);
         let step = hint(" step", &bounds.step, out);
         let hints = [&out[min.clone()], &out[max.clone()], &out[step.clone()]];
+        let prefill =
+            prefill.map(|(slot, v)| (slot, v.shown_from(bounds.min, bounds.max, bounds.step, Some([hints[0], hints[2]]))));
         if let Some((end, alias)) = bounds.max.number_field_end(bounds.min, bounds.step, hints) {
             out.push_str(" data-step-end=\"");
             // The first three parts are already escaped attribute text, and the last is a decimal.
@@ -387,6 +402,10 @@ impl<T: Numeric> Spacing<T> for T {
             }
             out.push('"');
         }
+        if let Some((slot, text)) = prefill {
+            // A typed number consists only of numeric text. Submitted text was escaped above.
+            out.insert_str(slot, &text);
+        }
     }
 
     fn write_value_attr(self, name: &str, value: T, out: &mut String) {
@@ -394,7 +413,7 @@ impl<T: Numeric> Spacing<T> for T {
     }
 
     fn write_value_attr_from(self, bounds: &Bounds<T>, name: &str, value: T, out: &mut String) {
-        quoted(name, &value.shown_from(bounds.min, bounds.max, self), out);
+        quoted(name, &value.shown_from(bounds.min, bounds.max, self, None), out);
     }
 }
 
@@ -467,7 +486,7 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
     #[doc(hidden)]
     fn shown(self, step: Self) -> String;
     #[doc(hidden)]
-    fn shown_from(self, _min: Self, _max: Self, step: Self) -> String {
+    fn shown_from(self, _min: Self, _max: Self, step: Self, _hints: Option<[&str; 2]>) -> String {
         self.shown(step)
     }
     #[doc(hidden)]
@@ -579,21 +598,27 @@ macro_rules! float {
                 format!("{self:.decimals$}")
             }
 
-            fn shown_from(self, min: Self, max: Self, step: Self) -> String {
+            fn shown_from(self, min: Self, max: Self, step: Self, hints: Option<[&str; 2]>) -> String {
                 use std::fmt::Write;
-                let mut text = step.to_string();
-                let places = fraction_places(&text);
+                let mut text = if hints.is_none() { step.to_string() } else { String::new() };
+                let places = fraction_places(hints.map_or(text.as_str(), |[_, spacing]| spacing));
                 if min != step && min.fract() != 0.0 && min <= self && self <= max && places < 14 {
-                    let split = text.len();
-                    write!(text, "{min}").unwrap();
-                    let finer = fraction_places(&text[split..]);
+                    let [lo, spacing] = match hints {
+                        Some(hints) => hints,
+                        None => {
+                            let split = text.len();
+                            write!(text, "{min}").unwrap();
+                            [&text[split..], &text[..split]]
+                        }
+                    };
+                    let finer = fraction_places(lo);
                     if places < finer && finer < 15 {
                         // Short decimals well inside the float's precision have a unique
                         // shortest value. Reuse the Display spellings already in hand; keep
                         // the canonical conversion for precision-heavy and exceptional inputs.
                         let simple = |s: &str| Decimal::fixed_hint(s, 15)
                             .filter(|d| d.digits.unsigned_abs() < 10u128.pow(<$t>::DIGITS - 1));
-                        let (base, gap) = (simple(&text[split..]), simple(&text[..split]));
+                        let (base, gap) = (simple(lo), simple(spacing));
                         text.clear();
                         write!(text, "{self:.finer$}").unwrap();
                         // Check this one proposed spelling. Do not search for another point
@@ -1058,6 +1083,22 @@ mod tests {
         bounds.input_value(&Entry::typed("0.00000000000000000001")).write_attr(" value", &mut out);
         bounds.input_value(&Entry::typed("\"<&")).write_attr(" value", &mut out);
         assert_eq!(out, r#" value="0.00000000000000000001" value="&quot;&lt;&amp;""#);
+    }
+
+    #[test]
+    fn widget_value_matches_the_standalone_value_before_the_bound_attributes() {
+        let bounds = Bounds::new(0.25f64, 10.0).step(0.5);
+        let mut hints = String::new();
+        bounds.number_field_attrs(&Entry::default()).render_attrs(&mut hints);
+        assert!(hints.starts_with(" min=") && hints.contains(" data-step-end="));
+        for entry in [Entry::default(), Entry::typed(""), Entry::typed("\"<&"), Entry::from(0.75)] {
+            let mut expected = String::from("<input");
+            bounds.input_value(&entry).write_attr(" value", &mut expected);
+            expected.push_str(&hints);
+            let mut widget = String::from("<input");
+            bounds.number_field_attrs(&entry).render_attrs(&mut widget);
+            assert_eq!(widget, expected);
+        }
     }
 
     #[test]

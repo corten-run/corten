@@ -167,7 +167,6 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let stepless = f.bounds.is_any_step();
     let at_min = stepless || number.is_some_and(|v| v <= f.bounds.min());
     let at_max = stepless || number.is_some_and(|v| v >= f.bounds.max());
-    let shown = f.bounds.input_value(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
             <button
@@ -188,8 +187,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 inputmode="decimal"
                 id={&f.id}
                 name={f.name}
-                value={shown}
-                {..f.bounds.number_field_attrs()}
+                {..f.bounds.number_field_attrs(&f.value)}
                 required={f.required}
                 disabled={f.disabled}
                 on:keydown={js::key(event, input)}
