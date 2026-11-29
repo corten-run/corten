@@ -9,6 +9,10 @@ Pending entries are in [changelog.d/](changelog.d/).
 
 ## 0.3.1 (2026-11-27)
 
+- A refused write's error page also loses its ETag when the request observed a submit key
+  outside the page's own poll
+  ([#2358 Drop a refused error page's ETag when the request observed a submit key](https://github.com/corten-run/corten/pull/2358)).
+
 - A custom error page that draws a submit key while Corten polls it is sent private, without
   a CDN caching header or ETag
   ([#2292 Keep an error page that draws a submit key out of shared caches](https://github.com/corten-run/corten/pull/2292)).

@@ -2258,10 +2258,14 @@ async fn a_cookie_a_middleware_sets_on_the_usual_page_takes_its_cdn_caching_head
 /// any answer that draws one does; one that draws none keeps it.
 #[tokio::test]
 async fn a_refused_write_s_page_is_not_shared() {
-    let refused = |keyed: bool, cache: &'static str| {
+    let refused = |keyed: bool, request_marked: bool, cache: &'static str| {
         let router = App::new(Routes::from(Table::new().route("/", get(|| async { "home" }).post(|| async { "saved" }))))
             .error_page(
                 move |_: Failure, req: Req| async move {
+                    if request_marked {
+                        // Exercise settlement from the request mark without putting a key in the body.
+                        req.signal().mark_key_drawn();
+                    }
                     let form = html! {
                         <form method="post">if keyed { {crate::SubmitKey::field(KeyedWrite::FIELDS.submit)} }</form>
                     };
@@ -2296,7 +2300,7 @@ async fn a_refused_write_s_page_is_not_shared() {
         (false, "no-store", "private, no-store"),
         (false, "public, max-age=60", "private, no-cache"),
     ] {
-        let headers = refused(keyed, cache).await;
+        let headers = refused(keyed, false, cache).await;
         assert_eq!(headers[header::CACHE_CONTROL], sent, "keyed {keyed}, {cache}");
         if keyed {
             assert!(!headers.contains_key(header::ETAG), "a keyed refusal sends no tag ({cache}): {headers:?}");
@@ -2307,6 +2311,9 @@ async fn a_refused_write_s_page_is_not_shared() {
             assert!(!headers.contains_key(name), "a refusal sends no {name} (keyed {keyed}, {cache})");
         }
     }
+    let marked = refused(false, true, "no-store").await;
+    assert_eq!(marked[header::CACHE_CONTROL], "private, no-store");
+    assert!(!marked.contains_key(header::ETAG));
 }
 
 #[crate::routes]
