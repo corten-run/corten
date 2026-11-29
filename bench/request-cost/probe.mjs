@@ -61,7 +61,7 @@ export class WithoutOwnHttp1 extends Error {}
  * `hosts` or, without it, not set, and `PROBE_OWN_HTTP1=1` with `own` or, without it, not set,
  * whatever this process's environment holds. With `callgrind`, under callgrind writing its
  * profiles to `callgrind.out`, with `callgrind.options` more.
- * @param {string} binary @param {"api" | "pages" | "public-page" | "screen"} configuration
+ * @param {string} binary @param {"api" | "pages" | "public-page" | "screen" | "switch"} configuration
  * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] } }} how
  */
 export async function start(binary, configuration, { cpu, port, hosts, own, callgrind, idleMemory = false }) {
@@ -300,12 +300,47 @@ export async function send(connection, name, count, depth = 1, reads) {
   return /** @type {Buffer} */ (first);
 }
 
+/** Each request opens a socket and must receive its complete answer through server EOF.
+ * @param {string} name @param {number} port @param {number} count @param {number} [patience] */
+export async function sendEach(name, port, count, patience = 30_000) {
+  const request = /** @type {typeof cases[string]} */ (cases[name]).request(port);
+  /** @type {Buffer | undefined} */
+  let first;
+  for (let at = 0; at < count; at += 1) {
+    const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal: AbortSignal.timeout(patience) });
+    const gone = new Promise((resolve) => socket.once("close", resolve));
+    try {
+      socket.write(request);
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of socket) {
+        size += chunk.length;
+        if (size > 64 * 1024) throw new Error(`${name}: answer exceeds 64 KiB`);
+        chunks.push(chunk);
+      }
+      if (await gone) throw new Error(`${name}: the probe connection did not close cleanly`);
+      const answer = Buffer.concat(chunks, size);
+      const wrong = unexpected(name, answer);
+      if (wrong) throw new Error(`${name}: ${wrong}\n${answer.subarray(0, 400).latin1Slice()}`);
+      const same = masked(answer);
+      first ??= same;
+      if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
+    } catch (error) {
+      if ((/** @type {Error} */ (error)).name === "AbortError") throw new Error(`${name}: the probe did not close within ${patience / 1000} s`);
+      throw error;
+    } finally {
+      socket.destroy();
+    }
+  }
+  return /** @type {Buffer} */ (first);
+}
+
 /**
- * The window of a case's counted requests: on one connection, the probe under callgrind answers
- * any uncounted first request, `WARM` requests, then `COUNTED` more (`depth` at a time), with a dump before
- * them and one after. A dump writes what each thread ran since the dump before it, a file a
- * thread, so the second holds those requests and nothing of the probe's start, of the
- * connection's opening and closing, or of shutdown.
+ * The window of a case's counted requests: the probe under callgrind answers any uncounted first
+ * request, `WARM` requests, then `COUNTED` more, with a dump before them and one after. Kept cases
+ * use one socket (`depth` requests at a time); turnover cases count a socket's full life for each
+ * request. Each dump writes what each thread ran since the last, a file a thread, so the second
+ * holds those requests, but not the probe's start or shutdown.
  *
  * Resolves to the second dump of callgrind's thread 1, the probe's first thread, which is the
  * one its runtime serves on (`profile`, written without name compression: allocations.mjs reads
@@ -320,7 +355,8 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
-  const { configuration, hosts, own } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+  if (turnover && depth !== 1) throw new Error(`${name} sends one request per connection`);
   const split = cases[name]?.split;
   const trace = join(directory, "syscalls");
   if (split) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
@@ -336,14 +372,15 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   let reads;
   try {
     reads = split ? followReads(trace) : undefined;
-    const connection = await connect(name, port);
-    await send(connection, name, WARM, depth, reads);
+    const connection = turnover ? undefined : await connect(name, port);
+    const requests = (/** @type {number} */ count) => connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count);
+    await requests(WARM);
     const began = performance.now();
     dump(1);
-    await send(connection, name, COUNTED, depth, reads);
+    await requests(COUNTED);
     dump(2);
     seconds = (performance.now() - began) / 1000;
-    await connection.close();
+    await connection?.close();
   } finally {
     reads?.close();
     await probe.stop();

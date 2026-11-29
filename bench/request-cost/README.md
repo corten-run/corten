@@ -9,8 +9,8 @@ Three numbers for a change to the request path
 ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests), Pull requests, item 2), each read from a
 small Corten app, the [probe](probe/src/main.rs), built against the commit being measured:
 
-1. Instructions a request: what the thread that serves runs to read one HTTP/1.1 request off a
-   keep-alive connection and write its answer, counted by callgrind.
+1. Instructions a request: what the thread that serves runs to read one HTTP/1.1 request and
+   write its answer, counted by callgrind. Turnover cases also count accepting and closing its socket.
 2. Allocations a request: calls into the allocator, from the same callgrind profile.
 3. Memory idle connections hold: growth in allocator live bytes after one request, after three,
    or before any byte. The same run also reports resident growth; it does not decide the gate.
@@ -48,6 +48,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
+| `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
+| `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -124,6 +126,23 @@ per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use 
 adds one answer capture, three depth-one instruction windows and one allocation window per
 case per build, with no new depth-16 or idle runs.
 
+The four turnover cases use one staged route in a separate probe configuration: a route that
+says `unstaged` cannot take `Option<Upgrade>`, so both answers carry the stages' security
+headers, and the plain answer its `Content-Type` and `Vary`. With an upgrade it calls
+`Upgrade::websocket` and writes only an empty close frame before dropping the stream. The frame
+proves the upgraded task received the stream, not just that HTTP sent a 101. The fixed key is
+the RFC 6455 example (the base64 of `the sample nonce`), with version 13. Without an upgrade the
+handler returns `ok`. The client waits for server EOF in both cases; the plain close pair
+controls for connection turnover without a protocol switch. Each adds one answer capture, three
+depth-one instruction windows and one allocation window per build, under the same budgets as
+the kept-connection cases. There are no depth-16 or idle runs for them.
+
+These cases give no figure yet. Corten's clock holds each connection's watch by a weak
+reference and frees it on its next tick, so with a connection a request the clock's thread
+runs work for each request: 12,184 to 140,296 instructions in a window of 1,000 (measured on
+`304b5841d`), more than the ticks allow, and every window is refused (*One thread's work*,
+below). Counting that work, or not, is a decision about what a count is, left open here.
+
 Every request has a `Host` line and nothing else it does not need. An app that answers to any host
 reads its `Host` by itself and not against names, and finds it on a later line by other searches
 than on the first: the cases of `HOSTS=*` count those reads, with `Host` first and last, with a
@@ -140,11 +159,11 @@ are written; a name it holds subdomains under is matched at the end, and what is
 read as a name (a name it matches no way is read whole before its 421):
 `unstaged-subdomain` counts the subdomain's read, of `seller-desk` in `seller-desk.localhost`, 11 bytes,
 which are read in line. Every answer is checked
-against the table: a 200, the encoding or none, and the body, which for the page is the whole of
-it from its doctype to its last row. The compressed page is decompressed (with Node's own zstd)
-and checked as the page is. `count.mjs --depth 16` writes 16
-requests at a time, as a client that pipelines does. Without `--cases`, depths above one omit
-split cases; explicitly naming one at those depths is an error. The rows read that way have been
+against the table: the status, the encoding or none, and the response bytes, which for the page
+are the whole of it from its doctype to its last row. The compressed page is decompressed (with
+Node's own zstd) and checked as the page is. `count.mjs --depth 16` writes 16 requests at a time,
+as a client that pipelines does. Without `--cases`, depths above one omit split and turnover
+cases; explicitly naming one at those depths is an error. `idle.mjs` also refuses turnover cases. The rows read that way have been
 `pipeline`, `get`, `unstaged` and `text`, and are those four and `pipeline-own`.
 
 ## Running it
@@ -275,16 +294,17 @@ readings. There is no fallback to observer-off receipts or to RSS if live bytes 
 
 ## How a number is read
 
-**Instructions.** A count is one run of the probe under callgrind. A client opens a connection,
-checks the case's first request if it has one, and sends 240 warm-up requests, each after it has
-read the answer before it; the probe is then made to dump its counts (`callgrind_control -d`), which also sets them to zero; the client sends 1,000
-more requests on the same connection; and the probe dumps again. The count is what the second
-dump holds for the thread that serves, over 1,000 (over 992 at a depth of 16, which sends whole
-batches), to the nearest instruction. So the probe's start, the connection's opening and
-closing, the first requests' one-time work and shutdown are before the first dump or after the
-second, and are not in it. What is in it beside the requests: what the serving thread does to
-write a dump, 775 instructions measured over a window with no request (under 1 a request); and
-what it does by the clock, below.
+**Instructions.** A count is one run of the probe under callgrind. The client checks the case's
+first request if it has one and sends 240 warm-up requests; the probe then dumps and zeros its
+counts (`callgrind_control -d`), the client sends 1,000 more requests, and the probe dumps again.
+The count is what the second dump holds for the thread that serves, over 1,000 (over 992 at a
+depth of 16, which sends whole batches), to the nearest instruction. Kept-connection cases open
+before the first dump and close after the second. For turnover cases, each warm-up or counted
+request opens a fresh connection and reads through its close before the next starts, so each
+counted request includes the accept and close. Neither mode includes the probe's start, the
+first requests' one-time work or shutdown. What is in it beside the requests: what the serving
+thread does to write a dump, 775 instructions measured over a window with no request (under 1 a
+request); and what it does by the clock, below.
 
 *One thread's work, and only that.* The probe has two threads. Its first serves: its runtime is
 a current-thread one, on the thread `main` starts on. The other is the clock Corten starts to

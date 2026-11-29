@@ -221,6 +221,20 @@ test("a count is the first thread's dump of the 1,000 requests after the 240, on
   assert.deepEqual([started.LD_PRELOAD, started.MALLOC_CONF, started.PROBE_ALLOCATOR], ["libjemalloc.so.2", "background_thread:false,tcache_max:524288", "jemalloc"]);
 });
 
+test("turnover counts one opened and closed connection per request and keeps warm-up outside the window", { skip }, async () => {
+  const { window, started, parts, connections } = await counting("switch-own", 1);
+  assert.equal(started.configuration, "switch");
+  assert.equal(started.PROBE_OWN_HTTP1, "1");
+  assert.equal(window.serving, 110_001_000_600);
+  assert.deepEqual([window.others, window.threads], [243, 1]);
+  assert.deepEqual(parts, [
+    { requests: 240, opened: 240, closed: 240, mostInARead: 1 },
+    { requests: 1000, opened: 1000, closed: 1000, mostInARead: 1 },
+    { requests: 0, opened: 0, closed: 0, mostInARead: 0 },
+  ]);
+  assert.deepEqual(connections, Array.from({ length: 1240 }, () => [sent("switch-own", Number(started.port))]));
+});
+
 test("the handed GET sends one POST before both dumps and counts only GETs on that connection", { skip }, async () => {
   const { window, started, parts, connections } = await counting("get-handed-own", 1);
   assert.equal(started.PROBE_OWN_HTTP1, "1");

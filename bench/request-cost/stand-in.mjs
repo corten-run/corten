@@ -161,6 +161,16 @@ function serve() {
         part.requests += 1;
         requests += 1;
         const line = /** @type {string} */ (head.split("\r\n")[0]).replace(/ HTTP\/1\.1$/, "");
+        if (configuration === "switch" && line === "GET /socket") {
+          const date = `date: ${new Date().toUTCString()}\r\n`;
+          const response = head.split("\r\n").includes("Upgrade: websocket")
+            ? `HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n${date}\r\n\x88\x00`
+            : `HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n${date}\r\nok`;
+          part.closed += 1;
+          release();
+          socket.end(response, "latin1");
+          return;
+        }
         let body = bodies[configuration]?.[line];
         let type = "";
         if (configuration === "screen" && line === "GET /listing") {
@@ -178,7 +188,7 @@ function serve() {
       }
     });
     socket.on("end", () => {
-      part.closed += 1;
+      if (held > 0) part.closed += 1;
       release();
       socket.end();
     });

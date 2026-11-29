@@ -1,5 +1,5 @@
-// Instructions and allocations a request costs the probe, counted by callgrind over a keep-alive
-// HTTP/1.1 connection. Needs Linux with valgrind, taskset and libjemalloc.so.2 (README.md).
+// Instructions and allocations a request costs the probe, counted by callgrind over HTTP/1.1.
+// Needs Linux with valgrind, taskset and libjemalloc.so.2 (README.md).
 //
 // Usage: node count.mjs <probe binary> [--cases get,post,...] [--depth 1] [--reps 3] [--cpu 0] [--port 8080]
 //          instructions a request: each case's median, least and most of `reps` counts, how many
@@ -15,9 +15,9 @@
 //        A case whose name ends in `-own` is sent with `App::own_http1` on (requests.mjs, `OWN`).
 //
 // A count is one run of the probe under callgrind: any uncounted first request, 240 warm-up
-// requests, then the 1,000 that are counted, all on one connection. The warm-up and counted
-// requests are written after the answer before them (or `--depth` at a time), with a callgrind
-// dump before those 1,000 and one after. The count is what the
+// requests, then the 1,000 that are counted. Kept cases use one connection (or write `--depth`
+// at a time); turnover cases send one request on each connection and include accept and close.
+// Each window has a callgrind dump before those 1,000 and one after. The count is what the
 // probe's first thread, which serves, ran between the two dumps, over the requests (`counted` in
 // probe.mjs). What other threads ran there is not in it: a run where they ran more than Corten's
 // clock does, or where the first thread did not serve, is refused. The serving thread also does
@@ -33,7 +33,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { allocatorCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
-import { WithoutOwnHttp1, connect, counted, send, start } from "./probe.mjs";
+import { WithoutOwnHttp1, connect, counted, send, sendEach, start } from "./probe.mjs";
 import { cases, countCases, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
 
 const { values, positionals } = parseArgs({
@@ -136,7 +136,7 @@ async function answers(/** @type {string} */ directory) {
     for (const suffix of ["http", "unsupported"]) rmSync(join(directory, `${name}.${suffix}`), { force: true });
   }
   for (const name of names) {
-    const { configuration, hosts, own } = /** @type {typeof cases[string]} */ (cases[name]);
+    const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
     let probe;
     try {
       probe = await start(binary, configuration, { cpu, port, hosts, own });
@@ -146,14 +146,19 @@ async function answers(/** @type {string} */ directory) {
       continue;
     }
     try {
-      const connection = await connect(name, port);
-      if (name === "screen-json") {
-        connection.write(screenDocument(port));
-        const wrong = unexpectedScreenDocument(await connection.answer());
-        if (wrong) throw new Error(`screen-json document control: ${wrong}`);
+      const destination = join(directory, `${name}.http`);
+      if (turnover) {
+        writeFileSync(destination, await sendEach(name, port, 3));
+      } else {
+        const connection = await connect(name, port);
+        if (name === "screen-json") {
+          connection.write(screenDocument(port));
+          const wrong = unexpectedScreenDocument(await connection.answer());
+          if (wrong) throw new Error(`screen-json document control: ${wrong}`);
+        }
+        writeFileSync(destination, await send(connection, name, 3));
+        await connection.close();
       }
-      writeFileSync(join(directory, `${name}.http`), await send(connection, name, 3));
-      await connection.close();
     } finally {
       await probe.stop();
     }

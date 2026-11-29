@@ -268,7 +268,7 @@ function captured(directory, name) {
   }
   try {
     if (bytes.length === 0) return { bytes, why: "no capture" };
-    if (new Answers().push(bytes)[0]?.length !== bytes.length) return { bytes, why: "not one whole answer and no more" };
+    if (cases[name]?.turnover !== "switch" && new Answers().push(bytes)[0]?.length !== bytes.length) return { bytes, why: "not one whole answer and no more" };
     return { bytes, why: unexpected(name, bytes) };
   } catch (error) {
     return { bytes, why: /** @type {Error} */ (error).message };

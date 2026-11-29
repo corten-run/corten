@@ -732,6 +732,8 @@ for (const [name, paths, run] of [
   ["the workspace's manifest", ["Cargo.toml"], true],
   ["the kit's probe", ["bench/request-cost/probe/src/main.rs"], true],
   ["the kit's request cases", ["bench/request-cost/requests.mjs"], true],
+  ["the kit's request sender", ["bench/request-cost/probe.mjs"], true],
+  ["the kit's answer comparison", ["bench/request-cost/compare.mjs"], true],
   ["the job", [".github/workflows/request-cost.yml"], true],
   ["the scope script", ["scripts/benchmark-scope.mjs"], true],
   ["the Node pin", [".node-version"], true],
