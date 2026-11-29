@@ -702,6 +702,9 @@ The starter enables `compress`: zstd, Brotli and gzip for responses compressed p
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
 for event streams ([Choice 32](../design.md#choice-stream-coding)).
 
+On a public JSON response, compression can send `Vary: cookie, accept-encoding` on one
+line instead of two. A shared cache must still vary the response on both request headers.
+
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
 clients that do not offer zstd, and try high-level zstd for assets and held JSON where the

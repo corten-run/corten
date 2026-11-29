@@ -852,6 +852,24 @@ mod tests {
         assert!(lines.next().is_none());
     }
 
+    #[test]
+    fn a_trailing_cookie_line_never_replaces_an_earlier_vary_field() {
+        for prefix in [crate::page::VARY.as_bytes(), b"X-Tenant", b"cookie", b"opaque-\xff", b"X-Tenant, ACCEPT-Encoding", b"*"] {
+            let mut headers = HeaderMap::new();
+            headers.append(header::VARY, HeaderValue::from_bytes(prefix).unwrap());
+            headers.append(header::VARY, HeaderValue::from_static("cookie"));
+            vary(&mut headers);
+            vary(&mut headers);
+            let mut lines = headers.get_all(header::VARY).iter().map(|v| v.as_bytes());
+            assert_eq!(lines.next(), Some(prefix));
+            assert_eq!(lines.next(), Some(b"cookie".as_slice()));
+            if prefix != b"X-Tenant, ACCEPT-Encoding" && prefix != b"*" {
+                assert_eq!(lines.next(), Some(b"accept-encoding".as_slice()));
+            }
+            assert_eq!(lines.next(), None);
+        }
+    }
+
     /// The lines the stages compare whole before they search one ([`no_transform`], [`vary`]) say
     /// what the search finds in them, so comparing them changes no answer.
     #[test]
