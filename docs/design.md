@@ -7741,10 +7741,13 @@ rules something out.
     submitted text on redisplay. Standalone `Entry` attributes and any-step formatting are
     unchanged by the finer-minimum rule for stepped fields: for an ordinary fixed-decimal
     grid, a programmatic prefill can use the minimum's extra places when that keeps the value
-    on the grid and reads back as the same float. On those grids `NumberField` also checks
-    End's spelling against the exact decimal grid, since native tolerance can admit a
-    maximum that the handler rejects. It tries at most one native step down and keeps the
-    current value if none of these spellings works. Precision-heavy grids keep the prior behavior.
+    on the grid and reads back as the same float. For an ordinary finer-minimum grid with an
+    off-grid cap, or a cap a float away from an ordinary grid point, `NumberField` draws a
+    handler-checked End candidate alongside the unchanged native hints. If the handler also
+    admits the cap as its declared number type, the browser can use it first; otherwise it
+    only tries the last grid point. Native validation still applies to both. End leaves the
+    edit alone if neither fits or the drawn bounds changed. Precision-heavy grids keep the
+    prior behavior; this is not a general search for a native spelling.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.

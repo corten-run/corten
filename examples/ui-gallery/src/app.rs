@@ -73,6 +73,9 @@ pub mod url {
     #[route("/help", get = help, post = check_bounds)]
     pub struct Help;
 
+    #[route("/number-end", get = crate::number_end::page, post = crate::number_end::accept)]
+    pub struct NumberEnd;
+
     #[route("/orders", get = orders)]
     pub struct Orders {
         pub page: Option<usize>,

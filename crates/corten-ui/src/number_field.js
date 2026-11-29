@@ -108,24 +108,23 @@ function step(field, by) {
   // A browser cannot restore the text of an unfinished edit such as "-".
   const input = !before && field.validity.badInput ? /** @type {HTMLInputElement} */ (field.cloneNode()) : field;
   const end = typeof by === "string" && by === input.max;
-  const grid = end ? ordinaryEndGrid(input) : null;
+  const hint = end && input.dataset.stepEnd?.split(",");
+  const beforeValid = hint && fits(input);
   try {
-    if (typeof by === "string") input.value = by;
+    if (hint) {
+      const [min, max, spacing, last, alias] = hint;
+      if (!last || min !== input.min || max !== input.max || spacing !== input.step) return false;
+      input.value = alias ? max : last;
+      if (alias && !fits(input)) input.value = last;
+    } else if (typeof by === "string") input.value = by;
     else if (by > 0) input.stepUp(by);
     else input.stepDown(-by);
 
-    const native = fits(input, grid);
-    // Outside a finer minimum keep the old admitted rounding. At End keep it even
-    // when the raw maximum passes native validation: the handler can be stricter.
-    const legacy = (!native || end || places(input.min || input.defaultValue) <= places(input.step)) && legacySpelling(input, grid);
-    if (!native && !legacy) {
-      // On the fractional-minimum grid, stepDown from a misaligned maximum lets
-      // the engine find its own preceding step. An old valid spelling wins first.
-      if (grid) input.stepDown();
-      if (!fits(input, grid)) {
-        if (input === field && input.value !== before) field.value = before;
-        return false;
-      }
+    const native = fits(input);
+    const legacy = !hint && (!native || end || places(input.min || input.defaultValue) <= places(input.step)) && legacySpelling(input);
+    if ((!native && !legacy) || (beforeValid && sameEnd(before, input.value))) {
+      if (input === field && input.value !== before) field.value = before;
+      return false;
     }
   } catch {
     if (input === field && input.value !== before) field.value = before;
@@ -143,28 +142,22 @@ function step(field, by) {
   return true;
 }
 
-/** Ignore app errors that input events can clear. For an ordinary End, native tolerance
- * can admit an off-grid value, so also check the exact decimal grid.
- * @param {HTMLInputElement} input @param {ReturnType<typeof ordinaryEndGrid>} [grid] */
-function fits(input, grid = null) {
+/** Ignore app errors that input events can clear. @param {HTMLInputElement} input */
+function fits(input) {
   const v = input.validity;
-  const text = input.value;
-  if (!text || v.badInput || v.rangeUnderflow || v.rangeOverflow || v.stepMismatch) return false;
-  if (!grid) return true;
-  const point = decimalUnits(text, grid.scale);
-  return point >= grid.base && point <= grid.cap && (point - grid.base) % grid.step === 0;
+  return input.value !== "" && !v.badInput && !v.rangeUnderflow && !v.rangeOverflow && !v.stepMismatch;
 }
 
 /** Keep the old formatter's spelling only if it passes the same checks as the native one.
- * @param {HTMLInputElement} input @param {ReturnType<typeof ordinaryEndGrid>} grid */
-function legacySpelling(input, grid) {
+ * @param {HTMLInputElement} input */
+function legacySpelling(input) {
   const value = input.value;
   const digits = (input.step.split(".")[1] ?? "").length;
   if (!value || digits > 100) return false;
   const rounded = Number(value).toFixed(digits);
   if (rounded === value) return false;
   input.value = rounded;
-  if (fits(input, grid)) return true;
+  if (fits(input)) return true;
   input.value = value;
   return false;
 }
@@ -174,34 +167,17 @@ function places(text) {
   return /\.(\d+)$/.exec(text)?.[1]?.length ?? 0;
 }
 
-/** Use exact integer arithmetic only for ordinary fixed hints on a finer-minimum grid.
- * @param {HTMLInputElement} input */
-function ordinaryEndGrid(input) {
-  const { min, max, step } = input;
-  const scale = places(min);
-  if (scale <= places(step) || /e/i.test(min + max + step) ||
-      !(Math.max(Math.abs(Number(min)), Math.abs(Number(max)), Number(step)) < 10 ** (15 - scale))) return null;
-  const base = decimalUnits(min, scale), cap = decimalUnits(max, scale, true), spacing = decimalUnits(step, scale);
-  return spacing > 0 && cap >= base ? { scale, base, cap, step: spacing } : null;
-}
-
-/** Read bounded integer units from the spelling, not its binary float. The cap
- * may lie between units, so floor it; a candidate itself must be an exact unit.
- * A native step may spell its result with an exponent even on fixed hints.
- * @param {string} text @param {number} scale @param {boolean} [cap] */
-function decimalUnits(text, scale, cap = false) {
-  const match = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
-  if (!match) return NaN;
-  const [, minus, whole, fraction = "", exponent = "0"] = match;
-  const digits = whole + fraction;
-  const shift = scale + Number(exponent) - fraction.length;
-  if (!digits || !Number.isSafeInteger(shift) || shift > 15) return NaN;
-  const at = Math.max(0, digits.length + shift);
-  const tail = shift < 0 && /[1-9]/.test(digits.slice(at));
-  if (tail && !cap) return NaN;
-  const units = Number(digits.slice(0, at) + "0".repeat(Math.max(0, shift)));
-  if (!(units < 1e15)) return NaN; // Even a difference of two such values is exact.
-  return minus ? -units - Number(tail) : units;
+/** Compare alternative spellings only at a server-supplied ordinary endpoint.
+ * Within the fixed grid's range, two different decimals of at most 15 significant
+ * digits cannot round to the same double. For a longer spelling, don't infer equality.
+ * @param {string} before @param {string} end */
+function sameEnd(before, end) {
+  if (before === end) return true;
+  const number = Number(end);
+  if (Number(before) !== number) return false;
+  const digits = (/** @type {string} */ text) => (text.split(/[eE]/, 1)[0] ?? "").replace(/[-.]/g, "").replace(/^0+|0+$/g, "");
+  const written = digits(before);
+  return number === 0 ? written === "" : written.length <= 15 && digits(end).length <= 15;
 }
 
 /** Pad an admitted fixed spelling; don't round away native digits or change its validity.

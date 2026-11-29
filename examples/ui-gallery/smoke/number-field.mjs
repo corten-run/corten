@@ -274,6 +274,7 @@ async function fractionalMinimum(gallery) {
         });
         await cappedEnd(page);
       }
+      await typedEnd(page, enabled, browser.browserType().name());
     } finally { await context.close(); }
   }
 }
@@ -320,30 +321,99 @@ async function nativeSpellingControl(half, engine) {
     const edits = [];
     i.oninput = () => edits.push("input"); i.onchange = () => edits.push("change");
     const key = (key) => i.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-    Object.assign(i, hints, { value: hints.min }); key("End");
-    const tiny = { text: i.value, edits: edits.splice(0).join(" ") };
     Object.assign(i, { min: "1e-7", max: "1", step: "1e-7", value: "0.1" }); key("Home");
     const exponent = { text: i.value, edits: edits.splice(0).join(" "), valid: i.validity.valid };
-    Object.assign(i, { min: "0", max: "0.30000000000000004", step: "0.1", value: "0" }); key("End");
-    const oldRoundedEnd = { text: i.value, edits: edits.splice(0).join(" "), valid: i.validity.valid };
     Object.assign(i, { min: "0.51", max: "1000000.5", step: "1000000", value: "0.5100" });
     let tries = 0;
-    // A fallback can also produce a tolerance-only spelling. It must not get a free pass.
+    // Neither the stale server hint nor a browser-only fallback may authorize an End.
     i.stepDown = () => { tries++; i.value = i.max; };
     try { key("End"); } finally { delete i.stepDown; }
     const refusedFallback = { tries, text: i.value, edits: edits.join(" "), valid: i.validity.valid };
-    return { admitted, rejected, tiny, exponent, oldRoundedEnd, refusedFallback };
+    return { admitted, rejected, exponent, refusedFallback };
   });
-  check("tiny prior native End spelling is preserved, never replaced by the mathematical endpoint", limits.rejected &&
-    limits.admitted === (engine !== "firefox") &&
-    limits.tiny.text === (limits.admitted ? "1.000000000000000888" : "1.0000000000000004") &&
-    limits.tiny.edits === (limits.admitted ? "input change" : ""), JSON.stringify(limits));
+  check("native forms distinguish the old tiny spelling from the mathematical endpoint",
+    limits.rejected && limits.admitted === (engine !== "firefox"), JSON.stringify(limits));
   check("Home keeps a natively valid exponent spelling", limits.exponent.text === "1e-7" && limits.exponent.valid &&
     limits.exponent.edits === "input change", JSON.stringify(limits.exponent));
-  check("End preserves the old admitted 0.3 instead of the near-grid maximum",
-    limits.oldRoundedEnd.text === "0.3" && limits.oldRoundedEnd.valid && limits.oldRoundedEnd.edits === "input change",
-    JSON.stringify(limits.oldRoundedEnd));
-  check("End rejects a tolerance-only fallback and preserves the current spelling without events",
-    limits.refusedFallback.tries === 1 && limits.refusedFallback.text === "0.5100" &&
+  check("End refuses stale hints without trying a tolerance-only native fallback",
+    limits.refusedFallback.tries === 0 && limits.refusedFallback.text === "0.5100" &&
     limits.refusedFallback.valid && limits.refusedFallback.edits === "", JSON.stringify(limits.refusedFallback));
+}
+
+/** @param {import("@playwright/test").Page} page @param {boolean} enabled @param {string} engine */
+async function typedEnd(page, enabled, engine) {
+  const url = new URL("/number-end", page.url()).href;
+  const cap = engine !== "firefox";
+  const ready = (/** @type {string} */ name) => page.waitForFunction(name => {
+    const i = document.querySelector(`input[name="${name}"]`);
+    const previous = i.value;
+    i.value = "";
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+    const blank = !i.nextElementSibling.disabled && !i.previousElementSibling.disabled;
+    i.value = i.min;
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+    const connected = blank && i.previousElementSibling.disabled && !i.nextElementSibling.disabled;
+    i.value = previous;
+    return connected;
+  }, name);
+  const submit = async (/** @type {import("@playwright/test").Locator} */ field) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === url && r.request().method() === "POST"),
+      page.waitForEvent("domcontentloaded"),
+      field.evaluate(i => i.form.requestSubmit()),
+    ]);
+    return { status: response.status(), post: response.request().postData() };
+  };
+  if (!enabled) {
+    await page.goto(url);
+    const field = page.getByLabel("single", { exact: true });
+    const valid = await field.evaluate(i => i.validity.valid);
+    check("the server-drawn f32 cap keeps its prior native no-JS behavior", valid === cap, String(valid));
+    if (valid) {
+      const sent = await submit(field);
+      check("the unchanged f32 cap reaches the typed handler without JS", sent.status === 200 && sent.post === "single=2000000",
+        JSON.stringify(sent));
+    }
+    return;
+  }
+  for (const [name, start, value, changed] of /** @type {const} */ ([
+    ["last", null, "1000000.51", false],
+    ["last", "100000051e-2", "100000051e-2", false],
+    ["last", "1000000.5100", "1000000.5100", false],
+    ["last", "1000000.510000000000001", "1000000.51", true],
+    ["last", "0.51", "1000000.51", true],
+    ["single", "0.01", cap ? "2000000.00" : "1000000.01", true],
+    ["single", "2000000.00", cap ? "2000000.00" : "1000000.01", !cap],
+    ["double", "2000000.00", "1000000.01", true],
+    ["below", null, "0.2", true],
+    ["above", null, "0.3", true],
+    ["tiny", null, cap ? "1.000000000000000888" : "1.0000000000000004", cap],
+  ])) {
+    await page.goto(url);
+    const field = page.getByLabel(name, { exact: true });
+    await ready(name);
+    await field.evaluate((i, start) => {
+      if (start !== null) i.value = start;
+      i.dataset.edits = "";
+      i.oninput = i.onchange = e => { i.dataset.edits += e.type + " "; };
+    }, start);
+    await field.press("End");
+    const state = await field.evaluate(i => ({ value: i.value, edits: i.dataset.edits, valid: i.form.checkValidity() }));
+    const sent = state.valid ? await submit(field) : null;
+    check(`typed End on ${name} from ${start ?? "SSR"}`, sent?.status === 200 &&
+      new URLSearchParams(sent.post ?? "").get(name) === value && state.edits === (changed ? "input change " : ""),
+    JSON.stringify({ state, sent }));
+  }
+  await page.goto(url);
+  await ready("last");
+  const last = page.getByLabel("last", { exact: true });
+  await last.evaluate(i => {
+    i.max = "2000000.52";
+    i.value = "2000000.51";
+    i.dataset.edits = "";
+    i.oninput = i.onchange = () => { i.dataset.edits += "edit"; };
+  });
+  await last.press("End");
+  check("a still valid but stale endpoint cannot move End backwards after mutation", await last.inputValue() === "2000000.51" &&
+    await last.getAttribute("data-edits") === "", await last.inputValue());
 }

@@ -268,6 +268,11 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
         InputValue { entry, bounds: *self }
     }
 
+    #[doc(hidden)]
+    pub fn number_field_attrs(&self) -> impl Attrs + crate::view::__private::Writes + use<T, S> {
+        NumberFieldAttrs(*self)
+    }
+
     /// What a typed field reads as when it is a number these bounds hold: `None` when it is blank,
     /// does not read, or is out of bounds, each of which the handler answers with the field's
     /// message.
@@ -310,6 +315,19 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for Bounds<T, S> 
     const WRITES: &'static [&'static str] = &["min", "max", "step"];
 }
 
+struct NumberFieldAttrs<T, S>(Bounds<T, S>);
+
+impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldAttrs<T, S> {
+    fn render_attrs(&self, out: &mut String) {
+        S::render_number_field_attrs(&self.0, out);
+    }
+}
+
+impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldAttrs<T, S> {
+    type Static = Self;
+    const WRITES: &'static [&'static str] = &["min", "max", "step", "data-step-end"];
+}
+
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
 pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
@@ -318,6 +336,10 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     fn holds(bounds: &Bounds<T, Self>, value: T) -> bool;
     #[doc(hidden)]
     fn render_attrs(bounds: &Bounds<T, Self>, out: &mut String);
+    #[doc(hidden)]
+    fn render_number_field_attrs(bounds: &Bounds<T, Self>, out: &mut String) {
+        Self::render_attrs(bounds, out);
+    }
     #[doc(hidden)]
     fn write_value_attr(self, name: &str, value: T, out: &mut String);
     #[doc(hidden)]
@@ -339,6 +361,21 @@ impl<T: Numeric> Spacing<T> for T {
         quoted(" min", &bounds.min, out);
         quoted(" max", &bounds.max, out);
         quoted(" step", &bounds.step, out);
+    }
+
+    fn render_number_field_attrs(bounds: &Bounds<T>, out: &mut String) {
+        // Use the decimal hints we just wrote; do not format ordinary bounds twice.
+        fn hint(name: &str, value: &impl Render, out: &mut String) -> std::ops::Range<usize> {
+            let start = out.len() + name.len() + 2;
+            quoted(name, value, out);
+            start..out.len() - 1
+        }
+        let min = hint(" min", &bounds.min, out);
+        let max = hint(" max", &bounds.max, out);
+        let step = hint(" step", &bounds.step, out);
+        if let Some(end) = bounds.max.number_field_end(bounds.min, bounds.step, [&out[min], &out[max], &out[step]]) {
+            quoted(" data-step-end", &end, out);
+        }
     }
 
     fn write_value_attr(self, name: &str, value: T, out: &mut String) {
@@ -421,6 +458,10 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
     #[doc(hidden)]
     fn shown_from(self, _min: Self, _max: Self, step: Self) -> String {
         self.shown(step)
+    }
+    #[doc(hidden)]
+    fn number_field_end(self, _min: Self, _step: Self, _hints: [&str; 3]) -> Option<String> {
+        None
     }
 }
 
@@ -565,7 +606,7 @@ macro_rules! float {
                         write!(text, "{self:.finer$}").unwrap();
                         // Check this one proposed spelling. Do not search for another point
                         // that rounds to the same float or alter a precision-heavy grid.
-                        if let Some(point) = Decimal::ordinary_fixed(&text) {
+                        if let Some(point) = Decimal::fixed_hint(&text, 15) {
                             if text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits())
                                 && Decimal::of(min).zip(Decimal::of(step)).is_some_and(|(min, step)| {
                                     point.on_fixed_grid(min, step)
@@ -580,6 +621,50 @@ macro_rules! float {
                 text.clear();
                 write!(text, "{self:.places$}").unwrap();
                 text
+            }
+
+            fn number_field_end(self, min: Self, step: Self, [lo, hi, spacing]: [&str; 3]) -> Option<String> {
+                let places = fraction_places(spacing);
+                let finer_min = fraction_places(lo) > places;
+                if places >= 15 || (!finer_min && fraction_places(hi) <= places) || !(min <= self && step > 0.0) {
+                    return None;
+                }
+                let base = Decimal::fixed_hint(lo, 15)?;
+                let spacing_decimal = Decimal::fixed_hint(spacing, 15)?;
+                let cap = Decimal::fixed_hint(hi, 18)?;
+                let scale = base.exponent.min(spacing_decimal.exponent);
+                let (base, gap) = (base.at(scale)?, spacing_decimal.at(scale)?);
+                let exact_cap = cap.at(scale);
+                let cap_units = exact_cap.or_else(|| {
+                    Some(cap.digits.div_euclid(10_i128.checked_pow((scale - cap.exponent).try_into().ok()?)?))
+                })?;
+                if gap <= 0
+                    || cap_units < base
+                    || [base, gap, cap_units].iter().any(|v| v.unsigned_abs() >= 1_000_000_000_000_000)
+                {
+                    return None;
+                }
+                let last = cap_units - (cap_units - base) % gap;
+                if exact_cap == Some(last) {
+                    return None;
+                }
+                let end = Decimal { digits: last, exponent: scale }.fixed();
+                let value = <Self as Numeric>::read(&end)?;
+                if !finer_min {
+                    // Only extend the ordinary finer-minimum rule to a cap one float away
+                    // from a grid point, not to arbitrary misaligned or precision-heavy grids.
+                    let next = || format!("{}e{scale}", last + gap).parse::<Self>().ok();
+                    if value != self.next_down() && next() != Some(self.next_up()) {
+                        return None;
+                    }
+                }
+                if !(min <= value && value <= self && value.on_step(min, step)) {
+                    return None;
+                }
+                // A typed cap may hold even if its displayed decimal is off the grid (f32
+                // in particular). Try it first only when the very same handler accepts it.
+                let alias = if self.on_step(min, step) { ",max" } else { "" };
+                Some(format!("{lo},{hi},{spacing},{end}{alias}"))
             }
         }
     )*};
@@ -599,15 +684,26 @@ struct Decimal {
 }
 
 impl Decimal {
-    fn ordinary_fixed(text: &str) -> Option<Self> {
+    fn fixed_hint(text: &str, limit: usize) -> Option<Self> {
         let w = super::number::written(text)?;
-        // Limit the refinement to 15 written digits (including leading zeros),
-        // well within the fixed-spelling budget of native number inputs.
-        if w.whole.len() + w.fraction.len() > 15 {
+        if w.exponent != 0 || w.whole.len() + w.fraction.len() > limit {
             return None;
         }
         let digits = w.whole.iter().chain(w.fraction).fold(0i128, |n, &b| n * 10 + i128::from(b - b'0'));
         Some(Self { digits: if w.negative { -digits } else { digits }, exponent: -(w.fraction.len() as i32) })
+    }
+
+    fn fixed(self) -> String {
+        let places = (-self.exponent) as usize;
+        let parts = 10_u128.pow(places as u32);
+        let digits = self.digits.unsigned_abs();
+        let whole = digits / parts;
+        let sign = if self.digits < 0 { "-" } else { "" };
+        if places == 0 {
+            format!("{sign}{whole}")
+        } else {
+            format!("{sign}{whole}.{:0places$}", digits % parts)
+        }
     }
 
     fn on_fixed_grid(self, min: Self, step: Self) -> bool {

@@ -189,7 +189,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 id={&f.id}
                 name={f.name}
                 value={shown}
-                {..f.bounds}
+                {..f.bounds.number_field_attrs()}
                 required={f.required}
                 disabled={f.disabled}
                 on:keydown={js::key(event, input)}
@@ -216,6 +216,54 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_end_uses_the_handlers_type_without_changing_native_hints() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            single: Entry<f32>,
+            double: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct EndId;
+        let f = Form::FIELDS;
+        let single = Bounds::new(0.01_f32, 2_000_000.0).step(1_000_000.0);
+        let double = Bounds::new(0.01_f64, 2_000_000.0).step(1_000_000.0);
+        let cap = "2000000.00";
+        assert!(single.read(&Entry::typed(cap)).is_some());
+        assert!(double.read(&Entry::typed(cap)).is_none());
+        let field = Number::new(EndId, f.single, single, "Less", "More");
+        let html = NumberField { field: &field }.to_html();
+        assert!(html.contains(r#"min="0.01" max="2000000" step="1000000" data-step-end="0.01,2000000,1000000,1000000.01,max""#));
+        let field = Number::new(EndId, f.double, double, "Less", "More");
+        let html = NumberField { field: &field }.to_html();
+        assert!(html.contains(r#"min="0.01" max="2000000" step="1000000" data-step-end="0.01,2000000,1000000,1000000.01""#));
+    }
+
+    #[test]
+    fn only_the_targeted_decimal_grids_draw_endpoint_metadata() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            p: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct EndGridId;
+        for (min, max, step, hint) in [
+            (0.51, 1_000_000.52, 1_000_000.0, Some("0.51,1000000.52,1000000,1000000.51")),
+            (0.0, 0.29999999999999993, 0.1, Some("0,0.29999999999999993,0.1,0.2")),
+            (0.0, 0.30000000000000004, 0.1, Some("0,0.30000000000000004,0.1,0.3")),
+            (0.1, 16.0, 0.1, None),
+            (0.0, 1.23, 0.5, None),
+            (1.0000000000000004, 1.0000000000000009, 3e-18, None),
+        ] {
+            let field = Number::new(EndGridId, Form::FIELDS.p, Bounds::new(min, max).step(step), "Less", "More");
+            let html = NumberField { field: &field }.to_html();
+            let shown = html.split_once(" data-step-end=\"").and_then(|(_, tail)| tail.split_once('"').map(|(v, _)| v));
+            assert_eq!(shown, hint, "{html}");
+        }
+    }
 
     #[test]
     fn values_keep_the_decimals_of_the_step() {
