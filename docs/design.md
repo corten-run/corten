@@ -13902,8 +13902,10 @@ rules something out.
     The replacement 400, 500 and 501 responses discard the app's headers and say
     `Cache-Control: private, no-store`. The differential gate allows only the exact CONNECT
     replacement or a whole parser refusal after an unused Upgrade or a refused `CONNECT` where
-    hyper sent a strict prefix of the refusal reaching its status code, before the last request
-    of a stream or in the answer to it. In both cases the bytes before it must agree.
+    hyper sent a strict prefix of the refusal, before the last request of a stream or in the
+    answer to it. The prefix must reach the status code, or replaying the same writes over a
+    wide pipe to hyper must reproduce Corten's complete outcome. In both cases the bytes before
+    the refusal must agree.
 
     **Where a connection becomes hyper's.** Only an HTTP/1.0 request whose `Connection` asks
     to keep the connection is handed over. Nothing is taken from the read buffer before that

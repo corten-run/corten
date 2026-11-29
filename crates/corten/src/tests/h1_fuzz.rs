@@ -69,8 +69,9 @@
 //!    with the same conditions as the second.
 //! 4. Behind an unused `Upgrade` or a refused `CONNECT`, either of which leaves hyper an upgrade
 //!    ready, hyper can close with only a prefix of a parser refusal, before the last request or
-//!    in the answer to it. The prefix must include the status code. Own sends the whole
-//!    refusal, with the same bytes before it.
+//!    in the answer to it. Own sends the whole refusal, with the same bytes before it. A cut
+//!    before the status code is listed only if replaying the same writes to hyper over a wide
+//!    pipe reproduces own's complete outcome.
 //! 5. Own replaces a successful `CONNECT` with an empty, unshared 501 and closes. Hyper sends
 //!    its successful tunnel head; the earlier answers are unchanged.
 //!
@@ -635,11 +636,25 @@ fn before_partial_date(sent: &[u8]) -> &[u8] {
     }
 }
 
-/// The fourth and fifth listed classes, judged on all each connection sent: before the last
-/// request and to it, since either cut can come in the answer to the last request too. Both
-/// closed at the same point; where they differ before the last request, neither sent anything
-/// to it.
-fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<&'static str> {
+enum SwitchDifference {
+    RefusalCut { has_status: bool },
+    ConnectRefused,
+}
+
+impl SwitchDifference {
+    fn listed(self, replay: Option<&Outcome>, own: &Outcome) -> Option<&'static str> {
+        match self {
+            Self::RefusalCut { has_status } if has_status || replay == Some(own) => Some(UNUSED_UPGRADE),
+            Self::RefusalCut { .. } => None,
+            Self::ConnectRefused => Some(CONNECT_REFUSED),
+        }
+    }
+}
+
+/// Candidates for the fourth and fifth classes, judged on all each connection sent: before
+/// the last request and to it. Both closed at the same point; where they differ before the
+/// last request, neither sent anything to it.
+fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<SwitchDifference> {
     if hyper.closed != own.closed || !hyper.closed_after || !own.closed_after {
         return None;
     }
@@ -665,11 +680,10 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<&'st
         && [b"HTTP/1.1 400 Bad Request".as_slice(), b"HTTP/1.1 414 URI Too Long", b"HTTP/1.1 431 Request Header Fields Too Large"]
             .into_iter()
             .any(parser_refusal)
-        && prefix.len() >= b"HTTP/1.1 400".len()
         && prefix.len() < last.len()
         && last.starts_with(prefix)
     {
-        return Some(UNUSED_UPGRADE);
+        return Some(SwitchDifference::RefusalCut { has_status: prefix.len() >= b"HTTP/1.1 400".len() });
     }
 
     let mut request_fields = [httparse::EMPTY_HEADER; 100];
@@ -695,7 +709,7 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<&'st
             .headers
             .iter()
             .any(|line| line.name.eq_ignore_ascii_case("content-length") || line.name.eq_ignore_ascii_case("transfer-encoding")))
-    .then_some(CONNECT_REFUSED)
+    .then_some(SwitchDifference::ConnectRefused)
 }
 
 /// [`judge`], but for the second and third listed classes.
@@ -729,6 +743,7 @@ fn differs(hyper: &Outcome, own: &Outcome, reaches_limit: bool) -> Verdict {
 }
 
 /// One stream of the run.
+#[derive(Clone)]
 pub(super) struct Stream {
     pub(super) index: usize,
     /// What the client sends, in the writes it sends it in.
@@ -1378,6 +1393,8 @@ struct Found {
     bare_lfs: usize,
     both_framings: usize,
     unused_upgrades: usize,
+    /// Cut refusals whose status code was confirmed by replay rather than seen in the first run.
+    replayed_refusals: usize,
     connects: usize,
     first_listed: Option<String>,
     first_bare_lf: Option<String>,
@@ -1438,7 +1455,23 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         let stricter = counted.filter(|class| class_by_bytes(&sent, &ours) == Some(*class));
         let verdict = judge(&theirs, &ours, refused_head_reaches(&sent, &theirs, limits[index % 2]), stricter);
         let verdict = match verdict {
-            Verdict::Unlisted(_) | Verdict::Laxer(_) => switch_difference(&sent, &theirs, &ours).map_or(verdict, Verdict::Listed),
+            Verdict::Unlisted(_) | Verdict::Laxer(_) => {
+                if let Some(candidate) = switch_difference(&sent, &theirs, &ours) {
+                    let replay = if matches!(candidate, SwitchDifference::RefusalCut { has_status: false }) && stream.pipe != WIDE
+                    {
+                        let wide = Stream { pipe: WIDE, ..stream.clone() };
+                        Some(exchange(hyper, &wide).await)
+                    } else {
+                        None
+                    };
+                    if replay.as_ref() == Some(&ours) {
+                        found.replayed_refusals += 1;
+                    }
+                    candidate.listed(replay.as_ref(), &ours).map_or(verdict, Verdict::Listed)
+                } else {
+                    verdict
+                }
+            }
             _ => verdict,
         };
         let describe = |what: &str| {
@@ -1533,6 +1566,7 @@ where
         all.bare_lfs += found.bare_lfs;
         all.both_framings += found.both_framings;
         all.unused_upgrades += found.unused_upgrades;
+        all.replayed_refusals += found.replayed_refusals;
         all.connects += found.connects;
         all.first_listed = all.first_listed.or(found.first_listed);
         all.first_bare_lf = all.first_bare_lf.or(found.first_bare_lf);
@@ -1555,6 +1589,7 @@ fn report(seed: u64, found: &Found) {
         bare_lfs,
         both_framings,
         unused_upgrades,
+        replayed_refusals,
         connects,
         first_listed,
         first_bare_lf,
@@ -1564,7 +1599,7 @@ fn report(seed: u64, found: &Found) {
         failures,
     } = found;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_sent={asked} committed_switches_alike={switched}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_sent={asked} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
         failures.len()
     );
     for first in [first_listed, first_bare_lf, first_both, first_unused_upgrade, first_connect].into_iter().flatten() {
@@ -1663,9 +1698,17 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     let refused = "HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
     let short = outcome(&format!("{prior}HTTP/1.1 400 Bad Request\r\nconnection: clo"));
     let whole = outcome(&format!("{prior}{refused}"));
+    let switch_difference = |sent: &[u8], hyper: &Outcome, own: &Outcome| {
+        self::switch_difference(sent, hyper, own).and_then(|candidate| candidate.listed(None, own))
+    };
     assert_eq!(switch_difference(offer.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
     for cut in ["", "HTTP/1.1 ", "HTTP/1.1 40"] {
-        assert_eq!(switch_difference(offer.as_bytes(), &outcome(&format!("{prior}{cut}")), &whole), None);
+        let cut = outcome(&format!("{prior}{cut}"));
+        assert_eq!(switch_difference(offer.as_bytes(), &cut, &whole), None);
+        let candidate = || self::switch_difference(offer.as_bytes(), &cut, &whole).unwrap();
+        let success = outcome(&format!("{prior}{prior}"));
+        assert_eq!(candidate().listed(Some(&success), &whole), None, "a dropped success is not a refusal");
+        assert_eq!(candidate().listed(Some(&whole), &whole), Some(UNUSED_UPGRADE));
     }
     assert_eq!(switch_difference(get.as_bytes(), &short, &whole), None);
     assert_eq!(switch_difference(offer.as_bytes(), &whole, &short), None);
