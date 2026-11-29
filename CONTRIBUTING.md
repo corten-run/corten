@@ -549,7 +549,11 @@ merges. It does not publish, fetch or verify an archive.
 1. A file under `bench/` whose name ends in `.tar`, `.tgz`, `.gz`, `.xz`, `.zst`, `.bz2`,
    `.zip` or `.7z` (in any case), or that is larger than 256 KiB, fails unless
    `scripts/bench-size.allow` lists its path with its exact blob ID. The name is matched, not the
-   contents: an archive under another name is not found by the check, and review has to.
+   contents: an archive under another name is not necessarily found by the check, and review has to.
+   Source documentation has no byte limit: a regular `.md` or `.markdown` file (in any case)
+   containing UTF-8 text without NUL bytes is exempt outside `results/` and `evidence/` directories. Those
+   directories hold benchmark output, including reports; their size rule is unchanged.
+   Review still distinguishes authored prose from raw data saved under a documentation name.
 2. The list holds the files that were in the tree when the check came. They stay where they are:
    removing one at the tip shrinks no full clone, since its blobs stay reachable in history, and
    their paths are cited. The list only shrinks: each line must be in the base's list at the same
