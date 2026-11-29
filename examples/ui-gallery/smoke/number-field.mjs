@@ -419,6 +419,7 @@ async function typedEnd(page, enabled, engine) {
     ["undershoot", "1.000000000000001e-11", "PageUp", 1.000000000000012e-11, true],
     ["isolated_zero", "0", "End", 0, true],
     ["isolated_zero", "0", "PageUp", 0, true],
+    ["isolated_zero", "-0", "PageUp", 0, true],
   ])) {
     await page.goto(url);
     await ready(name);
@@ -478,6 +479,8 @@ async function typedEnd(page, enabled, engine) {
     ["only", null, "0", false],
     ["only", "-0", "0", true],
     ["only", "0.00", "0.00", false],
+    ["tenths", "0", "0.9", true],
+    ["tenths", "0.90", "0.90", false],
     ["aligned", null, "1000000.01", false],
     ["aligned", "0.01", "1000000.01", true],
     ["tiny", null, cap ? "1.000000000000000888" : "1.0000000000000004", cap],

@@ -7771,6 +7771,9 @@ rules something out.
     hint cannot select the endpoint and does not disable native Page Up. The literal maximum stays
     available to plain HTML. Sub-ULP steps keep the prior spelling. The widget does not
     search for an alternative spelling when the browser cannot submit the checked candidate.
+    On an unhinted ordinary fixed-step field, End tries one native step down when the
+    maximum has a native step mismatch; this does not override a checked or stale hint,
+    and it does not replace an unfinished edit.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.

@@ -124,20 +124,25 @@ function step(field, by, drawn) {
   const hint = drawn && endpoint(input, drawn);
   if (end && drawn && !hint) return false;
   const scientificStep = /e/i.test(input.step);
-  const beforeValid = (hint || scientificStep) && fits(input);
+  const beforeValid = (hint || scientificStep || end || by === 10) && fits(input);
   try {
     if (hint && (end || (by === 10 && before !== "" && Number(before) >= Number(hint.pageFrom) && Number(before) <= Number(input.max)))) {
       const { last, alias } = hint;
       input.value = alias ? input.max : last;
       if (alias && !fits(input)) input.value = last;
-    } else if (typeof by === "string") input.value = input[by];
+    } else if (typeof by === "string") {
+      input.value = input[by];
+      // On an ordinary native grid the cap may lie between points (0..1 by 0.3).
+      // Step down from that cap, not from the draft. Don't replace a partial edit.
+      if (end && !hint && input === field && !scientificStep && places(input.step) < 15 && input.validity.stepMismatch) input.stepDown();
+    }
     else if (by > 0) input.stepUp(by);
     else input.stepDown(-by);
 
     const native = fits(input);
     const legacy = !hint && !scientificStep && (!native || end || places(input.min || input.defaultValue) <= places(input.step)) && legacySpelling(input);
     const backwards = by === 10 && hint && before !== "" && Number(input.value) < Number(before);
-    if ((!native && !legacy) || backwards || (beforeValid && sameEnd(before, input.value, true))) {
+    if ((!native && !legacy) || backwards || (beforeValid && sameEnd(before, input.value, by !== 10))) {
       if (input === field && input.value !== before) field.value = before;
       return false;
     }
