@@ -202,6 +202,15 @@ Each pass starts a fresh native container and probes only `/api/catalog/record_1
 200, not process exec. Warmup defaults to 30 seconds, then 60-second fixed-rate (150/s),
 64-user and 256-user phases. `--passes` is 1, 3 or 5; `--duration`, `--warmup`, `--rate`,
 `--startup-timeout` are bounded and recorded. Requests use identity encoding and no validators.
+The official timing command on this checkout passes `--pace-api-warmup`. It keeps
+the 32 API warmup users but
+sets a 214 ms minimum iteration duration, about 150 iterations/s after the initial
+burst. The runner records and replays the setting against the inspected load container.
+The count check uses the whole observed k6 interval; it cannot distinguish starts
+before the actual stop from time spent draining, and does not validate a nominal rate.
+Fixture warmup, all three measured phases and both upstream CPU checks are unchanged.
+Standalone runs without the flag retain the unpaced warmup. Replay older official
+groups at their measured checkout; a change to warmup does not establish steady state.
 API load phases verify one upstream read per measured request. Fixture cold, warmup and load
 phases require zero upstream read deltas; API cold reads must fit the successful probe's
 attempt count. Both sources retain before/after counter observations, never a null placeholder.

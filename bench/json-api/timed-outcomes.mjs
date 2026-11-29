@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { joinFixedPrototype, verifyPrototypeLogs } from "./fixed-prototype.mjs";
-import { loadConfig, phases } from "./contract.mjs";
+import { apiWarmupMinIterationMs, loadConfig, phases } from "./contract.mjs";
 
 export const timedPhaseSchema = "json-api-timed-phase/v1";
 export const timedSummarySchema = "json-api-results/v2";
@@ -64,13 +64,13 @@ function readMetrics(summary, clock, { fixed = false } = {}) {
     successfulRps: counts.ok * 1000 / duration, p50: latency["p(50)"], p95: latency["p(95)"], p99: latency["p(99)"] };
 }
 
-export function deriveTimedObservation(raw, phase, options, { stream } = {}) {
+export function deriveTimedObservation(raw, phase, options, { stream, source } = {}) {
   assert.ok(raw?.schema === timedPhaseSchema, "versioned timed JSON phase required");
   assert.ok(["warmup", ...phases].includes(phase), "unknown timed JSON phase");
   for (const [key, max] of [["duration", 300], ["warmup", 120], ["rate", 10000]])
     assert.ok(Number.isSafeInteger(options?.[key]) && options[key] >= 1 && options[key] <= max, "invalid configured timed duration/rate");
   assert.ok(raw.phase === phase, "timed phase differs");
-  const config = loadConfig(options, phase);
+  const config = loadConfig(options, phase, source);
   same(raw.config, config, "timed native configuration differs");
   const { clock, command } = raw;
   same(command?.ioErrors, [], "timed command I/O fault");
@@ -83,6 +83,11 @@ export function deriveTimedObservation(raw, phase, options, { stream } = {}) {
     "incomplete timed interval/drain");
   assert.ok(end - start + 1 >= duration && end - start <= duration + 10000, "timed host/k6 clock differs");
   const fixed = phase === "fixed", metrics = readMetrics(raw.k6, clock, { fixed });
+  if (config.minIterationDuration !== undefined) {
+    // Stock k6 does not record actual admission stop. Use its whole observed interval, not the nominal deadline.
+    const maxStarts = config.vus * (1 + Math.floor(duration / apiWarmupMinIterationMs));
+    assert.ok(metrics.started <= maxStarts, "paced warmup exceeded its request bound");
+  }
   const loadOutcome = metrics.failed || metrics.dropped ? "failed" : "passed";
   assert.equal(command.exit.code, loadOutcome === "failed" ? 99 : 0, "native timed exit/threshold mismatch");
   assert.equal(typeof raw.logs, "string", "complete timed native logs required");

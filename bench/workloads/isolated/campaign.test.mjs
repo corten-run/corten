@@ -119,7 +119,7 @@ function jsonPhase(plan, phase, receiptPath) {
   const b = structuredClone(plan.bindings.find((b) => b.request.group === "json-api"));
   b.request.round = phase === "prepare" ? jsonPreparationRound(plan.round) : campaignRounds(plan.round)["json-api"];
   b.execution.invocation.argv = ["bench/json-api/run.mjs", b.request.round, "--group", "json-api",
-    ...(phase === "prepare" ? ["--build", "--check-only"] : ["--receipts", receiptPath])];
+    ...(phase === "prepare" ? ["--build", "--check-only"] : ["--pace-api-warmup", "--receipts", receiptPath])];
   b.validation.artifactRoot = relative(repo, join(temporary, `native-r${round}`, `json-${phase}`)).replaceAll("\\", "/");
   return b;
 }
