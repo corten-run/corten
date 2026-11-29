@@ -7874,6 +7874,7 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
 async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodies() {
     use crate::compress::{encode, finish, negotiate, Coding, Level};
     use bytes::Bytes;
+    use http_body::Body as _;
 
     let left = Bytes::from("first piece\n".repeat(100));
     let right = Bytes::from("second piece\n".repeat(100));
@@ -7908,6 +7909,7 @@ async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodie
         assert!(!parts.headers.contains_key(header::ACCEPT_RANGES));
         let vary: Vec<_> = parts.headers.get_all(header::VARY).iter().map(|line| line.to_str().unwrap()).collect();
         assert_eq!(vary, ["accept-language", "accept-encoding"]);
+        assert_eq!(body.size_hint().exact(), Some(expected.len() as u64), "the compressed body must advertise its exact length");
         assert_eq!(body.collect().await.unwrap().to_bytes().as_ref(), expected.as_slice(), "the compressed bytes changed");
     }
 }
