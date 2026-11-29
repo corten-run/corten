@@ -818,10 +818,9 @@ export function recheckPostedCreate(row) {
   assert.ok(!contradicted || saved.state.status === "retired" && !!saved.state.destroyedAt,
     "an earlier provider-errored create on this account is contradicted and not retired; never create beside it; preserve reservation");
 }
-export function differsCatalogRoster(selected) {
-  if (selected?.group !== "catalog-page") return false;
-  const current = selection().groups.find(({ group }) => group === "catalog-page");
-  return !isDeepStrictEqual([...selected.apps].sort(), [...current.apps].sort());
+export function differsCatalogRoster(selected, from = selection().groups.find(({ group }) => group === "catalog-page")) {
+  return selected?.group === "catalog-page" && from?.group === "catalog-page"
+    && !isDeepStrictEqual([...selected.apps].sort(), [...from.apps].sort());
 }
 
 // Launch custody is ordered by the exact index. Only the historical Catalog
@@ -829,37 +828,48 @@ export function differsCatalogRoster(selected) {
 // In particular the worker must see a newly acquired staged batch lock even
 // after the independent parent has consumed its own launch intent.
 export function recheckIndexedLaunchCustody(root, indexSha256, custody) {
-  const bytes = continuationIndex(root);
-  assert.equal(digest(bytes), indexSha256, "continuation index changed");
-  const entries = JSON.parse(bytes);
-  assert.ok(Array.isArray(entries) && entries.length <= 64 && Array.isArray(custody) && entries.length === custody.length,
-    "indexed launch custody must cover the continuation index");
-  for (const [i, entry] of entries.entries()) {
-    const { root: saved, manifestSha256, lock, launch, remaining, requireDeadOwner, catalogResult } = custody[i];
-    const fleet = readFleet(fleetRoot(entry.root), entry.round, { priorSelection: true });
-    assert.equal(fleet.root, saved, "continuation source root changed");
-    assert.ok(!fleet.manifest.single && fleet.manifest.commit === entry.commit);
-    assert.equal(fleet.manifestSha256, manifestSha256, "continuation manifest changed");
-    if (lock !== null) full(lock, /[a-f0-9]{64}/, "indexed fleet lock digest");
-    const batch = requireDeadOwner ? undefined : fleetBatchLock(saved);
-    assert.equal(requireDeadOwner ? fleetLockSnapshot(saved) : batch && digest(batch), lock, "continuation source lock changed");
-    const intent = (file, read) => stagedFleet(fleet.manifest) && present(join(saved, file)) ? read(fleet).sha256 : undefined;
-    assert.equal(intent("launch-intent.json", readLaunchIntent), launch, "historical launch intent changed");
-    assert.equal(intent("remaining-intent.json", readRemainingIntent), remaining, "historical remaining intent changed");
-    if (catalogResult) {
+  const checkCustody = () => {
+    const bytes = continuationIndex(root);
+    assert.equal(digest(bytes), indexSha256, "continuation index changed");
+    const entries = JSON.parse(bytes);
+    assert.ok(Array.isArray(entries) && entries.length <= 64 && Array.isArray(custody) && entries.length === custody.length,
+      "indexed launch custody must cover the continuation index");
+    return entries.map((entry, i) => {
+      const { root: saved, manifestSha256, lock, launch, remaining, requireDeadOwner } = custody[i];
+      const fleet = readFleet(fleetRoot(entry.root), entry.round, { priorSelection: true });
+      assert.equal(fleet.root, saved, "continuation source root changed");
+      assert.ok(!fleet.manifest.single && fleet.manifest.commit === entry.commit);
+      assert.equal(fleet.manifestSha256, manifestSha256, "continuation manifest changed");
+      if (lock !== null) full(lock, /[a-f0-9]{64}/, "indexed fleet lock digest");
+      const batch = requireDeadOwner ? undefined : fleetBatchLock(saved);
+      assert.equal(requireDeadOwner ? fleetLockSnapshot(saved) : batch && digest(batch), lock, "continuation source lock changed");
+      const intent = (file, read) => stagedFleet(fleet.manifest) && present(join(saved, file)) ? read(fleet).sha256 : undefined;
+      assert.equal(intent("launch-intent.json", readLaunchIntent), launch, "historical launch intent changed");
+      assert.equal(intent("remaining-intent.json", readRemainingIntent), remaining, "historical remaining intent changed");
+      return { entry, fleet };
+    });
+  };
+  const fleets = checkCustody();
+  if (custody.some((row) => row.catalogResult)) {
+    for (const [i, { catalogResult }] of custody.entries()) {
+      if (!catalogResult) continue;
+      const { entry, fleet } = fleets[i];
       const { round, accountId, id, nameSha256, tagSha256, ...snapshot } = catalogResult;
       assert.ok(round === entry.round && snapshot.group === "catalog-page"
         && differsCatalogRoster(fleet.manifest.selection.groups.find(({ group }) => group === snapshot.group))
         && Object.hasOwn(entry.archives, snapshot.group) && snapshot.archiveSha256 === entry.archives[snapshot.group]
         && accountId === fleet.manifest.provider.accountId, "historical Catalog pin changed");
       recheckCollectedGroup(fleet, snapshot);
-      const { state, stateSha256, outcome } = readGroup(fleet, snapshot.group);
+      const { state, stateSha256, outcome, stateRoot } = readGroup(fleet, snapshot.group);
       assert.ok(outcome === "available" && stateSha256 === snapshot.stateSha256
         && state.id === id && state.status === "collected" && state.collectedAt && state.validation?.status === "verified"
         && state.deletionIntentAt && state.destroyedAt && nameSha256 === digest(state.name) && tagSha256 === digest(state.tag)
-        && !present(join(saved, snapshot.group, ".groups-launch.lock")), "historical Catalog deletion or result changed");
+        && !present(join(stateRoot, ".groups-launch.lock")), "historical Catalog deletion or result changed");
     }
+    // The whole index must still match after reading the archive and tree.
+    checkCustody();
   }
+  return checkCustody;
 }
 export async function verifyCollectedGroup(fleet, group, { inspect, start, details, bindArchive, interrupted = () => false } = {}) {
   const job = readGroup(fleet, group), { round, commit } = fleet.manifest;

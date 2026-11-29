@@ -395,7 +395,8 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     if (beforeCreate && manifest.single) {
       assert.equal(historicalHostsAbsent, true, "unconfirmed historical host not proved absent from the account census");
       const root = dirname(current.fleetRoot), { indexSha256, indexedCustody, peers } = current.subject.continuation;
-      if (indexedCatalog && beforeCreate === "dispatch") recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
+      const recheckIndexed = indexedCatalog && beforeCreate === "dispatch"
+        ? recheckIndexedLaunchCustody(root, indexSha256, indexedCustody) : undefined;
       const currentPeers = recheckContinuationPeers(root, indexSha256, manifest.provider, options.group, peers, options.round);
       if (manifest.single.offlineHandoff) assert.deepEqual(currentPeers, [], "offline handoff requires no live peer");
       if (beforeCreate === true) {
@@ -440,6 +441,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         }
         if (beforeCreate === "dispatch") {
           for (const row of quarantined) recheckCreateQuarantine(root, row, manifest);
+          recheckIndexed?.();
         }
       }
       return currentPeers;

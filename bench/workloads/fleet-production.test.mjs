@@ -494,8 +494,10 @@ async function futureCatalogController() {
     },
   });
   // Fleet's continuation import happens on demand, so the test owns the hook.
-  return { controller: await import(aliases.get(new URL("group-continuation.mjs", import.meta.url).href)),
-    fleet: await import(aliases.get(new URL("fleet.mjs", import.meta.url).href)), close: () => hook.deregister() };
+  try {
+    return { controller: await import(aliases.get(new URL("group-continuation.mjs", import.meta.url).href)),
+      fleet: await import(aliases.get(new URL("fleet.mjs", import.meta.url).href)), close: () => hook.deregister() };
+  } catch (error) { hook.deregister(); throw error; }
 }
 
 const archiveOpenRaces = { "indexed lock acquired during archive read": ".fleet-operation.lock",
@@ -599,8 +601,8 @@ for (const scenario of ["current roster", "missing peer", "renamed old host", "u
       }
     } finally { future.close(); }
   } else {
-    assert.equal(result, 2);
     assert.equal(trace.some(({ method }) => method === "POST" || method === "DELETE"), false);
+    assert.equal(result, 2);
     assert.equal(state.createIntentAt, undefined);
     const refusal = { "missing peer": /owned droplet missing/, "renamed old host": /deleted historical Catalog host is listed/,
       "unstable census": /pre-create census incomplete/, "archive changed at dispatch": /local custody or cancellation refused create before dispatch/,

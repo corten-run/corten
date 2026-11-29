@@ -639,13 +639,17 @@ current app membership beside one indexed result. The original must be
 verified, with confirmed deletion, and its exact indexed archive and extracted
 tree must pass strict replay at its measured commit. Admission replays this
 archive only when selecting Catalog. Approval binds the original host ID,
-state, archive and tree; dispatch rechecks them. The complete same-account
+state, archive and tree. Before handing off the create, dispatch rechecks
+them and checks the indexed locks and intent bytes again after hashing. The complete same-account
 census must fit one response and must not list that ID even if its name or tags
 have changed. Other peer
 and census checks are unchanged, including those for a retained download.
 Do not change the index or the original files. The report keeps the original
-and current attempts separate and shows the original result until a current
-result is verified. A verified current result still blocks another launch.
+and replacement attempts separate and shows the original result until the
+replacement is verified. The replacement's saved launch approval must bind
+the exact indexed result. A later roster change marks the replacement stale;
+it does not invalidate the pair, block unrelated admission, or permit a
+third launch beside it.
 Each report attempt shows its measured contract and roster, with
 `matchesCurrentContract: false` when they differ from today's matchup. The measured
 commits must be ancestors of the report checkout, but groups need not have the
