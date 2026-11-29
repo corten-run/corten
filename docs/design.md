@@ -13594,8 +13594,9 @@ rules something out.
     its client closes, and a client's end while a write waits for it (a fixed test sends
     each); an answer of megabytes that nothing waits in, to a client that leaves partway (a
     fixed test checks each connection's reply is a prefix of the complete answer and that it
-    closes, without comparing the cut points); which handlers ran, since it compares what is
-    sent and not what the app was asked, and here a pipeline's handlers run before the answers
+    closes, without comparing the cut points; it also holds the last piece until the client
+    half-closes and checks that the reply stays incomplete); which handlers ran, since it compares
+    what is sent and not what the app was asked, and here a pipeline's handlers run before the answers
     ahead of them have gone (above; fixed tests check this for a client that reads nothing and
     record dispatch order and count for fixed response outcomes); a write or flush that fails
     (a fixed test injects each on both connections); TLS, which no test in the crate has with
@@ -13747,8 +13748,8 @@ rules something out.
     the merge: five full library suites with no failures, and 200 runs of the shutdown test
     under load with no failures; 2026-11-28, the maintainer's rulings on the isolated handoff
     count at `06a627979` and the limits of the tagged `post` and `deep` placement rows;
-    2026-11-28, the fixed response outcomes in `tests::h1_outcomes` on both connections
-    as they were at `fde3db223`.
+    2026-11-28, the fixed response outcomes on both connections at `ae643d990`
+    (`tests::h1_outcomes`).
 
 ## Rules
 
