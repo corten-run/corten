@@ -5,7 +5,7 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { fleetCreateMode, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
+import { fleetCreateMode, retainedDownloadReplacement, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
 import { livePeerLease, requireOrphanedAuditMonitor, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
@@ -416,9 +416,11 @@ export function continuationPeer(fleet) {
 }
 
 const retainedDownloadFile = "retained-download.json";
+const retainedAbandonmentFile = "retained-download-abandonment.json";
+const archiveObservation = "results.tgz.expected.sha256";
 
 function retainedDownloadConflict(name) {
-  if (name === "operation.lock" || name === "results.tgz.download") return false;
+  if (name === "operation.lock" || name === "results.tgz.download" || name === archiveObservation) return false;
   const key = name.toLowerCase().replace(/[. ]+$/, "");
   return key === "monitor-invalid.json" || key.endsWith(".lock") || key.startsWith("state.json.")
     || key === "results.tgz" || key.startsWith("results.tgz.");
@@ -435,12 +437,14 @@ export function retainedDownloadBinding(fleet) {
     && !state.validation && !state.collectedAt && !state.deletionIntentAt && !state.destroyedAt,
   "retained download requires an uncollected bound group");
   const noConflicts = () => {
+    const names = readdirSync(local);
     assert.ok(!present(join(root, ".fleet-operation.lock")) && !present(join(stateRoot, ".groups-launch.lock"))
       && ![externalFailedHostFile, createQuarantineFile, quarantineWitnessFile].some((name) => present(join(root, "receipts", name)))
-      && !readdirSync(local).some(retainedDownloadConflict),
+      && !names.some(retainedDownloadConflict),
     "retained download has conflicting launch, recovery or collection custody");
+    return names.includes(archiveObservation);
   };
-  noConflicts();
+  const hasObservation = noConflicts();
   const snapshot = () => {
     const operations = lockEvidence(join(local, "operation.lock"));
     const { pid, at, ...extra } = JSON.parse(operations.bytes);
@@ -450,6 +454,11 @@ export function retainedDownloadBinding(fleet) {
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "retained download collector PID is not absent");
     const files = Object.fromEntries(["monitor-registration.json", "monitor-terminal.json", "monitor-local-closed.json",
       "results.tgz.download", "known_hosts"].map((name) => [name, lockEvidence(join(local, name), 131072)]));
+    if (hasObservation) {
+      const observation = lockEvidence(join(local, archiveObservation), 128);
+      full(observation.bytes.toString("latin1"), /[a-f0-9]{64}  results\.tgz\n/, "retained download archive hash observation invalid");
+      files[archiveObservation] = observation;
+    }
     const closed = JSON.parse(files["monitor-local-closed.json"].bytes);
     assert.ok(Date.parse(at) >= closed.closedAtMs && Date.parse(at) >= Date.parse(state.createIntentAt),
       "retained lock must belong to the later collection");
@@ -462,7 +471,7 @@ export function retainedDownloadBinding(fleet) {
     && Object.keys(first.files).every((name) => stillSame(first.files[name], last.files[name])),
   "retained download records changed");
   const intentSha256 = readLaunchIntent(fleet).sha256;
-  noConflicts();
+  assert.equal(noConflicts(), hasObservation, "retained download archive hash observation changed");
   const pin = ({ sha256, stamp }) => digest(JSON.stringify([sha256, stamp.map(String)]));
   return { group: single.group, round, manifestSha256, stateSha256, intentSha256,
     id: state.id, ip: state.ip, registration: digest(JSON.stringify(registration)), operation: pin(first.operations),
@@ -471,35 +480,72 @@ export function retainedDownloadBinding(fleet) {
 
 export function retainedDownloadPeer(fleet) {
   const path = join(fleet.root, "receipts", retainedDownloadFile);
-  if (!present(path)) return;
+  const abandonedPath = join(fleet.root, "receipts", retainedAbandonmentFile);
+  if (!present(path)) {
+    assert.ok(!present(abandonedPath), "retained download abandonment requires its original receipt");
+    return;
+  }
   const receipt = lockEvidence(path, 8192), record = JSON.parse(receipt.bytes);
   full(record?.operatorProofSha256, /[a-f0-9]{64}/, "retained download operator proof");
+  const abandonment = present(abandonedPath) ? lockEvidence(abandonedPath, 8192) : undefined;
+  let replacement;
+  if (abandonment) {
+    const abandoned = JSON.parse(abandonment.bytes), { successorRound, operatorProofSha256 } = abandoned;
+    assert.deepEqual(abandoned, { schema: "benchmark-retained-download-abandonment/v1", retainedReceiptSha256: receipt.sha256,
+      successorRound: roundName(successorRound), operatorProofSha256: full(operatorProofSha256, /[a-f0-9]{64}/, "abandonment operator proof") },
+    "retained download abandonment binding differs");
+    assert.ok(Number(successorRound.slice(1)) > Number(fleet.manifest.round.slice(1))
+      && operatorProofSha256 !== record.operatorProofSha256, "retained download abandonment requires a separately reviewed higher round");
+    replacement = { round: successorRound, receipt: abandonment.sha256 };
+  }
   const binding = retainedDownloadBinding(fleet);
   assert.deepEqual(record, { schema: "benchmark-retained-download/v1", binding, operatorProofSha256: record.operatorProofSha256 },
     "retained download binding differs");
   const { state, stateSha256 } = readGroup(fleet, binding.group);
   assert.equal(stateSha256, binding.stateSha256, "retained download state changed");
   assert.ok(stillSame(receipt, lockEvidence(path, 8192)), "retained download receipt changed");
-  return { proof: { kind: "retained-download", root: fleet.root, ...binding, receipt: receipt.sha256 }, state };
+  assert.ok(abandonment ? stillSame(abandonment, lockEvidence(abandonedPath, 8192)) : !present(abandonedPath),
+    "retained download abandonment changed");
+  return { proof: { kind: "retained-download", root: fleet.root, ...binding, receipt: receipt.sha256,
+    ...(replacement ? { replacement } : {}) }, state };
 }
 
-export function recheckContinuationPeers(root, indexSha256, provider, group, peers = []) {
-  assert.ok(Array.isArray(peers) && peers.length < selection().groups.length);
-  const groups = new Set([group]), ids = new Set(), ips = new Set();
-  return peers.map((proof) => {
+export function assertContinuationPeerGroups(peers, selected) {
+  const groups = new Map(selected ? [[selected.group, selected.round]] : []), abandonedGroups = new Map();
+  for (const { group, proof } of peers) {
+    if (proof.replacement) {
+      assert.ok(!abandonedGroups.has(group), "duplicate retained download abandonment");
+      abandonedGroups.set(group, proof.replacement.round);
+    } else {
+      assert.ok(!groups.has(group), "duplicate continuation group");
+      groups.set(group, proof.round);
+    }
+  }
+  for (const [group, successor] of abandonedGroups)
+    assert.ok(!groups.has(group) || groups.get(group) === successor, "retained download permits only its named replacement round");
+}
+
+export function recheckContinuationPeers(root, indexSha256, provider, group, peers = [], round) {
+  // The selected group cannot have an ordinary peer, but each group can
+  // contribute one abandoned allocation in addition to its ordinary host.
+  assert.ok(Array.isArray(peers) && peers.length < 2 * selection().groups.length, "too many continuation peers");
+  const bound = [], ids = new Set(), ips = new Set();
+  const states = peers.map((proof) => {
     assert.equal(dirname(proof.root), root, "peer belongs to another continuation");
     const fleet = readFleet(proof.root, proof.round, { priorSelection: true });
     const { single } = fleet.manifest;
     assert.equal(single?.indexSha256, indexSha256, "peer continuation index changed");
-    assert.ok(!groups.has(single.group), "duplicate continuation group");
-    groups.add(single.group);
     assert.equal(fleet.manifest.provider.accountId, provider.accountId, "peer belongs to another provider account");
     const peer = proof.kind === "retained-download" ? retainedDownloadPeer(fleet) : continuationPeer(fleet);
     assert.deepEqual(peer?.proof, proof, "approved peer changed");
+    bound.push({ group: single.group, proof });
     assert.ok(!ids.has(proof.id) && !ips.has(proof.ip), "duplicate continuation peer host");
     ids.add(proof.id); ips.add(proof.ip);
-    return peer.state;
+    return single.group === group && peer.proof.replacement
+      ? { ...peer.state, [retainedDownloadReplacement]: peer.proof.replacement.round } : peer.state;
   });
+  assertContinuationPeerGroups(bound, { group, round });
+  return states;
 }
 
 function evidenceSnapshot(job) {
