@@ -198,6 +198,10 @@ impl Cache {
     /// Sets the response's `Cache-Control` to this, as [`settle`] reads it.
     pub(crate) fn apply(self, res: &mut Response) {
         res.headers_mut().insert(header::CACHE_CONTROL, self.header());
+        self.mark(res);
+    }
+
+    fn mark(self, res: &mut Response) {
         res.extensions_mut().insert(Typed {
             named: self.kind == Kind::Immutable,
             no_store: self.kind == Kind::NoStore,
@@ -722,14 +726,15 @@ impl Marks {
     }
 
     /// Puts the marks on `res`, the answer that replaces the one they were read from: [`Unshared`],
-    /// and a `NoStore` one's `Cache-Control` and its mark ([`Cache::apply`]).
+    /// and a `NoStore` one's storage restriction and mark, not its compression policy.
     #[inline]
     pub(crate) fn put(self, res: &mut Response) {
         if self.unshared {
             res.extensions_mut().insert(Unshared);
         }
         if self.no_store {
-            Cache::no_store().apply(res);
+            restrict(res.headers_mut(), PRIVATE_NEVER);
+            Cache::no_store().mark(res);
         }
     }
 }

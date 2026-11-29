@@ -645,9 +645,18 @@ async fn a_partial_page_preserves_redaction_on_joined_cache_control() {
 #[tokio::test]
 #[cfg(feature = "compress")]
 async fn an_error_page_carries_no_store_but_uses_its_own_compression_policy() {
-    for (failed, replacement, coded) in [("no-store", "NO-TRANSFORM", false), ("no-store, no-transform", "no-cache", true)] {
-        let routes = Table::new()
-            .route("/", get(move || async move { (StatusCode::BAD_REQUEST, [(header::CACHE_CONTROL, failed)], "failed") }));
+    for (failed, replacement, coded) in [
+        (Some("no-store"), "NO-TRANSFORM", false),
+        (Some("no-store, no-transform"), "no-cache", true),
+        (None, "NO-TRANSFORM", false),
+        (None, "no-cache", true),
+    ] {
+        let routes = match failed {
+            Some(policy) => Table::new()
+                .route("/", get(move || async move { (StatusCode::BAD_REQUEST, [(header::CACHE_CONTROL, policy)], "failed") })),
+            None => Table::new()
+                .route("/", get(|| async { NoStore(Err::<StatusCode, Error>(Error::status(StatusCode::BAD_REQUEST))) })),
+        };
         let router = App::new(Routes::from(routes))
             .error_page(
                 move |_: Failure, req: Req| async move {
@@ -668,6 +677,9 @@ async fn an_error_page_carries_no_store_but_uses_its_own_compression_policy() {
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let policy = res.headers()[header::CACHE_CONTROL].to_str().unwrap();
         assert!(policy.split(',').any(|s| s.trim() == "no-store"), "{policy}");
+        if failed.is_none() {
+            assert!(policy.split(',').any(|s| s.trim() == "private"), "{policy}");
+        }
         assert_eq!(policy.split(',').any(|s| s.trim().eq_ignore_ascii_case("no-transform")), !coded, "{policy}");
         assert_eq!(res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), coded.then_some("gzip"));
     }
