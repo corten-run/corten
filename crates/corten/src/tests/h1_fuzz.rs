@@ -79,7 +79,7 @@ const QUIET: Duration = Duration::from_secs(2);
 const STALLED: Duration = Duration::from_secs(120);
 
 /// Listens on a channel: a connection is one end of a pipe the test made.
-struct Piped(tokio::sync::mpsc::UnboundedReceiver<DuplexStream>);
+pub(super) struct Piped(pub(super) tokio::sync::mpsc::UnboundedReceiver<DuplexStream>);
 
 impl crate::Listener for Piped {
     type Io = DuplexStream;
@@ -962,11 +962,11 @@ fn fixed(bases: &[Vec<u8>]) -> usize {
 
 std::thread_local! {
     /// How many panics this thread has seen: a connection's task runs on the test's thread.
-    static PANICS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static PANICS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Counts panics by thread, and leaves them reported as they were.
-fn count_panics() {
+pub(super) fn count_panics() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let reported = std::panic::take_hook();

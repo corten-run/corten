@@ -172,3 +172,14 @@ test("CLI accepts explicit bounded native windows but no cloud/nightly or qualif
     ["w1", "--build", "--measure", "--clients", "1"], ["w1", "--profile", "qualified"], ["w1", "--max-cycles", "129"],
     ["w1", "--qualified", "true"], ["w1", "--passes", "6"]]) assert.throws(() => parseArgs(args));
 });
+
+test("the default measured window leaves cycle headroom for the r128 fixture pace", () => {
+  const official = ["w1", "--build", "--measure", "--profile", "matched"];
+  const { duration, maxCycles } = parseArgs(official);
+  const fixtureCycleMs = 2500; // r128's fastest sustained 16-cycle window took more than 40 seconds.
+  const cyclesToFillWindow = Math.ceil(duration * 1000 / fixtureCycleMs);
+  assert.equal(duration, 120);
+  assert.ok(maxCycles > cyclesToFillWindow, `fixture needs ${cyclesToFillWindow} cycles; cap is ${maxCycles}`);
+  assert.ok(maxCycles <= 128);
+  assert.equal(parseArgs([...official, "--max-cycles", "16"]).maxCycles, 16);
+});

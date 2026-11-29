@@ -37,6 +37,7 @@
 # <out dir>/verdicts.txt, one line a binary: "<binary> as <side>: answers: same; ...".
 set -eu
 [ $# -eq 2 ] && [ -f "$1/plan/resolved.sh" ] || { echo "usage: verify.sh <work dir> <out dir>" >&2; exit 2; }
+unset PADS_HEAD
 . "$1/plan/resolved.sh"
 out=$2; B=$WORK/bin; PL=$WORK/plan
 export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN PORT_A PORT_B
@@ -159,5 +160,5 @@ one() { # <side> <pad>
     verified=$((verified + 1))
 }
 for n in $PADS_P $PADS_Q; do one base "$n"; done
-case " $SIDES " in *" head "*) for n in $PADS_P; do one head "$n"; done ;; esac
+case " $SIDES " in *" head "*) for n in ${PADS_HEAD:-$PADS_P}; do one head "$n"; done ;; esac
 echo "verify: $verified placements answer as their unpadded binary"
