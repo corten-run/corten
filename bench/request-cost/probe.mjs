@@ -203,7 +203,7 @@ export class Connection {
   async waitForRead() {
     const until = performance.now() + this.patience;
     do {
-      const { stdout } = await socketStats("ss", ["-HntiO", `src 127.0.0.1:${this.port} and dst 127.0.0.1:${this.socket.localPort}`], { timeout: this.patience });
+      const { stdout } = await socketStats("ss", ["-4HntiO", `src 127.0.0.1:${this.port} and dst 127.0.0.1:${this.socket.localPort}`], { timeout: this.patience });
       // A TCP ACK alone means the kernel received it. Recv-Q counts bytes the probe has not read.
       if (/^ESTAB\s+0\s/.test(stdout) && Number(/\bbytes_received:(\d+)/.exec(stdout)?.[1]) === this.socket.bytesWritten) return;
     } while (!this.closed && performance.now() < until);
