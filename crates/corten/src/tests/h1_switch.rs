@@ -469,6 +469,32 @@ async fn websocket_offer_can_be_on_the_second_line() {
     websocket_offer("echo/1", "Upgrade: WebSocket\r\n").await;
 }
 
+/// The switching lines of a 101, in the order they are sent: as `main` has always written them,
+/// so a byte-for-byte comparison of two builds' answers sees no change.
+#[tokio::test]
+async fn a_101_writes_its_switching_lines_in_the_same_order_on_both_connections() {
+    let route = || {
+        get(|upgrade: Upgrade| async move {
+            if upgrade.protocol() == "websocket" {
+                upgrade.websocket(|_, _| async {})
+            } else {
+                Ok(upgrade.switch(HeaderMap::new(), |_, _| async {}))
+            }
+        })
+    };
+    let lines = |response: &str| {
+        let names = ["sec-websocket-accept:", "connection:", "upgrade:"];
+        response.lines().filter(|line| names.iter().any(|name| line.starts_with(name))).map(str::to_owned).collect::<Vec<_>>()
+    };
+    for (own, response) in switch_offers(route, "websocket", KEY).await {
+        let expected = ["sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "connection: upgrade", "upgrade: websocket"];
+        assert_eq!(lines(&response), expected, "own={own}: {response}");
+    }
+    for (own, response) in switch_offers(route, "echo", "").await {
+        assert_eq!(lines(&response), ["connection: upgrade", "upgrade: echo"], "own={own}: {response}");
+    }
+}
+
 #[tokio::test]
 async fn a_generic_switch_defaults_to_the_first_offered_protocol() {
     let route = || {

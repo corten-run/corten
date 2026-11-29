@@ -228,6 +228,8 @@ impl Upgrade {
         };
         let mut headers = HeaderMap::with_capacity(3);
         headers.insert(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::try_from(accept(key)).expect("base64 is a header value"));
+        // In the order the 101 has always had its lines: accept, connection, upgrade.
+        headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
         Ok(self.register(headers, run, true))
     }
