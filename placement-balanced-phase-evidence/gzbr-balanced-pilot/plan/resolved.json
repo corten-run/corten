@@ -1,0 +1,3368 @@
+{
+ "name": "request-gzip-1971",
+ "part": "pilot",
+ "workload": "gzbr",
+ "dry": null,
+ "K": 100,
+ "declaredK": 100,
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026112701,
+ "rank": 59,
+ "lowerRank": 42,
+ "P": [
+  320,
+  5520,
+  10720,
+  15920,
+  15104,
+  20304,
+  21408,
+  26608,
+  25792,
+  30992,
+  36192,
+  37296,
+  40576,
+  720,
+  5920,
+  11120,
+  10304,
+  15504,
+  16608,
+  21808,
+  20992,
+  26192,
+  31392,
+  36592,
+  35776,
+  36880,
+  1120,
+  6320,
+  5504,
+  10704,
+  15904,
+  17008,
+  20288,
+  21392,
+  26592,
+  31792,
+  30976,
+  36176,
+  37280,
+  1520,
+  704,
+  5904,
+  11104,
+  16304,
+  15488,
+  16592,
+  21792,
+  26992,
+  26176,
+  31376,
+  36576,
+  37680,
+  36864,
+  1104,
+  6304,
+  11504,
+  10688,
+  15888,
+  16992,
+  22192,
+  25472,
+  26576,
+  31776,
+  32880,
+  36160,
+  37264,
+  1504,
+  6704,
+  5888,
+  11088,
+  16288,
+  17392,
+  16576,
+  21776,
+  26976,
+  32176,
+  31360,
+  36560,
+  800,
+  1904,
+  1088,
+  6288,
+  11488,
+  12592,
+  15872,
+  16976,
+  22176,
+  27376,
+  26560,
+  31760,
+  32864,
+  38064,
+  37248,
+  1488,
+  6688,
+  15984,
+  11072,
+  16272,
+  17376,
+  22576,
+  21760,
+  26960,
+  32160,
+  33264,
+  36544,
+  37648,
+  1888,
+  7088,
+  6272,
+  11472,
+  12576,
+  17776,
+  16960,
+  22160,
+  27360,
+  32560,
+  31744,
+  32848,
+  38048,
+  2288,
+  1472,
+  6672,
+  11872,
+  12976,
+  16256,
+  17360,
+  22560,
+  27760,
+  26944,
+  32144,
+  33248,
+  38448,
+  37632,
+  1872,
+  7072,
+  12272,
+  11456,
+  12560,
+  17760,
+  22960,
+  22144,
+  27344,
+  32544,
+  33648,
+  32832,
+  38032,
+  2272,
+  7472,
+  6656,
+  15952,
+  12960,
+  18160,
+  17344,
+  22544,
+  27744,
+  28848,
+  36224,
+  33232,
+  38432,
+  2672,
+  1856,
+  7056,
+  12256,
+  13360,
+  12544,
+  17744,
+  22944,
+  28144,
+  27328,
+  32528,
+  33632,
+  38832,
+  38016,
+  2256,
+  7456,
+  8560,
+  11840,
+  12944,
+  18144,
+  23344,
+  22528,
+  27728,
+  28832,
+  34032,
+  33216,
+  38416,
+  2656,
+  7856,
+  7040,
+  12240,
+  13344,
+  18544,
+  17728,
+  22928,
+  28128,
+  29232,
+  32512,
+  33616,
+  38816,
+  3056,
+  2240,
+  7440,
+  8544,
+  13744,
+  12928,
+  18128,
+  23328,
+  28528,
+  27712,
+  28816,
+  34016,
+  39216,
+  38400,
+  2640,
+  7840,
+  8944,
+  12224,
+  13328,
+  18528,
+  23728,
+  22912,
+  28112,
+  29216,
+  34416,
+  33600,
+  38800,
+  3040,
+  4144,
+  7424,
+  8528,
+  17824,
+  23024,
+  18112,
+  23312,
+  28512,
+  29616,
+  28800,
+  38096,
+  39200,
+  3440,
+  2624,
+  7824,
+  8928,
+  14128,
+  17408,
+  18512,
+  23712,
+  24816,
+  28096,
+  29200,
+  34400,
+  39600,
+  38784,
+  3024,
+  4128,
+  13424,
+  8512,
+  13712,
+  18912,
+  24112,
+  23296,
+  32592,
+  33696,
+  34800,
+  33984,
+  39184,
+  3424,
+  4528,
+  11904,
+  8912,
+  14112,
+  19312,
+  18496,
+  23696,
+  24800,
+  30000,
+  29184,
+  34384,
+  39584,
+  7920,
+  3008,
+  4112,
+  9312,
+  14512,
+  17792,
+  18896,
+  28192,
+  25200,
+  28480,
+  29584,
+  34784,
+  39984,
+  39168,
+  7504,
+  4512,
+  9712,
+  8896,
+  14096,
+  19296,
+  24496,
+  23680,
+  28880,
+  34080,
+  39280,
+  34368,
+  39568,
+  3808,
+  4912,
+  8192,
+  9296,
+  18592,
+  19696,
+  18880,
+  24080,
+  25184,
+  30384,
+  29568,
+  34768,
+  39968,
+  4208,
+  3392,
+  4496,
+  9696,
+  14896,
+  14080,
+  19280,
+  28576,
+  25584,
+  24768,
+  29968,
+  35168,
+  40368,
+  2688,
+  7888,
+  4896,
+  10096,
+  9280,
+  14480,
+  19680,
+  20784,
+  24064,
+  25168,
+  30368,
+  39664,
+  34752,
+  39952,
+  96,
+  5296,
+  4480,
+  9680,
+  18976,
+  20080,
+  19264,
+  24464,
+  25568,
+  30768,
+  29952,
+  39248,
+  40352,
+  496,
+  3776,
+  4880,
+  10080,
+  15280,
+  18560,
+  19664,
+  20768,
+  25968,
+  25152,
+  30352,
+  35552,
+  40752,
+  39936,
+  80,
+  5280,
+  10480,
+  9664,
+  14864,
+  20064,
+  21168,
+  24448,
+  25552,
+  30752,
+  35952,
+  35136,
+  40336,
+  480,
+  5680,
+  4864,
+  10064,
+  15264,
+  20464,
+  19648,
+  20752,
+  25952,
+  31152,
+  30336,
+  39632,
+  40736,
+  4976
+ ],
+ "Q": [
+  21632,
+  27856,
+  29984,
+  36208,
+  11856,
+  13984,
+  20208,
+  22336,
+  38944,
+  112,
+  6336,
+  8464,
+  25072,
+  31296,
+  33424,
+  39648,
+  12992,
+  19216,
+  21344,
+  27568,
+  3216,
+  5344,
+  11568,
+  13696,
+  30304,
+  36528,
+  38656,
+  3920,
+  16432,
+  22656,
+  24784,
+  31008,
+  4352,
+  10576,
+  12704,
+  18928,
+  35536,
+  37664,
+  2928,
+  5056,
+  21664,
+  27888,
+  30016,
+  36240,
+  11888,
+  14016,
+  20240,
+  22368,
+  40768,
+  1936,
+  8160,
+  10288,
+  26896,
+  29024,
+  35248,
+  37376,
+  13024,
+  19248,
+  21376,
+  27600,
+  3248,
+  5376,
+  11600,
+  13728,
+  32128,
+  34256,
+  40480,
+  1648,
+  18256,
+  24480,
+  30704,
+  28736,
+  4384,
+  10608,
+  12736,
+  18960,
+  35568,
+  37696,
+  2960,
+  5088,
+  23488,
+  25616,
+  31840,
+  33968,
+  9616,
+  15840,
+  17968,
+  24192,
+  40800,
+  1968,
+  4096,
+  10320,
+  26928,
+  29056,
+  35280,
+  37408,
+  14848,
+  21072,
+  23200,
+  25328,
+  976,
+  7200,
+  9328,
+  15552,
+  36256,
+  34288,
+  40512,
+  1680,
+  18288,
+  24512,
+  26640,
+  28768,
+  6208,
+  8336,
+  14560,
+  16688,
+  33296,
+  39520,
+  688,
+  6912,
+  23520,
+  25648,
+  31872,
+  34000,
+  9648,
+  19968,
+  18000,
+  24224,
+  38528,
+  3792,
+  10016,
+  12144,
+  24656,
+  30880,
+  33008,
+  39232,
+  14880,
+  21104,
+  23232,
+  25360,
+  1008,
+  7232,
+  9360,
+  15584,
+  29888,
+  36112,
+  38240,
+  3504,
+  20112,
+  22240,
+  28464,
+  30592,
+  6240,
+  8368,
+  14592,
+  16720,
+  33328,
+  39552,
+  4816,
+  6944,
+  21248,
+  27472,
+  29600,
+  35824,
+  15568,
+  13600,
+  19824,
+  21952,
+  38560,
+  3824,
+  5952,
+  12176,
+  24688,
+  30912,
+  33040,
+  39264,
+  12608,
+  18832,
+  20960,
+  27184,
+  2832,
+  4960,
+  11184,
+  13312,
+  29920,
+  36144,
+  38272,
+  3536,
+  20144,
+  22272,
+  28496,
+  30624,
+  8064,
+  10192,
+  12320,
+  22640,
+  35152,
+  416,
+  2544,
+  4672,
+  21280,
+  27504,
+  29632,
+  35856,
+  15600,
+  13632,
+  19856,
+  21984,
+  40384,
+  1552,
+  7776,
+  9904,
+  26512,
+  32736,
+  34864,
+  36992,
+  12640,
+  18864,
+  25088,
+  27216,
+  2864,
+  4992,
+  11216,
+  17440,
+  35840,
+  33872,
+  40096,
+  1264,
+  17872,
+  24096,
+  26224,
+  32448,
+  8096,
+  10224,
+  12352,
+  18576,
+  35184,
+  37312,
+  2576,
+  4704,
+  23104,
+  25232,
+  31456,
+  33584,
+  9232,
+  15456,
+  17584,
+  23808,
+  40416,
+  1584,
+  7808,
+  9936,
+  26544,
+  28672,
+  34896,
+  37024,
+  14464,
+  20688,
+  22816,
+  24944,
+  592,
+  6816,
+  13040,
+  15168,
+  35872,
+  33904,
+  40128,
+  1296,
+  17904,
+  24128,
+  26256,
+  32480,
+  5824,
+  12048,
+  14176,
+  20400,
+  32912,
+  39136,
+  304,
+  6528,
+  23136,
+  25264,
+  31488,
+  37712,
+  9264,
+  19584,
+  17616,
+  23840,
+  38144,
+  3408,
+  5536,
+  11760,
+  28368,
+  30496,
+  36720,
+  38848,
+  14496,
+  16624,
+  22848,
+  24976,
+  624,
+  6848,
+  8976,
+  15200,
+  29504,
+  35728,
+  37856,
+  3120,
+  19728,
+  21856,
+  28080,
+  30208,
+  5856,
+  12080,
+  14208,
+  20432,
+  32944,
+  2304,
+  336,
+  6560,
+  20864,
+  27088,
+  33312,
+  35440,
+  15184,
+  13216,
+  19440,
+  21568,
+  38176,
+  7536,
+  5568,
+  11792,
+  28400,
+  30528,
+  36752,
+  38880,
+  16320,
+  18448,
+  20576,
+  26800,
+  2448,
+  4576,
+  10800,
+  17024,
+  29536,
+  35760,
+  37888,
+  3152,
+  19760,
+  21888,
+  32208,
+  30240,
+  7680,
+  9808,
+  16032,
+  22256,
+  38864,
+  36896,
+  2160,
+  4288,
+  20896,
+  27120,
+  29248,
+  35472,
+  15216,
+  13248,
+  19472,
+  21600,
+  40000,
+  1168,
+  7392,
+  9520,
+  26128,
+  32352,
+  34480,
+  40704,
+  16352,
+  18480,
+  20608,
+  26832,
+  2480,
+  4608,
+  10832,
+  17056,
+  35456,
+  33488,
+  39712,
+  880,
+  17488,
+  27808,
+  25840,
+  32064,
+  7712,
+  9840,
+  16064,
+  18192,
+  38896,
+  36928,
+  2192,
+  4320
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    100,
+    100,
+    100,
+    100
+   ],
+   "pageQuarters": [
+    101,
+    99,
+    99,
+    101
+   ],
+   "pages": [
+    37,
+    43,
+    39,
+    37,
+    45,
+    38,
+    41,
+    39,
+    38,
+    43
+   ],
+   "min": 80,
+   "max": 40752
+  },
+  "Q": {
+   "line": [
+    100,
+    100,
+    100,
+    100
+   ],
+   "pageQuarters": [
+    99,
+    102,
+    99,
+    100
+   ],
+   "pages": [
+    40,
+    41,
+    36,
+    40,
+    40,
+    43,
+    40,
+    37,
+    42,
+    41
+   ],
+   "min": 112,
+   "max": 40800
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   832,
+   1856,
+   2880,
+   3904,
+   848,
+   1872,
+   2896,
+   3920,
+   864,
+   1888,
+   2912,
+   3936,
+   880,
+   1904,
+   2928,
+   3952,
+   2688,
+   3712,
+   640,
+   1664,
+   2704,
+   3728,
+   656,
+   1680,
+   2720,
+   3744,
+   672,
+   1696,
+   2736,
+   3760,
+   688,
+   1712,
+   448,
+   1472,
+   2496,
+   3520,
+   464,
+   1488,
+   2512,
+   3536,
+   480,
+   1504,
+   2528,
+   3552,
+   496,
+   1520,
+   2544,
+   3568,
+   2304,
+   3328,
+   256,
+   1280,
+   2320,
+   3344,
+   272,
+   1296,
+   2336,
+   3360,
+   288,
+   1312,
+   2352,
+   3376,
+   304,
+   1328,
+   64,
+   1088,
+   2112,
+   3136,
+   80,
+   1104,
+   2128,
+   3152,
+   96,
+   1120,
+   2144,
+   3168,
+   112,
+   1136,
+   2160,
+   3184,
+   1920,
+   2944,
+   3968,
+   896,
+   1936,
+   2960,
+   3984,
+   912,
+   1952,
+   2976,
+   4000,
+   928,
+   1968,
+   2992,
+   4016,
+   944,
+   3776,
+   704,
+   1728,
+   2752,
+   3792,
+   720,
+   1744,
+   2768,
+   3808,
+   736,
+   1760,
+   2784,
+   3824,
+   752,
+   1776,
+   2800,
+   1536,
+   2560,
+   3584,
+   512,
+   1552,
+   2576,
+   3600,
+   528,
+   1568,
+   2592,
+   3616,
+   544,
+   1584,
+   2608,
+   3632,
+   560,
+   3392,
+   320,
+   1344,
+   2368,
+   3408,
+   336,
+   1360,
+   2384,
+   3424,
+   352,
+   1376,
+   2400,
+   3440,
+   368,
+   1392,
+   2416,
+   1152,
+   2176,
+   3200,
+   128,
+   1168,
+   2192,
+   3216,
+   144,
+   1184,
+   2208,
+   3232,
+   160,
+   1200,
+   2224,
+   3248,
+   176,
+   3008,
+   4032,
+   960,
+   1984,
+   3024,
+   4048,
+   976,
+   2000,
+   3040,
+   4064,
+   992,
+   2016,
+   3056,
+   4080,
+   1008,
+   2032,
+   768,
+   1792,
+   2816,
+   3840,
+   784,
+   1808,
+   2832,
+   3856,
+   800,
+   1824,
+   2848,
+   3872,
+   816,
+   1840,
+   2864,
+   3888,
+   2624,
+   3648,
+   576,
+   1600,
+   2640,
+   3664,
+   592,
+   1616,
+   2656,
+   3680,
+   608,
+   1632,
+   2672,
+   3696,
+   624,
+   1648,
+   384,
+   1408,
+   2432,
+   3456,
+   400,
+   1424,
+   2448,
+   3472,
+   416,
+   1440,
+   2464,
+   3488,
+   432,
+   1456,
+   2480,
+   3504,
+   2240,
+   3264,
+   192,
+   1216,
+   2256,
+   3280,
+   208,
+   1232,
+   2272,
+   3296,
+   224,
+   1248,
+   2288,
+   3312,
+   240,
+   1264,
+   0,
+   1024,
+   2048,
+   3072,
+   16,
+   1040,
+   2064,
+   3088,
+   32,
+   1056,
+   2080,
+   3104,
+   48,
+   1072,
+   2096,
+   3120,
+   1856,
+   2880,
+   3904,
+   832,
+   1872,
+   2896,
+   3920,
+   848,
+   1888,
+   2912,
+   3936,
+   864,
+   1904,
+   2928,
+   3952,
+   880,
+   3712,
+   640,
+   1664,
+   2688,
+   3728,
+   656,
+   1680,
+   2704,
+   3744,
+   672,
+   1696,
+   2720,
+   3760,
+   688,
+   1712,
+   2736,
+   1472,
+   2496,
+   3520,
+   448,
+   1488,
+   2512,
+   3536,
+   464,
+   1504,
+   2528,
+   3552,
+   480,
+   1520,
+   2544,
+   3568,
+   496,
+   3328,
+   256,
+   1280,
+   2304,
+   3344,
+   272,
+   1296,
+   2320,
+   3360,
+   288,
+   1312,
+   2336,
+   3376,
+   304,
+   1328,
+   2352,
+   1088,
+   2112,
+   3136,
+   64,
+   1104,
+   2128,
+   3152,
+   80,
+   1120,
+   2144,
+   3168,
+   96,
+   1136,
+   2160,
+   3184,
+   112,
+   2944,
+   3968,
+   896,
+   1920,
+   2960,
+   3984,
+   912,
+   1936,
+   2976,
+   4000,
+   928,
+   1952,
+   2992,
+   4016,
+   944,
+   1968,
+   704,
+   1728,
+   2752,
+   3776,
+   720,
+   1744,
+   2768,
+   3792,
+   736,
+   1760,
+   2784,
+   3808,
+   752,
+   1776,
+   2800,
+   3824,
+   2560,
+   3584,
+   512,
+   1536,
+   2576,
+   3600,
+   528,
+   1552,
+   2592,
+   3616,
+   544,
+   1568,
+   2608,
+   3632,
+   560,
+   1584,
+   320,
+   1344,
+   2368,
+   3392,
+   336,
+   1360,
+   2384,
+   3408,
+   352,
+   1376,
+   2400,
+   3424,
+   368,
+   1392,
+   2416,
+   3440
+  ],
+  "distinctDiffs": 256,
+  "diffQuarters": [
+   100,
+   100,
+   100,
+   100
+  ]
+ },
+ "balancedPhase": true,
+ "phaseFrom": "82a8413c2de8cea7d1248b47970a03803386fb26e403cabe85608bf07364a87e",
+ "sides": [
+  "base"
+ ],
+ "comparisons": [
+  "pilot-gzbr"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "pilot-gzbr",
+   "i": 213
+  },
+  {
+   "seq": 2,
+   "comparison": "pilot-gzbr",
+   "i": 214
+  },
+  {
+   "seq": 3,
+   "comparison": "pilot-gzbr",
+   "i": 215
+  },
+  {
+   "seq": 4,
+   "comparison": "pilot-gzbr",
+   "i": 216
+  },
+  {
+   "seq": 5,
+   "comparison": "pilot-gzbr",
+   "i": 334
+  },
+  {
+   "seq": 6,
+   "comparison": "pilot-gzbr",
+   "i": 336
+  },
+  {
+   "seq": 7,
+   "comparison": "pilot-gzbr",
+   "i": 333
+  },
+  {
+   "seq": 8,
+   "comparison": "pilot-gzbr",
+   "i": 335
+  },
+  {
+   "seq": 9,
+   "comparison": "pilot-gzbr",
+   "i": 96
+  },
+  {
+   "seq": 10,
+   "comparison": "pilot-gzbr",
+   "i": 95
+  },
+  {
+   "seq": 11,
+   "comparison": "pilot-gzbr",
+   "i": 94
+  },
+  {
+   "seq": 12,
+   "comparison": "pilot-gzbr",
+   "i": 93
+  },
+  {
+   "seq": 13,
+   "comparison": "pilot-gzbr",
+   "i": 71
+  },
+  {
+   "seq": 14,
+   "comparison": "pilot-gzbr",
+   "i": 72
+  },
+  {
+   "seq": 15,
+   "comparison": "pilot-gzbr",
+   "i": 70
+  },
+  {
+   "seq": 16,
+   "comparison": "pilot-gzbr",
+   "i": 69
+  },
+  {
+   "seq": 17,
+   "comparison": "pilot-gzbr",
+   "i": 115
+  },
+  {
+   "seq": 18,
+   "comparison": "pilot-gzbr",
+   "i": 114
+  },
+  {
+   "seq": 19,
+   "comparison": "pilot-gzbr",
+   "i": 116
+  },
+  {
+   "seq": 20,
+   "comparison": "pilot-gzbr",
+   "i": 113
+  },
+  {
+   "seq": 21,
+   "comparison": "pilot-gzbr",
+   "i": 248
+  },
+  {
+   "seq": 22,
+   "comparison": "pilot-gzbr",
+   "i": 245
+  },
+  {
+   "seq": 23,
+   "comparison": "pilot-gzbr",
+   "i": 246
+  },
+  {
+   "seq": 24,
+   "comparison": "pilot-gzbr",
+   "i": 247
+  },
+  {
+   "seq": 25,
+   "comparison": "pilot-gzbr",
+   "i": 237
+  },
+  {
+   "seq": 26,
+   "comparison": "pilot-gzbr",
+   "i": 239
+  },
+  {
+   "seq": 27,
+   "comparison": "pilot-gzbr",
+   "i": 238
+  },
+  {
+   "seq": 28,
+   "comparison": "pilot-gzbr",
+   "i": 240
+  },
+  {
+   "seq": 29,
+   "comparison": "pilot-gzbr",
+   "i": 358
+  },
+  {
+   "seq": 30,
+   "comparison": "pilot-gzbr",
+   "i": 359
+  },
+  {
+   "seq": 31,
+   "comparison": "pilot-gzbr",
+   "i": 360
+  },
+  {
+   "seq": 32,
+   "comparison": "pilot-gzbr",
+   "i": 357
+  },
+  {
+   "seq": 33,
+   "comparison": "pilot-gzbr",
+   "i": 340
+  },
+  {
+   "seq": 34,
+   "comparison": "pilot-gzbr",
+   "i": 337
+  },
+  {
+   "seq": 35,
+   "comparison": "pilot-gzbr",
+   "i": 339
+  },
+  {
+   "seq": 36,
+   "comparison": "pilot-gzbr",
+   "i": 338
+  },
+  {
+   "seq": 37,
+   "comparison": "pilot-gzbr",
+   "i": 21
+  },
+  {
+   "seq": 38,
+   "comparison": "pilot-gzbr",
+   "i": 24
+  },
+  {
+   "seq": 39,
+   "comparison": "pilot-gzbr",
+   "i": 23
+  },
+  {
+   "seq": 40,
+   "comparison": "pilot-gzbr",
+   "i": 22
+  },
+  {
+   "seq": 41,
+   "comparison": "pilot-gzbr",
+   "i": 127
+  },
+  {
+   "seq": 42,
+   "comparison": "pilot-gzbr",
+   "i": 128
+  },
+  {
+   "seq": 43,
+   "comparison": "pilot-gzbr",
+   "i": 126
+  },
+  {
+   "seq": 44,
+   "comparison": "pilot-gzbr",
+   "i": 125
+  },
+  {
+   "seq": 45,
+   "comparison": "pilot-gzbr",
+   "i": 265
+  },
+  {
+   "seq": 46,
+   "comparison": "pilot-gzbr",
+   "i": 266
+  },
+  {
+   "seq": 47,
+   "comparison": "pilot-gzbr",
+   "i": 267
+  },
+  {
+   "seq": 48,
+   "comparison": "pilot-gzbr",
+   "i": 268
+  },
+  {
+   "seq": 49,
+   "comparison": "pilot-gzbr",
+   "i": 51
+  },
+  {
+   "seq": 50,
+   "comparison": "pilot-gzbr",
+   "i": 49
+  },
+  {
+   "seq": 51,
+   "comparison": "pilot-gzbr",
+   "i": 52
+  },
+  {
+   "seq": 52,
+   "comparison": "pilot-gzbr",
+   "i": 50
+  },
+  {
+   "seq": 53,
+   "comparison": "pilot-gzbr",
+   "i": 185
+  },
+  {
+   "seq": 54,
+   "comparison": "pilot-gzbr",
+   "i": 186
+  },
+  {
+   "seq": 55,
+   "comparison": "pilot-gzbr",
+   "i": 187
+  },
+  {
+   "seq": 56,
+   "comparison": "pilot-gzbr",
+   "i": 188
+  },
+  {
+   "seq": 57,
+   "comparison": "pilot-gzbr",
+   "i": 31
+  },
+  {
+   "seq": 58,
+   "comparison": "pilot-gzbr",
+   "i": 29
+  },
+  {
+   "seq": 59,
+   "comparison": "pilot-gzbr",
+   "i": 30
+  },
+  {
+   "seq": 60,
+   "comparison": "pilot-gzbr",
+   "i": 32
+  },
+  {
+   "seq": 61,
+   "comparison": "pilot-gzbr",
+   "i": 356
+  },
+  {
+   "seq": 62,
+   "comparison": "pilot-gzbr",
+   "i": 354
+  },
+  {
+   "seq": 63,
+   "comparison": "pilot-gzbr",
+   "i": 353
+  },
+  {
+   "seq": 64,
+   "comparison": "pilot-gzbr",
+   "i": 355
+  },
+  {
+   "seq": 65,
+   "comparison": "pilot-gzbr",
+   "i": 199
+  },
+  {
+   "seq": 66,
+   "comparison": "pilot-gzbr",
+   "i": 197
+  },
+  {
+   "seq": 67,
+   "comparison": "pilot-gzbr",
+   "i": 200
+  },
+  {
+   "seq": 68,
+   "comparison": "pilot-gzbr",
+   "i": 198
+  },
+  {
+   "seq": 69,
+   "comparison": "pilot-gzbr",
+   "i": 272
+  },
+  {
+   "seq": 70,
+   "comparison": "pilot-gzbr",
+   "i": 270
+  },
+  {
+   "seq": 71,
+   "comparison": "pilot-gzbr",
+   "i": 269
+  },
+  {
+   "seq": 72,
+   "comparison": "pilot-gzbr",
+   "i": 271
+  },
+  {
+   "seq": 73,
+   "comparison": "pilot-gzbr",
+   "i": 329
+  },
+  {
+   "seq": 74,
+   "comparison": "pilot-gzbr",
+   "i": 330
+  },
+  {
+   "seq": 75,
+   "comparison": "pilot-gzbr",
+   "i": 332
+  },
+  {
+   "seq": 76,
+   "comparison": "pilot-gzbr",
+   "i": 331
+  },
+  {
+   "seq": 77,
+   "comparison": "pilot-gzbr",
+   "i": 284
+  },
+  {
+   "seq": 78,
+   "comparison": "pilot-gzbr",
+   "i": 282
+  },
+  {
+   "seq": 79,
+   "comparison": "pilot-gzbr",
+   "i": 281
+  },
+  {
+   "seq": 80,
+   "comparison": "pilot-gzbr",
+   "i": 283
+  },
+  {
+   "seq": 81,
+   "comparison": "pilot-gzbr",
+   "i": 79
+  },
+  {
+   "seq": 82,
+   "comparison": "pilot-gzbr",
+   "i": 80
+  },
+  {
+   "seq": 83,
+   "comparison": "pilot-gzbr",
+   "i": 78
+  },
+  {
+   "seq": 84,
+   "comparison": "pilot-gzbr",
+   "i": 77
+  },
+  {
+   "seq": 85,
+   "comparison": "pilot-gzbr",
+   "i": 352
+  },
+  {
+   "seq": 86,
+   "comparison": "pilot-gzbr",
+   "i": 351
+  },
+  {
+   "seq": 87,
+   "comparison": "pilot-gzbr",
+   "i": 349
+  },
+  {
+   "seq": 88,
+   "comparison": "pilot-gzbr",
+   "i": 350
+  },
+  {
+   "seq": 89,
+   "comparison": "pilot-gzbr",
+   "i": 257
+  },
+  {
+   "seq": 90,
+   "comparison": "pilot-gzbr",
+   "i": 258
+  },
+  {
+   "seq": 91,
+   "comparison": "pilot-gzbr",
+   "i": 259
+  },
+  {
+   "seq": 92,
+   "comparison": "pilot-gzbr",
+   "i": 260
+  },
+  {
+   "seq": 93,
+   "comparison": "pilot-gzbr",
+   "i": 211
+  },
+  {
+   "seq": 94,
+   "comparison": "pilot-gzbr",
+   "i": 210
+  },
+  {
+   "seq": 95,
+   "comparison": "pilot-gzbr",
+   "i": 212
+  },
+  {
+   "seq": 96,
+   "comparison": "pilot-gzbr",
+   "i": 209
+  },
+  {
+   "seq": 97,
+   "comparison": "pilot-gzbr",
+   "i": 138
+  },
+  {
+   "seq": 98,
+   "comparison": "pilot-gzbr",
+   "i": 137
+  },
+  {
+   "seq": 99,
+   "comparison": "pilot-gzbr",
+   "i": 139
+  },
+  {
+   "seq": 100,
+   "comparison": "pilot-gzbr",
+   "i": 140
+  },
+  {
+   "seq": 101,
+   "comparison": "pilot-gzbr",
+   "i": 129
+  },
+  {
+   "seq": 102,
+   "comparison": "pilot-gzbr",
+   "i": 131
+  },
+  {
+   "seq": 103,
+   "comparison": "pilot-gzbr",
+   "i": 132
+  },
+  {
+   "seq": 104,
+   "comparison": "pilot-gzbr",
+   "i": 130
+  },
+  {
+   "seq": 105,
+   "comparison": "pilot-gzbr",
+   "i": 298
+  },
+  {
+   "seq": 106,
+   "comparison": "pilot-gzbr",
+   "i": 299
+  },
+  {
+   "seq": 107,
+   "comparison": "pilot-gzbr",
+   "i": 297
+  },
+  {
+   "seq": 108,
+   "comparison": "pilot-gzbr",
+   "i": 300
+  },
+  {
+   "seq": 109,
+   "comparison": "pilot-gzbr",
+   "i": 229
+  },
+  {
+   "seq": 110,
+   "comparison": "pilot-gzbr",
+   "i": 232
+  },
+  {
+   "seq": 111,
+   "comparison": "pilot-gzbr",
+   "i": 230
+  },
+  {
+   "seq": 112,
+   "comparison": "pilot-gzbr",
+   "i": 231
+  },
+  {
+   "seq": 113,
+   "comparison": "pilot-gzbr",
+   "i": 205
+  },
+  {
+   "seq": 114,
+   "comparison": "pilot-gzbr",
+   "i": 208
+  },
+  {
+   "seq": 115,
+   "comparison": "pilot-gzbr",
+   "i": 206
+  },
+  {
+   "seq": 116,
+   "comparison": "pilot-gzbr",
+   "i": 207
+  },
+  {
+   "seq": 117,
+   "comparison": "pilot-gzbr",
+   "i": 324
+  },
+  {
+   "seq": 118,
+   "comparison": "pilot-gzbr",
+   "i": 321
+  },
+  {
+   "seq": 119,
+   "comparison": "pilot-gzbr",
+   "i": 323
+  },
+  {
+   "seq": 120,
+   "comparison": "pilot-gzbr",
+   "i": 322
+  },
+  {
+   "seq": 121,
+   "comparison": "pilot-gzbr",
+   "i": 91
+  },
+  {
+   "seq": 122,
+   "comparison": "pilot-gzbr",
+   "i": 89
+  },
+  {
+   "seq": 123,
+   "comparison": "pilot-gzbr",
+   "i": 90
+  },
+  {
+   "seq": 124,
+   "comparison": "pilot-gzbr",
+   "i": 92
+  },
+  {
+   "seq": 125,
+   "comparison": "pilot-gzbr",
+   "i": 27
+  },
+  {
+   "seq": 126,
+   "comparison": "pilot-gzbr",
+   "i": 25
+  },
+  {
+   "seq": 127,
+   "comparison": "pilot-gzbr",
+   "i": 28
+  },
+  {
+   "seq": 128,
+   "comparison": "pilot-gzbr",
+   "i": 26
+  },
+  {
+   "seq": 129,
+   "comparison": "pilot-gzbr",
+   "i": 312
+  },
+  {
+   "seq": 130,
+   "comparison": "pilot-gzbr",
+   "i": 309
+  },
+  {
+   "seq": 131,
+   "comparison": "pilot-gzbr",
+   "i": 311
+  },
+  {
+   "seq": 132,
+   "comparison": "pilot-gzbr",
+   "i": 310
+  },
+  {
+   "seq": 133,
+   "comparison": "pilot-gzbr",
+   "i": 173
+  },
+  {
+   "seq": 134,
+   "comparison": "pilot-gzbr",
+   "i": 174
+  },
+  {
+   "seq": 135,
+   "comparison": "pilot-gzbr",
+   "i": 176
+  },
+  {
+   "seq": 136,
+   "comparison": "pilot-gzbr",
+   "i": 175
+  },
+  {
+   "seq": 137,
+   "comparison": "pilot-gzbr",
+   "i": 278
+  },
+  {
+   "seq": 138,
+   "comparison": "pilot-gzbr",
+   "i": 280
+  },
+  {
+   "seq": 139,
+   "comparison": "pilot-gzbr",
+   "i": 277
+  },
+  {
+   "seq": 140,
+   "comparison": "pilot-gzbr",
+   "i": 279
+  },
+  {
+   "seq": 141,
+   "comparison": "pilot-gzbr",
+   "i": 225
+  },
+  {
+   "seq": 142,
+   "comparison": "pilot-gzbr",
+   "i": 228
+  },
+  {
+   "seq": 143,
+   "comparison": "pilot-gzbr",
+   "i": 227
+  },
+  {
+   "seq": 144,
+   "comparison": "pilot-gzbr",
+   "i": 226
+  },
+  {
+   "seq": 145,
+   "comparison": "pilot-gzbr",
+   "i": 250
+  },
+  {
+   "seq": 146,
+   "comparison": "pilot-gzbr",
+   "i": 249
+  },
+  {
+   "seq": 147,
+   "comparison": "pilot-gzbr",
+   "i": 251
+  },
+  {
+   "seq": 148,
+   "comparison": "pilot-gzbr",
+   "i": 252
+  },
+  {
+   "seq": 149,
+   "comparison": "pilot-gzbr",
+   "i": 342
+  },
+  {
+   "seq": 150,
+   "comparison": "pilot-gzbr",
+   "i": 344
+  },
+  {
+   "seq": 151,
+   "comparison": "pilot-gzbr",
+   "i": 343
+  },
+  {
+   "seq": 152,
+   "comparison": "pilot-gzbr",
+   "i": 341
+  },
+  {
+   "seq": 153,
+   "comparison": "pilot-gzbr",
+   "i": 36
+  },
+  {
+   "seq": 154,
+   "comparison": "pilot-gzbr",
+   "i": 34
+  },
+  {
+   "seq": 155,
+   "comparison": "pilot-gzbr",
+   "i": 35
+  },
+  {
+   "seq": 156,
+   "comparison": "pilot-gzbr",
+   "i": 33
+  },
+  {
+   "seq": 157,
+   "comparison": "pilot-gzbr",
+   "i": 369
+  },
+  {
+   "seq": 158,
+   "comparison": "pilot-gzbr",
+   "i": 371
+  },
+  {
+   "seq": 159,
+   "comparison": "pilot-gzbr",
+   "i": 370
+  },
+  {
+   "seq": 160,
+   "comparison": "pilot-gzbr",
+   "i": 372
+  },
+  {
+   "seq": 161,
+   "comparison": "pilot-gzbr",
+   "i": 274
+  },
+  {
+   "seq": 162,
+   "comparison": "pilot-gzbr",
+   "i": 273
+  },
+  {
+   "seq": 163,
+   "comparison": "pilot-gzbr",
+   "i": 275
+  },
+  {
+   "seq": 164,
+   "comparison": "pilot-gzbr",
+   "i": 276
+  },
+  {
+   "seq": 165,
+   "comparison": "pilot-gzbr",
+   "i": 43
+  },
+  {
+   "seq": 166,
+   "comparison": "pilot-gzbr",
+   "i": 44
+  },
+  {
+   "seq": 167,
+   "comparison": "pilot-gzbr",
+   "i": 42
+  },
+  {
+   "seq": 168,
+   "comparison": "pilot-gzbr",
+   "i": 41
+  },
+  {
+   "seq": 169,
+   "comparison": "pilot-gzbr",
+   "i": 325
+  },
+  {
+   "seq": 170,
+   "comparison": "pilot-gzbr",
+   "i": 328
+  },
+  {
+   "seq": 171,
+   "comparison": "pilot-gzbr",
+   "i": 326
+  },
+  {
+   "seq": 172,
+   "comparison": "pilot-gzbr",
+   "i": 327
+  },
+  {
+   "seq": 173,
+   "comparison": "pilot-gzbr",
+   "i": 151
+  },
+  {
+   "seq": 174,
+   "comparison": "pilot-gzbr",
+   "i": 150
+  },
+  {
+   "seq": 175,
+   "comparison": "pilot-gzbr",
+   "i": 152
+  },
+  {
+   "seq": 176,
+   "comparison": "pilot-gzbr",
+   "i": 149
+  },
+  {
+   "seq": 177,
+   "comparison": "pilot-gzbr",
+   "i": 307
+  },
+  {
+   "seq": 178,
+   "comparison": "pilot-gzbr",
+   "i": 305
+  },
+  {
+   "seq": 179,
+   "comparison": "pilot-gzbr",
+   "i": 306
+  },
+  {
+   "seq": 180,
+   "comparison": "pilot-gzbr",
+   "i": 308
+  },
+  {
+   "seq": 181,
+   "comparison": "pilot-gzbr",
+   "i": 233
+  },
+  {
+   "seq": 182,
+   "comparison": "pilot-gzbr",
+   "i": 236
+  },
+  {
+   "seq": 183,
+   "comparison": "pilot-gzbr",
+   "i": 235
+  },
+  {
+   "seq": 184,
+   "comparison": "pilot-gzbr",
+   "i": 234
+  },
+  {
+   "seq": 185,
+   "comparison": "pilot-gzbr",
+   "i": 392
+  },
+  {
+   "seq": 186,
+   "comparison": "pilot-gzbr",
+   "i": 390
+  },
+  {
+   "seq": 187,
+   "comparison": "pilot-gzbr",
+   "i": 389
+  },
+  {
+   "seq": 188,
+   "comparison": "pilot-gzbr",
+   "i": 391
+  },
+  {
+   "seq": 189,
+   "comparison": "pilot-gzbr",
+   "i": 180
+  },
+  {
+   "seq": 190,
+   "comparison": "pilot-gzbr",
+   "i": 179
+  },
+  {
+   "seq": 191,
+   "comparison": "pilot-gzbr",
+   "i": 177
+  },
+  {
+   "seq": 192,
+   "comparison": "pilot-gzbr",
+   "i": 178
+  },
+  {
+   "seq": 193,
+   "comparison": "pilot-gzbr",
+   "i": 262
+  },
+  {
+   "seq": 194,
+   "comparison": "pilot-gzbr",
+   "i": 264
+  },
+  {
+   "seq": 195,
+   "comparison": "pilot-gzbr",
+   "i": 263
+  },
+  {
+   "seq": 196,
+   "comparison": "pilot-gzbr",
+   "i": 261
+  },
+  {
+   "seq": 197,
+   "comparison": "pilot-gzbr",
+   "i": 315
+  },
+  {
+   "seq": 198,
+   "comparison": "pilot-gzbr",
+   "i": 313
+  },
+  {
+   "seq": 199,
+   "comparison": "pilot-gzbr",
+   "i": 314
+  },
+  {
+   "seq": 200,
+   "comparison": "pilot-gzbr",
+   "i": 316
+  },
+  {
+   "seq": 201,
+   "comparison": "pilot-gzbr",
+   "i": 167
+  },
+  {
+   "seq": 202,
+   "comparison": "pilot-gzbr",
+   "i": 165
+  },
+  {
+   "seq": 203,
+   "comparison": "pilot-gzbr",
+   "i": 166
+  },
+  {
+   "seq": 204,
+   "comparison": "pilot-gzbr",
+   "i": 168
+  },
+  {
+   "seq": 205,
+   "comparison": "pilot-gzbr",
+   "i": 244
+  },
+  {
+   "seq": 206,
+   "comparison": "pilot-gzbr",
+   "i": 241
+  },
+  {
+   "seq": 207,
+   "comparison": "pilot-gzbr",
+   "i": 242
+  },
+  {
+   "seq": 208,
+   "comparison": "pilot-gzbr",
+   "i": 243
+  },
+  {
+   "seq": 209,
+   "comparison": "pilot-gzbr",
+   "i": 400
+  },
+  {
+   "seq": 210,
+   "comparison": "pilot-gzbr",
+   "i": 398
+  },
+  {
+   "seq": 211,
+   "comparison": "pilot-gzbr",
+   "i": 397
+  },
+  {
+   "seq": 212,
+   "comparison": "pilot-gzbr",
+   "i": 399
+  },
+  {
+   "seq": 213,
+   "comparison": "pilot-gzbr",
+   "i": 53
+  },
+  {
+   "seq": 214,
+   "comparison": "pilot-gzbr",
+   "i": 54
+  },
+  {
+   "seq": 215,
+   "comparison": "pilot-gzbr",
+   "i": 55
+  },
+  {
+   "seq": 216,
+   "comparison": "pilot-gzbr",
+   "i": 56
+  },
+  {
+   "seq": 217,
+   "comparison": "pilot-gzbr",
+   "i": 163
+  },
+  {
+   "seq": 218,
+   "comparison": "pilot-gzbr",
+   "i": 164
+  },
+  {
+   "seq": 219,
+   "comparison": "pilot-gzbr",
+   "i": 162
+  },
+  {
+   "seq": 220,
+   "comparison": "pilot-gzbr",
+   "i": 161
+  },
+  {
+   "seq": 221,
+   "comparison": "pilot-gzbr",
+   "i": 108
+  },
+  {
+   "seq": 222,
+   "comparison": "pilot-gzbr",
+   "i": 105
+  },
+  {
+   "seq": 223,
+   "comparison": "pilot-gzbr",
+   "i": 106
+  },
+  {
+   "seq": 224,
+   "comparison": "pilot-gzbr",
+   "i": 107
+  },
+  {
+   "seq": 225,
+   "comparison": "pilot-gzbr",
+   "i": 38
+  },
+  {
+   "seq": 226,
+   "comparison": "pilot-gzbr",
+   "i": 40
+  },
+  {
+   "seq": 227,
+   "comparison": "pilot-gzbr",
+   "i": 37
+  },
+  {
+   "seq": 228,
+   "comparison": "pilot-gzbr",
+   "i": 39
+  },
+  {
+   "seq": 229,
+   "comparison": "pilot-gzbr",
+   "i": 18
+  },
+  {
+   "seq": 230,
+   "comparison": "pilot-gzbr",
+   "i": 20
+  },
+  {
+   "seq": 231,
+   "comparison": "pilot-gzbr",
+   "i": 17
+  },
+  {
+   "seq": 232,
+   "comparison": "pilot-gzbr",
+   "i": 19
+  },
+  {
+   "seq": 233,
+   "comparison": "pilot-gzbr",
+   "i": 154
+  },
+  {
+   "seq": 234,
+   "comparison": "pilot-gzbr",
+   "i": 155
+  },
+  {
+   "seq": 235,
+   "comparison": "pilot-gzbr",
+   "i": 153
+  },
+  {
+   "seq": 236,
+   "comparison": "pilot-gzbr",
+   "i": 156
+  },
+  {
+   "seq": 237,
+   "comparison": "pilot-gzbr",
+   "i": 45
+  },
+  {
+   "seq": 238,
+   "comparison": "pilot-gzbr",
+   "i": 47
+  },
+  {
+   "seq": 239,
+   "comparison": "pilot-gzbr",
+   "i": 46
+  },
+  {
+   "seq": 240,
+   "comparison": "pilot-gzbr",
+   "i": 48
+  },
+  {
+   "seq": 241,
+   "comparison": "pilot-gzbr",
+   "i": 217
+  },
+  {
+   "seq": 242,
+   "comparison": "pilot-gzbr",
+   "i": 220
+  },
+  {
+   "seq": 243,
+   "comparison": "pilot-gzbr",
+   "i": 218
+  },
+  {
+   "seq": 244,
+   "comparison": "pilot-gzbr",
+   "i": 219
+  },
+  {
+   "seq": 245,
+   "comparison": "pilot-gzbr",
+   "i": 363
+  },
+  {
+   "seq": 246,
+   "comparison": "pilot-gzbr",
+   "i": 361
+  },
+  {
+   "seq": 247,
+   "comparison": "pilot-gzbr",
+   "i": 364
+  },
+  {
+   "seq": 248,
+   "comparison": "pilot-gzbr",
+   "i": 362
+  },
+  {
+   "seq": 249,
+   "comparison": "pilot-gzbr",
+   "i": 7
+  },
+  {
+   "seq": 250,
+   "comparison": "pilot-gzbr",
+   "i": 6
+  },
+  {
+   "seq": 251,
+   "comparison": "pilot-gzbr",
+   "i": 5
+  },
+  {
+   "seq": 252,
+   "comparison": "pilot-gzbr",
+   "i": 8
+  },
+  {
+   "seq": 253,
+   "comparison": "pilot-gzbr",
+   "i": 85
+  },
+  {
+   "seq": 254,
+   "comparison": "pilot-gzbr",
+   "i": 86
+  },
+  {
+   "seq": 255,
+   "comparison": "pilot-gzbr",
+   "i": 87
+  },
+  {
+   "seq": 256,
+   "comparison": "pilot-gzbr",
+   "i": 88
+  },
+  {
+   "seq": 257,
+   "comparison": "pilot-gzbr",
+   "i": 81
+  },
+  {
+   "seq": 258,
+   "comparison": "pilot-gzbr",
+   "i": 82
+  },
+  {
+   "seq": 259,
+   "comparison": "pilot-gzbr",
+   "i": 83
+  },
+  {
+   "seq": 260,
+   "comparison": "pilot-gzbr",
+   "i": 84
+  },
+  {
+   "seq": 261,
+   "comparison": "pilot-gzbr",
+   "i": 160
+  },
+  {
+   "seq": 262,
+   "comparison": "pilot-gzbr",
+   "i": 157
+  },
+  {
+   "seq": 263,
+   "comparison": "pilot-gzbr",
+   "i": 159
+  },
+  {
+   "seq": 264,
+   "comparison": "pilot-gzbr",
+   "i": 158
+  },
+  {
+   "seq": 265,
+   "comparison": "pilot-gzbr",
+   "i": 320
+  },
+  {
+   "seq": 266,
+   "comparison": "pilot-gzbr",
+   "i": 319
+  },
+  {
+   "seq": 267,
+   "comparison": "pilot-gzbr",
+   "i": 318
+  },
+  {
+   "seq": 268,
+   "comparison": "pilot-gzbr",
+   "i": 317
+  },
+  {
+   "seq": 269,
+   "comparison": "pilot-gzbr",
+   "i": 142
+  },
+  {
+   "seq": 270,
+   "comparison": "pilot-gzbr",
+   "i": 141
+  },
+  {
+   "seq": 271,
+   "comparison": "pilot-gzbr",
+   "i": 143
+  },
+  {
+   "seq": 272,
+   "comparison": "pilot-gzbr",
+   "i": 144
+  },
+  {
+   "seq": 273,
+   "comparison": "pilot-gzbr",
+   "i": 345
+  },
+  {
+   "seq": 274,
+   "comparison": "pilot-gzbr",
+   "i": 347
+  },
+  {
+   "seq": 275,
+   "comparison": "pilot-gzbr",
+   "i": 346
+  },
+  {
+   "seq": 276,
+   "comparison": "pilot-gzbr",
+   "i": 348
+  },
+  {
+   "seq": 277,
+   "comparison": "pilot-gzbr",
+   "i": 288
+  },
+  {
+   "seq": 278,
+   "comparison": "pilot-gzbr",
+   "i": 285
+  },
+  {
+   "seq": 279,
+   "comparison": "pilot-gzbr",
+   "i": 286
+  },
+  {
+   "seq": 280,
+   "comparison": "pilot-gzbr",
+   "i": 287
+  },
+  {
+   "seq": 281,
+   "comparison": "pilot-gzbr",
+   "i": 67
+  },
+  {
+   "seq": 282,
+   "comparison": "pilot-gzbr",
+   "i": 66
+  },
+  {
+   "seq": 283,
+   "comparison": "pilot-gzbr",
+   "i": 65
+  },
+  {
+   "seq": 284,
+   "comparison": "pilot-gzbr",
+   "i": 68
+  },
+  {
+   "seq": 285,
+   "comparison": "pilot-gzbr",
+   "i": 110
+  },
+  {
+   "seq": 286,
+   "comparison": "pilot-gzbr",
+   "i": 109
+  },
+  {
+   "seq": 287,
+   "comparison": "pilot-gzbr",
+   "i": 111
+  },
+  {
+   "seq": 288,
+   "comparison": "pilot-gzbr",
+   "i": 112
+  },
+  {
+   "seq": 289,
+   "comparison": "pilot-gzbr",
+   "i": 121
+  },
+  {
+   "seq": 290,
+   "comparison": "pilot-gzbr",
+   "i": 124
+  },
+  {
+   "seq": 291,
+   "comparison": "pilot-gzbr",
+   "i": 123
+  },
+  {
+   "seq": 292,
+   "comparison": "pilot-gzbr",
+   "i": 122
+  },
+  {
+   "seq": 293,
+   "comparison": "pilot-gzbr",
+   "i": 100
+  },
+  {
+   "seq": 294,
+   "comparison": "pilot-gzbr",
+   "i": 97
+  },
+  {
+   "seq": 295,
+   "comparison": "pilot-gzbr",
+   "i": 98
+  },
+  {
+   "seq": 296,
+   "comparison": "pilot-gzbr",
+   "i": 99
+  },
+  {
+   "seq": 297,
+   "comparison": "pilot-gzbr",
+   "i": 254
+  },
+  {
+   "seq": 298,
+   "comparison": "pilot-gzbr",
+   "i": 256
+  },
+  {
+   "seq": 299,
+   "comparison": "pilot-gzbr",
+   "i": 255
+  },
+  {
+   "seq": 300,
+   "comparison": "pilot-gzbr",
+   "i": 253
+  },
+  {
+   "seq": 301,
+   "comparison": "pilot-gzbr",
+   "i": 183
+  },
+  {
+   "seq": 302,
+   "comparison": "pilot-gzbr",
+   "i": 182
+  },
+  {
+   "seq": 303,
+   "comparison": "pilot-gzbr",
+   "i": 181
+  },
+  {
+   "seq": 304,
+   "comparison": "pilot-gzbr",
+   "i": 184
+  },
+  {
+   "seq": 305,
+   "comparison": "pilot-gzbr",
+   "i": 290
+  },
+  {
+   "seq": 306,
+   "comparison": "pilot-gzbr",
+   "i": 291
+  },
+  {
+   "seq": 307,
+   "comparison": "pilot-gzbr",
+   "i": 292
+  },
+  {
+   "seq": 308,
+   "comparison": "pilot-gzbr",
+   "i": 289
+  },
+  {
+   "seq": 309,
+   "comparison": "pilot-gzbr",
+   "i": 304
+  },
+  {
+   "seq": 310,
+   "comparison": "pilot-gzbr",
+   "i": 301
+  },
+  {
+   "seq": 311,
+   "comparison": "pilot-gzbr",
+   "i": 302
+  },
+  {
+   "seq": 312,
+   "comparison": "pilot-gzbr",
+   "i": 303
+  },
+  {
+   "seq": 313,
+   "comparison": "pilot-gzbr",
+   "i": 63
+  },
+  {
+   "seq": 314,
+   "comparison": "pilot-gzbr",
+   "i": 62
+  },
+  {
+   "seq": 315,
+   "comparison": "pilot-gzbr",
+   "i": 64
+  },
+  {
+   "seq": 316,
+   "comparison": "pilot-gzbr",
+   "i": 61
+  },
+  {
+   "seq": 317,
+   "comparison": "pilot-gzbr",
+   "i": 145
+  },
+  {
+   "seq": 318,
+   "comparison": "pilot-gzbr",
+   "i": 147
+  },
+  {
+   "seq": 319,
+   "comparison": "pilot-gzbr",
+   "i": 146
+  },
+  {
+   "seq": 320,
+   "comparison": "pilot-gzbr",
+   "i": 148
+  },
+  {
+   "seq": 321,
+   "comparison": "pilot-gzbr",
+   "i": 393
+  },
+  {
+   "seq": 322,
+   "comparison": "pilot-gzbr",
+   "i": 394
+  },
+  {
+   "seq": 323,
+   "comparison": "pilot-gzbr",
+   "i": 396
+  },
+  {
+   "seq": 324,
+   "comparison": "pilot-gzbr",
+   "i": 395
+  },
+  {
+   "seq": 325,
+   "comparison": "pilot-gzbr",
+   "i": 3
+  },
+  {
+   "seq": 326,
+   "comparison": "pilot-gzbr",
+   "i": 4
+  },
+  {
+   "seq": 327,
+   "comparison": "pilot-gzbr",
+   "i": 2
+  },
+  {
+   "seq": 328,
+   "comparison": "pilot-gzbr",
+   "i": 1
+  },
+  {
+   "seq": 329,
+   "comparison": "pilot-gzbr",
+   "i": 195
+  },
+  {
+   "seq": 330,
+   "comparison": "pilot-gzbr",
+   "i": 194
+  },
+  {
+   "seq": 331,
+   "comparison": "pilot-gzbr",
+   "i": 196
+  },
+  {
+   "seq": 332,
+   "comparison": "pilot-gzbr",
+   "i": 193
+  },
+  {
+   "seq": 333,
+   "comparison": "pilot-gzbr",
+   "i": 120
+  },
+  {
+   "seq": 334,
+   "comparison": "pilot-gzbr",
+   "i": 119
+  },
+  {
+   "seq": 335,
+   "comparison": "pilot-gzbr",
+   "i": 117
+  },
+  {
+   "seq": 336,
+   "comparison": "pilot-gzbr",
+   "i": 118
+  },
+  {
+   "seq": 337,
+   "comparison": "pilot-gzbr",
+   "i": 387
+  },
+  {
+   "seq": 338,
+   "comparison": "pilot-gzbr",
+   "i": 385
+  },
+  {
+   "seq": 339,
+   "comparison": "pilot-gzbr",
+   "i": 388
+  },
+  {
+   "seq": 340,
+   "comparison": "pilot-gzbr",
+   "i": 386
+  },
+  {
+   "seq": 341,
+   "comparison": "pilot-gzbr",
+   "i": 380
+  },
+  {
+   "seq": 342,
+   "comparison": "pilot-gzbr",
+   "i": 377
+  },
+  {
+   "seq": 343,
+   "comparison": "pilot-gzbr",
+   "i": 379
+  },
+  {
+   "seq": 344,
+   "comparison": "pilot-gzbr",
+   "i": 378
+  },
+  {
+   "seq": 345,
+   "comparison": "pilot-gzbr",
+   "i": 191
+  },
+  {
+   "seq": 346,
+   "comparison": "pilot-gzbr",
+   "i": 190
+  },
+  {
+   "seq": 347,
+   "comparison": "pilot-gzbr",
+   "i": 192
+  },
+  {
+   "seq": 348,
+   "comparison": "pilot-gzbr",
+   "i": 189
+  },
+  {
+   "seq": 349,
+   "comparison": "pilot-gzbr",
+   "i": 11
+  },
+  {
+   "seq": 350,
+   "comparison": "pilot-gzbr",
+   "i": 12
+  },
+  {
+   "seq": 351,
+   "comparison": "pilot-gzbr",
+   "i": 10
+  },
+  {
+   "seq": 352,
+   "comparison": "pilot-gzbr",
+   "i": 9
+  },
+  {
+   "seq": 353,
+   "comparison": "pilot-gzbr",
+   "i": 134
+  },
+  {
+   "seq": 354,
+   "comparison": "pilot-gzbr",
+   "i": 133
+  },
+  {
+   "seq": 355,
+   "comparison": "pilot-gzbr",
+   "i": 136
+  },
+  {
+   "seq": 356,
+   "comparison": "pilot-gzbr",
+   "i": 135
+  },
+  {
+   "seq": 357,
+   "comparison": "pilot-gzbr",
+   "i": 57
+  },
+  {
+   "seq": 358,
+   "comparison": "pilot-gzbr",
+   "i": 60
+  },
+  {
+   "seq": 359,
+   "comparison": "pilot-gzbr",
+   "i": 58
+  },
+  {
+   "seq": 360,
+   "comparison": "pilot-gzbr",
+   "i": 59
+  },
+  {
+   "seq": 361,
+   "comparison": "pilot-gzbr",
+   "i": 204
+  },
+  {
+   "seq": 362,
+   "comparison": "pilot-gzbr",
+   "i": 202
+  },
+  {
+   "seq": 363,
+   "comparison": "pilot-gzbr",
+   "i": 203
+  },
+  {
+   "seq": 364,
+   "comparison": "pilot-gzbr",
+   "i": 201
+  },
+  {
+   "seq": 365,
+   "comparison": "pilot-gzbr",
+   "i": 384
+  },
+  {
+   "seq": 366,
+   "comparison": "pilot-gzbr",
+   "i": 381
+  },
+  {
+   "seq": 367,
+   "comparison": "pilot-gzbr",
+   "i": 383
+  },
+  {
+   "seq": 368,
+   "comparison": "pilot-gzbr",
+   "i": 382
+  },
+  {
+   "seq": 369,
+   "comparison": "pilot-gzbr",
+   "i": 221
+  },
+  {
+   "seq": 370,
+   "comparison": "pilot-gzbr",
+   "i": 224
+  },
+  {
+   "seq": 371,
+   "comparison": "pilot-gzbr",
+   "i": 222
+  },
+  {
+   "seq": 372,
+   "comparison": "pilot-gzbr",
+   "i": 223
+  },
+  {
+   "seq": 373,
+   "comparison": "pilot-gzbr",
+   "i": 170
+  },
+  {
+   "seq": 374,
+   "comparison": "pilot-gzbr",
+   "i": 169
+  },
+  {
+   "seq": 375,
+   "comparison": "pilot-gzbr",
+   "i": 171
+  },
+  {
+   "seq": 376,
+   "comparison": "pilot-gzbr",
+   "i": 172
+  },
+  {
+   "seq": 377,
+   "comparison": "pilot-gzbr",
+   "i": 294
+  },
+  {
+   "seq": 378,
+   "comparison": "pilot-gzbr",
+   "i": 293
+  },
+  {
+   "seq": 379,
+   "comparison": "pilot-gzbr",
+   "i": 296
+  },
+  {
+   "seq": 380,
+   "comparison": "pilot-gzbr",
+   "i": 295
+  },
+  {
+   "seq": 381,
+   "comparison": "pilot-gzbr",
+   "i": 102
+  },
+  {
+   "seq": 382,
+   "comparison": "pilot-gzbr",
+   "i": 103
+  },
+  {
+   "seq": 383,
+   "comparison": "pilot-gzbr",
+   "i": 104
+  },
+  {
+   "seq": 384,
+   "comparison": "pilot-gzbr",
+   "i": 101
+  },
+  {
+   "seq": 385,
+   "comparison": "pilot-gzbr",
+   "i": 366
+  },
+  {
+   "seq": 386,
+   "comparison": "pilot-gzbr",
+   "i": 365
+  },
+  {
+   "seq": 387,
+   "comparison": "pilot-gzbr",
+   "i": 367
+  },
+  {
+   "seq": 388,
+   "comparison": "pilot-gzbr",
+   "i": 368
+  },
+  {
+   "seq": 389,
+   "comparison": "pilot-gzbr",
+   "i": 16
+  },
+  {
+   "seq": 390,
+   "comparison": "pilot-gzbr",
+   "i": 13
+  },
+  {
+   "seq": 391,
+   "comparison": "pilot-gzbr",
+   "i": 15
+  },
+  {
+   "seq": 392,
+   "comparison": "pilot-gzbr",
+   "i": 14
+  },
+  {
+   "seq": 393,
+   "comparison": "pilot-gzbr",
+   "i": 375
+  },
+  {
+   "seq": 394,
+   "comparison": "pilot-gzbr",
+   "i": 376
+  },
+  {
+   "seq": 395,
+   "comparison": "pilot-gzbr",
+   "i": 373
+  },
+  {
+   "seq": 396,
+   "comparison": "pilot-gzbr",
+   "i": 374
+  },
+  {
+   "seq": 397,
+   "comparison": "pilot-gzbr",
+   "i": 73
+  },
+  {
+   "seq": 398,
+   "comparison": "pilot-gzbr",
+   "i": 76
+  },
+  {
+   "seq": 399,
+   "comparison": "pilot-gzbr",
+   "i": 75
+  },
+  {
+   "seq": 400,
+   "comparison": "pilot-gzbr",
+   "i": 74
+  }
+ ],
+ "base": "9fb04bdfa95dd0371d2647e81774e7fb74f38a7e",
+ "head": "081907867a3b13be496a1f4d889851fe3bceb55b",
+ "reduction": 0.05,
+ "reads": [
+  "reduction"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /private in plain configuration: a staged page for one visitor, about 6 KB, compressed per request with Brotli 1 at base and libdeflate gzip 1 at head. Smallest worthwhile reduction: 5% of user plus kernel cycles per request.",
+ "plan": "3dbaf79d6725b5111f08a5043b9739c76f8be000d4748997bb336076ec763472",
+ "inputs": "60981131ca4fc7fa4b221ebaca4d01c3cc85d53cbe22adeef812993ec8e2cc57",
+ "sized": null,
+ "request": {
+  "path": "/private",
+  "headers": [
+   "Accept-Encoding: gzip, br"
+  ]
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [
+  {
+   "header": "etag"
+  }
+ ],
+ "build": "cargo build --release",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600,
+ "phaseAdmission": {
+  "record": "82a8413c2de8cea7d1248b47970a03803386fb26e403cabe85608bf07364a87e",
+  "run": "2fdd8026-7599-4c75-9f3c-b5f3256be763",
+  "plan": "06ede30a05089f1d16acb39b594c2d9d4165f9fafef04ca5bf39c7d273df6ba5",
+  "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
+  "eligible": true,
+  "noSizeThrough": 254,
+  "counts": [
+   7,
+   6,
+   6,
+   6,
+   7,
+   6,
+   6,
+   6,
+   7,
+   6,
+   6,
+   6,
+   7,
+   6,
+   6,
+   6
+  ],
+  "explained": 0.8526910231265851
+ }
+}

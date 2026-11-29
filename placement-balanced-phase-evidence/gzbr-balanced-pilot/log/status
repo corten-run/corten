@@ -1,0 +1,9 @@
+asked 2026-11-29T07:43:26Z
+plan and inputs list as declared; build start 2026-11-29T07:43:26Z
+build exit 0 2026-11-29T07:49:34Z: BUILD-DONE
+waited 120 s for ssh sessions to end; 0 left
+run start 2026-11-29T07:51:34Z
+run exit 0 2026-11-29T16:42:04Z: RUN-ENDED complete: every comparison complete; results/report.md
+pilot.mjs exit 0 2026-11-29T16:42:11Z
+report.mjs exit 0 2026-11-29T16:43:52Z
+ALL-ENDED 2026-11-29T16:43:52Z

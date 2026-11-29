@@ -1,0 +1,8 @@
+comparison pilot-gzbr placement 37 workload gzbr
+A base-p32832 f9fe7b685935a5af08cc531c07a680ac2e0698ff6e6f1bfb4088c2ba8f9f005a
+B base-p33296 f78fdf4f289ab292dac3913de5b2e1ca39a347eb38afd9a646dd41b89a129d6a
+run 2fdd8026-7599-4c75-9f3c-b5f3256be763
+plan 06ede30a05089f1d16acb39b594c2d9d4165f9fafef04ca5bf39c7d273df6ba5
+seq 80
+started 2026-11-28T15:26:24Z
+ended 2026-11-28T15:27:41Z

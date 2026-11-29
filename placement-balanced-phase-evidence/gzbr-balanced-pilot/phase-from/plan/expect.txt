@@ -1,0 +1,7 @@
+14,15c14,15
+< content-encoding: br
+< content-length: 1917
+---
+> content-encoding: gzip
+> content-length: 1772
+bodies differ: 1917 and 1772 bytes, sha256 b13f1526c554083005f0ad5dc2d622909ee81f7f7182e21a193313344c44cda1 and 901381d2b4983dd24147178bfc45ced5e88a014aef2ddc05824cd054136bb39c
