@@ -14263,6 +14263,29 @@ rules something out.
     two limit statuses, no body behind an answer that has none), the run at `d10bc730f` gave
     the same figures.
 
+    After removing the handoff and merging the switches review fixes (`19b83fdcd`), the clean
+    canonical release run at `a45099ba4`, seed 20261124, sent 257,818 ordinary streams: 257,077
+    alike, the app answering in 183,631, with no unlisted difference. It listed 741: 230 head
+    limit and grammar (one held by replay), 8 bare LF among trailers, 59 length and chunks,
+    324 cut refusals after an unused Upgrade or refused CONNECT, and 120 refused tunnels.
+    All 973 separate switches committed alike, and 33 refusals were corroborated by replay.
+    Only the earlier pin, 738, failed. Stream 54149 in the first merged run had a kept HTTP/1.0
+    CONNECT refusal followed by a malformed head. Both servers began the same HTTP/1.0 400;
+    hyper cut it in `content-length` and Corten sent it whole. The judge now derives the refusal
+    version from the shared prefix. The reduced stream holds that refusal and the judge also
+    rejects the wrong version, an extra `Connection` line, and an HTTP/1.0 Upgrade line alone.
+
+    The switches parent sent 255,174 and listed 738. The HTTP/1.0 fixtures add 2,644 fixed
+    streams, advancing the indexes that seed the 250,000 generated streams. The two switch
+    classes now also see what used to hand off at HTTP/1.0. In class order the net changes are
+    +1 head-limit/grammar, no change in bare LF, +1 both-framings, -3 cut refusals, and +4
+    tunnels refused. The HTTP/1.0 parent (`be414cd24`) sent 257,818 with 257,538 alike and
+    280 listed: 231, 9 and 40 in its three classes. The merged generator adds the browser-line
+    draws from the switches parent, changing the generated requests even at the same indexes.
+    The first two classes now have one fewer each, the third 19 more; the 324 and 120 are the
+    two switches classes, which the old HTTP/1.0 parent did not exercise natively. These are
+    class totals from different corpora, not matched stream-by-stream changes.
+
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
     tested `main` tips. An older `rust` result does not cover the long run. If the base advances
@@ -14914,7 +14937,10 @@ rules something out.
     or at its CR still matches, a wrong byte behind that CR does not, and a merely long head does
     not justify 400, in the plain or replayed comparison. The test build before the WebSocket
     fixes kept the prior standard and canonical release totals, including the replay of stream
-    28203 (seed 20261124, 14 and 738 listed respectively, none failed).
+    28203 (seed 20261124, 14 and 738 listed respectively, none failed);
+    2026-11-29, two-request reduction of stream 54149, the old handoff control at `19b83fdcd`,
+    and the canonical release comparison at `a45099ba4` with the reviewed Date and grammar
+    checks (741 listed, no unlisted differences, above).
 
 ## Rules
 
