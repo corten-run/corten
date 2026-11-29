@@ -7475,6 +7475,32 @@ rules something out.
     instructions fewer than before, and the ranges do not overlap, but the off path runs nothing
     of the feature: this is code layout, not saved work.
 
+    The switch follow-up ran the same in-process test again, with all crate features, Rust
+    1.100.0 and Callgrind 3.24.0 (no allocator preload). Three 1,200-minus-200 pairs per route and
+    subscriber setting alternated commit order. `0a90cf296` is the request-bodies merge base,
+    `3996135e7` is the immediate parent of `c4bc4b1cd`, and `d170f412a` changes the access check.
+    The GET skips the second method comparison, and only native offers and CONNECT requests
+    marked by the own connection need the response-status check for deferral. An ordinary GET
+    still looks for its marker before the extractor could take it. Neither measured route has
+    a native marker. These figures are instructions per request, median [min, max], not socket
+    or output costs, and are compared within this run, not against the older toolchain:
+
+    | Route | Access event | `0a90cf296` | `3996135e7` | `c4bc4b1cd` | `d170f412a` |
+    | --- | --- | ---: | ---: | ---: | ---: |
+    | Parameter route | Off | 13,163.0 [13,163.0, 13,163.0] | 13,098.0 [13,098.0, 13,098.0] | 13,098.0 [13,098.0, 13,098.0] | 13,098.0 [13,098.0, 13,098.0] |
+    | Parameter route | Formatted | 22,323.9 [22,307.6, 22,327.6] | 22,260.4 [22,253.5, 22,325.3] | 22,299.7 [22,251.8, 22,307.8] | 22,295.5 [22,265.0, 22,296.3] |
+    | Parameter route | Accepting | 14,564.6 [14,564.6, 14,564.7] | 14,521.6 [14,521.6, 14,521.7] | 14,521.7 [14,521.6, 14,521.7] | 14,515.6 [14,515.6, 14,515.6] |
+    | Unknown URL `404` | Off | 19,609.3 [19,609.3, 19,609.4] | 19,632.3 [19,632.3, 19,632.3] | 19,632.3 [19,632.3, 19,632.4] | 19,632.3 [19,632.3, 19,632.3] |
+    | Unknown URL `404` | Formatted | 27,504.0 [27,487.8, 27,504.8] | 27,537.3 [27,532.6, 27,552.8] | 27,533.9 [27,533.7, 27,534.0] | 27,541.0 [27,525.4, 27,542.4] |
+    | Unknown URL `404` | Accepting | 20,919.0 [20,919.0, 20,919.0] | 20,963.9 [20,962.8, 20,964.0] | 20,964.0 [20,964.0, 20,964.0] | 20,958.0 [20,958.0, 20,958.1] |
+
+    Against `c4bc4b1cd`, the accepting subscriber reads about six fewer instructions on each
+    route, with logging off unchanged to a tenth of an instruction. Formatted medians move
+    -4.2 and +7.1, inside overlapping ranges. Formatting includes the timestamp and elapsed
+    duration, which are not held fixed by the count; the exact source of that spread was not
+    isolated. With just the accepting subscriber, the cost above Off is still about 16
+    instructions higher on each route than at the stack base.
+
     Not chosen: an app middleware, which cannot see early refusals or the response after
     the error page, conditional GET and compression; a tower layer each app writes, which
     repeats framework knowledge and dependencies; always-on logging, which changes existing
@@ -7511,7 +7537,9 @@ rules something out.
     and `421`, at a route through the stages and at one that says `unstaged`, by `log::tests` at
     `b231f99d0` (the costs above were not taken again); 2026-11-29,
     `access_logging_counts_the_final_status_once` at `74fa66f5e` compared the access event to
-    the wire for a committed 101 and each own-connection replacement (400, 500 and 501).
+    the wire for a committed 101 and each own-connection replacement (400, 500 and 501);
+    2026-11-29, the original access-cost test repeated at `0a90cf296`, `3996135e7`, `c4bc4b1cd`
+    and `d170f412a` as above, with the wire-status test repeated at `d170f412a`.
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
     Markdown bullets.** Pull requests add separate files rather than edit the same list. The
@@ -14357,11 +14385,19 @@ rules something out.
     hyper is fixed where the gate met it, which lets the gate send bodies over pipes that hold
     little.
 
-    Last checked: 2026-11-29, request and response `close`, `Expect`, the offered protocol list,
-    and WebSocket accept checks read against RFC 9110 7.6.1, 7.8 and 10.1.1, RFC 9112 9.6 and
-    RFC 6455 4.1, 4.2.2 and 11.3.3, with `tests::h1_switch`, the public `shutdown` integration
-    test and the differential suite at `74fa66f5e`; 2026-11-29, hyper 1.12.0's server `role.rs`, `dispatch.rs`
-    and upgrade types read against RFC 9110 7.8 and 9.3.6 and the own switch's source;
+    Last checked: 2026-11-29, both connections' focused tests and public `shutdown` test at
+    `d170f412a`, including the parsed offer and selected protocol against RFC 9110 5.6.1.2 and
+    7.8 and RFC 6455 4.2.1. The differential gates there (seed 20261124): the standard gate
+    sent 8,174 ordinary streams, 8,163 alike, 11 listed (6 / 0 / 1 / 3 / 1 in class order), none
+    failed, 12 separate switches committed alike, and no refusal needed replay. The long
+    release gate sent 255,174, 254,423 alike, 751 listed (244 / 12 / 41 / 349 / 105), none
+    failed, 973 separate switches committed alike, and 38 refusals were corroborated by replay.
+    The both-framings corpus sent 274, 87 alike, 187 listed in class three, none failed;
+    2026-11-29, request and response `close`, `Expect`, and WebSocket accept checks read against
+    RFC 9110 7.6.1, 7.8 and 10.1.1, RFC 9112 9.6 and RFC 6455 4.1, 4.2.2 and 11.3.3, with
+    `tests::h1_switch` and the public `shutdown` integration test at `74fa66f5e`;
+    2026-11-29, hyper 1.12.0's server `role.rs`, `dispatch.rs` and upgrade types read against
+    RFC 9110 7.8 and 9.3.6 and the own switch's source at `d170f412a`;
     2026-11-27, with bodies read
     here: the counts, idle figures and the shortest
     request's profile with `bench/request-cost` on `a5496b2f8` against `2f8984ddc`, the gate's
