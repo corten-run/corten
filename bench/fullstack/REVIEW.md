@@ -81,7 +81,9 @@ Keep the `/live/...` routes: [bench/live](../live/README.md) measures them from 
 
 `check-app.mjs` must pass. It needs the item fixture (`bench/fullstack/fixtures/items.json`), which
 is made from an item API that is not in this repository (caveat 2), so a Corten maintainer runs it
-on the pull request and posts its output. With a fixture of your own (items shaped as in
+on the pull request. Report the app, commit, and whether the command exited successfully
+(including cleanup when not using `keep`). On failure, name the check or stage, not its raw
+output: a mismatch can quote private fixture text. With a fixture of your own (items shaped as in
 `examples/card-market/fixtures/demo.json`, under the ids `bench/fullstack/fixtures/fetch.mjs`
 lists), from the repository root:
 
@@ -91,6 +93,14 @@ docker build -f examples/card-market/Dockerfile -t cb-corten .
 docker build -t cb-<app> bench/fullstack/apps/<app>
 node bench/fullstack/check-app.mjs <app>
 ```
+
+The reference and app need their configured ports and their `fsw-<name>` container names
+free. The checker does not stop an existing container to make room. It removes containers
+it created by full ID after checking their run label. To leave them for inspection, pass
+`<app> corten keep`. If creation or removal cannot be confirmed, use the label printed by
+the checker to inspect that attempt; do not remove another container by name. Readiness
+failures do not include container logs. With `keep`, the checker names the verified ID
+whose logs you can inspect privately; do not post those logs as review output.
 
 The next round that includes the app measures it as changed; the numbers from before stay in
 the rounds that measured them, which name the commit they ran.

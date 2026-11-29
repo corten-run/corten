@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { timedProfilesFor, v3Schema, v4Schema, v5Schema } from "./run-contract.mjs";
+import { browserRowsSchema, rawPassName, timedProfilesFor, v3Schema, v4Schema, v5Schema } from "./run-contract.mjs";
+import { loadCommand, readLoadWithCoding } from "./raw-contract.mjs";
 import { afterPhase, appStop, cpuSettings, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, profileStop, readLoadSummary, readOutcome, resultSchema, roundIdentity, stageAggregate, statsPhaseErrors, timedProfiles, upstreamErrors } from "./run-contract.mjs";
 test("versioned round namespace and safe defaults", () => {
   assert.match(inventory.nextjs.label, /Pages Router/);
@@ -34,6 +35,83 @@ test("rotate locales in four current profiles; never reinterpret the eight histo
     assert.deepEqual(timedProfiles.filter((p) => p.source === source && p.target === "page"), [{ key: `${source}-rotating-page`, source, locale: "rotating", target: "page" }]);
     assert.deepEqual(timedProfiles.filter((p) => p.source === source && p.target === "json"), [{ key: `${source}-neutral-json`, source, locale: null, target: "json" }]);
   }
+});
+test("browser rows are a valueless whole-group opt-in; v6 identity paths and argv stay exact", () => {
+  const args = ["r17", "--group", "localized-marketplace"];
+  const ordinary = parseArgs(args, inventory), marked = parseArgs([...args, "--browser-rows"], inventory);
+  assert.equal(Object.hasOwn(ordinary, "browserRows"), false);
+  assert.deepEqual(marked, { ...ordinary, browserRows: true });
+  for (const flags of [["--part", "1/2", "--browser-rows"], ["--browser-rows", "false"], ["--browser-rows=false"],
+    ["--browser-rows", "--browser-rows"], ["--rate", "--browser-rows", "150"]]) assert.throws(() => parseArgs([...args, ...flags], inventory));
+  for (const flags of [["--browser-rows"], ["--group", "production", "--browser-rows"], ["--group", "localized-marketplace", "--check-only", "--browser-rows"]])
+    assert.throws(() => parseArgs(["w1", ...flags], inventory), /whole localized-marketplace/);
+  const profiles = timedProfilesFor(browserRowsSchema);
+  assert.deepEqual(profiles.map((p) => p.key), ["fixture-rotating-page", "fixture-neutral-json", "api-rotating-page", "api-neutral-json",
+    "fixture-rotating-page-browser", "fixture-neutral-json-browser", "api-rotating-page-browser", "api-neutral-json-browser"]);
+  assert.equal(rawPassName(resultSchema, profiles[0], 1), "p1-rotating-page");
+  assert.equal(rawPassName(browserRowsSchema, profiles[0], 1), "p1-rotating-page-identity");
+  assert.equal(rawPassName(browserRowsSchema, profiles[7], 3), "p3-neutral-json-browser");
+  assert.deepEqual(loadCommand(profiles[0]), ["run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json", "/bench/marketplace/load.js"]);
+  assert.equal(loadCommand(profiles[7]).at(-1), "/bench/marketplace/load-browser.js");
+});
+
+test("browser counters partition HTTP 200s, never failures; unknown names do not echo", () => {
+  const s = k6({ http_req_failed: { passes: 5, fails: 95, value: 0.05 }, checks: { passes: 195, fails: 5, value: 0.975 },
+    marketplace_coding_zstd: { type: "counter", values: { count: 90, rate: 9 } },
+    marketplace_coding_identity: { count: 3, rate: 0.3 }, marketplace_coding_unsupported: { count: 2, rate: 0.2 } }, { status: [95, 5] });
+  const read = (raw) => readLoadWithCoding(raw, true);
+  assert.deepEqual(read(s), { traffic: readLoadSummary(s),
+    coding: { codingCounts: { identity: 3, gzip: 0, deflate: 0, br: 0, zstd: 90, unsupported: 2 }, unobserved200s: 0 } });
+  assert.throws(() => readLoadWithCoding(s, false), /unexpected response coding metric/);
+  for (const [count, error] of [[91, /exceed HTTP 200s/], [89, /do not cover checked HTTP 200s/], [-1, /invalid response coding count/],
+    [1.5, /invalid response coding count/], [Number.MAX_SAFE_INTEGER, /invalid response coding total/]]) {
+    const bad = structuredClone(s);
+    bad.metrics.marketplace_coding_zstd.values.count = count;
+    assert.throws(() => read(bad), error);
+  }
+  for (const metric of [{ count: 90 }, { count: 90, rate: -1 }, { values: null, count: 90, rate: 9 }]) {
+    const bad = structuredClone(s);
+    bad.metrics.marketplace_coding_zstd = metric;
+    assert.throws(() => read(bad), /invalid response coding counter/);
+  }
+  assert.throws(() => read({ ...s, metrics: { ...s.metrics, marketplace_coding_zstd: { type: "gauge", values: { count: 90, rate: 9 } } } }), /wrong response coding metric type/);
+  const canary = "PrivateEncodingCanary";
+  s.metrics[`marketplace_coding_${canary}`] = { count: 0, rate: 0 };
+  assert.throws(() => read(s), { message: "unexpected response coding metric" });
+});
+
+test("only unchecked successful requests within the VU-bounded unfinished work can lack a coding", () => {
+  const raw = k6({
+    iterations: { count: 98, rate: 9.8 },
+    http_req_failed: { value: 0.01 },
+    checks: { passes: 197, fails: 1 },
+    marketplace_coding_br: { count: 98, rate: 9.8 },
+  }, { status: [98, 1], kind: [99, 0] });
+  const read = (summary) => readLoadWithCoding(summary, true);
+  const { traffic, coding } = read(raw);
+  assert.equal(traffic.failed, 1);
+  assert.deepEqual(coding, { codingCounts: { identity: 0, gzip: 0, deflate: 0, br: 98, zstd: 0, unsupported: 0 }, unobserved200s: 1 });
+  // The last 200 can have emitted its coding just before the cutoff prevented its check.
+  raw.metrics.marketplace_coding_br = { count: 99, rate: 9.9 };
+  assert.equal(read(raw).coding.unobserved200s, 0);
+  // Two unfinished requests are not a blanket allowance: one was already checked as a failure.
+  raw.metrics.marketplace_coding_br = { count: 97, rate: 9.7 };
+  assert.throws(() => read(raw), /do not cover checked HTTP 200s/);
+  delete raw.metrics.marketplace_coding_br;
+  assert.throws(() => read(raw), /do not cover checked HTTP 200s/);
+  raw.metrics.marketplace_coding_br = { count: 98, rate: 9.8 };
+  const named = raw.root_group.checks;
+  named["marketplace status 200"].passes++;
+  raw.metrics.checks = { passes: 198, fails: 1, value: 198 / 199 };
+  assert.throws(() => read(raw), /do not cover checked HTTP 200s/, "a checked but unfinished 200 also needs coding");
+  raw.metrics.vus_max = { value: 1, min: 1, max: 1 };
+  assert.throws(() => read(raw), /unfinished iterations exceed VUs/);
+  raw.metrics.vus_max = { value: 10, min: 10, max: 10 };
+  named["marketplace status 200"].passes++;
+  assert.throws(() => read(raw), /check coverage disagrees/, "v7 cannot bypass the ordinary checker");
+  const stopped = k6({ http_req_failed: { value: 1 }, checks: { passes: 100, fails: 100 } }, { status: [0, 100] });
+  assert.deepEqual(read(stopped).coding, { codingCounts: { identity: 0, gzip: 0, deflate: 0, br: 0, zstd: 0, unsupported: 0 }, unobserved200s: 0 });
+  assert.throws(() => readOutcome(stopped), /no request succeeded/, "all-failed load is still evidence only for a stop");
 });
 test("v2 CPU placement ignores catalog environment and rejects overlapping roles", () => {
   assert.equal(cpuSettings({ CATALOG_APP_CPUS: "0" }).app.cpuset, null);

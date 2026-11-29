@@ -1,24 +1,32 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { EventEmitter, once } from "node:events";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { durable, readRegular, syncDirectory, tree } from "./evidence.mjs";
 import { hostDurableWriter } from "./host-durable-writer.mjs";
 import { hostTerminalClock, processIdentity, processRecordKey, terminalClockPolicy } from "./host-observation.mjs";
 import { deploymentSha256 } from "../deployments.mjs";
-import { executableProofFailure, executableProofFailureMessage, executableReference, participantExecutables } from "./participant-executables.mjs";
+import { executableIdentity, executableProofFailure, executableProofFailureMessage, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
 import { browserContainers } from "../../fullstack-browser/contract.mjs";
 import { commandCpuSet as boundCommandCpuSet, cpuRanges, cpuSetWithin, liveApplication, liveGroup, nativeControlPartition } from "./native-roles.mjs";
+import { browserSealRefusal, validBrowserSeal } from "./process.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const serial = (v) => `${JSON.stringify(v)}\n`;
 const fields = ["cgroup.procs", "cgroup.events", "cpu.stat", "cpu.max", "cpuset.cpus.effective", "memory.current", "memory.peak", "memory.max", "memory.events"];
 const root = "/sys/fs/cgroup";
 const sampleIntervalMs = 100, maximumSampleGapMs = 1000;
+const browserStorageYieldMs = 50;
+const browserDockerCaptureReserveMs = 50;
 const observationOperations = new WeakMap();
+const executableRecheckReasons = new WeakMap();
 const executableSuccessors = new WeakMap();
+const inlineImages = new WeakMap();
+const dockerExecutableOwners = new WeakMap();
+const censusImage = (record) => record.executableRef ?? inlineImages.get(record);
 function observing(operation, action) {
   try { return action(); }
   catch (error) {
@@ -44,9 +52,11 @@ function groupPath(text) {
   const path = /^0::([^\n]+)\n?$/.exec(text)?.[1];
   assert.ok(path && posix.isAbsolute(path) && !path.split("/").includes("..")); return path;
 }
-function readGroup(path, keys = fields) {
+function readGroup(path, keys = fields, directories) {
   const actual = join(root, path);
-  assert.ok(!lstatSync(actual).isSymbolicLink());
+  const directory = lstatSync(actual);
+  assert.ok(!directory.isSymbolicLink());
+  directories?.push([actual, directory.dev, directory.ino]);
   return { path, files: Object.fromEntries(keys.map((key) => {
     try { return [key, readFileSync(join(actual, key), "utf8")]; }
     catch (error) { if (error.code === "ENOENT") return [key, null]; throw error; }
@@ -89,9 +99,9 @@ export function requireNativeContainerCpuSet(info, cpuset) {
   assert.equal(readFileSync(membership, "utf8"), cgroup, "native container left its cgroup");
 }
 export { requireNativeCommandCpuSet as requireBrowserCommandCpuSet, requireNativeContainerCpuSet as requireBrowserContainerCpuSet };
-function parents(path) {
+function parents(path, directories) {
   const values = [];
-  for (;;) { values.push(readGroup(path)); if (path === "/") return values; path = posix.dirname(path); }
+  for (;;) { values.push(readGroup(path, fields, directories)); if (path === "/") return values; path = posix.dirname(path); }
 }
 function effectiveControls(files) {
   const cpu = files["cpu.max"], cpus = files[cpusetField], memory = files["memory.max"];
@@ -100,18 +110,74 @@ function effectiveControls(files) {
   if (cpus !== null) cpuRanges(cpus);
   return cpu !== null && cpus !== null && memory !== null;
 }
-function executableHash(at, executables) {
-  const executable = observing("executable-link", () => readlinkSync(`${at}/exe`));
+function executableLookup(at, executables) {
+  const link = observing("executable-link", () => readlinkSync(`${at}/exe`));
   const inode = observing("executable-stat", () => statSync(`${at}/exe`));
-  const key = `${executable}:${inode.dev}:${inode.ino}:${inode.size}:${inode.mtimeMs}:${inode.ctimeMs}`;
-  let hash = executables.get(key);
-  if (!hash) { hash = observing("executable-hash", () => sha(readFileSync(`${at}/exe`))); executables.set(key, hash); }
-  return hash;
+  const { dev, ino, size, mtimeMs, ctimeMs } = inode;
+  const key = `${link}:${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`;
+  let lookup = executables.get(key);
+  if (!lookup) {
+    const hash = observing("executable-hash", () => sha(readFileSync(`${at}/exe`)));
+    lookup = { hash, link, dev, ino };
+    executables.set(key, lookup);
+  }
+  return lookup;
 }
-function scopeGroups(path, keys = fields) {
+function differentInode(opening, closing) {
+  return opening.dev !== closing.dev || opening.ino !== closing.ino;
+}
+function executableMismatch(reason) {
+  const error = new assert.AssertionError({ message: "executable differs between census bookends" });
+  executableRecheckReasons.set(error, reason);
+  return error;
+}
+function recheckExecutable(opening, closing) {
+  if (opening.hash === closing.hash) return;
+  // The same lookup key always returns the same digest. If file identity
+  // and link agree, only the size/mtime/ctime part of the key can differ.
+  throw executableMismatch(differentInode(opening, closing) ? "device-or-inode" : opening.link !== closing.link ? "link" : "metadata");
+}
+function openInlineExecutable(at, inline, fresh = false) {
+  const path = `${at}/exe`, fd = observing("executable-capture", () => openSync(path, "r"));
+  try {
+    const identity = observing("executable-inline-coherence", () => executableIdentity(fd)), ref = executableReference(identity);
+    const cached = fresh ? undefined : inline.attempt.get(ref) ?? inline.admitted.get(ref);
+    const hash = cached ?? observing("executable-hash", () => hashExecutableDescriptor(fd, identity, inline.checkDeadline));
+    const current = observing("executable-stat", () => statSync(path, { bigint: true }));
+    observing("executable-inline-coherence", () => {
+      assert.ok(current.isFile() && Object.keys(identity).every((key) => String(current[key]) === identity[key]),
+        "executable no longer matches the opened descriptor");
+    });
+    inline.attempt.set(ref, hash);
+    return { ref, hash, dev: identity.dev, ino: identity.ino, image: `${ref}:${hash}`,
+      check() {
+        observing("executable-inline-coherence", () => {
+          assert.ok(executableReference(executableIdentity(fd)) === ref, "opened executable changed during census");
+        });
+      },
+      checkHash() {
+        if (cached === undefined) return; // This descriptor was already hashed at open.
+        observing("executable-inline-coherence", () => {
+          assert.ok(hashExecutableDescriptor(fd, identity, inline.checkDeadline) === hash, "opened executable digest changed");
+        });
+      },
+      close() { closeSync(fd); },
+    };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+const openingScopeMisses = new WeakSet();
+function scopeGroups(path, keys = fields, firstOpening = false) {
   const groups = [];
   function walk(current) {
-    const group = observing("cgroup-read", () => readGroup(current, keys)); groups.push(group);
+    try { groups.push(observing("cgroup-read", () => readGroup(current, keys))); }
+    catch (error) {
+      if (firstOpening && current === path && error?.code === "ENOENT" && error.path === join(root, path))
+        openingScopeMisses.add(error);
+      throw error;
+    }
     for (const entry of observing("cgroup-children", () => readdirSync(join(root, current), { withFileTypes: true }))) {
       observing("cgroup-child-type", () => assert.ok(!entry.isSymbolicLink()));
       if (entry.isDirectory()) walk(posix.join(current, entry.name));
@@ -139,57 +205,89 @@ function forkAnchor(previous, stat, closingStat, identity, cgroup, ref) {
   const ppid = parentPid(stat);
   if (ppid === identity.pid || parentPid(closingStat) !== ppid ||
     previous.some((p) => processIdentity(p.stat).pid === identity.pid)) return null;
-  const parent = previous.find((p) => p.cgroup === cgroup && p.executableRef === ref &&
+  const parent = previous.find((p) => p.cgroup === cgroup && censusImage(p) === ref &&
     processIdentity(p.stat).pid === ppid);
   if (!parent) return null;
   const anchor = processIdentity(parent.stat);
   return BigInt(anchor.startTicks) <= BigInt(identity.startTicks) ? { identity: anchor, ref } : null;
 }
-function snapshotOnce(path, executables, pending, previousProcesses, allowSuccessor, successor) {
-  const groups = scopeGroups(path), processes = [];
+function anchorSuccessor(error, previous, stat, closingStat, identity, cgroup, opening, closing, check) {
+  const admitted = previous.some((p) => censusImage(p) === opening && sameProcess(p, identity, cgroup));
+  const parent = admitted ? null : forkAnchor(previous, stat, closingStat, identity, cgroup, opening);
+  if (admitted || parent) {
+    check?.();
+    executableSuccessors.set(error, { identity, cgroup, ref: closing, parent });
+  }
+}
+function captureCensusProcess(pid, current, executables, pending, inline, previousProcesses, allowSuccessor, successor) {
+  // A racing exit invalidates this entire census, never just this member.
+  const at = `/proc/${pid}`, stat = observing("process-stat", () => readFileSync(`${at}/stat`, "utf8"));
+  const identity = observing("process-identity", () => processIdentity(stat));
+  const fresh = identity.pid === successor?.identity.pid || identity.pid === successor?.parent?.identity.pid;
+  const openingInline = inline && openInlineExecutable(at, inline, fresh);
+  try {
+    const opening = pending ? null : openingInline ?? executableLookup(at, executables);
+    const executable = pending ? observing("executable-capture", () => pending.capture(identity.pid)) : { executableSha256: opening.hash };
+    const cgroup = observing("process-cgroup", () => readFileSync(`${at}/cgroup`, "utf8"));
+    observing("process-membership", () => assert.equal(groupPath(cgroup), current));
+    const type = observing("process-cmdline", () => processRole(readFileSync(`${at}/cmdline`).toString("utf8"), () => readlinkSync(`${at}/exe`)));
+    const closingStat = observing("process-stat-recheck", () => readFileSync(`${at}/stat`, "utf8"));
+    const rechecked = observing("process-stat-recheck", () => processIdentity(closingStat));
+    if (successor?.parent && identity.pid === successor.identity.pid) observing("executable-recheck-successor", () => {
+      assert.equal(parentPid(stat), successor.parent.identity.pid);
+      assert.equal(parentPid(closingStat), successor.parent.identity.pid);
+    });
+    const recheckOperation = rechecked.pid !== identity.pid ? "process-pid-changed"
+      : rechecked.startTicks !== identity.startTicks ? "process-start-changed" : "process-name-recheck";
+    // Check the image before treating a name change as an ordinary name race.
+    const censusRename = (openingInline || pending && previousProcesses) &&
+      recheckOperation === "process-name-recheck" && rechecked.comm !== identity.comm;
+    if (!censusRename) observing(recheckOperation, () => assert.deepEqual(rechecked, identity));
+    if (pending) {
+      try { observing(censusRename ? "executable-recheck-renamed" : "executable-recheck", () => pending.recheck(identity.pid, executable, observing)); }
+      catch (error) {
+        if (allowSuccessor && previousProcesses && observationOperations.get(error) === "executable-recheck-inode"
+          && error.code === "ERR_ASSERTION" && error.expected === executable.executableIdentity && String(identity.pid) === pid)
+          anchorSuccessor(error, previousProcesses, stat, closingStat, identity, cgroup, executable.executableRef,
+            executableReference(error.actual), () => observing("executable-recheck-pin", () => pending.checkPinned(executable)));
+        throw error;
+      }
+    } else if (openingInline) observing("executable-recheck", () => {
+      const closing = openInlineExecutable(at, inline);
+      try {
+        openingInline.check();
+        closing.check();
+        if (closing.image === opening.image) return;
+        const inodeChanged = differentInode(opening, closing), error = executableMismatch(inodeChanged ? "device-or-inode" : "metadata");
+        if (allowSuccessor && previousProcesses && !censusRename && inodeChanged && opening.hash !== closing.hash && String(identity.pid) === pid)
+          anchorSuccessor(error, previousProcesses, stat, closingStat, identity, cgroup, opening.image, closing.image, () => {
+            opening.checkHash();
+            closing.checkHash();
+            observing("executable-recheck-successor", () => {
+              assert.ok(readFileSync(`${at}/cgroup`, "utf8") === cgroup, "executable successor cgroup changed");
+              const currentStat = readFileSync(`${at}/stat`, "utf8");
+              assert.ok(isDeepStrictEqual(processIdentity(currentStat), identity) && parentPid(currentStat) === parentPid(closingStat),
+                "executable successor process changed");
+            });
+          });
+        throw error;
+      } finally { closing.close(); }
+    });
+    else observing("executable-recheck", () => recheckExecutable(opening, executableLookup(at, executables)));
+    if (censusRename) observing(recheckOperation, () => assert.deepEqual(rechecked, identity));
+    const record = { stat, cgroup, ...executable, type }; // No environment or arbitrary arguments.
+    if (openingInline) inlineImages.set(record, openingInline.image);
+    return record;
+  } finally { openingInline?.close(); }
+}
+function snapshotOnce(path, executables, pending, previousProcesses, allowSuccessor, successor, firstOpening, inline) {
+  const groups = scopeGroups(path, fields, firstOpening), processes = [];
   const before = observing("snapshot-membership", () => membership(groups));
   for (const group of groups) {
     const current = group.path;
     for (const pid of group.files["cgroup.procs"].trim().split("\n").filter(Boolean)) {
       assert.match(pid, /^[1-9]\d*$/);
-      // A racing exit invalidates this entire census, never just this member.
-      const at = `/proc/${pid}`, stat = observing("process-stat", () => readFileSync(`${at}/stat`, "utf8"));
-      const identity = observing("process-identity", () => processIdentity(stat));
-      const executable = pending ? observing("executable-capture", () => pending.capture(identity.pid)) : { executableSha256: executableHash(at, executables) };
-      const cgroup = observing("process-cgroup", () => readFileSync(`${at}/cgroup`, "utf8"));
-      observing("process-membership", () => assert.equal(groupPath(cgroup), current));
-      const type = observing("process-cmdline", () => processRole(readFileSync(`${at}/cmdline`).toString("utf8"), () => readlinkSync(`${at}/exe`)));
-      const closingStat = observing("process-stat-recheck", () => readFileSync(`${at}/stat`, "utf8"));
-      const rechecked = observing("process-stat-recheck", () => processIdentity(closingStat));
-      if (successor?.parent && identity.pid === successor.identity.pid) observing("executable-recheck-successor", () => {
-        assert.equal(parentPid(stat), successor.parent.identity.pid);
-        assert.equal(parentPid(closingStat), successor.parent.identity.pid);
-      });
-      const recheckOperation = rechecked.pid !== identity.pid ? "process-pid-changed"
-        : rechecked.startTicks !== identity.startTicks ? "process-start-changed" : "process-name-recheck";
-      // A pinned census rename is retryable as name churn only after proving the
-      // image is unchanged. A PID/start mismatch still fails before that read.
-      const censusRename = previousProcesses && recheckOperation === "process-name-recheck" && rechecked.comm !== identity.comm;
-      if (!censusRename) observing(recheckOperation, () => assert.deepEqual(rechecked, identity));
-      if (pending) {
-        try { observing(censusRename ? "executable-recheck-renamed" : "executable-recheck", () => pending.recheck(identity.pid, executable, observing)); }
-        catch (error) {
-          // Anchor both images to accepted evidence; never promote this failed census.
-          if (allowSuccessor && previousProcesses && observationOperations.get(error) === "executable-recheck-inode"
-            && error.code === "ERR_ASSERTION" && error.expected === executable.executableIdentity
-            && String(identity.pid) === pid) {
-            const admitted = previousProcesses.some((p) => p.executableRef === executable.executableRef && sameProcess(p, identity, cgroup));
-            const parent = admitted ? null : forkAnchor(previousProcesses, stat, closingStat, identity, cgroup, executable.executableRef);
-            if (admitted || parent) {
-              observing("executable-recheck-pin", () => pending.checkPinned(executable));
-              executableSuccessors.set(error, { identity, cgroup, ref: executableReference(error.actual), parent });
-            }
-          }
-          throw error;
-        }
-      } else observing("executable-recheck", () => assert.equal(executableHash(at, executables), executable.executableSha256));
-      if (censusRename) observing(recheckOperation, () => assert.deepEqual(rechecked, identity));
-      processes.push({ stat, cgroup, ...executable, type }); // No environment or arbitrary arguments.
+      processes.push(captureCensusProcess(pid, current, executables, pending, inline, previousProcesses, allowSuccessor, successor));
     }
   }
   const after = observing("snapshot-membership", () => membership(scopeGroups(path, ["cgroup.procs"])));
@@ -199,23 +297,30 @@ function snapshotOnce(path, executables, pending, previousProcesses, allowSucces
 const retryPause = new Int32Array(new SharedArrayBuffer(4));
 const processReads = new Set(["process-stat", "executable-link", "executable-stat", "executable-hash", "executable-capture",
   "process-cgroup", "process-cmdline", "process-stat-recheck", "executable-recheck"]);
-function snapshot(path, executables, pending, lastSampleAt = null, timing, previousProcesses) {
+const retriedEmptyCensuses = new WeakSet();
+function snapshot(path, executables, pending, lastSampleAt = null, timing, previousProcesses, inline, gateDeadline = Infinity) {
   // Spend only the time left in the existing continuity window. A monotonic
   // deadline also bounds retries when the wall clock moves backwards.
   const remaining = lastSampleAt === null ? maximumSampleGapMs : maximumSampleGapMs - (Date.now() - lastSampleAt);
-  const started = performance.now(), deadline = started + Math.max(0, Math.min(maximumSampleGapMs, remaining));
+  const started = performance.now(), deadline = Math.min(gateDeadline, started + Math.max(0, Math.min(maximumSampleGapMs, remaining)));
   let race, successor, attempts = 0;
   for (;;) {
+    if (gateDeadline !== Infinity) checkBrowserSampleDeadline(gateDeadline);
+    const inlineRetry = inline && successor;
+    if (inlineRetry && performance.now() >= deadline) throw race;
+    inline?.attempt.clear(); // Nothing from a refused census can seed its successor's lookup.
     attempts++;
     try {
       const attempt = () => {
-        const observed = snapshotOnce(path, executables, pending, previousProcesses, timing && !successor, successor);
+        const observed = snapshotOnce(path, executables, pending, previousProcesses, timing && !successor, successor, attempts === 1,
+          inlineRetry ? { ...inline, checkDeadline() { if (performance.now() >= deadline) throw race; } } : inline);
         if (successor) observing("executable-recheck-successor", () => {
-          assert.ok(observed.processes.some((p) => p.executableRef === successor.ref && sameProcess(p, successor.identity, successor.cgroup)));
+          assert.ok(observed.processes.some((p) => censusImage(p) === successor.ref && sameProcess(p, successor.identity, successor.cgroup)));
           if (successor.parent) assert.ok(observed.processes.some((p) =>
-            p.executableRef === successor.parent.ref && sameProcess(p, successor.parent.identity, successor.cgroup)));
+            censusImage(p) === successor.parent.ref && sameProcess(p, successor.parent.identity, successor.cgroup)));
         });
         if (race && performance.now() > deadline) throw race;
+        if (race && observed.processes.length === 0) retriedEmptyCensuses.add(observed);
         return observed;
       };
       return pending ? pending.transaction(attempt) : attempt();
@@ -227,6 +332,7 @@ function snapshot(path, executables, pending, lastSampleAt = null, timing, previ
       const missing = ["ENOENT", "ESRCH"].includes(error.code) && processReads.has(operation);
       const ended = performance.now(), left = deadline - ended;
       const next = executableSuccessors.get(error);
+      if (inlineRetry && left <= 0) throw race;
       if (successor || (!changed && !missing && !next) || left <= 0) {
         if (timing) Object.assign(timing, { censusMs: Math.round(ended - started), attempts });
         throw error;
@@ -237,13 +343,21 @@ function snapshot(path, executables, pending, lastSampleAt = null, timing, previ
   }
 }
 
-function docker(args) {
+function docker(args, deadline) {
   // A fixed local daemon endpoint, not DOCKER_HOST/config supplied by the archive.
-  return execFileSync("docker", ["--host", "unix:///var/run/docker.sock", ...args], {
-    encoding: "utf8", timeout: maximumSampleGapMs, maxBuffer: 16 * 2 ** 20,
-    env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" },
-    stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
-  }).trim();
+  const timeout = deadline === undefined ? maximumSampleGapMs : Math.floor(deadline - performance.now());
+  if (timeout < 1) throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded");
+  try {
+    return execFileSync("docker", ["--host", "unix:///var/run/docker.sock", ...args], {
+      encoding: "utf8", timeout, ...(deadline === undefined ? {} : { killSignal: "SIGKILL" }), maxBuffer: 16 * 2 ** 20,
+      env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" },
+      stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+    }).trim();
+  } catch (error) {
+    if (deadline !== undefined && error.code === "ETIMEDOUT")
+      throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded");
+    throw error;
+  }
 }
 const containerId = /^[a-f0-9]{64}$/;
 export function containerState(info) {
@@ -280,7 +394,7 @@ export function captureNativeCpuScope(info) {
 }
 
 /** Actual read-only Linux snapshot. Never reads a PID/path supplied by saved evidence. */
-export function captureBrowserParticipant(id, executables = new Map(), pending) {
+export function captureBrowserParticipant(id, executables = new Map(), pending, deadline, trackOwnership) {
   // A container's first process renames itself or execs its entrypoint just
   // after Docker reports it running. Only that identity churn on a container
   // Docker started within the continuity window is rechecked: the whole capture
@@ -294,7 +408,7 @@ export function captureBrowserParticipant(id, executables = new Map(), pending) 
     // Bind identity before the executable transaction commits: a rejected
     // capture must pin no executable.
     const capture = () => {
-      const record = readBrowserParticipant(id, executables, pending, bound ? undefined : began);
+      const record = readBrowserParticipant(id, executables, pending, bound ? undefined : began, deadline, trackOwnership);
       if (bound) startupRecheck(record, bound, attempts);
       return record;
     };
@@ -311,6 +425,7 @@ export function captureBrowserParticipant(id, executables = new Map(), pending) 
         kernel: { stat: churn.stat } }, bound, attempts);
       else if (!justStarted(churn.startedAt)) throw error;
       bound ??= churn; failed = error;
+      if (deadline !== undefined) checkBrowserSampleDeadline(deadline, performance.now() + 1);
       Atomics.wait(retryPause, 0, 0, 1);
     }
   }
@@ -359,11 +474,15 @@ function sameDockerExit(running, observed, startedAt, endedAt) {
   return observed.id === running.id && observed.imageId === running.imageId && observed.restartCount === running.restartCount
     && observed.state.StartedAt === running.state.StartedAt && stoppedDockerState(observed.state, endedAt, startedAt);
 }
-function confirmDockerExit(inspect, running, startedAt, began) {
+function confirmDockerExit(inspect, running, startedAt, began, deadline) {
   const { state } = running;
   for (let attempt = 0; attempt < 2; attempt++) {
     let observed;
-    try { observed = inspect(true); } catch { return; } // Keep the original proc gap.
+    try { observed = inspect(true); }
+    catch (error) {
+      if (error instanceof BrowserSampleDeadline) throw error;
+      return; // Keep the original proc gap.
+    }
     const endedAt = Date.now();
     if (sameDockerExit(running, observed, startedAt, endedAt))
       return { startedAt, endedAt, container: observed, kernel: null };
@@ -375,10 +494,25 @@ function confirmDockerExit(inspect, running, startedAt, began) {
     // inspects against it and never start the last inspect after an oversleep.
     const elapsed = performance.now() - began;
     if (elapsed >= exitRecheckDeadlineMs) return;
-    if (elapsed < exitRecheckTargetMs) Atomics.wait(retryPause, 0, 0, exitRecheckTargetMs - elapsed);
+    if (elapsed < exitRecheckTargetMs) {
+      if (deadline !== undefined) checkBrowserSampleDeadline(deadline, began + exitRecheckTargetMs);
+      Atomics.wait(retryPause, 0, 0, exitRecheckTargetMs - elapsed);
+    }
     const woke = performance.now() - began;
     if (woke < exitRecheckTargetMs || woke >= exitRecheckDeadlineMs) return;
   }
+}
+function vanishedDockerScope(scope, directories, began) {
+  const withinBudget = () => performance.now() - began < exitRecheckDeadlineMs;
+  const sameAncestors = () => directories.every(([path, dev, ino]) => {
+    if (!withinBudget()) return false;
+    const directory = lstatSync(path, { throwIfNoEntry: false });
+    return directory?.isDirectory() && directory.dev === dev && directory.ino === ino;
+  });
+  try {
+    return sameAncestors() && withinBudget() && lstatSync(scope, { throwIfNoEntry: false }) === undefined
+      && sameAncestors() && withinBudget();
+  } catch { return false; } // Retain the original census fault.
 }
 function startupRecheck(record, bound, attempts) {
   try {
@@ -392,14 +526,18 @@ function startupRecheck(record, bound, attempts) {
     throw error;
   }
 }
-function readBrowserParticipant(id, executables, pending, exitRecheckBegan) {
+function readBrowserParticipant(id, executables, pending, exitRecheckBegan, deadline, trackOwnership) {
   assert.equal(process.platform, "linux"); assert.match(id, containerId);
   const startedAt = Date.now();
   const inspect = (confirmingExit = false) => {
-    const infos = JSON.parse(docker(["container", "inspect", id]));
+    const infos = JSON.parse(docker(["container", "inspect", id], deadline));
     if (confirmingExit) assert.ok(Array.isArray(infos));
     assert.equal(infos.length, 1);
-    assert.equal(infos[0].Id, id); return containerState(infos[0]);
+    assert.equal(infos[0].Id, id);
+    const state = containerState(infos[0]), labels = infos[0].Config?.Labels;
+    if (trackOwnership)
+      dockerExecutableOwners.set(state, labels?.["agent.owner"] === "codex" ? labels["agent.task"] : null);
+    return state;
   };
   let stage = "inspect-open", container, stat, identity;
   try {
@@ -415,7 +553,7 @@ function readBrowserParticipant(id, executables, pending, exitRecheckBegan) {
       // An exiting PID can vanish before Docker updates its running state.
       // Only the opening stat read can take this path, before any kernel evidence.
       if (exitRecheckBegan !== undefined && error?.code === "ENOENT" && canConfirmDockerExit(container)) {
-        const stopped = confirmDockerExit(inspect, container, startedAt, exitRecheckBegan);
+        const stopped = confirmDockerExit(inspect, container, startedAt, exitRecheckBegan, deadline);
         if (stopped) return stopped;
       }
       throw error;
@@ -426,7 +564,33 @@ function readBrowserParticipant(id, executables, pending, exitRecheckBegan) {
     const cgroup = readFileSync(`${at}/cgroup`, "utf8"), path = groupPath(cgroup);
     participantGroup(path, id);
     stage = "kernel-census";
-    const ancestors = parents(posix.dirname(path)), observed = snapshot(path, executables, pending);
+    const directories = exitRecheckBegan === undefined ? undefined : [];
+    const ancestors = parents(posix.dirname(path), directories);
+    let observed;
+    try { observed = snapshot(path, executables, pending, null, undefined, undefined, undefined, deadline); }
+    catch (error) {
+      const scope = join(root, path);
+      // Only the first opening scope miss can be confirmed as a stop. A
+      // closing or retried miss cannot erase an inconsistent census.
+      if (openingScopeMisses.has(error)
+        && exitRecheckBegan !== undefined && canConfirmDockerExit(container)
+        && performance.now() - exitRecheckBegan < exitRecheckDeadlineMs) {
+        const stopped = confirmDockerExit(inspect, container, startedAt, exitRecheckBegan, deadline);
+        if (stopped && vanishedDockerScope(scope, directories, exitRecheckBegan))
+          throw new ClosingDockerExit({ ...stopped, endedAt: Date.now() });
+      }
+      throw error;
+    }
+    // The entry PID can exit after the opening stat. Empty PID walks alone
+    // cannot settle the exit, nor can an empty retry after a failed census.
+    if (observed.processes.length === 0 && !retriedEmptyCensuses.has(observed)
+      && exitRecheckBegan !== undefined && canConfirmDockerExit(container)
+      && observed.groups.every(({ files }) => files["cgroup.events"]?.split("\n")
+        .filter((line) => /^populated(?:[ \t]|$)/.test(line)).join("\n") === "populated 0")
+      && performance.now() - exitRecheckBegan < exitRecheckDeadlineMs) {
+      const stopped = confirmDockerExit(inspect, container, startedAt, exitRecheckBegan, deadline);
+      if (stopped) throw new ClosingDockerExit(stopped);
+    }
     assert.ok(observed.processes.some((p) => processIdentity(p.stat).pid === pid));
     stage = "process-identity-close";
     const closing = processIdentity(readFileSync(`${at}/stat`, "utf8"));
@@ -443,6 +607,7 @@ function readBrowserParticipant(id, executables, pending, exitRecheckBegan) {
         throw new ClosingDockerExit({ startedAt, endedAt, container: closingContainer, kernel: null });
     }
     assert.deepEqual(closingContainer, container, "Docker participant changed during kernel observation");
+    if (trackOwnership) assert.ok(dockerExecutableOwners.get(closingContainer) === dockerExecutableOwners.get(container));
     stage = "boot-id";
     return { startedAt, endedAt: Date.now(), container,
       kernel: { bootId: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), stat, cgroup, ancestors, ...observed } };
@@ -471,23 +636,159 @@ function dockerGapDiagnostic(error) {
   return { stage, ...(stage === "kernel-census" && typeof operation === "string" ? { operation } : {}),
     code: dockerGapCodes.has(code) ? code : "unknown", ...(attempts ? { attempts } : {}) };
 }
-function browserDocker(excluded, executables, pending, noteGap, noteRecheck) {
-  const inventory = docker(["container", "ls", "-aq", "--no-trunc"]).split("\n").filter(Boolean).sort();
+export const browserDockerGateEnv = "CORTEN_BROWSER_DOCKER_GATE";
+export const browserDockerGateChildFd = 4; // The isolated bootstrap's IPC occupies fd 3.
+
+export function browserDockerGateIdentity(fd) {
+  if (process.platform === "linux") try {
+    const info = fstatSync(fd, { bigint: true });
+    if (info.isFile() && info.uid === BigInt(process.getuid()) && info.nlink === 1n
+      && (info.mode & 0o7777n) === 0o600n) return `${info.dev}:${info.ino}`;
+  } catch { /* Report only the fixed refusal. */ }
+  throw new Error("Browser Docker gate anchor unavailable");
+}
+
+export function reopenBrowserDockerGate({ fd, identity }) {
+  let opened;
+  try {
+    // Reopen, not dup: independent open file descriptions must contend.
+    if (!Number.isSafeInteger(fd) || fd < 3 || browserDockerGateIdentity(fd) !== identity) throw new Error();
+    opened = openSync(`/proc/self/fd/${fd}`, constants.O_RDONLY | constants.O_NONBLOCK);
+    if (browserDockerGateIdentity(opened) !== identity) throw new Error();
+    return opened;
+  } catch {
+    if (opened !== undefined) closeSync(opened);
+    throw new Error("Browser Docker gate anchor unavailable");
+  }
+}
+
+class BrowserSampleDeadline extends Error {}
+function checkBrowserSampleDeadline(deadline, now = performance.now()) {
+  if (now >= deadline) throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded");
+}
+
+export function lockBrowserDocker(gate, removal = false, deadline, reserveMs = 0) {
+  const fd = reopenBrowserDockerGate(gate);
+  const timedOut = "Browser Docker gate acquisition timed out";
+  const timeoutError = () => removal ? new Error(timedOut) : new BrowserSampleDeadline(timedOut);
+  let acquired = false;
+  try {
+    const remaining = removal ? 2250 : deadline - performance.now();
+    if (!Number.isFinite(remaining) || remaining < 1) throw timeoutError();
+    const immediate = !removal && remaining - reserveMs < 1;
+    const waitMs = Math.floor(remaining - (immediate ? 0 : reserveMs));
+    const timing = immediate ? ["-n"] : ["-w", removal ? "2" : String(waitMs / 1000)];
+    // flock exits after acquiring. The caller alone holds the lock until close.
+    try {
+      execFileSync("/usr/bin/flock", [removal ? "-x" : "-s", "-E", "75", ...timing, "0"], {
+        stdio: [fd, "ignore", "ignore"], timeout: waitMs, killSignal: "SIGKILL",
+      });
+    } catch (error) {
+      if (error.status === 75 || error.code === "ETIMEDOUT") throw timeoutError();
+      throw new Error("Browser Docker gate acquisition failed");
+    }
+    if (!removal && performance.now() >= deadline - (immediate ? 0 : reserveMs)) throw timeoutError();
+    acquired = true;
+    return () => closeSync(fd);
+  } finally {
+    if (!acquired) closeSync(fd);
+  }
+}
+
+function browserDocker(excluded, executables, pending, noteGap, noteRecheck, deadline, trackOwnership) {
+  const inventory = docker(["container", "ls", "-aq", "--no-trunc"], deadline).split("\n").filter(Boolean).sort();
   assert.equal(new Set(inventory).size, inventory.length); inventory.forEach((id) => assert.match(id, containerId));
   const participants = [], gaps = [];
   for (const id of inventory.filter((id) => !excluded.has(id))) {
     try {
-      const record = captureBrowserParticipant(id, executables, pending);
+      const record = captureBrowserParticipant(id, executables, pending, deadline, trackOwnership);
       if (startupRechecks.has(record)) noteRecheck(startupRechecks.get(record));
       participants.push(record);
     }
-    catch (error) { gaps.push(id); noteGap(error); }
+    catch (error) {
+      if (error instanceof BrowserSampleDeadline) throw error;
+      gaps.push(id); noteGap(error);
+    }
   }
   return { inventory, participants, gaps };
 }
 
+// Only committed samples contribute origins. A command-scope sighting or even
+// one foreign/retained Docker origin makes the ref ineligible for early sealing.
+export function browserExecutableOrigins() {
+  const origins = new Map(), participants = new Map();
+  let latest, commonProcesses, retirement, recurred = false;
+  const wasPresent = () => latest.inventory.some((id) => retirement.ids.has(id)) || latest.participants.some(({ container }) =>
+    retirement.images.has(container.imageId) || participants.get(container.id)?.task === retirement.task);
+  function recheck() {
+    assert.ok(latest && latest.gaps.length === 0 && !recurred, browserSealRefusal);
+    assert.ok(!wasPresent(), browserSealRefusal);
+    for (const ref of retirement.refs) {
+      const seen = origins.get(ref);
+      assert.ok(seen && [...seen].every((id) => retirement.owned.has(id) && participants.get(id)?.task === retirement.task), browserSealRefusal);
+    }
+  }
+  return {
+    observe(common, docker, owner = (container) => dockerExecutableOwners.get(container)) {
+      latest = docker; commonProcesses = common;
+      for (const { executableRef } of common) origins.set(executableRef, null);
+      for (const { container, kernel } of docker.participants) {
+        const { id, imageId } = container, task = owner(container) ?? null, before = participants.get(id);
+        if (!before) participants.set(id, { imageId, task });
+        else if (before.imageId !== imageId || before.task !== task) before.task = null;
+        for (const process of kernel?.processes ?? []) {
+          const { executableRef } = process;
+          if (!origins.has(executableRef)) origins.set(executableRef, new Set());
+          origins.get(executableRef)?.add(id);
+        }
+      }
+      if (retirement && wasPresent()) recurred = true;
+      return recurred;
+    },
+    select(task, images, containers) {
+      assert.equal(retirement, undefined);
+      const wanted = new Set(images), owned = new Set(containers), ids = new Set(owned);
+      for (const [id, origin] of participants) if (wanted.has(origin.imageId) || origin.task === task) ids.add(id);
+      const refs = [...origins].filter(([, seen]) => seen && [...seen].every((id) => {
+        const origin = participants.get(id);
+        return owned.has(id) && wanted.has(origin.imageId) && origin.task === task;
+      })).map(([ref]) => ref);
+      retirement = { task, images: wanted, ids, owned, refs };
+      recheck();
+      return refs;
+    },
+    onlyLeader(pid) { return commonProcesses?.length === 1 && processIdentity(commonProcesses[0].stat).pid === pid; },
+    recheck,
+  };
+}
+
+async function checkBrowserOriginalImages(task, images, signal) {
+  if (!images.length) return;
+  const stdout = await new Promise((resolve, reject) => {
+    let result, failure;
+    const child = execFile("docker", ["--host", "unix:///var/run/docker.sock", "image", "inspect", ...images], {
+      encoding: "utf8", signal, killSignal: "SIGKILL", maxBuffer: 16 * 2 ** 20, windowsHide: true,
+      env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" },
+    }, (error, output) => { failure = error; result = output; });
+    // execFile can call back on abort before this exact child and its pipes close.
+    child.once("close", (status, reason) => {
+      if (failure) reject(failure);
+      else if (status !== 0 || reason || typeof result !== "string") reject(new Error(browserSealRefusal));
+      else resolve(result);
+    });
+    // The supervisor's checkpoint/join timers own this wait, not the child pipes.
+    child.unref();
+    for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe?.unref?.();
+  });
+  const infos = JSON.parse(stdout);
+  assert.ok(Array.isArray(infos) && infos.length === images.length, browserSealRefusal);
+  const expected = new Set(images);
+  assert.ok(infos.every(({ Id, Config }) => expected.delete(Id) && Config?.Labels?.["agent.owner"] === "codex"
+    && Config.Labels["agent.task"] === task), browserSealRefusal);
+}
+
 /** Own one fresh delegated child cgroup. Set only the bound command cpuset, never new quotas. */
-export async function beginLifetime({ campaign, binding, invocation, directory, command, pid, signal, startupSignal, onFault }) {
+export async function beginLifetime({ campaign, binding, invocation, directory, command, pid, signal, startupSignal, onFault, browserDockerGate }) {
   function checkStartup() {
     signal?.throwIfAborted(); startupSignal?.throwIfAborted();
   }
@@ -504,24 +805,35 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   const controllers = readFileSync(join(root, parent, "cgroup.subtree_control"), "utf8").trim().split(/\s+/);
   assert.ok(["cpu", "cpuset", "memory"].every((key) => controllers.includes(key)), "required accounting controllers must be delegated and enabled");
   const browser = binding.request.group === "fullstack-browser";
+  const browserSeal = browser && browserDockerGate && invocation === binding.execution?.invocation ? browserExecutableOrigins() : null;
+  const sealSamples = browserSeal && new EventEmitter();
   const catalog = binding.request.group === "catalog-page";
   const executableCensus = catalog || terminalClockPolicy(binding, invocation, round, "prepare") === "preparation";
   const commandCpus = boundCommandCpuSet(binding);
   const liveCpus = commandCpus && liveGroup(binding.request.group) ? nativeControlPartition(binding).cpus : null;
   const captureDocker = browser || liveCpus !== null;
+  assert.ok(!browserDockerGate || captureDocker, "Docker gate requires a Docker observer");
   const excluded = new Set(captureDocker ? docker(["container", "ls", "-aq", "--no-trunc"]).split("\n").filter(Boolean) : []);
   if (liveCpus) assert.equal(excluded.size, 0, "live worker requires a clean Docker inventory");
   for (const id of excluded) assert.match(id, containerId);
   const path = `${parent}/native-${command}-${randomBytes(8).toString("hex")}`;
   mkdirSync(join(root, path)); // Exclusive creation. Never adopt a saved or existing cgroup.
-  let context, writer, pending = null, closed = false, timer;
+  let context, writer, pending = null, closed = false, timer, captureGate;
   const startupSignals = [...new Set([signal, startupSignal].filter(Boolean))];
   function releaseStartup() { for (const value of startupSignals) value.removeEventListener("abort", dispose); }
+  function stopSampling() { if (browser) clearTimeout(timer); else clearInterval(timer); }
+  function closeCaptureGate() {
+    if (captureGate) { const { fd } = captureGate; captureGate = undefined; closeSync(fd); }
+  }
   function dispose() {
-    closed = true; clearInterval(timer); releaseStartup(); pending?.close(); writer?.abort();
+    closed = true; stopSampling(); releaseStartup();
+    try { closeCaptureGate(); }
+    finally { try { pending?.close(); } finally { writer?.abort(); } }
   }
   for (const value of startupSignals) value.addEventListener("abort", dispose, { once: true });
   try {
+    // The last sample runs after the supervisor closes its command log.
+    if (browserDockerGate) captureGate = { ...browserDockerGate, fd: reopenBrowserDockerGate(browserDockerGate) };
     if (commandCpus) {
       writeFileSync(join(root, path, "cpuset.cpus"), commandCpus);
       assert.equal(effectiveCpuSet(path), commandCpus, "native command effective cpuset differs");
@@ -550,6 +862,11 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   // Build commands introduce CLI/plugin executables during live sampling.
   // Pin their images now and seal their bytes after the final sample.
   pending = captureDocker || commandCpus || executableCensus ? participantExecutables() : null;
+  const inline = !pending && binding.request.group === "json-api" && terminalClockPolicy(binding, invocation, round, "timing") === "post-terminal"
+    ? { admitted: new Map(), attempt: new Map() } : null;
+  function admitInlineLookups() {
+    if (inline) for (const [ref, hash] of inline.attempt) inline.admitted.set(ref, hash);
+  }
   let samples = 0, observerError = null, attached = false, faultNotified = false;
   let firstDockerGap;
   function noteDockerGap(error) { firstDockerGap ??= dockerGapDiagnostic(error); }
@@ -558,7 +875,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     dockerStartupRechecks ??= { count: 0, first: diagnostic }; dockerStartupRechecks.count++;
   }
   const observerFailures = { count: 0, first: null, last: null };
-  let sampleOperation, lastSampleAt = null, previousCensusProcesses = executableCensus ? [] : null;
+  let sampleOperation, lastSampleAt = null, lastSampleMono, previousCensusProcesses = executableCensus || inline ? [] : null;
   function notifyFault() {
     if (faultNotified) return;
     faultNotified = true;
@@ -569,55 +886,115 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   function failure(phase, error, timing) {
     // Retain fixed public codes only, never messages, stacks, paths or arbitrary
     // error properties. First/last plus a count bound disk and memory on failure.
+    if (error instanceof BrowserSampleDeadline) error = error.cause ?? error;
     const proofFailure = phase === "executables" ? error : null;
     const code = proofFailure?.code ?? (["ENOENT", "ESRCH", "EACCES", "EPERM", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "ERR_ASSERTION"].includes(error?.code) ? error.code : "unknown");
+    const executableRecheckReason = executableRecheckReasons.get(error);
     const entry = { phase, operation: proofFailure?.operation ?? observationOperations.get(error) ?? sampleOperation, code,
+      ...(executableRecheckReason ? { executableRecheckReason } : {}),
       ...(proofFailure?.executableRef ? { executableRef: proofFailure.executableRef } : {}),
       at: Date.now(), samples, lastSampleAt, ...(catalog && timing?.attempts ? { catalogCensus: timing } : {}) };
     observerFailures.count++; observerFailures.first ??= entry; observerFailures.last = entry;
   }
-  function sample(timing) {
+  function finishFault(error) {
+    observerError ??= "host-observation-gap";
+    failure("finish", error);
+  }
+  function sample(timing, terminalGateDeadline) {
     const previous = lastSampleAt;
-    const capture = timing ? () => collectSample(timing) : collectSample;
+    let scope;
+    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes) => { scope = processes; })
+      : timing || terminalGateDeadline !== undefined ? () => collectSample(timing, terminalGateDeadline) : collectSample;
     const observed = pending ? pending.transaction(capture) : capture();
     // Admission and capture commit precede notification: startup cancellation
     // may dispose the observer, but must not close an active transaction.
-    if ((previous !== null && (observed.at < previous || observed.at - previous > maximumSampleGapMs))
-      || observed.docker?.gaps.length) notifyFault();
+    const discontinuity = previous !== null && (observed.at < previous || observed.at - previous > maximumSampleGapMs);
+    if (browserSeal) {
+      if (browserSeal.observe(scope, observed.docker)) {
+        observerError ??= "host-observation-gap";
+        sampleOperation = "docker-inventory";
+        failure(closed ? "finish" : "interval", new Error(browserSealRefusal));
+      }
+      sealSamples.emit("sample", discontinuity || !!observed.docker.gaps.length);
+    }
+    if (discontinuity || observed.docker?.gaps.length) {
+      if (closed && captureGate) {
+        // Finish owns settlement. Do not abort the settled command through
+        // onFault; retain the fault instead and leave external aborts fenced.
+        if (observerError === null) {
+          sampleOperation = discontinuity ? "sample-continuity" : "docker-inventory";
+          finishFault(new Error("Browser terminal observation gap"));
+        }
+      } else notifyFault();
+    }
   }
-  function collectSample(timing) {
+  function collectSample(timing, terminalGateDeadline, recordScope) {
     sampleOperation = "snapshot";
     if (writer.error) throw writer.error;
-    const observed = snapshot(path, executables, pending, lastSampleAt, timing, previousCensusProcesses), initial = [], keys = new Set();
-    if (commandCpus) assert.ok(scopeCpuSetMatches(observed.groups, path, commandCpus)
-      && participantCpuSetsWithin(observed, path, commandCpus), "native command effective cpuset differs");
-    const processes = observed.processes;
-    // Keep initial raw PID/start/executable/type observations once. Every live
-    // sample independently re-reads those identities and records their references;
-    // rapidly changing stat CPU fields are accounted by raw cgroup cpu.stat.
-    sampleOperation = "process-record";
-    observed.processes = observed.processes.map((p) => {
-      const key = processRecordKey(p);
-      if (!writer.has(key) && !keys.has(key)) { initial.push({ key, value: serial(p) }); keys.add(key); }
-      return key;
+    let gateDeadline, observed, observedMono, processes;
+    const initial = [], keys = new Set();
+    const unlock = captureGate && observing("docker-gate", () => {
+      // Stamp the combined sample under the same lock as Docker capture. A
+      // removal completed during the wait must not be dated back into its live window.
+      const now = performance.now();
+      const wallElapsed = lastSampleAt === null ? 0 : Math.max(0, Date.now() - lastSampleAt);
+      gateDeadline = terminalGateDeadline ?? Math.min(lastSampleMono ?? now, now - wallElapsed) + maximumSampleGapMs;
+      return lockBrowserDocker(captureGate, false, gateDeadline,
+        terminalGateDeadline === undefined ? browserDockerCaptureReserveMs + browserStorageYieldMs : 0);
     });
-    sampleOperation = "docker-inventory";
-    if (captureDocker) observed.docker = browserDocker(excluded, executables, pending, noteDockerGap, noteDockerStartupRecheck);
+    try {
+      observed = snapshot(path, executables, pending, lastSampleAt, timing, previousCensusProcesses, inline, gateDeadline);
+      observedMono = captureGate ? performance.now() : undefined;
+      if (gateDeadline !== undefined) checkBrowserSampleDeadline(gateDeadline, observedMono);
+      if (commandCpus) assert.ok(scopeCpuSetMatches(observed.groups, path, commandCpus)
+        && participantCpuSetsWithin(observed, path, commandCpus), "native command effective cpuset differs");
+      processes = observed.processes;
+      // Keep initial raw PID/start/executable/type observations once. Every live
+      // sample independently re-reads those identities and records their references;
+      // rapidly changing stat CPU fields are accounted by raw cgroup cpu.stat.
+      sampleOperation = "process-record";
+      observed.processes = processes.map((p) => {
+        const key = processRecordKey(p);
+        if (!writer.has(key) && !keys.has(key)) { initial.push({ key, value: serial(p) }); keys.add(key); }
+        return key;
+      });
+      sampleOperation = "docker-inventory";
+      if (captureDocker) observed.docker = browserDocker(excluded, executables, pending, noteDockerGap, noteDockerStartupRecheck, gateDeadline, browserSeal);
+    } catch (error) {
+      // A failed capture can spend the continuity budget before reaching the
+      // success-path deadline checks. Keep its diagnostic when reporting the gap.
+      if (gateDeadline !== undefined && (sampleOperation === "snapshot" || sampleOperation === "docker-inventory")
+        && !(error instanceof BrowserSampleDeadline) && performance.now() >= gateDeadline)
+        throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded", { cause: error });
+      throw error;
+    } finally { unlock?.(); }
     if (liveCpus) for (const { kernel } of observed.docker.participants) if (kernel) {
       const path = groupPath(kernel.cgroup);
       assert.ok(scopeCpuSetMatches(kernel.groups, path, liveCpus.application)
         && participantCpuSetsWithin(kernel, path, liveCpus.application), "native live application effective cpuset differs");
     }
     sampleOperation = "sample-write";
-    writer.enqueue(initial, serial(observed));
-    if (executableCensus) previousCensusProcesses = processes;
-    samples++; lastSampleAt = observed.at;
+    const bytes = serial(observed);
+    if (gateDeadline !== undefined) observing("docker-inventory", () => checkBrowserSampleDeadline(gateDeadline));
+    writer.enqueue(initial, bytes);
+    admitInlineLookups();
+    if (executableCensus || inline) previousCensusProcesses = processes;
+    samples++; lastSampleAt = observed.at; lastSampleMono = observedMono;
+    recordScope?.(processes);
     return observed;
   }
   // The fresh bootstrap still waits for IPC outside this empty command scope.
   // Hash its actual executable before sampling starts, not across the empty-to-
   // attached boundary. Attach independently rechecks the executable cache key.
-  try { executableHash(`/proc/${pid}`, executables); sample(); checkStartup(); assert.equal(closed, false); }
+  try {
+    if (inline) {
+      openInlineExecutable(`/proc/${pid}`, inline).close();
+      // Warm only the digest cache. The bootstrap outside the attached scope
+      // is not an admitted process and cannot anchor a transition.
+      admitInlineLookups();
+    } else executableLookup(`/proc/${pid}`, executables);
+    sample(); checkStartup(); assert.equal(closed, false);
+  }
   catch (error) {
     dispose();
     if (!writer.state().pendingOwnership) rmdirSync(join(root, path));
@@ -633,16 +1010,28 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
         // Only the just-spawned bootstrap PID from the live supervisor, before its start message.
         writeFileSync(join(root, path, "cgroup.procs"), String(pid)); attached = true; sample();
         checkStartup(); assert.equal(closed, false);
-        timer = setInterval(() => {
-          const timing = executableCensus ? { entryGapMs: Date.now() - lastSampleAt } : null;
+        const tick = () => {
+          const timing = executableCensus ? { entryGapMs: Date.now() - lastSampleAt } : inline ? {} : null;
           try {
             sample(timing);
           } catch (error) {
             observerError = "host-observation-gap"; failure("interval", error, timing);
-            if (writer.error) clearInterval(timer);
+            if (writer.error) stopSampling();
             notifyFault();
           }
-        }, sampleIntervalMs);
+        };
+        if (browser) {
+          // Repeating timers can keep synchronous Docker censuses back-to-back,
+          // leaving the asynchronous writer behind even on a healthy filesystem.
+          const capture = () => {
+            if (closed) return;
+            const startedAt = performance.now();
+            tick();
+            if (!closed && !writer.error) timer = setTimeout(capture,
+              Math.max(browserStorageYieldMs, Math.ceil(sampleIntervalMs - (performance.now() - startedAt))));
+          };
+          timer = setTimeout(capture, sampleIntervalMs);
+        } else timer = setInterval(tick, sampleIntervalMs);
         await writer.drain();
         checkStartup(); assert.equal(closed, false); releaseStartup();
       } catch (error) { dispose(); throw error; }
@@ -653,11 +1042,49 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     // Explicitly await appends in controls; enqueue/capture is not storage proof.
     drain() { return writer.drain(); },
     get pendingStorage() { return writer.settled; },
+    async sealBrowserExecutables({ task, images, containers }, checkpointSignal) {
+      const sealSignal = signal ? AbortSignal.any([signal, checkpointSignal]) : checkpointSignal;
+      const check = () => {
+        sealSignal.throwIfAborted();
+        assert.ok(browserSeal && attached && !closed && !observerError && !firstDockerGap && !writer.error && excluded.size === 0
+          && validBrowserSeal(task, images, containers), browserSealRefusal);
+      };
+      check();
+      try {
+        await checkBrowserOriginalImages(task, images, sealSignal);
+        const [gap] = await once(sealSamples, "sample", { signal: sealSignal });
+        check(); assert.ok(!gap && browserSeal.onlyLeader(pid), browserSealRefusal);
+        const refs = browserSeal.select(task, images, containers);
+        await pending.retire(refs, sealSignal, () => {
+          check(); assert.ok(browserSeal.onlyLeader(pid), browserSealRefusal); browserSeal.recheck();
+        });
+      } catch (error) {
+        if (!closed && error?.operation) failure("executables", error);
+        throw error;
+      }
+    },
     async finish(result, retainTerminalClock = false, onSettled) {
-      assert.equal(closed, false); closed = true; clearInterval(timer); releaseStartup();
+      assert.equal(closed, false); closed = true; stopSampling(); releaseStartup();
+      const abortContradictsResult = () => signal?.aborted && !result.cancelled && !result.forced;
       let empty = false;
-      try { sample(); sampleOperation = "terminal-empty"; empty = readGroup(path).files["cgroup.events"].split("\n").includes("populated 0"); }
-      catch (error) { observerError = "host-observation-gap"; failure("finish", error); }
+      try {
+        // A faulted interval can't renew its deadline. A settled command gets
+        // at most one fresh gate budget for drain, including a deadline first
+        // missed here. The original fault still disqualifies the observation.
+        const drainDeadline = () => performance.now() + maximumSampleGapMs;
+        const terminalGateDeadline = captureGate && observerError !== null ? drainDeadline() : undefined;
+        try { sample(undefined, terminalGateDeadline); }
+        catch (error) {
+          if (!captureGate || !result.terminal || abortContradictsResult() || terminalGateDeadline !== undefined
+            || !(error instanceof BrowserSampleDeadline)) throw error;
+          finishFault(error);
+          sample(undefined, drainDeadline());
+        }
+        sampleOperation = "terminal-empty";
+        empty = readGroup(path).files["cgroup.events"].split("\n").includes("populated 0");
+      }
+      catch (error) { finishFault(error); }
+      finally { closeCaptureGate(); }
       let stored;
       try { stored = await writer.finish(); assert.equal(stored.samples, samples); }
       catch (error) { pending?.close(); throw error; }
@@ -675,7 +1102,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       // An already-cancelled, fully drained command keeps its old nonqualifying
       // evidence contract. A new abort during asynchronous finish cannot seal
       // an earlier, contradictorily clean command result.
-      assert.ok(!signal?.aborted || result.cancelled || result.forced, "host observation cancelled during storage drain");
+      assert.ok(!abortContradictsResult(), "host observation cancelled during storage drain");
       const terminal = result.terminal && empty;
       const terminalClock = retainTerminalClock && terminal && !result.cancelled && !result.forced && observerError === null
         ? hostTerminalClock() : undefined;

@@ -8,14 +8,58 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { apps, locales, workload } from "./contract.mjs";
 import { records } from "./fixtures.mjs";
-import { aggregate, appStop, cpuSettings, phases, resultSchema, sources, stageAggregate, timedProfilesFor, v4Schema, v5Schema } from "./run-contract.mjs";
+import { aggregate, appStop, browserRowsSchema, cpuSettings, phases, resultSchema, sources, stageAggregate, timedProfilesFor, v4Schema, v5Schema } from "./run-contract.mjs";
 import { checkoutLabel, checkoutLimits, convergenceHostCpu, report, validateSummary } from "./report.mjs";
 import { convergenceLines, cpuModelDigest, flattenPoint, parseSteadyArgs } from "./steady-contract.mjs";
 import { savedPass } from "./steady-saved-fixture.mjs";
+import { summaryFixture } from "./saved-fixture.mjs";
 import { compare, comparisonKey } from "./compare.mjs";
 import { groupApps } from "./groups.mjs";
 import { boundedFeatureProfile, boundedQualificationSettings, featureProfile, produceBoundedQualification, qualification, qualificationSettings } from "./feature-contract.mjs";
 import { boundedQualificationProbes, qualificationProbes } from "./qualification-fixture.mjs";
+
+test("a browser-offer timing row labels its own declarations, independent of the untimed sample", () => {
+  const round = summaryFixture("a".repeat(40), { schema: browserRowsSchema });
+  const first = round.apps.corten.runs["api-neutral-json-browser"][0].phases.fixed;
+  const fixed = () => report(round).split("## Locale-neutral JSON")[1].split("### HTTP source · Browser offer")[1]
+    .split("#### Fixed ")[1].split("#### ")[0].split("\n").find((line) => /^\| corten /i.test(line));
+  assert.match(fixed(), /declared: zstd\)/);
+  first.codingCounts.identity = first.codingCounts.zstd;
+  first.codingCounts.zstd = 0;
+  assert.match(fixed(), /mixed: identity, zstd; unmatched compression/);
+  first.codingCounts.identity--;
+  first.unobserved200s = 1;
+  assert.match(fixed(), /incomplete coverage/);
+  first.codingCounts.unsupported = first.codingCounts.identity;
+  first.codingCounts.identity = 0;
+  assert.match(fixed(), /unsupported/);
+});
+
+test("v7 counts both offers in the convergence denominator but the optional pass is identity context only", (t) => {
+  const round = summaryFixture("a".repeat(40), { schema: browserRowsSchema });
+  const selected = round.options.apps;
+  const measured = selected.filter((app) => Object.keys(round.apps[app].runs).length);
+  const options = { ...parseSteadyArgs(["convergence", "w5", "--group", round.options.group, "--minutes", "3"], apps, groupApps), apps: measured };
+  const windows = Array.from({ length: 12 }, (_, index) => ({ index, startSeconds: index * 15, seconds: 15,
+    requests: 15000, failed: 0, rps: 1000, p95: 5, p99: 9 }));
+  const cells = options.sources.flatMap((source) => measured.flatMap((app) => options.targets.map((target) =>
+    ({ app, source, target, windows, tail: 0, unrecorded: 0, requests: 180000, iterations: 180000, latencyMaxMs: 10,
+      failedRequests: 0, verdict: flattenPoint(windows) }))));
+  const pass = savedPass(options, cells, { commit: round.commit,
+    admission: { round: "w2", commit: round.commit, summarySha256: "f".repeat(64), path: null, selected, admitted: measured } });
+  assert.equal(pass.cells.length, 8);
+  assert.match(report(round), /none provided.*A supplied pass measures identity only, not browser-offer rows\./);
+  const folder = mkdtempSync(join(tmpdir(), "marketplace-v7-convergence-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const roundFile = join(folder, "summary.json"), passFile = join(folder, "convergence.json");
+  writeFileSync(roundFile, JSON.stringify(round)); writeFileSync(passFile, JSON.stringify(pass));
+  const cli = spawnSync(process.execPath, [fileURLToPath(new URL("./report.mjs", import.meta.url)), roundFile, "--convergence", passFile], { encoding: "utf8" });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /^Coverage: the pass has a reading for 4 of this round's 16 measured adapter, source, target and offer cells/m);
+  assert.match(cli.stdout, /^This identity-only pass is shown as context\. It has no browser-offer readings and is not compared with this v7 round on any input\.$/m);
+  assert.doesNotMatch(cli.stdout, /^The pass is (?:not )?like-for-like/m);
+});
+
 function synthetic(schema = resultSchema) {
   const timedProfiles = timedProfilesFor(schema);
   const s = { schema, workload, round: "r17", commit: "a".repeat(40), dirty: false, complete: true, checksPassed: true,

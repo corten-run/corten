@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { allApps } from "../fullstack/inventory.mjs";
+import { allApps, jsonPeers } from "../fullstack/inventory.mjs";
 import { contractSha256, definition, registrySchema, selectedApps } from "../workloads/registry.mjs";
 import { aggregate, cpuSettings as catalogCpus, phases, readLoad } from "../catalog/contract.mjs";
 import { records as catalogRecords } from "../catalog/fixtures.mjs";
@@ -11,6 +11,7 @@ export { aggregate, phases };
 export const schema = "json-api-results/v1";
 export const timedSchema = "json-api-results/v2";
 export const scheduledProducerSchema = "json-api-producer/v3";
+export const apiWarmupMinIterationMs = 214;
 export const scheduledProducerMarker = "bench/json-api/load-resource-capture.mjs";
 export const timedReceiptSchema = "json-api-native-audit/v2";
 export const auditBundleSchemas = Object.freeze(["json-api-native-audits/v1", "json-api-native-audits/v2"]);
@@ -22,10 +23,15 @@ export const payloads = Object.freeze({
   "catalog-v1": { path: "catalog", first: "record_1", fixture: "bench/catalog/fixtures/catalog.json", records: catalogRecords, errors: [503] },
   "marketplace-v2": { path: "marketplace", first: "item_1", fixture: "bench/marketplace/fixtures/marketplace.json", records: marketplaceRecords, errors: [302, 503] },
 });
-export function descriptor() {
+const nineAppContract = "b0015ffc90e28f85823f1e7a392e8ed5a97f2f2a6e56cf6c9287934589325fb9";
+export function descriptor(savedHash) {
   const group = "json-api";
-  return { schema: "json-api-group/v1", registrySchema, group, contractSha256: contractSha256(group),
-    apps: selectedApps(group), cases: structuredClone(definition(group).cases), targets: ["json"],
+  const previous = savedHash === nineAppContract;
+  const cases = previous ? ["catalog-v1", "marketplace-v2"].flatMap((payload) => ["fixture", "api"].map((source) => ({
+    key: `${payload}-${source}-neutral-json`, payload, source, locale: null, target: "json",
+  }))) : structuredClone(definition(group).cases);
+  return { schema: "json-api-group/v1", registrySchema, group, contractSha256: previous ? nineAppContract : contractSha256(group),
+    apps: previous ? ["corten", "aspnet", "fastapi", "express", "spring", "axum-maud", "drogon", "gin", "aspnet-aot"] : selectedApps(group), cases, targets: ["json"],
     payloads: Object.keys(payloads), sources: ["fixture", "api"], nativeProfile: "framework-default", encoding: "identity" };
 }
 export function parseArgs(args) {
@@ -40,6 +46,7 @@ export function parseArgs(args) {
     const flag = rest[i]; assert.ok(!seen.has(flag), `duplicate option ${flag}`); seen.add(flag);
     if (flag === "--build") options.build = true;
     else if (flag === "--check-only") options.checkOnly = true;
+    else if (flag === "--pace-api-warmup") options.paceApiWarmup = true;
     else if (flag === "--group") { options.group = rest[++i]; assert.equal(options.group, "json-api", "only --group json-api is supported"); }
     else if (flag === "--receipts") { options.receipts = rest[++i]; assert.ok(options.receipts && !options.receipts.startsWith("--"), "--receipts needs an audited receipt bundle path"); }
     else if (numeric[flag]) {
@@ -50,22 +57,23 @@ export function parseArgs(args) {
   }
   assert.equal(options.group, "json-api", "explicit --group json-api is required");
   assert.ok(options.passes % 2 === 1, "--passes must be 1, 3 or 5");
-  assert.ok(options.apps.every((app) => Object.hasOwn(allApps, app)), "every registry member needs its own native inventory entry");
+  assert.ok(options.apps.every((app) => Object.hasOwn(allApps, app) || Object.hasOwn(jsonPeers, app)), "every registry member needs its own native inventory entry");
   return options;
 }
 export function cpuSettings(env) {
   return catalogCpus(Object.fromEntries(["APP", "LOAD", "API"].map((role) => [`CATALOG_${role}_CPUS`, env[`JSON_API_${role}_CPUS`]])));
 }
 export const route = (profile, id = payloads[profile.payload].first) => `/api/${payloads[profile.payload].path}/${id}`;
-export function timingPlan(options) {
-  assert.deepEqual(options.apps, descriptor().apps, "exact registry selection required");
+export function timingPlan(options, savedHash) {
+  const group = descriptor(savedHash);
+  assert.deepEqual(options.apps, group.apps, "exact registry selection required");
   assert.ok([1, 3, 5].includes(options.passes), "invalid timing pass count");
   // Same across-pass rotation as the native marketplace pass plan. Profiles stay
   // explicit and in registry order; only the app order within each pass rotates.
   return Array.from({ length: options.passes }, (_, i) => i + 1).flatMap((pass) => {
     const offset = Math.floor((pass - 1) * options.apps.length / options.passes);
     const apps = options.apps.slice(offset).concat(options.apps.slice(0, offset));
-    return descriptor().cases.flatMap((profile) => apps.map((app) => ({ app, pass, profile, stages: ["cold", "warmup", ...phases] })));
+    return group.cases.flatMap((profile) => apps.map((app) => ({ app, pass, profile, stages: ["cold", "warmup", ...phases] })));
   });
 }
 export function identity(summary, app, profile) {
@@ -78,14 +86,14 @@ export function buildPlan(app, payload) {
   return { context, dockerfile: app === "corten" ? `bench/${payloads[payload].path}/corten/Dockerfile` : `${context}/Dockerfile`,
     image: `cb-json-api-${payload}-${app}`, app, payload };
 }
-export function imageLabels(commit, dirty, app, payload) {
+export function imageLabels(commit, dirty, app, payload, savedHash) {
   return { "run.corten.json-api.commit": commit, "run.corten.json-api.dirty": String(dirty),
-    "run.corten.json-api.contract": descriptor().contractSha256, "run.corten.json-api.app": app,
+    "run.corten.json-api.contract": descriptor(savedHash).contractSha256, "run.corten.json-api.app": app,
     "run.corten.json-api.payload": payload, "run.corten.json-api.profile": descriptor().nativeProfile };
 }
-export function verifyImage(image, commit, app, payload) {
+export function verifyImage(image, commit, app, payload, savedHash) {
   assert.match(image?.imageId ?? "", /^sha256:[0-9a-f]{64}$/, "missing immutable native image identity");
-  assert.deepEqual(image.labels, imageLabels(commit, false, app, payload), "native image build provenance differs or is dirty");
+  assert.deepEqual(image.labels, imageLabels(commit, false, app, payload, savedHash), "native image build provenance differs or is dirty");
   verifyImageExecution(image.execution);
 }
 export function verifyImageExecution(execution) {
@@ -127,7 +135,7 @@ function observedConfiguration(info, expected, context, role) {
   const env = {};
   for (const item of info.Config?.Env ?? []) {
     const at = item.indexOf("="), key = item.slice(0, at);
-    const keys = role === "load" ? ["BASE", "PAYLOAD", "DURATION", "MODE", "RATE", "VUS", ...(context.timed ? ["JSON_PROTOTYPE_OUTPUT"] : [])]
+    const keys = role === "load" ? ["BASE", "PAYLOAD", "DURATION", "MODE", "RATE", "VUS", "K6_MIN_ITERATION_DURATION", ...(context.timed ? ["JSON_PROTOTYPE_OUTPUT"] : [])]
       : role === "upstream" ? ["NODE_OPTIONS"]
       : [`${payloads[expected.payload].path.toUpperCase()}_SOURCE`, `${payloads[expected.payload].path.toUpperCase()}_FIXTURE_PATH`, "API_BASE", "PROFILE"];
     if (keys.includes(key)) {
@@ -157,6 +165,7 @@ function expectedConfiguration(expected, context, role) {
     ...(role === "app" ? { env: { [`${prefix}_SOURCE`]: expected.source, [`${prefix}_FIXTURE_PATH`]: `/fixtures/${p.path}.json`, API_BASE: context.apiBase, PROFILE: "" } }
       : role === "load" ? { env: { BASE: `http://${context.runId}-app:8080`, PAYLOAD: expected.payload, DURATION: `${context.load.seconds}s`,
         MODE: context.load.mode, RATE: String(context.load.rate), VUS: String(context.load.vus),
+        ...(context.load.minIterationDuration === undefined ? {} : { K6_MIN_ITERATION_DURATION: context.load.minIterationDuration }),
         ...(context.timed && context.load.mode === "fixed" ? { JSON_PROTOTYPE_OUTPUT: "/tmp" } : {}) } }
       : role === "upstream" && context.timed && (context.cold || context.load) ? { env: { NODE_OPTIONS: "--import=/bench/json-api/upstream-observer.mjs" } } : {}),
     entrypoint: image.Entrypoint, command, path: argv[0], args: argv.slice(1) };
@@ -181,6 +190,8 @@ export function participantReceipt(info, expected, context, role) {
 function verifyParticipant(observed, expected, context, role) {
   assert.ok(["upstream", "load", "probe"].includes(role), "unknown participating runtime role");
   assert.match(observed?.containerId ?? "", /^[a-f0-9]{64}$/, "missing participating container identity");
+  if (role === "load") assert.ok(observed.configuration?.env?.K6_MIN_ITERATION_DURATION === context.load.minIterationDuration,
+    "load iteration pacing differs");
   const budget = role === "probe" && context.coldProbe !== undefined ? context.coldProbe : expected.cpus[role === "upstream" ? "api" : "load"];
   assert.deepEqual(observed, { role, containerId: observed.containerId, imageId: role === "load" ? context.k6ImageId : context.nodeImageId,
     memoryBytes: role === "upstream" ? 512 * 2 ** 20 : role === "probe" ? 256 * 2 ** 20 : 2 ** 31,
@@ -192,10 +203,15 @@ export function verifyParticipants(raw, expected, context, roles) {
   const ids = [raw.runtime.containerId, ...roles.map((role) => raw.participants[role].containerId)];
   assert.equal(new Set(ids).size, ids.length, "participating containers must be distinct");
 }
-export function loadConfig(options, phase) {
+export function loadConfig(options, phase, source) {
   assert.ok(["warmup", ...phases].includes(phase), "unknown load phase");
+  if (options.paceApiWarmup && phase === "warmup")
+    assert.ok(source === "api" || source === "fixture", "explicit warmup source required for pacing");
   return { seconds: phase === "warmup" ? options.warmup : options.duration, mode: phase === "fixed" ? "fixed" : "closed",
-    rate: options.rate, vus: phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64, encoding: "identity" };
+    rate: options.rate, vus: phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64, encoding: "identity",
+    // 32 users per 214 ms is about 150 iterations/s after the initial burst.
+    ...(options.paceApiWarmup && phase === "warmup" && source === "api"
+      ? { minIterationDuration: `${apiWarmupMinIterationMs}ms` } : {}) };
 }
 export function timedLoadCommand(config) {
   return ["run", "--quiet", "--log-format", "json", "--summary-export", "/tmp/json-summary.json",

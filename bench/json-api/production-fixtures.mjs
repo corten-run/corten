@@ -52,9 +52,10 @@ export function phaseFixture(phase, responses = ["ok", "ok", "ok"], offset = 0, 
 // `fault` makes one phase's native command time out as process.mjs reports it, saved as
 // run.mjs saves it. `cells` limits timing to "app/key" cells so multi-pass controls stay small.
 // `loadCpu(stage)` sets the sampled k6 CPU percent per phase; without it every sample is 10.
-export async function productionFixture(folder, { failure, fault, passes = 1, cells, commit, placement, loadCpu = () => 10 } = {}) {
+export async function productionFixture(folder, { failure, fault, passes = 1, cells, commit, placement, loadCpu = () => 10, paceApiWarmup = false } = {}) {
   const f = result(["--duration", "1", "--warmup", "1", "--rate", "3"], { artifacts: new ByteStore(), commit, ...(placement ? { placement } : {}) }), s = f.summary;
   s.schema = timedSchema; s.producer = producerProvenance(); s.options.passes = passes;
+  if (paceApiWarmup) s.options.paceApiWarmup = true;
   s.finishedAt = "2026-11-18T00:00:00Z";
   const { timingPlan } = await import("./contract.mjs"); s.timingPlan = timingPlan(s.options);
   f.load.stream = (ref) => readFixedStreamSync(join(folder, ref.path), ref.receipt);
@@ -95,7 +96,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       try { for (const stage of ["warmup", ...phases]) {
         const faulted = fault?.app === app && fault?.key === profile.key && fault?.pass === pass && fault?.phase === stage;
         const negative = failure?.app === app && failure?.key === profile.key && failure?.pass === pass && failure?.phase === stage;
-        const synthetic = phaseFixture(stage, negative ? failure.responses : undefined, offset), config = loadConfig(s.options, stage);
+        const synthetic = phaseFixture(stage, negative ? failure.responses : undefined, offset), config = loadConfig(s.options, stage, profile.source);
         const path = `${app}/${profile.key}/p${pass}`; mkdirSync(join(folder, path), { recursive: true });
         const ctx = { ...context, load: config }, beforeReads = structuredClone(reads);
         const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + synthetic.summary.metrics.http_reqs.count } : reads;

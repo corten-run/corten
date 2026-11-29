@@ -42,7 +42,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `pilot` | Optional: `K` of the pilot A/A, and `why` when it is not 100. |
 | `workloads[].name` | Lowercase letters. A work directory runs one workload. |
 | `workloads[].declared` | What the plan says of the workload; the report prints it. |
-| `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `script`, a `wrk` script in place of [`get.lua`](get.lua) that ends with the same `RESULT` line. The path is the request target the answers are captured from, sent as written (a `/./` or `/../` in it included), and the one `wrk` asks for under the kit's `get.lua`; a custom `script` can send another path, and the kit does not check that it does not. The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`: `curl` drops a fragment and `wrk` sends it, so the answers and the load would ask for different targets. |
+| `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
 | `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
@@ -51,7 +51,39 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. One a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. |
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
 | `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. |
-| `workloads[].expect` | Optional: a file holding the exact difference between base's and head's answers that the change makes by design, as `turns.sh` writes it to `answers/diff.txt`: the difference of their masked headers in `diff`'s normal format (empty when those are the same), then one bodies line, `bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>` when the bodies differ and `bodies same: <N> bytes, sha256 <its>` when they do not, each SHA-256 in full. `turns.sh` compares the two files byte for byte, so an expected difference binds the header lines that differ, every other header line to being the same on both sides, and both bodies by their lengths and SHA-256s, whether the bodies differ or not. `plan.mjs` refuses one that does not end with exactly one bodies line of those two forms, and a `bodies same` line alone, which `turns.sh` writes only after the headers' difference. Without it the two must answer the same, and `diff.txt` is empty. [`answers.mjs`](answers.mjs) has `curl` capture each answer once, into files it has just created, and takes whether the two differ, the difference held to `expect`, the lengths and the SHA-256s from those bytes as `curl` wrote them; the headers' difference is the system `diff`'s, run once on the two masked headers' files. It writes `diff.txt` once, created new, and never reads it back: anything already at `diff.txt` when it is written, a link included, fails the placement. The difference is kept as bytes throughout, so a header byte that is not UTF-8 is compared and kept as it was sent. |
+| `workloads[].expect` | Optional: the exact contents of `answers/diff.txt` when base and head differ by design. This is the system `diff` of the masked headers (empty when identical), then one line: `bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>` or `bodies same: <N> bytes, sha256 <its>`, with each SHA-256 in full. The check compares these files byte for byte, binding the header changes and both bodies. A `bodies same` line requires a header difference. Without `expect` the answers must match and `diff.txt` is empty. The kit creates that file once, refusing anything already at its path, and preserves header bytes that are not UTF-8. |
+
+With no method, body or batch specified the original single GET is unchanged: timed turns
+use [`get.lua`](get.lua), and the answer check uses curl. To read a POST, for example, declare
+`{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
+To read 16 requests written together, use `"batch":16`. With any of these options set,
+[`request.mjs`](request.mjs) builds the HTTP/1.1 bytes both the generated `request.lua` and
+the answer check send. The plan can provide one `Host`; otherwise it is `127.0.0.1:<port>`.
+The kit supplies the body length in bytes. This mode takes no plan-supplied framing or
+connection headers and does not support HEAD or CONNECT. A batch is at most 1 MiB on send.
+
+For each capture, the checker makes one loopback connection, writes the complete batch at once
+and reads all its replies in order. It uses the request-cost kit's length-framed reader: each
+reply must be a final HTTP/1.0 or HTTP/1.1 response with one `Content-Length` and a status
+that allows content. Declarative plans cannot name 1xx, 204, 205 or 304; observing any of these
+statuses cannot pass either. Chunked and close-delimited responses are also unsupported in this
+mode.
+The whole batch has 10 seconds and a 16 MiB receive limit. Every reply must have the plan's
+status; comparison and the mask checks run at each reply position. For a batch, the kept
+response files are numbered in order. The header diff labels each block `reply N:` and
+the body lengths and digests in `diff.txt` and `bodies.txt` describe the ordered body bytes
+with each body prefixed by its decimal length and a newline. This keeps even a difference
+only in the order or boundaries from passing. The handoff additionally seals the generated
+script's digest and reply count; replay requires that proof for both unpadded verification
+and the placement comparisons. When the plan masks headers, replay also checks the original
+ordered header captures from both starts, bound by their digests in `verify/starts.txt` and
+`verify.log`. The mask must differ at every reply position. Earlier default GET results still
+use their saved verdicts; this does not re-prove their two-start mask check.
+
+No saved result is rewritten. An archived run that used an opaque Lua script can still be
+inspected with its original kit, but this kit will not report it as qualified answer parity.
+The new check does not establish that an earlier POST or pipeline run answered the measured
+request as intended.
 
 The pad lists are not in the plan: `pads.mjs` gives the two lists for a K, and `plan.mjs` refuses a
 K whose lists miss the fourth point's phase rules.
@@ -75,8 +107,8 @@ space outside the checkout.
    and the two kernel settings `perf` needs. On another system install the same tools by hand.
 2. `node plan.mjs <plan.json> <pilot|gated> <workload> <work dir>` writes `<work dir>/plan/`: the
    plan's bytes and SHA-256, the pad lists, the seeded order, the request, the mask, and
-   `inputs.sha256`, each file the plan names by path (the probe's files, the request script, the
-   expected answer) with its SHA-256. The plan file's SHA-256 covers those paths and not what is
+   `inputs.sha256`, the probe's files, the kit's request script and the expected answer, each
+   with its SHA-256. The plan file's SHA-256 covers the declared paths and not what is
    at them, so the list's own SHA-256 is printed with the declaration and declared with it.
 3. `sh build.sh <work dir>` checks its copy of the probe against that list, builds each side once,
    captures its final link, links every placement and makes every check that needs no running
@@ -143,7 +175,10 @@ failed request, a placement past its time limit, a second pad of a wrong size, f
 longer what `plan.mjs` listed, a run `run.sh` must refuse and a counter that read zero each stop
 what they must. Name a case to run it alone (`answers`, `failed`, `limit`, `map`, `inputs`,
 `refusals`, `zero`). `map`, `inputs` and `refusals` start no server; `answers`, `failed`, `limit`
-and `zero` start the base's first placement. `inputs`, `refusals` and `zero` run `build.sh` and
+and `zero` start the base's first placement and require the default GET plan. In particular,
+`failed` substitutes its own path and expected 404; it does not change a generated wire
+request. The other cases can be selected independently with a declarative plan.
+`inputs`, `refusals` and `zero` run `build.sh` and
 `run.sh` on copies of the plan under `<work dir>/selftest`, so they build nothing and leave the
 work directory's own build and results alone; `zero` puts a stand-in for `perf` that reports 0
 first on `PATH`.
@@ -178,7 +213,7 @@ give, with the rules that give it. A field that is not in this table is refused.
 | `base` | `"release"`: the commit of the highest tag `vX.Y.Z` the checkout has when the run starts. |
 | `head` | A remote's branch, `origin/main`, read as the checkout has it when the run starts. |
 | `seed` | `"date"`: a workload's seed is the run's date in UTC as `YYYYMMDD` and then its place in the plan as two digits (2026120201 for the first workload of a run of 2026-12-02), so each run has seeds of its own and nobody chooses one after a result. One run a date: the date names the run's plan too, so a run whose date is not later than every row of the page is refused, and a plan has at most 99 workloads. That is the page in the run's checkout: nothing reserves a date across checkouts or between two runs made at once. |
-| `threshold` | The rise the trend reports, as a fraction (`0.02`), read on the lower bound. |
+| `threshold` | The rise the trend reports, as a fraction (`0.02`), read on the lower bound. The maintainer settled it at +2% on 2026-11-27; [the trend's page](trend/README.md) says what that rests on and when it is read again. |
 | `plan` | The plan, without `base`, `head` and each workload's `seed` and `expect`. Every workload's K is `"pilot"`: each run sizes K from its own pilot. `probe.dir` is a path from the trend's plan file and may lead out of its directory, since the run copies the probe beside its own plan. It copies nothing else, so no workload names a `request.script`. Each workload's `declared` says why it is in the trend and what it does not read. |
 
 Before anything is made or run the command refuses, with exit 2: a run directory that is not as
@@ -361,7 +396,7 @@ while it ran.
 | Distinct SHA-256s | `build.sh` | No two placements of one build are one binary. |
 | The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, and every counter above zero and at 100% for an attached process, before any turn. |
 | The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer (the two starts are checked for presence and difference only). Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
-| Answers | `plan.mjs`, `verify.sh`, `turns.sh`, `answers.mjs` | Each placement answers as its unpadded binary, and a placement's two binaries alike or exactly as the plan's expected difference says (the same header lines, and bodies of the same lengths and SHA-256s, whether the two bodies differ or are one), before its turns. Each answer is captured once by `curl`, with the plan's status, and every fact about it is taken from those bytes, the headers' difference by the system `diff`; the difference and the bodies line are compared and written as `diff.txt` once, created new, and never read back, with `bodies.txt` and a `handoff.json` that names the outcome and both files' SHA-256s. Anything already at a file it writes (a file, or a link, to `/dev/null` or the expected difference say), an answer of another status, cut short or not sent in 10 s, fails the placement. `verify.sh` records a placement only as `answers.mjs verified` reads it from that handoff. |
+| Answers | `plan.mjs`, `verify.sh`, `turns.sh`, `answers.mjs` | Each placement answers as its unpadded binary, and a placement's two binaries alike or exactly as the plan's expected difference says, before its turns. The default GET is captured by curl; the declarative check compares every reply to the generated request batch, in order. Every fact about a reply is taken from the captured bytes, the headers' difference by the system `diff`. The kit writes `diff.txt`, `bodies.txt` and a handoff that seals the outcome and both files' SHA-256s. Anything already at a file it writes, a wrong status, a cut-short reply or a capture past 10 s fails the placement. `verify.sh` records a placement only after checking the handoff written for it. |
 | Turns | `turns.sh`, `answers.mjs` | Every turn on a fresh start on the server's CPU, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte; a failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
 | The results are the plan's run | `report.mjs` | Refuses results whose plan, pads, order, binaries, records or files named by path are not what the plan gives. |
 | Eligibility and K | `pilot.mjs`, `plan.mjs --sized-from` | The A/A may size a run, on this plan's setup as far as item 11 below compares it, and the K passes under each model kept, at that K itself. A K nothing checked is said to be unchecked in every reading. |
@@ -442,7 +477,7 @@ The scripts assume, and nothing in a plan changes: an x86-64 Linux host (a pad i
 them to `resolved.sh` as `PORT_A` and `PORT_B`) and 18083 for `verify.sh`'s, free when a run starts; `cc` on `PATH` as the C compiler that assembles the pads
 and that `rustc` links through (`wrap/cc` runs `/usr/bin/cc` after recording the link); a probe
 binary named `probe`; `/proc/cpuinfo` for the CPU model; and, for `setup.sh` only, Debian 13's
-package names. `get.lua` and a plan's own script are `wrk`'s Lua.
+package names. `get.lua` and the generated request script are `wrk`'s Lua.
 
 ## Carried files
 
@@ -463,7 +498,11 @@ tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-
 (the maps), which are too large for `bench/`; in a checkout without those tags they fail with the
 `git fetch` that brings them ([`tags.mjs`](tags.mjs)).
 
-`answers.test.mjs` runs `answers.mjs` on servers of its own; its captures and comparisons need
+`answers.test.mjs` runs `answers.mjs` on servers of its own. Its declarative batch tests
+hold all replies until a single connection has sent all requests. The Linux comparisons check
+that a reversed pair or changed final reply fails, including status, body and mask range.
+Set `PLACEMENT_TEST_WRK` to a local wrk binary to check that it sends the exact same batch
+to a loopback stand-in. The curl captures and system-diff comparisons need
 Linux, `curl`, `diff` and `timeout` and are skipped elsewhere: the one request sends the `Host` line and the
 plan's header lines alone, to the path as written (one request for `/{a,b}` or `/p[1-2]`), and
 reaches no proxy of the environment's; an answer of another status is refused by the comparison and

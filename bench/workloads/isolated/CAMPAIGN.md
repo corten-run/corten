@@ -129,10 +129,12 @@ finalization. Historical result paths, standalone commands and the archive layou
 procedure files alongside all measured sources. The production map uses native defaults
 except the existing marketplace-short-window, explicit native-feed-measure for both live
 groups and mixed-production-measure in the legacy full campaign. Dedicated Mixed
-campaigns use `mixed-production-django-asgi`: the same `--measure --profile matched`,
-plus the fixed `--django-deployment django-granian-asgi` selection. The build and
-audit bind that deployment for both sources, without changing the measured workload
-or its gates. The older mixed-measure remains the default-profile recipe,
+campaigns use `mixed-production-asgi-webflux`: the same `--measure --profile matched`,
+plus `--django-deployment django-granian-asgi --spring-deployment spring-webflux`.
+The build and audit bind both deployments for both sources, without changing the
+measured workload or its gates. The earlier Django-only recipe remains
+`mixed-production-django-asgi`; replay uses the measured commit.
+The older mixed-measure remains the default-profile recipe,
 unchanged. Numeric defaults come from native parsers, not new CLI constants. Dedicated
 client-heavy campaigns bind `client-heavy-comparison-v1` from the measured source; the
 legacy full campaign retains client-heavy's single-sample diagnostic recipe. Browser
@@ -267,8 +269,35 @@ child: fixed native replay must independently prove their IDs, roles, limits and
 An unobserved escape or resource/identity gap cannot be cleared by a manifest or requested
 budget. Parent live source/unit/host ownership remains the trust boundary of these records.
 
-Core samples recursive cgroup files and live PID/start/executable identities at 100 ms.
-It retains raw initial process observations content-addressed under processes/, references
+Core targets a 100 ms interval for recursive cgroup and live PID/start/executable
+reads. Fullstack Browser leaves at least 50 ms between the end of each periodic
+Docker census and the start of the next; a gap over one second still fails.
+
+In the bound Linux Browser invocation, the observer takes the shared `flock`
+before its cgroup census and sample timestamp, and holds it through the Docker
+census. This keeps post-removal absence out of samples dated before the runner's
+terminal receipt. The observer reserves 50 ms for
+capture and 50 ms for storage yield when waiting; inside that reserve it only
+tries a nonblocking lock, and never renews an expired periodic deadline. After a
+recorded fault, or if the settled command's ordinary final capture misses its
+deadline, finish gets one fresh gate budget of at most one second to record drain.
+Finish records faults without requesting another command stop. The original sample
+times and first fault remain; there is no clean terminal clock or qualification.
+The runner holds its exclusive lock from before the terminal participant receipt
+through the Docker CLI's `close`, including after a client timeout. That is not
+daemon acknowledgement: a late daemon removal can still create an observation
+gap, which fails closed.
+
+The exact bound Linux Live Delivery and Recoverable Live `native-feed-measure`
+invocations use the same gate. Live keeps its 100 ms interval and its existing
+actor receipts and workload-end clock. After the original full ID and ownership
+labels are checked, only `docker rm -f -v <id>` takes the exclusive lock. The
+synchronous Docker CLI keeps its existing deadline, with SIGKILL on timeout;
+the lock is released after the call settles, not on a daemon acknowledgement.
+An outside removal or a wait that exhausts the observation budget can still
+disqualify the run. Standalone Live runs and other invocations are not gated.
+
+The observer retains raw initial process observations content-addressed under processes/, references
 the independently re-read identities in each sample, and records raw CPU accounting,
 memory current/peak/events and effective controls. No environment or arbitrary command-line
 values are retained; only known Chromium process-type flags are extracted. A 256 MiB
@@ -358,15 +387,41 @@ the actual `/proc/<observed-pid>/exe` inode,
 records its device/inode/size/nanosecond modification/change identity and rechecks it
 with the live PID/start/cgroup bookends. It pins that descriptor while continuing raw
 sampling; it does not hash executable contents synchronously in a sampling interval.
-After the final resource sample, a fixed local Node helper hashes only those inherited
-descriptors. Before/after descriptor identity must equal the original sampled identity.
+The official Fullstack Browser command has one bounded cleanup checkpoint after the
+journeys, Chromium and owned containers have closed, before removing original built
+images. A fresh ordinary census must show those participants absent and only the command
+leader in its scope. The observer checks original image IDs and run-owner labels against
+Docker. Only references seen exclusively in this run's registered create IDs from those
+exact original images can be sealed at this boundary. Common-process pins and pins seen
+in a foreign, retained or unidentified participant keep the strict final seal. This
+attributes a sampled process to its container, not an inode to an image layer, and
+does not inspect storage-driver mounts. The helper runs without holding the Docker gate
+or pausing the sampler. It inherits the pinned descriptors and checks the complete
+sampled identity before and after hashing and on return. Recurrence of a retired
+participant or inode refuses proof. A refused checkpoint, or one that times out while
+waiting for acknowledgement on a connected channel, blocks qualification. The runner
+still attempts owned cleanup when it reaches its cleanup path, and the native cleanup
+receipt still requires original-ID removal and confirmed absence. After runner
+cleanup the supervisor allows up to five seconds for an outstanding image
+inspect or hash helper to close. If still unconfirmed, it does not finalize host
+observation or advance the campaign. These helpers cannot keep the supervisor
+alive past that bound. Disconnect retains the existing watchdog and can stop
+the runner before cleanup completes.
+
+After the final resource sample, a fixed local Node helper hashes only the inherited
+descriptors. Before/after descriptor identity must equal the original sampled identity,
+except that a strictly sealed pin may now have zero links and a new ctime after the
+checkpoint. Its other identity fields must still match, and hashing under that stable
+post-cleanup identity must reproduce the early digest. This does not establish which
+operation unlinked the descriptor. The saved sidecar still binds the original observation.
 The helper must exit successfully within the existing 30-second bootstrap bound before
 finish returns or another command starts. Descriptor closure is unconditional. Unresolved,
 changed or unsealed hashes cannot qualify; `executables.json` binds the resolved digest
 to its sampled reference. When sealing fails, `terminal.json` distinguishes starting or
 running the helper, reading an inherited descriptor, rechecking its identity, and publishing
 the proof. An identity failure can name its sampled reference, not the executable path or
-arbitrary helper output. A ctime-only mismatch is still a failure, not proof of unlink.
+arbitrary helper output. A ctime-only mismatch without the early seal, zero links and
+matching digest is still a failure, not proof of unlink.
 Sample timestamps and the one-second gap gate are not rewritten
 or relaxed. This post-sampling work is not benchmark timing and is not an OS authority
 claim by the saved JSON. The existing pre-gated bootstrap executable check is unchanged.
@@ -423,8 +478,24 @@ a supplied but invalid settlement cannot fall back to the first census.
 The last native command must have a verified sealed terminal lifetime, including
 proof that its accounting scope is empty, before the five-second wait begins. For
 official timing, each worker's Linux start ticks must place its birth strictly after
-the sealed terminal cutoff. For untimed JSON preparation, the same strict comparison
-uses the pre-phase census cutoff instead.
+the sealed terminal cutoff unless the following Live Delivery proof applies. For
+untimed JSON preparation, the same strict comparison uses the pre-phase census
+cutoff instead.
+
+Isolated measured Live Delivery can also settle a cohort born after measured
+work but before command exit. The successful native command records one workload
+end after every measured actor window and before the last browser and owned
+application are torn down. The phase seal binds that record to the command PID,
+round and commit. Each measured end also records both clocks on that boot. Replay
+orders the measurements, workload end and sealed terminal in each clock separately.
+Linux uptime and worker start ticks share the boot-time clock, including suspend;
+the monotonic clock excludes suspend and is never converted into boot-time ticks.
+A worker in the same 10 ms bucket as the workload end is ambiguous and is refused.
+Missing boot-time readings do not establish this proof. No baseline udev worker or
+child of that daemon may be present, and every worker in the first-after cohort must
+have been born strictly after the workload end tick. This does not establish the
+absence of transient workers outside that cohort. The ordinary post-terminal route does not require
+this evidence; historical rounds cannot use wall times to reconstruct it.
 
 Both uptime and the monotonic apparatus samples must support the wait. Cancellation
 keeps the first-after inventory and skips the second census. Exact cgroup, parent
@@ -499,16 +570,16 @@ fixture exercises actual collector lifetimes, not a complete campaign or provide
 ## JSON build, audit wait, then timing
 
 JSON first runs the actual full native --build --check-only round. Exit 1 is accepted for
-staging only if all 36 raw functional cells replay, image/CPU/source/commit configuration
+staging only if every selected app's four raw functional cells replay, image/CPU/source/commit configuration
 matches, cleanup is clean, no timing occurred and exactly the missing independent audits
 explain the failures. Anything else is a retained failed preparation, not an invented audit.
-Actual Docker image inspect records for all 18 built IDs and canonical bound source bytes
+Actual Docker image inspect records for every app/payload build and canonical bound source bytes
 are retained. Source names (including native `[id]` and `+page` route names) are mapped
 to regular content-addressed `audit-sources/blobs/<sha256>` files by the source manifest;
 they are not unsafe archive path names. Environment values are not forwarded from Docker image configuration.
-`json-audit-subject.json` binds those images, 36 identities, source/commit and both native
+`json-audit-subject.json` binds those images, every app/case identity, source/commit and both native
 and source manifests. It explicitly has qualified:false and a review-needed blocker.
-The retained image list includes the 18 app images and both actual Node/k6 tool images.
+The retained image list includes both payload images for each app and both actual Node/k6 tool images.
 If Docker omits `Config.WorkingDir`, the image evidence omits `config.workingDir` in both
 the live audit subject and saved JSON. If Docker reports it, the subject binds the exact
 value, including an empty string. Omission alone does not block review or authorize timing.

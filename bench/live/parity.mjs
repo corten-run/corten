@@ -17,9 +17,11 @@ import { captureHttp, captureHtml } from "./native-http.mjs";
 import { negativeRequests, verifyIdentity, verifyScenario } from "./admission.mjs";
 import { inspectFormat, kernelCommand } from "./measurement.mjs";
 import { verifyResources } from "./resources.mjs";
-import { fanoutJourney, fanoutProfile, kernelObservation, verifyFanout } from "./fanout.mjs";
-import { liveActorCpus, liveApplication } from "../workloads/isolated/native-roles.mjs";
-import { containerState, requireNativeCommandCpuSet, requireNativeContainerCpuSet } from "../workloads/isolated/host-lifetime.mjs";
+import { fanoutJourney, fanoutProfile, kernelObservation, verifyFanout, waitForFanoutDrain } from "./fanout.mjs";
+import { liveActorCpus, liveApplication, liveGroup } from "../workloads/isolated/native-roles.mjs";
+import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, containerState, lockBrowserDocker,
+  requireNativeCommandCpuSet, requireNativeContainerCpuSet } from "../workloads/isolated/host-lifetime.mjs";
+import { liveWorkloadClock, liveWorkloadEndFile, liveWorkloadEndSchema } from "../workloads/isolated/host-observation.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "../..");
 const nativeInstanceFormat = '{"Id":{{json .Id}},"Image":{{json .Image}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}';
@@ -60,9 +62,15 @@ export function inspectOwnedLiveContainer(docker, id) {
   assert.equal(info.Config.Labels["agent.task"], taskLabel);
   return info;
 }
-export function removeOwnedLiveContainer(docker, id) {
+export function removeOwnedLiveContainer(docker, id, dockerGate, spawn = spawnSync) {
   inspectOwnedLiveContainer(docker, id);
-  docker(["rm", "-f", "-v", id]);
+  const args = ["rm", "-f", "-v", id];
+  if (!dockerGate) { docker(args); return; }
+  const unlock = lockBrowserDocker(dockerGate, true);
+  // Keep the existing deadline, but do not wait indefinitely for a client
+  // that ignores spawnSync's default SIGTERM. Keep the gate until it settles.
+  try { command("docker", args, { killSignal: "SIGKILL" }, spawn, true); }
+  finally { unlock(); }
 }
 function beginActorWindow(isolated) {
   if (!isolated) return { finish() {} };
@@ -75,9 +83,10 @@ function beginActorWindow(isolated) {
   } };
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-function command(program, args, options = {}, spawn = spawnSync) {
+function command(program, args, options = {}, spawn = spawnSync, requireSettled = false) {
   const result = spawn(program, args, { cwd: root, encoding: "utf8", timeout: 180000, maxBuffer: 16 * 1024 * 1024, ...options });
-  if (result.status !== 0) {
+  // A sync timeout may still report exit zero if a descendant held a pipe.
+  if (result.status !== 0 || requireSettled && (result.error || result.signal !== null)) {
     const error = new Error(`${program} ${args.join(" ")}: ${result.error?.message ?? `exit ${result.status}`}\n${result.stderr?.slice(-12000) ?? ""}`);
     error.receipt = { program, args, status: result.status, signal: result.signal, error: result.error?.message,
       stdout: result.stdout, stderr: result.stderr };
@@ -293,6 +302,13 @@ export async function run({ group, out, apps: requested, build = false, round, p
 // always uses the real browser, Docker and capture code.
 export async function runLiveAdapters({ group, out, requested, build, round, profile, measure, isolated },
   { spawn = spawnSync, chromium, signal: testSignal, journey = browserJourney, fanout = fanoutJourney } = {}) {
+  const identity = process.env[browserDockerGateEnv];
+  const dockerGate = identity === undefined ? undefined : { fd: browserDockerGateChildFd, identity };
+  if (dockerGate) {
+    assert.ok(liveGroup(group) && isolated && measure && profile === "native-feed",
+      "Docker gate requires an isolated native-feed measurement");
+    assert.equal(browserDockerGateIdentity(dockerGate.fd), identity, "Docker gate anchor unavailable");
+  }
   if (isolated) requireNativeCommandCpuSet(liveActorCpus.browser);
   const apps = select(group, requested);
   const workload = workloadFor(profile);
@@ -321,6 +337,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
   await writeFile(join(out, "plan.json"), JSON.stringify(plan, null, 2));
   await writeFile(join(out, "source.diff.gz"), gzipSync(diff));
   const cells = [];
+  const retainWorkloadEnd = group === "live-delivery" && isolated && measure;
   const stop = new AbortController(), signal = testSignal ? AbortSignal.any([stop.signal, testSignal]) : stop.signal;
   const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((name) => [name, () => stop.abort(new Error(`native live runner cancelled (${name})`))]);
   for (const [name, handler] of handlers) process.on(name, handler);
@@ -351,9 +368,12 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
         const sourceSha256 = hash(JSON.stringify(sourceHashes));
         const existing = spawn("docker", ["image", "inspect", port.image], { encoding: "utf8", timeout: 15000 });
         const existingImage = existing.status === 0 ? JSON.parse(existing.stdout)[0] : undefined;
-        if (build || existingImage?.Config.Labels?.["bench.live.source-sha256"] !== sourceSha256) docker(["build", "--label", "agent.owner=codex", "--label", "agent.task=bench-parity-live",
-          "--label", `bench.live.source-sha256=${sourceSha256}`, "-t", port.image,
-          ...(port.dockerfile ? ["-f", join(context, port.dockerfile)] : []), port.rootContext ? root : context], { timeout: port.buildTimeoutMs ?? 300000 });
+        if (build || existingImage?.Config.Labels?.["bench.live.source-sha256"] !== sourceSha256) {
+          command("docker", ["build", "--label", "agent.owner=codex", "--label", "agent.task=bench-parity-live",
+            "--label", `bench.live.source-sha256=${sourceSha256}`, "-t", port.image,
+            ...(port.dockerfile ? ["-f", join(context, port.dockerfile)] : []), port.rootContext ? root : context],
+          { timeout: port.buildTimeoutMs ?? 300000 }, spawn, true);
+        }
         const built = JSON.parse(docker(["image", "inspect", port.image]))[0];
         const imageId = built.Id, imageSourceSha256 = built.Config.Labels?.["bench.live.source-sha256"];
         assert.equal(imageSourceSha256, sourceSha256, "stale/unbound native image: rerun with --build");
@@ -430,12 +450,14 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
             const receipt = { ...capture(["exec", provenance.containerId, "sh", "-c", kernelCommand(id, phase)]), instance };
             return { ...kernelObservation(receipt.stdout), receipt };
           };
-          for (const clients of fanoutProfile.clients) {
+          const settings = settingsFor(group, "normal", profile);
+          for (const [index, clients] of fanoutProfile.clients.entries()) {
             signal.throwIfAborted();
             let a;
             const actor = beginActorWindow(isolated);
+            const teardown = {};
             try {
-              const observed = await fanout(browser, base, settingsFor(group, "normal", profile), clients, port, kernelCounters, actor.recordRenderer);
+              const observed = await fanout(browser, base, settings, clients, port, kernelCounters, actor.recordRenderer, teardown);
               a = { schema: "native-live-fanout/v3", profile: fanoutProfile, app, group, provenance, qualification: files,
                 comparative: false, repeats: 1, ...observed };
               a.summary = verifyFanout(a, { app, group, provenance, qualification: files, settings: qualified[0].settings, wire: port.wire });
@@ -446,8 +468,19 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
               console.error(`${app}/fanout-${clients}: ${error.message}`);
             }
             actor.finish(a);
+            if (retainWorkloadEnd && a.schema === "native-live-fanout/v3") a.actorWindow.endedClock = liveWorkloadClock();
+            let teardownFailure = teardown.failure;
+            if (!teardownFailure && a.schema === "native-live-fanout-failure/v1"
+              && index + 1 < fanoutProfile.clients.length && !signal.aborted) {
+              teardownFailure = await waitForFanoutDrain(base, settings.maxCleanupMs, signal, teardown.deadline);
+            }
+            if (teardownFailure) a.teardownFailure = teardownFailure;
             const file = `${app}-fanout-${clients}.json.gz`, bytes = gzipSync(JSON.stringify(a));
             await writeFile(join(out, file), bytes); measurementFiles.push({ file, sha256: hash(bytes) });
+            if (teardownFailure) {
+              if (!signal.aborted) stop.abort(new Error("native fanout teardown refused"));
+              signal.throwIfAborted();
+            }
           }
         }
         signal.throwIfAborted();
@@ -471,6 +504,15 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
             ...(artifact ? { artifact } : {}), ...(measurementArtifact ? { measurementArtifact } : {}),
             reason: artifact ? `${qualified.length}/${scenarios(group).length} bounded native browser journeys passed; no load qualification`
               : adapterError?.message ?? "Cancelled before first scenario" });
+          if (retainWorkloadEnd && !signal.aborted && cells.length === plan.apps.length
+            && cells.every((c) => c.parity === "passed" && c.measurement === "complete")) {
+            // All actor windows and their manifests are complete. The last
+            // browser and application still belong to this invocation.
+            const clock = liveWorkloadClock();
+            if (clock) await writeFile(join(out, liveWorkloadEndFile), JSON.stringify({
+              schema: liveWorkloadEndSchema, round: plan.round, commit, pid: process.pid, clock,
+            }), { flag: "wx" });
+          }
         } finally {
           try { await launched?.close(); }
           finally {
@@ -480,7 +522,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
                 const actor = appActor(info, app, { startedAt: actorStart, endedAt });
                 await writeFile(join(out, `${app}-host-actor.json`), JSON.stringify(actor), { flag: "wx" });
               }
-            } finally { if (ownedId) removeOwnedLiveContainer(docker, ownedId); }
+            } finally { if (ownedId) removeOwnedLiveContainer(docker, ownedId, dockerGate, spawn); }
           }
         }
       }
