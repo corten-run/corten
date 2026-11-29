@@ -53,7 +53,10 @@
 //!    so the same stream can be cut differently for it. The class is of that head, not the stream:
 //!    the bytes from where the first request neither server answered begins are as many as the limit
 //!    ([`unanswered_from`]), whatever was sent and answered before them, and no head ends in
-//!    the first that many of them ([`head_ends`]), whatever was sent behind it.
+//!    the first that many of them ([`head_ends`]), whatever was sent behind it. Where hyper's
+//!    refusal is cut short by the fourth difference below, and so is not complete, the complete
+//!    one is hyper's replay over a wide pipe: the class holds only if that replay sent whole
+//!    what the cut began and differs from own's outcome by this class alone.
 //! 2. A chunked body with an LF that has no CR before it among its trailers is refused by
 //!    Corten's connection, which fails the body there and closes behind that request's answer,
 //!    and taken by hyper's, which reads the LF for a byte of a trailer and goes on reading
@@ -73,9 +76,11 @@
 //!    ready, hyper can close with only a prefix of a parser refusal, before the last request or
 //!    in the answer to it. Own sends the whole refusal, with the same bytes before it. A cut
 //!    before the status code is listed only if replaying the same writes to hyper over a wide
-//!    pipe reproduces own's complete outcome.
+//!    pipe reproduces own's complete outcome. Own's refusal is judged on the whole capture, and
+//!    both connections must close in the snapshot in which its end arrived.
 //! 5. Own replaces a successful `CONNECT` with an empty, unshared 501 and closes. Hyper sends
-//!    its successful tunnel head; the earlier answers are unchanged.
+//!    its successful tunnel head, complete and with CRLF line ends; the earlier answers are
+//!    unchanged, and the close is taken as in the fourth.
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
 //! paused: a client that waits for the server to go quiet waits until every task is idle, not for
@@ -729,15 +734,34 @@ fn before_partial_date(sent: &[u8]) -> &[u8] {
 }
 
 enum SwitchDifference {
-    RefusalCut { has_status: bool },
+    RefusalCut {
+        has_status: bool,
+    },
+    /// Hyper's cut begins the other of the first class's two statuses than own's refusal has.
+    LimitRefusalCut,
     ConnectRefused,
 }
 
 impl SwitchDifference {
-    fn listed(self, replay: Option<&Outcome>, own: &Outcome) -> Option<&'static str> {
+    /// `replay`: hyper's outcome for the same writes over a wide pipe, where one was taken.
+    /// `reaches`: whether the head refused in an outcome reaches the limit
+    /// ([`refused_head_reaches`]). A cut whose refusal is of a head that reaches the limit is of
+    /// the first class where the replay holds it exact: the replay sent whole what the cut began,
+    /// and differs from own's outcome by the first class alone.
+    fn listed(
+        self,
+        hyper: &Outcome,
+        replay: Option<&Outcome>,
+        own: &Outcome,
+        reaches: impl Fn(&Outcome) -> bool,
+    ) -> Option<&'static str> {
+        let held = || {
+            let replay = replay.filter(|replay| replay.wire().starts_with(before_partial_date(&hyper.wire())))?;
+            (differs(replay, own, reaches(replay)) == Verdict::Listed(LIMIT_OR_GRAMMAR)).then_some(LIMIT_OR_GRAMMAR)
+        };
         match self {
             Self::RefusalCut { has_status } if has_status || replay == Some(own) => Some(UNUSED_UPGRADE),
-            Self::RefusalCut { .. } => None,
+            Self::RefusalCut { .. } | Self::LimitRefusalCut => held(),
             Self::ConnectRefused => Some(CONNECT_REFUSED),
         }
     }
@@ -763,18 +787,24 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
             || (req.version == Some(1) && req.headers.iter().any(|line| line.name.eq_ignore_ascii_case("upgrade")));
     })?;
     let theirs = hyper_sent.strip_prefix(prior)?;
-    let parser_refusal = |status: &[u8]| {
-        last.strip_prefix(status) == Some(b"\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n".as_slice())
-    };
+    const REFUSED: &[u8] = b"\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
+    const BAD: &[u8] = b"HTTP/1.1 400 Bad Request";
+    const LONG: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large";
+    let parser_refusal = |status: &[u8]| last.strip_prefix(status) == Some(REFUSED);
     let prefix = before_partial_date(theirs);
-    if offered
-        && [b"HTTP/1.1 400 Bad Request".as_slice(), b"HTTP/1.1 414 URI Too Long", b"HTTP/1.1 431 Request Header Fields Too Large"]
-            .into_iter()
-            .any(parser_refusal)
-        && prefix.len() < last.len()
-        && last.starts_with(prefix)
-    {
-        return Some(SwitchDifference::RefusalCut { has_status: prefix.len() >= b"HTTP/1.1 400".len() });
+    let has_status = prefix.len() >= b"HTTP/1.1 400".len();
+    if offered && [BAD, b"HTTP/1.1 414 URI Too Long", LONG].into_iter().any(parser_refusal) {
+        if prefix.len() < last.len() && last.starts_with(prefix) {
+            return Some(SwitchDifference::RefusalCut { has_status });
+        }
+        // A cut of the first class's other refusal: hyper's 400 where own's is 431, or 431 where 400.
+        let other = [[BAD, REFUSED].concat(), [LONG, REFUSED].concat()].into_iter().find(|other| other != last);
+        if (parser_refusal(BAD) || parser_refusal(LONG))
+            && has_status
+            && other.is_some_and(|other| prefix.len() < other.len() && other.starts_with(prefix))
+        {
+            return Some(SwitchDifference::LimitRefusalCut);
+        }
     }
 
     let mut request_fields = [httparse::EMPTY_HEADER; 100];
@@ -792,7 +822,8 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
     }
     let mut response_fields = [httparse::EMPTY_HEADER; 100];
     let mut response = httparse::Response::new(&mut response_fields);
-    let httparse::Status::Complete(end) = response.parse(theirs).ok()? else { return None };
+    // Hyper's tunnel head is a complete head with CRLF line ends, as every listed final head is.
+    let end = response_head(theirs, &mut response)?;
     (end == theirs.len()
         && response.version == request.version
         && matches!(response.code, Some(200..=299))
@@ -1535,6 +1566,9 @@ struct Found {
     unused_upgrades: usize,
     /// Cut refusals whose status code was confirmed by replay rather than seen in the first run.
     replayed_refusals: usize,
+    /// Of the first class, the streams in which hyper cut its refusal and a replay over a wide
+    /// pipe held the cut exact.
+    replayed_limits: usize,
     connects: usize,
     first_listed: Option<String>,
     first_bare_lf: Option<String>,
@@ -1597,8 +1631,11 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         let verdict = match verdict {
             Verdict::Unlisted(_) | Verdict::Laxer(_) => {
                 if let Some(candidate) = switch_difference(&sent, &theirs, &ours) {
-                    let replay = if matches!(candidate, SwitchDifference::RefusalCut { has_status: false }) && stream.pipe != WIDE
-                    {
+                    let replays = matches!(
+                        candidate,
+                        SwitchDifference::RefusalCut { has_status: false } | SwitchDifference::LimitRefusalCut
+                    );
+                    let replay = if replays && stream.pipe != WIDE {
                         let wide = Stream { pipe: WIDE, ..stream.clone() };
                         Some(exchange(hyper, &wide).await)
                     } else {
@@ -1607,7 +1644,10 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                     if replay.as_ref() == Some(&ours) {
                         found.replayed_refusals += 1;
                     }
-                    candidate.listed(replay.as_ref(), &ours).map_or(verdict, Verdict::Listed)
+                    let reaches = |outcome: &Outcome| refused_head_reaches(&sent, outcome, limits[index % 2]);
+                    let listed = candidate.listed(&theirs, replay.as_ref(), &ours, reaches);
+                    found.replayed_limits += usize::from(listed == Some(LIMIT_OR_GRAMMAR));
+                    listed.map_or(verdict, Verdict::Listed)
                 } else {
                     verdict
                 }
@@ -1707,6 +1747,7 @@ where
         all.both_framings += found.both_framings;
         all.unused_upgrades += found.unused_upgrades;
         all.replayed_refusals += found.replayed_refusals;
+        all.replayed_limits += found.replayed_limits;
         all.connects += found.connects;
         all.first_listed = all.first_listed.or(found.first_listed);
         all.first_bare_lf = all.first_bare_lf.or(found.first_bare_lf);
@@ -1730,6 +1771,7 @@ fn report(seed: u64, found: &Found) {
         both_framings,
         unused_upgrades,
         replayed_refusals,
+        replayed_limits,
         connects,
         first_listed,
         first_bare_lf,
@@ -1740,7 +1782,7 @@ fn report(seed: u64, found: &Found) {
     } = found;
     let limit_or_grammar = listed - bare_lfs - both_framings - unused_upgrades - connects;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
         failures.len()
     );
     for first in [first_listed, first_bare_lf, first_both, first_unused_upgrade, first_connect].into_iter().flatten() {
@@ -1859,7 +1901,7 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     let short = outcome(&format!("{prior}HTTP/1.1 400 Bad Request\r\nconnection: clo"));
     let whole = outcome(&format!("{prior}{refused}"));
     let switch_difference = |sent: &[u8], hyper: &Outcome, own: &Outcome| {
-        self::switch_difference(sent, hyper, own).and_then(|candidate| candidate.listed(None, own))
+        self::switch_difference(sent, hyper, own).and_then(|candidate| candidate.listed(hyper, None, own, |_| true))
     };
     assert_eq!(switch_difference(offer.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
     for cut in ["", "HTTP/1.1 ", "HTTP/1.1 40"] {
@@ -1867,9 +1909,57 @@ fn the_gate_lists_only_the_exact_switch_differences() {
         assert_eq!(switch_difference(offer.as_bytes(), &cut, &whole), None);
         let candidate = || self::switch_difference(offer.as_bytes(), &cut, &whole).unwrap();
         let success = outcome(&format!("{prior}{prior}"));
-        assert_eq!(candidate().listed(Some(&success), &whole), None, "a dropped success is not a refusal");
-        assert_eq!(candidate().listed(Some(&whole), &whole), Some(UNUSED_UPGRADE));
+        assert_eq!(candidate().listed(&cut, Some(&success), &whole, |_| true), None, "a dropped success is not a refusal");
+        assert_eq!(candidate().listed(&cut, Some(&whole), &whole, |_| true), Some(UNUSED_UPGRADE));
     }
+    // A refusal split across the two snapshots is judged on the whole capture, and its close in
+    // the snapshot its end arrived in.
+    let split = |before: &str, after: &str, closed_after: bool| Outcome {
+        before: format!("{prior}{before}").as_str().into(),
+        closed: false,
+        after: after.into(),
+        closed_after,
+    };
+    let (status, rest) = refused.split_at("HTTP/1.1 400 Bad Request\r\n".len());
+    let whole_split = split(status, rest, true);
+    assert_eq!(switch_difference(offer.as_bytes(), &split(status, "connection: clo", true), &whole_split), Some(UNUSED_UPGRADE));
+    assert_eq!(switch_difference(offer.as_bytes(), &split(status, "connection: clo", true), &split(status, rest, false)), None);
+
+    // Stream 28203 of the seed: behind an unused `Upgrade`, a head that reaches the limit is
+    // refused with 431 by own and with 400 by hyper, which cut its refusal over a narrow pipe.
+    // That is of the first class only where hyper's replay over a wide pipe sent whole what the
+    // cut began, and differs from own's outcome by the first class alone.
+    let long = refused.replace("400 Bad Request", "431 Request Header Fields Too Large");
+    let cut_bad = || outcome(&format!("{prior}HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n"));
+    let (cut_bad, whole_long) = (cut_bad(), outcome(&format!("{prior}{long}")));
+    let limit_cut = |hyper: &Outcome, replay: &Outcome, reaches: bool| {
+        self::switch_difference(offer.as_bytes(), hyper, &whole_long)
+            .and_then(|candidate| candidate.listed(hyper, Some(replay), &whole_long, |_| reaches))
+    };
+    assert_eq!(limit_cut(&cut_bad, &whole, true), Some(LIMIT_OR_GRAMMAR));
+    // A cut before the status code is held by its replay the same way.
+    assert_eq!(limit_cut(&outcome(&format!("{prior}HTTP/1.1 4")), &whole, true), Some(LIMIT_OR_GRAMMAR));
+    // Not without a replay, nor of a head short of the limit.
+    assert_eq!(switch_difference(offer.as_bytes(), &cut_bad, &whole_long), None);
+    assert_eq!(limit_cut(&cut_bad, &whole, false), None, "a head short of the limit");
+    // Not where the replay does not hold the cut exact: it answered with the other status, cut
+    // its refusal too, or differs from own's outcome in anything else.
+    let not_held = [
+        ("a replay with the other status", outcome(&format!("{prior}{long}"))),
+        (
+            "a replay that is cut too",
+            outcome(&format!("{prior}HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n")),
+        ),
+        ("a replay with another answer before", outcome(&format!("{}{refused}", prior.replace("hi", "no")))),
+        ("a replay left open", Outcome { closed: false, ..outcome(&format!("{prior}{refused}")) }),
+    ];
+    for (name, replay) in not_held {
+        assert_eq!(limit_cut(&cut_bad, &replay, true), None, "{name}");
+    }
+    // Not behind no unused `Upgrade`, nor where hyper's cut is of no head-limit refusal.
+    assert!(self::switch_difference(get.as_bytes(), &cut_bad, &whole_long).is_none());
+    let cut_other = outcome(&format!("{prior}HTTP/1.1 414 URI Too Long\r\nconnection: clo"));
+    assert!(self::switch_difference(offer.as_bytes(), &cut_other, &whole_long).is_none());
     assert_eq!(switch_difference(get.as_bytes(), &short, &whole), None);
     assert_eq!(switch_difference(offer.as_bytes(), &whole, &short), None);
     // A refused `CONNECT` leaves hyper an upgrade ready as well.
@@ -1902,6 +1992,9 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert_eq!(switch_difference(stream.as_bytes(), &tunnel_sent, &body), None);
     let changed = outcome(&format!("{}{tunnel}", prior.replace("hi", "no")));
     assert_eq!(switch_difference(stream.as_bytes(), &changed, &refused), None);
+    // Hyper's tunnel head must be a complete head with CRLF line ends.
+    let bare = outcome(&format!("{prior}{}", tunnel.replace("\r\n", "\n")));
+    assert_eq!(switch_difference(stream.as_bytes(), &bare, &refused), None, "a tunnel head with bare LF line ends");
     assert_eq!(
         switch_difference(
             stream.as_bytes(),
