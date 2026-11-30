@@ -1,95 +1,127 @@
-import { base, skip, check } from "./helpers.mjs";
+import { base, skip, check, driverStep, withCleanup, withPage } from "./helpers.mjs";
+
+/**
+ * @param {import("@playwright/test").Page} page
+ * @param {string} name
+ * @param {(collect: (what: string) => Promise<void>) => Promise<void>} run
+ */
+async function withHeapCollection(page, name, run) {
+  const cdp = await driverStep(`${name}: open CDP session`, page.context().newCDPSession(page));
+  await withCleanup(() => run(async (what) => {
+    for (let pass = 1; pass <= 2; pass++) {
+      await driverStep(`${name}: collect garbage ${pass}/2 (${what})`, cdp.send("HeapProfiler.collectGarbage"));
+    }
+  }), () => driverStep(`${name}: detach CDP session`, cdp.detach()));
+}
 
 /** @param {import("@playwright/test").Browser} browser */
 async function detachedScreens(browser) {
   const name = "dirty detached screens are collectible without leaving the document";
   if (browser.browserType().name() !== "chromium") return skip(name, "requires Chromium's garbage collection probe");
-  const context = await browser.newContext();
-  try {
-    const page = await context.newPage();
-    await page.goto(`${base}/alerts`);
-    const cdp = await context.newCDPSession(page);
+  await withPage(browser, name, async (page) => {
+    await driverStep("detached screens: open Alerts", page.goto(`${base}/alerts`));
     const counts = [];
-    for (let i = 0; i < 5; i++) {
-      await page.evaluate(() => {
-        const w = /** @type {Window & { fieldProbes?: WeakRef<Element>[][], heldScreens?: Element[] }} */ (window);
-        const probes = w.fieldProbes ??= [[], [], []];
-        const main = /** @type {HTMLElement} */ (document.querySelector("main"));
-        for (const [kind, group] of probes.entries()) {
-          const screen = document.createElement("section");
-          const field = document.createElement("input");
-          screen.append(field);
-          main.append(screen);
-          field.value = "edited";
-          if (kind !== 1) field.dispatchEvent(new Event("input", { bubbles: true }));
-          if (kind === 2) (w.heldScreens ??= []).push(screen);
-          group.push(new WeakRef(screen));
-          screen.remove();
-        }
-      });
-      await cdp.send("HeapProfiler.collectGarbage");
-      await cdp.send("HeapProfiler.collectGarbage");
-      counts.push(await page.evaluate(() => /** @type {Window & { fieldProbes?: WeakRef<Element>[][] }} */ (window).fieldProbes?.map((group) => group.filter((ref) => ref.deref()).length)));
-    }
-    check(name, counts.every((n, i) => n?.[0] === 0 && n[1] === 0 && n[2] === i + 1), JSON.stringify({ dirtyUntypedHeld: counts }));
-  } finally {
-    await context.close();
-  }
+    await withHeapCollection(page, "detached screens", async (collect) => {
+      for (let i = 0; i < 5; i++) {
+        const cycle = `detached screens: cycle ${i + 1}`;
+        await driverStep(`${cycle}: remove screens`, page.evaluate(() => {
+          const w = /** @type {Window & { screenProbes?: WeakRef<Element>[][], heldScreens?: Element[] }} */ (window);
+          const probes = w.screenProbes ??= [[], [], []];
+          const main = /** @type {HTMLElement} */ (document.querySelector("main"));
+          for (const [kind, group] of probes.entries()) {
+            const screen = document.createElement("section");
+            const field = document.createElement("input");
+            screen.append(field);
+            main.append(screen);
+            field.value = "edited";
+            if (kind !== 1) field.dispatchEvent(new Event("input", { bubbles: true }));
+            if (kind === 2) (w.heldScreens ??= []).push(screen);
+            group.push(new WeakRef(screen));
+            screen.remove();
+          }
+        }));
+        // Only leaves leave in this batch, so a subtree sweep cannot mask a missed direct removal.
+        await driverStep(`${cycle}: remove and adopt individual fields`, page.evaluate(() => {
+          const w = /** @type {Window & { leafProbes?: WeakRef<Element>[] }} */ (window);
+          const probes = w.leafProbes ??= [];
+          const main = /** @type {HTMLElement} */ (document.querySelector("main"));
+          const elsewhere = document.implementation.createHTMLDocument();
+          for (const adopt of [false, true]) {
+            const field = document.createElement("input");
+            main.append(field);
+            field.value = "edited";
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+            probes.push(new WeakRef(field));
+            if (adopt) {
+              elsewhere.body.append(field);
+              if (!field.isConnected || field.ownerDocument === document) throw Error("field was not adopted into a connected document");
+            } else field.remove();
+          }
+        }));
+        await collect(`cycle ${i + 1}`);
+        counts.push(await driverStep(`${cycle}: read weak probes`, page.evaluate(() => {
+          const w = /** @type {Window & { screenProbes?: WeakRef<Element>[][], leafProbes?: WeakRef<Element>[] }} */ (window);
+          return { screens: w.screenProbes?.map((group) => group.filter((ref) => ref.deref()).length),
+            leaves: w.leafProbes?.filter((ref) => ref.deref()).length };
+        })));
+      }
+    });
+    check(name, counts.every(({ screens, leaves }, i) => screens?.[0] === 0 && screens[1] === 0 && screens[2] === i + 1 && leaves === 0),
+      JSON.stringify({ screenOrder: "dirty,untyped,held", counts }));
+  });
 }
 
 /** @param {import("@playwright/test").Browser} browser */
 async function reinsertedField(browser) {
-  const context = await browser.newContext();
-  try {
-    const page = await context.newPage();
-    await page.goto(`${base}/news`);
-    await page.evaluate(() => {
+  const name = "back and forward preserve both a still-live dirty field and one detached and returned between tasks";
+  await withPage(browser, name, async (page) => {
+    await driverStep("reinserted field: open News", page.goto(`${base}/news`));
+    await driverStep("reinserted field: mark original document", page.evaluate(() => {
       /** @type {Window & { originalDocument?: Document }} */ (window).originalDocument = document;
-    });
-    await page.click('header nav a[href="/alerts"]');
-    await page.selectOption("#alert-form select", "SOLR");
-    await page.fill("#alert-form input[name=above]", "234.56");
-    await page.evaluate(() => {
+    }));
+    await driverStep("reinserted field: open Alerts", page.click('header nav a[href="/alerts"]'));
+    await driverStep("reinserted field: select a stock", page.selectOption("#alert-form select", "SOLR"));
+    await driverStep("reinserted field: fill the price", page.fill("#alert-form input[name=above]", "234.56"));
+    await driverStep("reinserted field: move the select and remove the price subtree", page.evaluate(() => {
       const w = /** @type {Window & { detachedField?: Element }} */ (window);
+      const form = /** @type {Element} */ (document.querySelector("#alert-form"));
+      const select = /** @type {Element} */ (form.querySelector("select"));
+      select.remove();
+      form.prepend(select);
       const field = /** @type {Element} */ (document.querySelector('#alert-form input[name="above"]'));
       const wrapper = document.createElement("div");
       field.before(wrapper);
       wrapper.append(field);
       w.detachedField = wrapper;
       wrapper.remove();
-    });
+    }));
     // A later browser task, after the removal observer, returns the *same* field without typing.
-    await page.evaluate(() => {
+    await driverStep("reinserted field: return the same price subtree", page.evaluate(() => {
       const w = /** @type {Window & { detachedField?: Element }} */ (window);
       /** @type {Element} */ (document.querySelector("#alert-form")).append(/** @type {Element} */ (w.detachedField));
       delete w.detachedField;
-    });
+    }));
     if (browser.browserType().name() === "chromium") {
-      const cdp = await context.newCDPSession(page);
-      await cdp.send("HeapProfiler.collectGarbage");
-      await cdp.send("HeapProfiler.collectGarbage");
-      await cdp.detach();
+      await withHeapCollection(page, "reinserted field", (collect) => collect("after reinsertion"));
     }
-    const readRestored = async () => {
-      await page.waitForSelector("#alert-form");
-      return {
-        sameDocument: await page.evaluate(() => /** @type {Window & { originalDocument?: Document }} */ (window).originalDocument === document),
-        selected: await page.inputValue("#alert-form select"),
-        above: await page.inputValue("#alert-form input[name=above]"),
-      };
+    const readRestored = async (/** @type {string} */ direction) => {
+      await driverStep(`reinserted field: wait for Alerts on ${direction}`, page.waitForSelector("#alert-form"));
+      return driverStep(`reinserted field: read values on ${direction}`, page.evaluate(() => ({
+        sameDocument: /** @type {Window & { originalDocument?: Document }} */ (window).originalDocument === document,
+        selected: /** @type {HTMLSelectElement} */ (document.querySelector("#alert-form select")).value,
+        above: /** @type {HTMLInputElement} */ (document.querySelector("#alert-form input[name=above]")).value,
+      })));
     };
-    await page.goBack();
-    await page.waitForFunction(() => document.title === "News | Watchlist");
-    await page.goForward();
-    const forward = await readRestored();
-    await page.click('header nav a[href="/news"]');
-    await page.waitForFunction(() => document.title === "News | Watchlist");
-    await page.goBack();
-    const back = await readRestored();
-    check("back and forward preserve both a still-live dirty field and one detached and returned between tasks", [forward, back].every((f) => f.sameDocument && f.selected === "SOLR" && f.above === "234.56"), JSON.stringify({ forward, back }));
-  } finally {
-    await context.close();
-  }
+    await driverStep("reinserted field: traverse back to News", page.goBack());
+    await driverStep("reinserted field: wait for News on Back", page.waitForFunction(() => document.title === "News | Watchlist"));
+    await driverStep("reinserted field: traverse forward to Alerts", page.goForward());
+    const forward = await readRestored("Forward");
+    await driverStep("reinserted field: follow the News link", page.click('header nav a[href="/news"]'));
+    await driverStep("reinserted field: wait for linked News", page.waitForFunction(() => document.title === "News | Watchlist"));
+    await driverStep("reinserted field: traverse back to Alerts", page.goBack());
+    const back = await readRestored("Back");
+    check(name, [forward, back].every((f) => f.sameDocument && f.selected === "SOLR" && f.above === "234.56"), JSON.stringify({ forward, back }));
+  });
 }
 
 export async function history(swaps, browser, noSwaps, errors) {

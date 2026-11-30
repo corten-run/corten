@@ -784,7 +784,6 @@ function sweep() {
     group.delete(el);
     life?.abort();
   }
-  releaseTyped();
 }
 
 /**
@@ -802,6 +801,8 @@ let patching = 0;
  * @param {MutationRecord[]} records
  */
 function observed(records) {
+  // Read removed subtrees before wiring new markup can run app code and move their children.
+  if (typedFields.size) releaseRemovedTyped(records);
   let removed = false;
   /** The names of the refs of the elements that joined. @type {Set<string>} */
   const names = new Set();
@@ -3090,10 +3091,26 @@ for (const type of ["input", "change"])
  * without holding their old subtree alive. @type {WeakSet<Element> | undefined} */
 let detachedTyped;
 
-function releaseTyped() {
-  for (const field of typedFields) if (!inPage(field) || field.ownerDocument !== document) {
+/** @param {Element} field */
+function releaseTyped(field) {
+  if (!holds(document, field)) {
     (detachedTyped ??= new WeakSet()).add(field);
     typedFields.delete(field);
+  }
+}
+
+/** @param {MutationRecord[]} records */
+function releaseRemovedTyped(records) {
+  for (const { removedNodes } of records) for (const node of removedNodes) {
+    if (Reflect.get(Node.prototype, "nodeType", node) !== Node.ELEMENT_NODE) continue;
+    const el = /** @type {Element} */ (node);
+    // A leaf can only take itself out. A removed subtree can take many fields, so check the
+    // dirty index once rather than walking the subtree's possibly untouched controls.
+    if (Reflect.get(elementOwn, "firstElementChild", el)) {
+      for (const field of typedFields) releaseTyped(field);
+      return;
+    }
+    if (typedFields.has(el)) releaseTyped(el);
   }
 }
 
