@@ -39,6 +39,11 @@ export async function svgNavigation(browser, report = check, bundle) {
       if (from !== origin) return route.abort();
       if (path === "/runtime.js") return route.fulfill({ contentType: "text/javascript", body: runtime });
       if (path === "/favicon.ico") return route.fulfill({ status: 204 });
+      if (path === "/ties") return route.fulfill({ contentType: "text/html", headers: csp, body: `<!doctype html>${shell}<main>
+        <a href="/other" data-nav data-nav-group="ties+" data-nav-order="-" data-nav-also="/ties">Alias</a>
+        <a href="/ties" data-nav data-nav-group="ties+" data-nav-order="1">Later entry</a>
+        <svg><a id="svg-winner" href="/ties" data-nav data-nav-group="ties+" data-nav-order="0"><text>Winner</text></a></svg>
+        <a id="html-copy" href="/ties" data-nav data-nav-group="ties+" data-nav-order="0">Same entry</a></main>` });
       if (path === "/adopt") return route.fulfill({ contentType: "text/html", headers: csp,
         body: `<!doctype html>${shell}<iframe></iframe><main><a href="/adopt/after" data-no-prefetch>Next</a></main>` });
       if (path === "/adopt/after") return route.fulfill({ contentType: "text/html", headers: { "corten-page": "1" }, body: "<h1>After adoption</h1>" });
@@ -139,6 +144,10 @@ export async function svgNavigation(browser, report = check, bundle) {
       }
     }
 
+    await page.goto(`${origin}/ties`);
+    const winners = await page.locator("main [aria-current=page]").evaluateAll((links) => links.map((link) => link.id));
+    report("HTML and SVG copies agree on one winning entry ahead of an alias and a later entry",
+      winners.join() === "svg-winner,html-copy" && !errors.length, JSON.stringify({ winners, errors }));
     for (const [i, test] of baseCases.entries()) {
       errors.length = 0;
       await page.setExtraHTTPHeaders({ "x-base-case": String(i) });
