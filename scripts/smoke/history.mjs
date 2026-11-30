@@ -40,7 +40,7 @@ async function detachedScreens(browser) {
             screen.remove();
           }
         }));
-        // Only leaves leave in this batch, so a subtree sweep cannot mask a missed direct removal.
+        // Exercise direct field removal and adoption separately from removal of a whole screen.
         await driverStep(`${cycle}: remove and adopt individual fields`, page.evaluate(() => {
           const w = /** @type {Window & { leafProbes?: WeakRef<Element>[] }} */ (window);
           const probes = w.leafProbes ??= [];
@@ -71,10 +71,15 @@ async function detachedScreens(browser) {
   });
 }
 
-/** @param {import("@playwright/test").Browser} browser */
-async function reinsertedField(browser) {
-  const name = "back and forward preserve both a still-live dirty field and one detached and returned between tasks";
+/** @param {import("@playwright/test").Browser} browser @param {boolean} [withoutWeakRef] */
+async function reinsertedField(browser, withoutWeakRef = false) {
+  const name = "back and forward preserve both a still-live dirty field and one detached and returned between tasks" +
+    (withoutWeakRef ? " without WeakRef" : "");
   await withPage(browser, name, async (page) => {
+    if (withoutWeakRef) await driverStep("reinserted field: hide WeakRef before runtime startup", page.addInitScript(() => {
+      Reflect.deleteProperty(globalThis, "WeakRef");
+      if (typeof WeakRef !== "undefined") throw Error("WeakRef is still available");
+    }));
     await driverStep("reinserted field: open News", page.goto(`${base}/news`));
     await driverStep("reinserted field: mark original document", page.evaluate(() => {
       /** @type {Window & { originalDocument?: Document }} */ (window).originalDocument = document;
@@ -101,9 +106,7 @@ async function reinsertedField(browser) {
       /** @type {Element} */ (document.querySelector("#alert-form")).append(/** @type {Element} */ (w.detachedField));
       delete w.detachedField;
     }));
-    if (browser.browserType().name() === "chromium") {
-      await withHeapCollection(page, "reinserted field", (collect) => collect("after reinsertion"));
-    }
+    await driverStep("reinserted field: collect garbage after reinsertion", page.requestGC());
     const readRestored = async (/** @type {string} */ direction) => {
       await driverStep(`reinserted field: wait for Alerts on ${direction}`, page.waitForSelector("#alert-form"));
       return driverStep(`reinserted field: read values on ${direction}`, page.evaluate(() => ({
@@ -116,11 +119,27 @@ async function reinsertedField(browser) {
     await driverStep("reinserted field: wait for News on Back", page.waitForFunction(() => document.title === "News | Watchlist"));
     await driverStep("reinserted field: traverse forward to Alerts", page.goForward());
     const forward = await readRestored("Forward");
+    await driverStep("reinserted field: collect garbage after a history redraw", page.requestGC());
     await driverStep("reinserted field: follow the News link", page.click('header nav a[href="/news"]'));
     await driverStep("reinserted field: wait for linked News", page.waitForFunction(() => document.title === "News | Watchlist"));
     await driverStep("reinserted field: traverse back to Alerts", page.goBack());
     const back = await readRestored("Back");
     check(name, [forward, back].every((f) => f.sameDocument && f.selected === "SOLR" && f.above === "234.56"), JSON.stringify({ forward, back }));
+    const patched = await driverStep("reinserted field: replace the edited form without another input event", page.evaluate(async () => {
+      const { patch } = await import("corten");
+      const form = /** @type {HTMLFormElement} */ (document.querySelector("#alert-form"));
+      /** @type {HTMLInputElement} */ (form.querySelector("input[name=above]")).value = "345.67";
+      await patch(__html(form.outerHTML));
+      return form !== document.querySelector("#alert-form");
+    }));
+    await driverStep("reinserted field: collect garbage after the patch", page.requestGC());
+    await driverStep("reinserted field: leave the patched page", page.click('header nav a[href="/news"]'));
+    await driverStep("reinserted field: wait for News after patch", page.waitForFunction(() => document.title === "News | Watchlist"));
+    await driverStep("reinserted field: traverse back to patched Alerts", page.goBack());
+    const afterPatch = await readRestored("Back after patch");
+    check(`${name}: edits carried over to replacement controls still count`,
+      patched && afterPatch.sameDocument && afterPatch.selected === "SOLR" && afterPatch.above === "345.67",
+      JSON.stringify({ patched, afterPatch }));
   });
 }
 
@@ -130,6 +149,7 @@ export async function history(swaps, browser, noSwaps, errors) {
   // browser does without the script; the page is still drawn again from the server.
   if (swaps) {
     await reinsertedField(browser);
+    if (browser.browserType().name() === "chromium") await reinsertedField(browser, true);
     const typedPage = await (await browser.newContext()).newPage();
     await typedPage.goto(`${base}/alerts`);
     const drawn = await typedPage.inputValue("#alert-form select");
@@ -327,6 +347,17 @@ export async function history(swaps, browser, noSwaps, errors) {
         f.dispatchEvent(new Event("input", { bubbles: true }));
       }
     });
+    await driverStep("many edited fields: detach an edited field after overflow", manyPage.evaluate(() => {
+      const f = /** @type {HTMLInputElement} */ (document.querySelector("#many-69"));
+      /** @type {Window & { manyDetached?: HTMLInputElement }} */ (window).manyDetached = f;
+      f.remove();
+    }));
+    await driverStep("many edited fields: return the same field without a new event", manyPage.evaluate(() => {
+      const w = /** @type {Window & { manyDetached?: HTMLInputElement }} */ (window);
+      document.querySelector("#alert-form")?.append(/** @type {HTMLInputElement} */ (w.manyDetached));
+      delete w.manyDetached;
+    }));
+    await driverStep("many edited fields: collect garbage before history capture", manyPage.requestGC());
     await manyPage.click('header nav a[href="/news"]');
     await manyPage.waitForFunction(() => document.title === "News | Watchlist");
     await manyPage.goBack();

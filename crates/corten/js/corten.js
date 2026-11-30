@@ -801,8 +801,6 @@ let patching = 0;
  * @param {MutationRecord[]} records
  */
 function observed(records) {
-  // Read removed subtrees before wiring new markup can run app code and move their children.
-  if (typedFields.size) releaseRemovedTyped(records);
   let removed = false;
   /** The names of the refs of the elements that joined. @type {Set<string>} */
   const names = new Set();
@@ -1501,7 +1499,7 @@ function replaceKeeping(root, fresh, sent, took, focus = true, within) {
     const file = f instanceof HTMLInputElement && field.type === "file";
     const to = now !== undefined && (now !== (sent?.has(f) ? sent.get(f) : stateOf(f, true)) || (file && !took)) && counterpart(root, fresh, f, true, ids);
     if (!to || localNameOf(to) !== localNameOf(f)) continue;
-    typedFields.add(to);
+    markTyped(to);
     // An input, as `f` is: the names are the same.
     if (file) files.push([/** @type {HTMLInputElement} */ (to), field.files]);
     else if (f instanceof HTMLSelectElement) {
@@ -1634,8 +1632,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     const key = navigation?.currentEntry?.key;
     if (key && drawnFor && (drawnFor !== key || traverse)) remember(drawnFor, main);
     if (key) drawnFor = key;
-    typedFields.clear();
-    detachedTyped = undefined;
+    typedFields = typedRefs = undefined;
     // Back or forward to an entry: what the user typed there and had not sent, put in before the
     // page joins, so a component that reads its fields as it connects reads them.
     const typed = traverse ? typedIn.get(key ?? "") : undefined;
@@ -3077,42 +3074,33 @@ navigation?.addEventListener("currententrychange", () => {
 });
 
 /**
- * The fields an `input` or `change` was seen on (the user's, or one a script dispatched) since
- * `<main>` was drawn, and those the runtime gave the user's state back to: the only ones
- * `remember` reads. Detached fields leave this index at the end of their mutation batch.
- * A value a script sets fires neither unless the script dispatches them.
- * @type {Set<Element>}
+ * Fields edited since this draw, including those the runtime gave the user's state back to.
+ * A script's assignment only counts if it dispatches `input` or `change`. Keep identity without
+ * keeping fields alive. A short index skips a DOM query for sparse edits; on overflow (or
+ * without WeakRef), history capture walks the current controls instead.
+ * @type {WeakSet<Element> | undefined}
  */
-const typedFields = new Set();
-for (const type of ["input", "change"])
-  document.addEventListener(type, (event) => event.target instanceof Element && typedFields.add(event.target), { capture: true, passive: true });
-
-/** Dirty fields that left the document may rejoin before a history read. Remember their identity
- * without holding their old subtree alive. @type {WeakSet<Element> | undefined} */
-let detachedTyped;
+let typedFields;
+/** @type {WeakRef<Element>[] | undefined} */
+let typedRefs;
 
 /** @param {Element} field */
-function releaseTyped(field) {
-  if (!holds(document, field)) {
-    (detachedTyped ??= new WeakSet()).add(field);
-    typedFields.delete(field);
+function markTyped(field) {
+  if (!navigation) return;
+  if (!typedFields) {
+    typedFields = new WeakSet();
+    if (typeof WeakRef === "function") typedRefs = [];
   }
+  if (typedRefs) {
+    if (typedFields.has(field)) return;
+    if (typedRefs.length < 64) typedRefs.push(new WeakRef(field));
+    else typedRefs = undefined;
+  }
+  typedFields.add(field);
 }
 
-/** @param {MutationRecord[]} records */
-function releaseRemovedTyped(records) {
-  for (const { removedNodes } of records) for (const node of removedNodes) {
-    if (Reflect.get(Node.prototype, "nodeType", node) !== Node.ELEMENT_NODE) continue;
-    const el = /** @type {Element} */ (node);
-    // A leaf can only take itself out. A removed subtree can take many fields, so check the
-    // dirty index once rather than walking the subtree's possibly untouched controls.
-    if (Reflect.get(elementOwn, "firstElementChild", el)) {
-      for (const field of typedFields) releaseTyped(field);
-      return;
-    }
-    if (typedFields.has(el)) releaseTyped(el);
-  }
-}
+if (navigation) for (const type of ["input", "change"])
+  document.addEventListener(type, (event) => event.target instanceof Element && markTyped(event.target), { capture: true, passive: true });
 
 /**
  * A field whose state the browser does not keep for its history entry: a password, a file, one with
@@ -3143,16 +3131,12 @@ const fieldDrawn = (f) => {
  * @param {string} key @param {Element} main
  */
 function remember(key, main) {
-  // Only if dirty fields left since the last draw might there be a reinserted field to find.
-  if (detachedTyped) {
-    for (const field of queryAll(main, "input, textarea, select"))
-      if (detachedTyped.has(field)) typedFields.add(field);
-  }
+  const candidates = typedRefs?.map((ref) => ref.deref()) ?? (typedFields ? queryAll(main, "input, textarea, select") : []);
   /** @type {[Element, string, string, string][]} */
   const fields = [];
-  for (const f of typedFields) {
+  for (const f of candidates) {
     // Through matchesOf: `f` is any target of an input or change event, a form among them.
-    if (!matchesOf(f, "input, textarea, select") || !main.contains(f) || unkept(f)) continue;
+    if (!f || (!typedRefs && !typedFields?.has(f)) || !matchesOf(f, "input, textarea, select") || !main.contains(f) || unkept(f)) continue;
     const now = stateOf(f);
     const name = f.getAttribute("name");
     const at = f.id ? `#${CSS.escape(f.id)}` : name ? named(f, name) : "";
@@ -3190,7 +3174,7 @@ function putTyped(content, typed) {
     if (f instanceof HTMLSelectElement) Array.from(f.options, (o, i) => (o.selected = state[i] === "1"));
     else if (/^(checkbox|radio)$/.test(/** @type {HTMLInputElement} */ (f).type)) /** @type {HTMLInputElement} */ (f).checked = state === "true";
     else /** @type {HTMLInputElement} */ (f).value = state;
-    typedFields.add(f);
+    markTyped(f);
   }
 }
 
