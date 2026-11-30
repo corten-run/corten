@@ -127,10 +127,12 @@ Evidence is not a publication gate; Release calls CI only.
 They need Node 24 or later, the installed pinned Playwright Chromium, current Git,
 the full repository history and the integrity-checked npm cache used by `npm ci` and
 `npm --prefix bench ci`.
-The portable jobs use the existing Git-capable Playwright image and serial test files;
+The scope and portable jobs run on hosted Ubuntu 26.04. The portable jobs use the
+existing Git-capable Noble Playwright image and serial test files;
 they do not mount a Docker socket or qualify native framework images. A separate
-required native Linux job runs disposable kernel fixtures on the runner host, not
-an official campaign or framework performance test. Editing the author-side Request Cost
+required native Linux job stays on Ubuntu 24.04 so it exercises the SSH ingress check
+specific to Noble's nftables 1.0.9. Its disposable kernel fixtures run on the host;
+they are not an official campaign or framework performance test. Editing the author-side Request Cost
 reader or its unit test runs portable evidence checks, but does not by itself select this
 native job. The benchmark producer and kernel fixtures still select it.
 

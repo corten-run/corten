@@ -39,7 +39,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
       && github.workflow_ref == format('{0}/.github/workflows/ci.yml@refs/heads/main', github.repository)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 1
     steps:
       - name: Stop a superseded main push
