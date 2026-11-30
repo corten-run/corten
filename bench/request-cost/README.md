@@ -35,8 +35,8 @@ item 2 asks for cycles under load as well, which this kit does not give.
 ## The cases
 
 Each case measures one request. The `api` and `pages` configurations keep every `App` default
-unless a case asks for Corten's own connection: the former has an API and no pages; the latter has
-pages and no API. The `public-page` configuration serves the same document as `pages` at the
+unless a case asks for Corten's own connection or access logging. The former has an API and no
+pages; the latter has pages and no API. The `public-page` configuration serves the same document as `pages` at the
 same address, but the handler returns `Public<HtmlResult>` and `kept_answers(0)` disables the
 store. Each request therefore measures public-page handling, not a cache hit. All configurations answer
 to the names an app answers to by default (`localhost`, a name under it and IP addresses) but in
@@ -47,6 +47,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | --- | --- | --- | --- |
 | `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
+| `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
+| `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
@@ -88,6 +90,14 @@ the environment the kit runs in holds, so the cases without `-own` count what th
 before the switch was a case. The probe's `READY` line says which mode it applied. A switch-on
 run requires `own_http1=on` on that line; a probe that omits the mode can only be used for
 switch-off runs.
+
+**The access-log cases.** `get-log` and `get-10-log-own` count producing the `corten::access`
+INFO event, not formatting it or writing it to a terminal. Only these cases start the probe with
+`PROBE_ACCESS_LOG=1`. The probe then installs an access-only tracing subscriber that discards
+accepted events and sets `App::access_log(true)`. The other cases leave the app's access log off
+and retain `serve_on`'s default subscriber. Each log case adds one answer capture, three depth-one
+instruction windows and one allocation window per build. The hosted job adds no depth-16 or idle
+runs for them.
 
 The split case sends one request at a time. Outside Valgrind, after each nonfinal write the
 client uses Linux `ss -ti` (iproute2) to check the probe's endpoint: it must have received
@@ -928,11 +938,11 @@ for them.
 
 | File | What it holds |
 | --- | --- |
-| `requests.test.mjs` | Each case's request byte for byte, its `HOSTS` and whether it turns `App::own_http1` on, and the answer it must get, splitting a connection's bytes into answers, the masking |
+| `requests.test.mjs` | Each case's request byte for byte, its `HOSTS`, switch and access-log settings, and the answer it must get, splitting a connection's bytes into answers, the masking |
 | `figures.test.mjs` | The arithmetic of a count and of an idle reading, and when a window or a run is refused |
 | `allocations.test.mjs` | Reading a profile |
 | `probe.test.mjs` | The client against a stand-in server: every request sent, whole batches at a depth, an answer that is not the case's refused, an answer that never comes |
-| `run.test.mjs` | `count.mjs` and `idle.mjs` against the stand-ins: the counted window and thread, per-case `HOSTS` and `PROBE_OWN_HTTP1`, observer-on allocator readings, and refusals, including what a probe without the switch leaves |
+| `run.test.mjs` | `count.mjs` and `idle.mjs` against the stand-ins: the counted window and thread, per-case `HOSTS`, `PROBE_OWN_HTTP1` and `PROBE_ACCESS_LOG`, observer-on allocator readings, and refusals, including what a probe without the switch leaves |
 | `build.test.mjs` | `build.sh` with a stand-in Cargo: refused directories and lockfile versions, failure leaving neither binary nor capability record, and the diagnostic that permits `own-http1` to be disabled. Also pins the probe markup's source positions |
 | `compare.test.mjs` | `compare.mjs` against two builds' directories: budgets, the four-page idle floor and larger base spans, undecidable idle readings, malformed or missing evidence, build failures and timeouts, declarations and checksums, verified switch absence and invalid head evidence, and the separate allocator report |
 | `job.test.mjs` | `job.sh` with stand-ins in a checkout made for it: merge base, checksums and capability records, build failures and timeout statuses, reading retries and cutoffs, clearing reused evidence, and collecting separate allocator diagnostics |

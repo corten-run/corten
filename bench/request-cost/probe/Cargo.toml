@@ -24,6 +24,7 @@ own-http1 = []
 [dependencies]
 corten = { package = "corten-run", path = "../work/crates/corten", features = ["json", "compress"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "time"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 # The repository's release profile.
 [profile.release]

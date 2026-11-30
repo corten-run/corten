@@ -180,11 +180,11 @@ async function answers(/** @type {string} */ directory) {
 
 /** @param {string} directory @param {string} name */
 async function capture(directory, name) {
-  const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { configuration, hosts, own, accessLog, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
   const deadline = turnover ? AbortSignal.timeout(TURNOVER_CAPTURE_MS) : undefined;
   let probe;
   try {
-    probe = await start(binary, configuration, { cpu, port, hosts, own, deadline });
+    probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, deadline });
     const destination = join(directory, `${name}.http`);
     if (deadline) {
       const bytes = await sendEach(name, port, 3, TURNOVER_CAPTURE_MS, { deadline });

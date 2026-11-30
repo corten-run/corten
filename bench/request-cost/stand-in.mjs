@@ -7,8 +7,9 @@
 //   node stand-in.mjs control -d <pid>                                         callgrind_control
 //
 // Both keep their notes in the directory $STAND_IN: `started.json` (the options, the
-// allocator's settings, and the `HOSTS` and `PROBE_OWN_HTTP1` the server was last started with), `control-<pid>` (the port a dump is
-// asked for on), `controls` (how often the control was run) and `parts.json` (what each dump of
+// allocator's settings, `HOSTS`, `PROBE_OWN_HTTP1` and `PROBE_ACCESS_LOG` the server was last
+// started with), `control-<pid>` (the port a dump is asked for on), `controls` (how often the
+// control was run) and `parts.json` (what each dump of
 // the last server held). A dump is callgrind's in name and shape: with `--separate-threads=yes`
 // a file a thread, `<out>.<part>-01` and `-02`, and `<out>-01` and `-02` when the server is
 // stopped. The thread that serves "ran" 1,000 instructions a request and 600 more, a hundred
@@ -80,7 +81,7 @@ function serve() {
   if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
     join(/** @type {string} */ (state), "started.json"),
-    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
+    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_ACCESS_LOG: process.env.PROBE_ACCESS_LOG ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
   );
   // As the probe built without its own-http1 feature refuses the switch.
   if (process.env.STAND_IN_NO_OWN && (process.env.PROBE_OWN_HTTP1 !== undefined || process.env.STAND_IN_REFUSES_OFF)) {

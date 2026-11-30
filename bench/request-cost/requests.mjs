@@ -71,7 +71,8 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
  * `before` names a request sent once and checked on the same connection before the case's requests.
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch", hosts?: "*", own?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
+ * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -127,6 +128,7 @@ off.switch = {
   configuration: "switch", turnover: "switch", body: "\x88\x00",
   request: get("/socket", ["Connection: upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]),
 };
+off["get-log"] = { .../** @type {Case} */ (off.get), accessLog: true };
 
 /**
  * The cases also sent with `App::own_http1` on, each as `<case>-own`, with the same request and
@@ -142,6 +144,7 @@ export const cases = {
   ...off,
   ...Object.fromEntries(OWN.map((name) => [`${name}-own`, { .../** @type {Case} */ (off[name]), own: /** @type {const} */ (true) }])),
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
+  "get-10-log-own": { .../** @type {Case} */ (off["get-10"]), own: true, accessLog: true },
 };
 
 /** At pipeline depth, omit incompatible defaults but refuse an explicitly named incompatible case.
