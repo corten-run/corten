@@ -114,40 +114,27 @@ function step(input, by) {
   if (input.disabled || input.readOnly) return false;
   const before = input.value;
   if (input.hasAttribute("data-wide-integer")) {
-    const p = position(before), lo = whole(input.min), hi = whole(input.max), stride = whole(input.step);
-    if (lo !== undefined && hi !== undefined && lo <= hi && stride !== undefined && stride > 0n) {
-      if (!p) {
-        // A blank input has no starting number. Let the platform supply its first step,
-        // but don't round that text through Number or publish an off-grid result.
-        if (!nativeStep(input, by)) return false;
-        const first = whole(input.value);
-        if (first !== undefined && lo <= first && first <= hi && (first - lo) % stride === 0n) {
-          return selectWhole(input, before, undefined, first);
-        }
-        input.value = before;
-        return false;
-      }
-      const n = p.floor, current = p.fraction ? undefined : n;
-      if (n < lo) return by > 0 && selectWhole(input, before, current, lo);
-      if (n > hi || (n === hi && p.fraction)) return by < 0 && selectWhole(input, before, current, hi);
+    // A blank starts at zero, then the stepped target is clipped to the range. Using
+    // the native first step here could round even the minimum off the integer grid.
+    const p = position(before || "0"), lo = whole(input.min), hi = whole(input.max), stride = whole(input.step);
+    if (p && lo !== undefined && hi !== undefined && lo <= hi && stride !== undefined && stride > 0n) {
+      const n = p.floor, current = before && !p.fraction ? n : undefined;
+      if (before && n < lo) return by > 0 && selectWhole(input, before, current, lo);
+      if (before && (n > hi || (n === hi && p.fraction))) return by < 0 && selectWhole(input, before, current, hi);
       // Like stepUp/stepDown, count the next grid point in this direction as the first step.
-      const remainder = (n - lo) % stride;
+      const offset = (n - lo) % stride;
+      const remainder = offset < 0n ? offset + stride : offset;
       const target = n - remainder + BigInt(by) * stride + (by < 0 && (remainder || p.fraction) ? stride : 0n);
       return selectWhole(input, before, current, target < lo ? lo : target > hi ? hi : target);
     }
   }
-  return nativeStep(input, by) && commit(input, before);
-}
-
-/** @param {HTMLInputElement} input @param {number} by */
-function nativeStep(input, by) {
   try {
     if (by > 0) input.stepUp(by);
     else input.stepDown(-by);
   } catch {
     return false; // step="any" has no step
   }
-  return true;
+  return commit(input, before);
 }
 
 /** @param {HTMLInputElement} input @param {string} value */

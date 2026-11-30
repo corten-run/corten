@@ -70,6 +70,22 @@ export async function integerSteps(browser) {
         });
         await serial.press("End");
         check("a wide End never strands the form on a native step mismatch", await serial.inputValue() === nativeEnd && await serial.evaluate(i => i.validity.valid));
+        for (const [min, max, action, first] of [
+          ["9007199254740993", "9007199254740999", "Next serial", "9007199254740993"],
+          ["-9007199254740999", "-9007199254740993", "Previous serial", "-9007199254740993"],
+          ["-9007199254740993", "9007199254740993", "PageUp", "19"],
+        ]) {
+          const expected = await serial.evaluate((i, [min, max, first]) => {
+            Object.assign(i, { min, max, step: "2", value: "" });
+            i.dispatchEvent(new Event("input", { bubbles: true }));
+            const probe = i.cloneNode();
+            probe.value = first;
+            return probe.validity.valid ? first : "";
+          }, [min, max, first]);
+          if (action === "PageUp") await serial.press(action);
+          else await page.getByRole("button", { name: action }).click();
+          check(action + " from blank on the grid starting at " + min, await serial.inputValue() === expected, await serial.inputValue());
+        }
       }
     } finally { await page.close(); }
   }
