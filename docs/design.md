@@ -12448,7 +12448,7 @@ rules something out.
     [design Choice 72](#choice-placement-runs)'s; and the trend's first run, one run under the
     tag `evidence/trend-2026-11-26`, every workload read and both A/As resolved); measured
     ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
-    two local runs of the four turnover rows of the hosted plan, three instruction windows a row
+    two earlier local runs of the four turnover rows of the hosted plan, three instruction windows a row
     on each side and one checksum per run. On `fa9146420`, the two sides' medians differed by
     8, 6, 2 and 10 instructions a request for `switch`, `switch-own`, `close` and `close-own`,
     respectively, at most 0.039%. The head's three `close` windows spanned 0.1377% of their
@@ -12456,7 +12456,16 @@ rules something out.
     Five replacement `close-own` windows on that binary spanned 0.052%. On
     [the fetched main revision](https://github.com/corten-run/corten/commit/04cfdc13cd1787eb9329651e4327233420f9a86f),
     the median differences were 6, 1, 5 and 12 instructions a request in the same order, at most
-    0.047%. The earlier two separate builds of `304b5841d`, three windows a row in each run,
+    0.047%. On the same main revision with the final kit, the local hosted subset measured
+    head less base medians of -8, -16, -3 and +17 instructions a request, at most 0.067% of
+    the base count. Forty earlier paced allocation readings on main and the historical
+    switches revision matched exactly within each case and binary. Eight further paced
+    readings, one per case and binary, matched those totals with every serving-thread
+    allocator function at a whole number of calls per request. Eight unpaced controls
+    instead added one or two `realloc` calls and were refused; the final kit's hosted subset
+    also measured equal allocation totals on both sides. These allocation results were
+    measured locally; the hosted runner's rate of refused windows is not known. The earlier
+    two separate builds of `304b5841d`, three windows a row in each run,
     differed by up to 17 instructions in `switch-own` (0.04% in that row), within the
     build-directory differences observed above. The separate builds were not shown to be one
     binary. Historically, `switch` on both revisions and `close-own` on the switches build
@@ -12522,8 +12531,10 @@ rules something out.
     a quarter of the budget apart in a case, comparing medians of three windows for a turnover
     case, which fails no job and means its count no longer resolves the budget there (two binaries
     of the same crates that differ so are where the
-    code was placed, which a count cannot tell from a change); the hosted job reads a rise in
-    idle allocator live growth between two builds of the same crates, which since the first of
+    code was placed, which a count cannot tell from a change); after its retry, the hosted job
+    refuses a turnover allocation reading because a serving-thread allocator function's calls
+    are not a whole number per request on a change that did not touch allocation; the hosted
+    job reads a rise in idle allocator live growth between two builds of the same crates, which since the first of
     the required check's rulings fails no job where they are one binary, the verdict saying what
     the rule would have read, and so shows the runner reading more than the floor allows, which
     a change of two binaries is held to (under the earlier resident-memory rule, the first run of
@@ -12546,8 +12557,10 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-11-29, the turnover repeatability and clock-call evidence with the kit at
-    `ee60c2d2a` in the local Linux runs above, the first local repeats with the kit at
+    Last checked: 2026-11-29, the final local run of the hosted subset and the paced and
+    unpaced turnover allocation windows with the kit at `945f8d14f`, the earlier turnover
+    repeatability and clock-call evidence with the kit at `ee60c2d2a` in the local Linux runs
+    above, the first local repeats with the kit at
     `0be36e6a8`, and the separate-build evidence with the earlier kit at `11b3ad5d0`; 2026-11-28, the measured-way rules at `d3630d9d9` compared with
     the affected refusal and ordinary control evidence reported in
     [#2358 Drop a refused error page's ETag when the request observed a submit key](https://github.com/corten-run/corten/pull/2358)
