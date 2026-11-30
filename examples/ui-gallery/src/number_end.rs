@@ -42,8 +42,8 @@ const PORTION: Bounds<f32> = Bounds::new(1e-12, 20.0).step(0.01);
 const CAPACITY: Bounds<f32> = Bounds::new(0.5, 10_000_000.0).step(1.0);
 const ZERO_BASE: Bounds<f32> = Bounds::new(0.0, 1_000_000.0).step(0.05);
 const OFFSET_BASE: Bounds<f32> = Bounds::new(0.35, 2_000_000.0).step(1.0);
-const SIGNED_MAX: Bounds<f32> = Bounds::new(0.25, 1_000_000.4375).step(0.1);
-const NEGATIVE_MAX: Bounds<f32> = Bounds::new(-1_010_000.25, -1_000_000.5625).step(0.1);
+const SIGNED_MAX: Bounds<f32> = Bounds::new(0.25, 1_000_000.44).step(0.1);
+const NEGATIVE_MAX: Bounds<f32> = Bounds::new(-1_010_000.25, -1_000_000.56).step(0.1);
 
 impl Inputs {
     fn examples() -> Self {

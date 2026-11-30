@@ -1278,8 +1278,8 @@ mod tests {
     fn a_grid_point_at_the_inclusive_f32_max_submits_in_raw_and_widget_inputs() {
         use crate::prelude::*;
         for (min, cap, step, point, next) in [
-            (0.25_f32, 1_000_000.4375_f32, 0.1, "1000000.45", "1000000.55"),
-            (-1_010_000.25, -1_000_000.5625, 0.1, "-1000000.55", "-1000000.45"),
+            (0.25_f32, 1_000_000.44_f32, 0.1, "1000000.45", "1000000.55"),
+            (-1_010_000.25, -1_000_000.56, 0.1, "-1000000.55", "-1000000.45"),
         ] {
             let bounds = Bounds::new(min, cap).step(step);
             assert_eq!(bounds.read(&Entry::typed(point)), Some(cap));
@@ -1297,7 +1297,7 @@ mod tests {
 
     #[test]
     fn an_existing_lower_grid_point_wins_and_a_halfway_point_for_the_next_float_is_refused() {
-        let cap = 1_000_000.4375_f32;
+        let cap = 1_000_000.44_f32;
         let original = Bounds::new(0.015_f32, cap).step(0.05);
         for point in ["1000000.415", "1000000.465"] {
             assert_eq!(original.read(&Entry::typed(point)), Some(cap));
