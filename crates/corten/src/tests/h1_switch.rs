@@ -566,11 +566,16 @@ async fn a_websocket_selection_cannot_be_replaced_by_middleware() {
 }
 
 /// The work `websocket()` registers is a WebSocket's: an `Upgrade` the route sets on its answer
-/// does not select another protocol for it, while its other headers are sent.
+/// does not select another protocol for it, nor does it select a subprotocol the client did not
+/// offer (RFC 6455 4.2.2), while its other headers are sent.
 #[tokio::test]
 async fn a_websocket_switch_selects_websocket_whatever_its_own_headers() {
     for own in [false, true] {
-        for (name, value, accepted) in [(header::UPGRADE, "echo", false), (header::SEC_WEBSOCKET_PROTOCOL, "chat", true)] {
+        for (name, value, accepted) in [
+            (header::UPGRADE, "echo", false),
+            (header::SEC_WEBSOCKET_PROTOCOL, "chat", false),
+            (HeaderName::from_static("x-room"), "chat", true),
+        ] {
             let (started, mut runs) = mpsc::unbounded_channel();
             let route = get(move |upgrade: Upgrade| {
                 let (started, name) = (started.clone(), name.clone());
@@ -587,7 +592,7 @@ async fn a_websocket_switch_selects_websocket_whatever_its_own_headers() {
             client.write_all(ask("/switch", "echo, websocket", KEY).as_bytes()).await.unwrap();
             let answer = head(&mut client).await;
             if accepted {
-                assert!(switching_to(&answer, "websocket") && answer.contains("sec-websocket-protocol: chat\r\n"), "{answer}");
+                assert!(switching_to(&answer, "websocket") && answer.contains(&format!("x-room: {value}\r\n")), "{answer}");
             } else {
                 assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
             }
@@ -808,6 +813,71 @@ async fn both_connections_reject_a_missing_websocket_accept() {
 async fn both_connections_reject_a_duplicate_websocket_accept() {
     const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
     refuse_websocket_accept(&[ACCEPT, ACCEPT]).await;
+}
+
+/// A WebSocket 101 selects none of the client's subprotocols, or exactly one of the values the
+/// request offered as it came over the wire, in one line and in its case (RFC 6455 4.2.2, and
+/// 4.1, where the client ends the connection otherwise). Any other answer is an empty 500 that
+/// closes, and starts nothing.
+#[tokio::test]
+async fn a_websocket_101_selects_no_subprotocol_or_one_the_wire_request_offered() {
+    const OFFER: &str = "Sec-WebSocket-Protocol: chat, superchat\r\n";
+    for (offered, selected, accepted) in [
+        (OFFER, &["chat"][..], true),
+        ("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Protocol: superchat\r\n", &["superchat"], true),
+        ("", &[], true),
+        ("Sec-WebSocket-Protocol: chat\r\n", &["superchat"], false),
+        ("", &["chat"], false),
+        (OFFER, &["chat, superchat"], false),
+        (OFFER, &["chat", "superchat"], false),
+        (OFFER, &["Chat"], false),
+        // A layer adds `Sec-WebSocket-Protocol: chat` to a request that came with none.
+        ("x-add-offer: yes\r\n", &["chat"], false),
+    ] {
+        for own in [false, true] {
+            let (started, mut runs) = mpsc::unbounded_channel();
+            let route = get(move |upgrade: Upgrade| {
+                let started = started.clone();
+                async move {
+                    let switch = upgrade.websocket(move |_, _| async move { started.send(()).unwrap() })?;
+                    Ok::<_, crate::Error>(match selected.first() {
+                        Some(first) => switch.header(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(*first)),
+                        None => switch,
+                    })
+                }
+            });
+            let app = routes(Table::new().route("/switch", route))
+                .layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
+                    for more in selected.iter().skip(1) {
+                        res.headers_mut().append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(*more));
+                    }
+                    res
+                }))
+                .layer(tower::util::MapRequestLayer::new(|mut req: Request<Body>| {
+                    if req.headers().contains_key("x-add-offer") {
+                        req.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("chat"));
+                    }
+                    req
+                }));
+            let server = Server::start(app, own, None);
+            let mut client = server.client();
+            client.write_all(ask("/switch", "websocket", &format!("{offered}{KEY}")).as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            let lines: Vec<_> = answer.lines().filter_map(|line| line.strip_prefix("sec-websocket-protocol: ")).collect();
+            if accepted {
+                assert!(switching_to(&answer, "websocket") && lines == selected, "own={own}, {offered:?} {selected:?}: {answer}");
+            } else {
+                assert!(
+                    answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n") && lines.is_empty(),
+                    "own={own}, {offered:?} {selected:?}: {answer}"
+                );
+            }
+            assert!(tail(&mut client).await.is_empty());
+            server.stop().await;
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), accepted.then_some(()), "own={own}");
+            assert_eq!(runs.recv().await, None);
+        }
+    }
 }
 
 #[tokio::test]

@@ -210,6 +210,10 @@ impl Upgrade {
     /// including on the app's error page. Given a 400 with [`Error::with_status`], it keeps only
     /// `Sec-WebSocket-Version: 13`; any other status (a 404 that hides the socket) carries none of
     /// them.
+    ///
+    /// A subprotocol the route selects ([`Switch::header`] with `Sec-WebSocket-Protocol`) must be
+    /// one of the values the client offered, alone on one line and in the client's case (RFC 6455
+    /// 4.2.2); a 101 with any other `Sec-WebSocket-Protocol` is answered with an empty 500.
     pub fn websocket<F, Fut>(self, run: F) -> crate::Result<Switch>
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -245,7 +249,10 @@ impl Upgrade {
     /// once it has: for a tunnel that passes bytes both ways, or a protocol of the app's own.
     /// If omitted from `headers`, `Connection` defaults to `upgrade` and `Upgrade` to the first
     /// offered protocol (see [`Self::protocol`]). Supply `Upgrade` to select a different offer
-    /// or list the protocol layers the upstream actually switched to.
+    /// or list the protocol layers the upstream actually switched to. A relayed WebSocket 101
+    /// (`Upgrade: websocket`) is held to what [`Self::websocket`]'s is: its
+    /// `Sec-WebSocket-Accept` and any `Sec-WebSocket-Protocol` are checked against the request as
+    /// it came over the wire.
     pub fn switch<F, Fut>(self, mut headers: HeaderMap, run: F) -> Switch
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -370,14 +377,32 @@ struct Offer<W> {
     pending: Mutex<Pending<W>>,
 }
 
+/// A WebSocket handshake's fields as the request came over the wire.
 struct WebSocketKey {
     key: HeaderValue,
     accepted: OnceLock<HeaderValue>,
+    /// The `Sec-WebSocket-Protocol` lines: empty, with nothing allocated, when it offers none.
+    subprotocols: Box<[HeaderValue]>,
 }
 
 impl WebSocketKey {
     fn accept(&self) -> &HeaderValue {
         self.accepted.get_or_init(|| accept_value(&self.key))
+    }
+
+    /// RFC 6455 4.2.2 and 4.1: the 101 selects no subprotocol, or one line holding exactly one of
+    /// the values the client offered, compared byte for byte. One look at a 101 that has none.
+    fn selects_subprotocol(&self, headers: &HeaderMap) -> bool {
+        let mut lines = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter();
+        let Some(selected) = lines.next() else { return true };
+        lines.next().is_none() && self.offers(selected)
+    }
+
+    #[cold]
+    fn offers(&self, selected: &HeaderValue) -> bool {
+        let Ok(selected) = selected.to_str() else { return false };
+        token(selected)
+            && self.subprotocols.iter().filter_map(|line| line.to_str().ok()).flat_map(protocols).any(|offered| offered == selected)
     }
 }
 
@@ -518,9 +543,11 @@ impl<W> Offer<W> {
     fn new(headers: &HeaderMap) -> Self {
         Self {
             protocols: Selection::from_headers(headers),
-            websocket_key: websocket_key(headers, None)
-                .ok()
-                .map(|key| WebSocketKey { key: key.clone(), accepted: OnceLock::new() }),
+            websocket_key: websocket_key(headers, None).ok().map(|key| WebSocketKey {
+                key: key.clone(),
+                accepted: OnceLock::new(),
+                subprotocols: headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter().cloned().collect(),
+            }),
             pending: Mutex::new(Pending::Open),
         }
     }
@@ -593,9 +620,10 @@ impl<W> Offer<W> {
     }
 
     fn accepts_websocket(&self, headers: &HeaderMap) -> bool {
-        self.websocket_key
-            .as_ref()
-            .is_some_and(|key| single_header(headers, header::SEC_WEBSOCKET_ACCEPT).is_some_and(|value| value == key.accept()))
+        self.websocket_key.as_ref().is_some_and(|key| {
+            single_header(headers, header::SEC_WEBSOCKET_ACCEPT).is_some_and(|value| value == key.accept())
+                && key.selects_subprotocol(headers)
+        })
     }
 }
 
@@ -641,11 +669,13 @@ fn protocols(list: &str) -> impl Iterator<Item = &str> {
     list.split(',').map(str::trim).filter(|name| !name.is_empty())
 }
 
+/// An HTTP token (RFC 9110 5.6.2).
+fn token(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
 /// RFC 9110 7.8: a protocol name and optional version, each an HTTP token.
 fn protocol(value: &str) -> Option<(&str, Option<&str>)> {
-    fn token(value: &str) -> bool {
-        !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-    }
     let (name, version) = value.split_once('/').map_or((value, None), |(name, version)| (name, Some(version)));
     (token(name) && version.is_none_or(token)).then_some((name, version))
 }
