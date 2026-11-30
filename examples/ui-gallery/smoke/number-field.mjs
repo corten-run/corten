@@ -23,6 +23,12 @@ export async function integerSteps(browser) {
       await page.goto(base + "/integer-steps");
       const copies = page.getByLabel("Copies", { exact: true });
       const serial = page.getByLabel("Serial", { exact: true });
+      for (const field of [copies, serial]) {
+        const initial = await field.inputValue();
+        await field.fill("");
+        check("an empty required integer prevents submission", await field.evaluate(i => i.validity.valueMissing && !i.form.checkValidity()));
+        await field.fill(initial);
+      }
       check("integer inputs advertise reachable maxima", await copies.getAttribute("max") === "100000000" && await serial.getAttribute("max") === last);
       if (script) {
         await endTwice(copies, "100000000");

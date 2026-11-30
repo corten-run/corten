@@ -5049,7 +5049,8 @@ rules something out.
     What it costs every user is the runtime's reader, the `=` kind in `on.js` and its case in
     `resolve`: 107 bytes raw (42,427 to 42,534), 21 with gzip (14,995 to 15,016) and 24 with brotli
     (13,528 to 13,552), downloaded once a release, since the runtime's URL is versioned and
-    `immutable`, and nothing on a load: the value is read only when a handler that takes it runs.
+    `immutable`. There is no up-front scan for values: the runtime reads them only when a handler
+    takes them, including a connect handler on page load.
     What it costs a page that uses it is the value written on each element: card-market's item page,
     whose listings each give their ref their cents (22 rows a page on average), is 418 bytes larger
     (8,818 to 9,236), since each row now carries its ref's name beside its value (`data-ref="row"
@@ -5097,7 +5098,7 @@ rules something out.
     a browser reads as text and the integration points in SVG and MathML, as
     [Choice 54](#choice-html-parse-refusals) records); reasoned (the runtime already finds a ref's
     elements in the page's order for `*` and `#`, so a value is one attribute read per element
-    when the handler runs and nothing on a load; the ref's third type parameter is one type wherever
+    when the handler runs, not a separate scan on load; the ref's third type parameter is one type wherever
     the component uses the ref, so a ref given text on one element and a number on another, or a
     value on one and none on another, is a type error, and its fourth, whether its elements have
     keys, is fixed the same way by each element, so a ref with a key on one element and none on

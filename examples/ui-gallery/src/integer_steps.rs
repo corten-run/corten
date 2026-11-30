@@ -18,9 +18,16 @@ const SERIAL: Bounds<i64> = Bounds::new(18_014_398_509_481_990, 18_014_398_509_4
 
 pub(super) async fn page(req: Req) -> HtmlResult {
     let f = Values::FIELDS;
-    let copies = Number { value: COPIES.min().into(), ..Number::new(CopiesId, f.copies, COPIES, "Fewer copies", "More copies") };
-    let serial =
-        Number { value: SERIAL.min().into(), ..Number::new(SerialId, f.serial, SERIAL, "Previous serial", "Next serial") };
+    let copies = Number {
+        required: true,
+        value: COPIES.min().into(),
+        ..Number::new(CopiesId, f.copies, COPIES, "Fewer copies", "More copies")
+    };
+    let serial = Number {
+        required: true,
+        value: SERIAL.min().into(),
+        ..Number::new(SerialId, f.serial, SERIAL, "Previous serial", "Next serial")
+    };
     req.page(html! {
         <!DOCTYPE html>
         <html lang="en">
