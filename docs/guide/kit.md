@@ -218,6 +218,9 @@ component that draws structure (a field's label and hint, a checkbox's label) or
 alert's role) renders its elements. A corten-ui widget whose button is its own takes the look as
 its `class` (`<CopyButton .. class={Button { .. }} />`).
 
+A custom theme that copies Card must define `--muted` even if every card uses
+`CardSurface::Raised`: startup checks the whole stylesheet, not just the variants on a page.
+
 ```rust,ignore
 use crate::ui::{button::*, card::*, field::*, input::*};
 

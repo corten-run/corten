@@ -562,23 +562,28 @@ pub(crate) mod tests {
         use corten::view::Render;
         let md = corten::html! {
             <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}></section>
-        }.to_html();
+        }
+        .to_html();
         assert_eq!(md, r#"<section class="card__card"></section>"#);
         let sm = corten::html! {
             <section class={Card { size: CardSize::Sm, surface: CardSurface::Raised }}></section>
-        }.to_html();
+        }
+        .to_html();
         assert_eq!(sm, r#"<section class="card__card card__sm"></section>"#);
         let panel = corten::html! {
             <section class={CardPanel { size: CardSize::Sm, surface: CardSurface::Raised }}></section>
-        }.to_html();
+        }
+        .to_html();
         assert_eq!(panel, r#"<section class="card__panel card__sm"></section>"#);
         let muted = corten::html! {
             <section class={CardPanel { size: CardSize::Sm, surface: CardSurface::Muted }}></section>
-        }.to_html();
+        }
+        .to_html();
         assert_eq!(muted, r#"<section class="card__panel card__sm card__muted"></section>"#);
         let outline = corten::html! {
             <section class={Card { size: CardSize::Md, surface: CardSurface::Outline }}></section>
-        }.to_html();
+        }
+        .to_html();
         assert_eq!(outline, r#"<section class="card__card card__outline"></section>"#);
     }
 

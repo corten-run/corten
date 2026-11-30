@@ -10,7 +10,7 @@ export async function card(orders) {
     const header = action?.parentElement;
     const [heading, note] = [header?.querySelector("h2"), header?.querySelector(":scope > p")];
     const mid = (/** @type {DOMRect | undefined} */ r) => (r ? r.top + r.height / 2 : NaN);
-    const panel = document.querySelector("[class*='card__panel']");
+    const panel = document.querySelector("section.card__panel[aria-labelledby]");
     const compact = document.querySelector("[class~='card__card'][class~='card__sm']");
     const pad = (/** @type {Element | null} */ e) => (e ? [getComputedStyle(e).paddingTop, getComputedStyle(e).paddingLeft].map((p) => parseFloat(p) / rem) : []);
     return {
@@ -37,8 +37,13 @@ export async function card(orders) {
         const nested = muted?.querySelector(".card__panel");
         const outline = muted?.nextElementSibling;
         if (!muted || !nested || !outline?.matches(".card__panel.card__outline")) return false;
+        const probe = document.createElement("span");
+        probe.style.backgroundColor = "var(--muted)";
+        muted.append(probe);
+        const tint = getComputedStyle(probe).backgroundColor;
+        probe.remove();
         const [m, n, o] = [muted, nested, outline].map(e => getComputedStyle(e));
-        return m.borderTopWidth === "0px" && m.boxShadow === "none" && m.backgroundColor !== o.backgroundColor &&
+        return m.borderTopWidth === "0px" && m.boxShadow === "none" && m.backgroundColor === tint && tint !== "rgba(0, 0, 0, 0)" && tint !== o.backgroundColor &&
           o.borderTopWidth === "1px" && o.boxShadow === "none" &&
           n.borderTopWidth === "1px" && n.boxShadow !== "none" && n.backgroundColor === o.backgroundColor &&
           m.paddingTop === n.paddingTop && n.paddingTop === o.paddingTop;
