@@ -973,7 +973,7 @@ async fn a_websocket_101_selects_no_subprotocol_or_one_the_wire_request_offered(
                 async move {
                     let switch = upgrade.websocket(move |_, _| async move { started.send(()).unwrap() })?;
                     Ok::<_, crate::Error>(match selected.first() {
-                        Some(first) => switch.header(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(*first)),
+                        Some(first) => switch.header(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(first)),
                         None => switch,
                     })
                 }
@@ -981,7 +981,7 @@ async fn a_websocket_101_selects_no_subprotocol_or_one_the_wire_request_offered(
             let app = routes(Table::new().route("/switch", route))
                 .layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
                     for more in selected.iter().skip(1) {
-                        res.headers_mut().append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(*more));
+                        res.headers_mut().append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(more));
                     }
                     res
                 }))
@@ -1786,7 +1786,7 @@ async fn the_final_101s_connection_options_in_each_spelling_and_list() {
                     move |mut res: Response| {
                         res.headers_mut().remove(header::CONNECTION);
                         for line in lines {
-                            res.headers_mut().append(header::CONNECTION, HeaderValue::from_static(*line));
+                            res.headers_mut().append(header::CONNECTION, HeaderValue::from_static(line));
                         }
                         res
                     },
