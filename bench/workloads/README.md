@@ -19,6 +19,19 @@ or remove Corten's features to manufacture parity.
 | Resilience and hardening (`hardening`) | ASP.NET Core, Spring Boot, Next.js (Pages Router), Django, Express | Gin + templ, Drogon, Topcoat | equal-legitimate-traffic, declared-deployment-budget, bounded-client-deadline, bounded-request-limit, dependency-recovery, useful-service, recovery |
 <!-- groups:end -->
 
+**Record sources.** None of these groups measures database reads or writes. Where a
+group compares record sources, the fixture serves records from memory and the API
+serves them over HTTP. This lets readers compare the same application work with and
+without an upstream request; neither row measures query execution or ORM overhead.
+For example, use the marketplace rows to compare rendering a listing, not to pick
+a framework for a database-backed search.
+
+A database comparison belongs in a separate study with a named query or write to
+compare. It would need equivalent data, schema and indexes, a declared driver and
+connection pool for each app, a known cache state, and database resource costs
+reported alongside the app's. The Corten-only listings-feed failover test includes
+Postgres; it is not a cross-framework database comparison.
+
 Proa is selected only for its compiled catalog page, and ntex only for its native
 JSON API. Neither selection implies a measured advantage or admits a tuned deployment.
 Do not add a localized Proa or browser port on the strength of an HTTP throughput
