@@ -199,7 +199,7 @@ establish a speedup. The Python 3.15.2 image, app sources, launch commands and p
 
 | Pin | Where | First PyPI upload (UTC) | Upstream changes |
 | --- | --- | --- | --- |
-| FastAPI 0.162.7 -> [0.165.0](https://pypi.org/pypi/fastapi/0.165.0/json) | FastAPI | Nov 18 | [Body and form limits](https://fastapi.tiangolo.com/release-notes/#01650) and a Starlette 1.6 minimum. The app does not opt into new limits. |
+| FastAPI 0.162.7 -> [0.165.0](https://pypi.org/pypi/fastapi/0.165.0/json) | FastAPI | Nov 18 | [Body limits in 0.164.0](https://fastapi.tiangolo.com/release-notes/#01640-2026-11-18), [form limits in 0.165.0](https://fastapi.tiangolo.com/release-notes/#01650-2026-11-18) and a Starlette 1.6 minimum. The app does not opt into new limits. |
 | python-multipart 0.0.33 -> [0.0.34](https://pypi.org/pypi/python-multipart/0.0.34/json) | FastAPI | Nov 16 | [Parser changes](https://github.com/Kludex/python-multipart/releases/tag/0.0.34) affect boundaries and headers. |
 | Babel 2.18.0 -> [2.19.0](https://pypi.org/pypi/Babel/2.19.0/json) | Both | Nov 24 | [CLDR 49 and formatting fixes](https://github.com/python-babel/babel/releases/tag/v2.19.0) affect localized output. |
 | Granian 2.8.8 -> [2.8.9](https://pypi.org/pypi/granian/2.8.9/json) | Django matched WSGI and ASGI | Nov 20 | [WSGI mid-stream errors and early ASGI connection close](https://github.com/emmett-framework/granian/releases/tag/v2.8.9). |
