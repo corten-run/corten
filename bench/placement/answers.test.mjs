@@ -561,6 +561,14 @@ test("an error workload must bind its exact timed status; ordinary GET scripts s
   assert.equal(admit(exact, "404").status, 0);
   assert.match(admit(exact, "200").stderr, /effective status differs/);
   assert.equal(checkScript(r, exact), null); // No change to the pre-turn single GET capture.
+  r.batch = 1;
+  assert.deepEqual(problems(plan), []);
+  assert.equal(admit(requestScript(r), "404").status, 0);
+  r.batch = 2;
+  assert(problems(plan).some(x => x.includes("one request per write")));
+  assert.match(admit(exact, "404").stderr, /one request per write/);
+  assert.throws(() => requestScript(r), /one request per write/);
+  delete r.batch;
   r.countStatus = 500;
   assert(problems(plan).some(x => x.includes("must match")));
   assert.throws(() => checkScript(r, exact), /not the kit's script/);
@@ -569,6 +577,15 @@ test("an error workload must bind its exact timed status; ordinary GET scripts s
     assert(problems(plan).length);
     assert.throws(() => requestScript(r), /invalid request.countStatus/);
   }
+});
+
+test("a closing refusal is only one reply to a two-request batch", async (t) => {
+  const r = { path: "/", headers: [], batch: 2 };
+  const s = await batchServer(t, socket => socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 1\r\nConnection: close\r\n\r\n3"), r);
+  await assert.rejects(readBatch(s.port, r), /connection closed after 1 of 2 whole replies/);
+  assert.deepEqual(s.requests, [wireBytes(r, s.port)]);
+  assert.doesNotThrow(() => requestScript(r));
+  assert.throws(() => requestScript({ ...r, countStatus: 404 }), /one request per write/);
 });
 
 test("wrk distinguishes the expected refusal from another error or an unexpected success", {

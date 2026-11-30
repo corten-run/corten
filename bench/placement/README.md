@@ -66,7 +66,9 @@ trailers. To read 16 requests written together, use `"batch":16`. With any of th
 [`request.mjs`](request.mjs) builds the HTTP/1.1 bytes both the generated `request.lua` and
 the answer check send. The plan can provide one `Host`; otherwise it is `127.0.0.1:<port>`.
 This mode takes no plan-supplied framing or connection headers and does not support HEAD or
-CONNECT. A batch is at most 1 MiB on send, including framing.
+CONNECT. A batch is at most 1 MiB on send, including framing. With `countStatus`, omit
+`batch` or set it to 1: if a server closes after the first refusal in a pipeline, `wrk`
+can reconnect without counting the unanswered requests as failures.
 
 For each capture, the checker makes one loopback connection, writes the complete batch at once
 and reads all its replies in order. It uses the request-cost kit's length-framed reader: each
@@ -238,11 +240,12 @@ for nothing, and then in the trend's first run, the first of the kit's runs that
 probe's own body under other headers, whose difference ends with its `bodies same` line), a
 failed request, a placement past its time limit, a second pad of a wrong size, files that are no
 longer what `plan.mjs` listed, a run `run.sh` must refuse and a counter that read zero each stop
-what they must. Name a case to run it alone (`answers`, `failed`, `limit`, `map`, `inputs`,
+what they must. Name a case to run it alone (`answers`, `failed`, `status`, `limit`, `map`, `inputs`,
 `refusals`, `zero`). `map`, `inputs` and `refusals` start no server; `answers`, `failed`, `limit`
 and `zero` start the base's first placement and require the default GET plan. In particular,
 `failed` substitutes its own path and expected 404; it does not change a generated wire
-request. The other cases can be selected independently with a declarative plan.
+request. The `status` case runs real `wrk` on loopback and checks that one wrong status fails
+the turn; it needs `wrk` on `PATH` but no performance counters. The other cases can be selected independently with a declarative plan.
 `inputs`, `refusals` and `zero` run `build.sh` and
 `run.sh` on copies of the plan under `<work dir>/selftest`, so they build nothing and leave the
 work directory's own build and results alone; `zero` puts a stand-in for `perf` that reports 0

@@ -21,14 +21,22 @@ export const wireStatusProblem = (r, status, timed = false) => timed && status >
   ? "a declarative request needs a final status that allows content; 1xx, 204, 205 and 304 are unsupported"
   : null;
 
+function countedStatusProblem(r) {
+  if (r.countStatus === undefined) return null;
+  if (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599)
+    return "invalid request.countStatus: expected an integer from 400 to 599";
+  // wrk reconnects on Connection: close without counting the remaining pipelined requests as errors.
+  return r.batch === undefined || r.batch === 1 ? null : "request.countStatus requires one request per write";
+}
+
 export function requestProblems(r) {
   const why = [];
   if (typeof r.path !== "string" || !/^\/[\x21-\x7e]*$/.test(r.path) || /['"\\#]/.test(r.path)) why.push("request.path, from /, of printable ASCII, with no quote, backslash or fragment (#)");
   const headers = Array.isArray(r.headers) && r.headers.every((h) => typeof h === "string" && /^[\x20-\x7e]*$/.test(h) && /^[A-Za-z0-9-]+: ?\S/.test(h));
   if (!headers) why.push('request.headers, each "Name: value"');
   if (r.script !== undefined) why.push("request.script is opaque: declare method, body and batch in the plan instead");
-  if (r.countStatus !== undefined && (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599))
-    why.push("request.countStatus must be an integer from 400 to 599");
+  const counted = countedStatusProblem(r);
+  if (counted) why.push(counted);
   if (!declarative(r)) return why;
   if (r.method !== undefined && (typeof r.method !== "string" || !/^[A-Z]{1,32}$/.test(r.method) || /^(HEAD|CONNECT)$/.test(r.method))) why.push("request.method: uppercase method other than HEAD or CONNECT");
   const text = typeof r.body === "string" && r.body.isWellFormed();
@@ -77,7 +85,8 @@ export function requestScript(r) {
   let get;
   if (r.countStatus === undefined) get = readFileSync(getScript);
   else {
-    if (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599) throw new Error("invalid request.countStatus");
+    const counted = countedStatusProblem(r);
+    if (counted) throw new Error(counted);
     get = Buffer.from(readFileSync(new URL("./refusal.lua", import.meta.url), "utf8").replace("EXPECTED_STATUS", String(r.countStatus)));
   }
   if (!declarative(r)) return get;
