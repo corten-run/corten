@@ -2856,6 +2856,23 @@ manager with no main PID before cloud-init and again before native entry.
 New jobs also count UID 0 logind sessions at the early gate: a held login
 is refused even if it never started a manager. The service logs the count,
 monotonic sample time and presence of root's linger file, not session identities.
+For a newly allocated monitored single Catalog attempt, the controller saves
+`rootSessionDiagnostic: true` with `quietBootstrap: "prelogin"`. There is no flag
+or change to existing attempts: states without the field regenerate their
+original job, unit and packer. The early gate still refuses any root row in the
+original `ListSessions` reply. Only on that refusal, the marked job reads fixed
+`loginctl show-session` properties for up to 16 rows, with at most one additional
+second and never beyond the existing quiet window. It verifies the UID, logind
+ID, scope and creation clock before counting state or looking for the canonical
+scope in same-boot bootstrap guardian registrations sampled between the
+session's creation and the observation. Registration reads are capped at 256 directory entries and 32
+records of 64 KiB each. These are nearby observations, not an atomic session
+snapshot: a scope match does not establish process identity, ownership, drainage
+or cause. The probe does not parse, use, or retain leader IDs. It does not stop
+sessions or allow another wait.
+The existing packer archives only the resulting counts and fixed unavailable
+classes in `run.log`. Raw output and identities are never logged or added to
+guardian custody. Missing, stale or unreadable observations remain unknown.
 The final gate permits the registered monitor's session; all existing ownership
 and process checks still apply. A linger file alone does not explain an active manager.
 A late early proof fails rather than admitting a sample from after polling

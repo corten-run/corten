@@ -1982,8 +1982,10 @@ for (const group of ["json-api", "mixed-production"]) {
 }
 
 test("dedicated startup starts once, then leaves the host's idle check free of root SSH", async (t) => {
-  for (const mode of ["quiet", "busy", "cancelled-before-start", "cancelled-after-start", "install-failed"]) {
-    const h = harness(t, { active: true }), group = "recoverable-live";
+  const cases = ["quiet", "busy", "cancelled-before-start", "cancelled-after-start", "install-failed"]
+    .map((mode) => ["recoverable-live", mode]);
+  for (const [group, mode] of [...cases, ["catalog-page", "quiet"]]) {
+    const h = harness(t, { active: true });
     const values = input(); values.provider = { accountId, context }; values.tokens = { [group]: values.tokens[group] };
     const fleet = join(h.temp, "fleet.json");
     writeFileSync(fleet, JSON.stringify(contract.fleetPlan(values, at, "sfo3", {
@@ -2012,6 +2014,7 @@ test("dedicated startup starts once, then leaves the host's idle check free of r
           assert.equal(elapsed, 0, "fresh root login opened at the end of the drain");
           started = true;
           assert.equal(h.saved().quietBootstrap, "prelogin");
+          assert.equal(h.saved().rootSessionDiagnostic, group === "catalog-page" ? true : undefined);
           assert.match(readFileSync(join(h.local, "job.sh"), "utf8"), /^bootstrap_stage=root-manager-drain$/m);
           if (mode === "quiet") { startSent.resolve(); await startAck.promise; }
           if (mode === "busy") h.flags.active = false;

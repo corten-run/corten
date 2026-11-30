@@ -12148,14 +12148,14 @@ rules something out.
     [#2116 Name three ways a change around the handler is decided: counted, measured and the trend](https://github.com/corten-run/corten/pull/2116)
     records the decision.
 
-    What is given up: a counted change has no cycles reading. The gate keeps +1% on a workload
-    the change touches however flat its instructions, "since a change to the data a request
-    reads, its allocation, the kernel's work or its waiting can cost cycles on the same
+    What is given up: the counted way requires no cycles reading. The gate keeps +1% on a
+    workload the change touches however flat its instructions, "since a change to the data a
+    request reads, its allocation, the kernel's work or its waiting can cost cycles on the same
     instructions" ([design Choice 71](#choice-layout-floor), which turned down an exception
     for flat instructions for that reason), and still holds every workload it reads so. A
     counted change is not read by it: a cost in cycles that leaves its count inside the budget
-    is seen by no reading of its pull request, the catalog's `page` and `json` included, which
-    only the measured way counts. Two things guard that. The list sends to the measured way
+    is seen by no required reading of its pull request, the catalog's `page` and `json` included,
+    which only the measured way counts. Two things guard that. The list sends to the measured way
     the changes that sentence names, and the author says why a change is of none of its kinds,
     which the review accepts, as a negative control's declaration is accepted. The trend reads
     what is left as it adds up (twenty costs at the budget are about 10% more instructions),
@@ -12186,9 +12186,16 @@ rules something out.
     count can see what it changes. It is measured where they do not run it, by the fifth kind,
     and where it is of another kind on the list: one that changes when the connection writes to
     its socket, or what the kernel does or a request waits for. A count does not show a win in
-    cycles, so a saving there is claimed in instructions, as any is, and nothing has read a
-    browser's request with the switch on in cycles. The change that added the switch is measured,
-    by the second kind among others, and this does not move it.
+    cycles, so a saving from a count is claimed in instructions. The placement runs in
+    [Choice 78](#choice-own-http1) read a browser's request in cycles both with the switch on
+    against off and across the header-name change with the switch on in both builds. The latter
+    was run under the [maintainer's ruling of 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
+    on that pull request, which says the comparison is not owed by the counted lane and gates
+    nothing. It is evidence beside one counted change, not a reading the counted way asks for,
+    and it makes no general exception: a counted change still has no required cycles reading,
+    and a pull request that declares a plan to be decided by it is measured. The change that
+    added the switch is measured, by the second kind among others, and these readings do not
+    move it.
 
     The trend's first run. Its first run with every workload read was a condition under Revisit
     when (below), and that run has been made. It read `main` at `056aba61c` against `v0.2.0`
@@ -12532,8 +12539,9 @@ rules something out.
     by more than a quarter of the budget in a kept-connection case, or the medians of three
     windows do in a turnover case (single turnover windows already do, under Stands on), so a
     count no longer resolves it; a placement
-    run is read on the kit's probe, which its page says none has been, and shows what a few tens
-    of instructions between two commits are worth; the hosted job counts one binary more than
+    run read on the kit's probe shows what a few tens of instructions between two commits are
+    worth (the three read on it under [Choice 78](#choice-own-http1) declared no recorded
+    spread, and none was planned to answer that); the hosted job counts one binary more than
     a quarter of the budget apart in a case, comparing medians of three windows for a turnover
     case, which fails no job and means its count no longer resolves the budget there (two binaries
     of the same crates that differ so are where the
@@ -13322,7 +13330,7 @@ rules something out.
     turn ([#2328 The placement kit compares a workload's answers with one GET, so a POST or pipelined workload's own answers are held only to wrk's failure count](https://github.com/corten-run/corten/issues/2328)).
     That the two connections answer those requests alike rests on the crate's tests and the
     differential gate, not those placement runs. `Host` is now taken by its bytes too, but
-    those runs predate the header-name change, which claims no savings in cycles or time.
+    those runs predate the header-name change and do not read its cost.
 
     **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
     request's head, calls the connection's service with it, writes the answer into one buffer and
@@ -13885,6 +13893,16 @@ rules something out.
     were unchanged. The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
     decides the counted lane for this pull request without reclassifying either earlier reading.
 
+    The placement plan `own-http1-head-names` reads that saving in cycles on a Xeon Platinum
+    8280, from `371e7aea5` to `24af1bcbf`, with the switch on in both builds. The browser's
+    `GET` reads -2.45% at the median, bound -2.17%, establishing the declared 2% reduction at
+    K = 93. The browser's page (K = 33) and the bare `GET` (K = 53) meet +1%; neither declared
+    a reduction. The [published reading](https://github.com/corten-run/corten/pull/2233#issuecomment-7265567314)
+    names two deviations: the kit fixed each gated K, its pads and ranks before its turns, but
+    they were not posted before the turns as declared; and the launcher waited 350 s for a
+    login to end before the first pilot, with no turn overlapping it. This run decided nothing
+    on the counted lane. It compares the header names, not the switch on against off.
+
     What is left of a browser's head is the map and the values. Each value is checked again by
     `HeaderValue` after `httparse` has checked the same bytes, which only an `unsafe` constructor
     would skip, and is not skipped here; and every line is hashed and put into a `HeaderMap`,
@@ -13967,10 +13985,22 @@ rules something out.
     as described below, with no new class; and cycles a request with a browser's header lines
     are read across placements, the switch on against off, under a plan declared before the
     run ([Choice 72](#choice-placement-runs)). The maintainer made that last a condition on
-    2026-11-27 ([Choice 76](#choice-counted-or-measured)). No such reading exists: the plan posted on
-    [#2133 Answer an HTTP/1.1 connection's requests without a body on Corten's own connection when an app asks (App::own_http1, off unless set)](https://github.com/corten-run/corten/pull/2133)
-    for this change's cycles sends no browser header lines (as described above). Until such a
-    reading is made a saving on a browser's request is claimed in instructions alone.
+    2026-11-27 ([Choice 76](#choice-counted-or-measured)).
+
+    That last condition has its reading. On a Xeon Platinum 8168, the plans
+    `own-http1-on-browser` and `own-http1-on-browser-2` compare `347015282` with the switch
+    off against the same tree with it on (`9373ed7e7`, made for the reading alone). The
+    [first plan's reading](https://github.com/corten-run/corten/issues/2361#issuecomment-7262046928)
+    at pilot K = 100 left the browser's `GET` unread: its pilot was not eligible. The browser's
+    page read -4.02% at the median, bound -3.50%, at K = 13, and the bare `GET` -8.05%, bound
+    -7.69%, at K = 26. The [second plan's reading](https://github.com/corten-run/corten/issues/2361#issuecomment-7266474893)
+    took the browser's `GET` alone with an eligible pilot at K = 150: -7.43%, bound -7.15%, at
+    K = 35. All three meet the plans' +1% margin; the bare `GET` establishes its declared 3%
+    reduction and the browser's `GET` its 2%; the page declared none. The records are under
+    `evidence/own-http1-on-off-2361`. This is one request at a time per connection over loopback,
+    on one CPU model, not a reading of latency, throughput, memory or TLS. The tree is from
+    before request bodies, protocol switches and HTTP/1.0 keep-alive are Corten's. This reads
+    the cycles condition, not the others, and does not change the default.
 
     The long run tests both connections on the tree as it stands, so a pass is evidence about
     that tree and not about each change in it: a difference one change brings and a later one
@@ -14101,6 +14131,14 @@ rules something out.
     22,811 and 22,812; `unstaged-any-long` 24,313; and `page-browser` 211,954. The allocation
     counts matched the earlier readings from a probe with the call added by hand. These
     measurements precede the revised handoff and the allocator live-byte gate);
+    measured (cycles a request across placements on a Xeon Platinum 8168, at `347015282`
+    with the switch off and `9373ed7e7` with it on: the page with a browser's lines and the
+    bare `GET` in `own-http1-on-browser`, then the browser's `GET` in
+    `own-http1-on-browser-2`, one gated run of each read workload, with eight recorded pairs
+    a placement; plans and records under `evidence/own-http1-on-off-2361`, figures above);
+    measured (the names' cycles across placements on a Xeon Platinum 8280, `own-http1-head-names`
+    at `371e7aea5` and `24af1bcbf`, with the switch on in both builds, one gated run of each
+    workload; records under the same tag, figures above);
     measured (the gate's long run, seed 20261124, at `7fd1cd46a`, with up to two of 41 browser
     lines each request, every listed name in both spellings and five in others: 252,454 streams,
     252,272 answered alike, the app answering in 178,556 of them, 182 in the one listed class,
@@ -14195,8 +14233,9 @@ rules something out.
     than hyper's own, or a way is found to know the client's end without it; the kit's cases
     with the switch on count a case further from the counts above, taken with the call added
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
-    probes are not one program; cycles of a request with a browser's header lines are read
-    across placements with the switch on against off (a condition for the default, above);
+    probes are not one program; a placement reading with the switch on against off, on the tree
+    that makes the connection the default or on another CPU model, no longer meets the +1% margin
+    on one of the three workloads above;
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
     list; a browser sends a name on most requests that the list lacks, or no longer sends one
     it has; a front end named above changes the case it writes a name in; or hyper is fixed
@@ -14205,9 +14244,7 @@ rules something out.
 
     Last checked: 2026-11-26, the counts and idle figures with `bench/request-cost`, on
     `0e1d764fb` and on `568aa8d1a` with the switch off and on; 2026-11-27, the kit's cases with
-    the switch on, the kit at `8c4957bea` against this change at `2f8984ddc`, and that no
-    reading of a browser's request in cycles exists, the plan posted on the change's pull
-    request read for its requests; 2026-11-26, the
+    the switch on, the kit at `8c4957bea` against this change at `2f8984ddc`; 2026-11-26, the
     gate's long run and the suite on both connections at `568aa8d1a`; 2026-11-27, the handlers
     that run for a client that reads nothing, by the two fixed tests on `93247e58b`, with the
     connection's tests, the gate's 3,000 streams and the server's on both connections there;
@@ -14249,7 +14286,13 @@ rules something out.
     and long differential gate runs at `a68bf1b5c`; 2026-11-29, the maintainer's lane ruling
     linked above and the socket matrix at `55241de26`, run with both test defaults;
     2026-11-29, one release run of the long gate at `a304ff139`, seed 20261124, with 252,454
-    streams, 252,272 answered alike, 182 in the one listed class and none failed.
+    streams, 252,272 answered alike, 182 in the one listed class and none failed;
+    2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
+    `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
+    2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
+    2026-11-29 and ended on 2026-11-30, records under the same tag; 2026-11-30, the header names placement
+    plan `own-http1-head-names` at `371e7aea5` and `24af1bcbf`, begun on 2026-11-29 and ended
+    on 2026-11-30, records under the same tag.
 
 ## Rules
 
