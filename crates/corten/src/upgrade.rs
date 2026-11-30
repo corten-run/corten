@@ -511,7 +511,9 @@ impl<W> Offer<W> {
     fn new(headers: &HeaderMap) -> Self {
         Self {
             protocols: Selection::from_headers(headers),
-            websocket_key: websocket_key(headers, None).ok().map(|key| WebSocketKey { key: key.clone(), accepted: OnceLock::new() }),
+            websocket_key: websocket_key(headers, None)
+                .ok()
+                .map(|key| WebSocketKey { key: key.clone(), accepted: OnceLock::new() }),
             pending: Mutex::new(Pending::Open),
         }
     }
