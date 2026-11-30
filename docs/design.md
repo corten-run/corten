@@ -7767,7 +7767,9 @@ rules something out.
     On that grid, the server uses checked decimal arithmetic to count whole steps up to the
     inclusive maximum and verifies the last point with the handler's number type. End and a
     Page Up starting within ten steps of that point use the same drawn hint (the server
-    computes that threshold on the same grid); elsewhere Page Up stays native. A stale
+    computes that threshold on the same grid). If the next point rounds to the typed
+    maximum, Page Up may use the maximum only within ten steps of that next point and
+    only when the browser accepts it. Elsewhere Page Up stays native. A stale
     hint cannot select the endpoint and does not disable native Page Up. The literal maximum stays
     available to plain HTML. Sub-ULP steps keep the prior spelling. The widget does not
     search for an alternative spelling when the browser cannot submit the checked candidate.

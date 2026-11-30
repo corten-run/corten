@@ -820,13 +820,24 @@ macro_rules! float {
                             .is_some_and(|p| p.scientific().as_ref().parse::<Self>().ok() == Some(self))
                             && grid.holds_decimal(self, cap, || estimate(self));
                         let page_from = grid.point((index - 10).max(0))?.scientific();
-                        Some((end, alias, page_from))
+                        // The next decimal point can round back onto the typed cap. It
+                        // is one step beyond end, so it has its own ten-step threshold.
+                        let alias_from = if alias && value != self && index >= 10 {
+                            Some(grid.point(index - 9)?.scientific())
+                        } else {
+                            None
+                        };
+                        Some((end, alias, page_from, alias_from))
                     })();
-                    if let Some((end, alias, page_from)) = hint {
+                    if let Some((end, alias, page_from, alias_from)) = hint {
                         data.push(',');
                         data.push_str(end.as_ref());
                         data.push_str(if alias { ",max," } else { ",," });
                         data.push_str(page_from.as_ref());
+                        if let Some(from) = alias_from {
+                            data.push(',');
+                            data.push_str(from.as_ref());
+                        }
                         data.push('"');
                     } else {
                         data.truncate(start);
@@ -1726,6 +1737,11 @@ mod tests {
                                 assert_eq!(parts[3], end.as_ref());
                                 assert_eq!(parts[4] == "max", bounds.holds(cap));
                                 assert_eq!(parts[5], grid.point((i - 10).max(0)).unwrap().scientific().as_ref());
+                                let later = i >= 10 && bounds.holds(cap) && end.as_ref().parse::<$t>().unwrap() != cap;
+                                assert_eq!(parts.len(), if later { 7 } else { 6 });
+                                if later {
+                                    assert_eq!(parts[6], grid.point(i - 9).unwrap().scientific().as_ref());
+                                }
                                 checked += 1;
                             }
                         }

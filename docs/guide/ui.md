@@ -54,7 +54,9 @@ uses the server-checked last step; Increase disables there. Changing a native bo
 that shortcut, not native Page Up. Without a hint, End on an ordinary fixed-step field
 tries the native maximum. If the browser rejects it as between steps, End steps down
 from the maximum (`0` to `1` by `0.3` ends at `0.9`). Repeating End there keeps the
-existing spelling. Page Up without a numerical move keeps a valid signed zero.
+existing spelling. This fallback is not an exact integer-grid check: a browser can accept
+an off-step cap (for example `100000001` on `0..100000001` by `100000000`) that the
+typed handler refuses. Page Up without a numerical move keeps a valid signed zero.
 
 `NumberField` is for counts and measures, not money: a number input takes only the browser's
 own decimal syntax (`$1,299.99` and a French `1 299,99` never reach the server), and the

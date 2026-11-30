@@ -420,6 +420,8 @@ async function typedEnd(page, enabled, engine) {
     ["isolated_zero", "0", "End", 0, true],
     ["isolated_zero", "0", "PageUp", 0, true],
     ["isolated_zero", "-0", "PageUp", 0, true],
+    ["eleven", "9.090909090909091e-19", "PageUp", cap ? 1e-18 : 9.090909090909091e-19, true],
+    ...(cap ? /** @type {const} */ ([["eleven", "1e-18", "PageUp", 1e-18, true]]) : []),
   ])) {
     await page.goto(url);
     await ready(name);
@@ -443,6 +445,15 @@ async function typedEnd(page, enabled, engine) {
       (!unchanged || once === start) && disabled === atEnd &&
       posted === once && Number(posted) === expected && sent?.status === 200, JSON.stringify({ edits, disabled, once, posted, sent }));
   }
+  await page.goto(url);
+  await ready("eleven");
+  const eleven = page.getByLabel("eleven", { exact: true });
+  await eleven.press("PageUp");
+  const tenth = await eleven.inputValue();
+  const tenthPost = await eleven.evaluate(i => i.validity.valid) ? await submit(eleven) : null;
+  check("one Page Up from zero submits the tenth point, not the eleventh point rounded onto the cap",
+    Number(tenth) === 9.090909090909091e-19 && tenthPost?.status === 200 &&
+      new URLSearchParams(tenthPost.post).get("eleven") === tenth, JSON.stringify({ tenth, tenthPost }));
   await page.goto(url);
   await ready("fine");
   const resized = page.getByLabel("fine", { exact: true });

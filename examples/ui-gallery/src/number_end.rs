@@ -20,6 +20,7 @@ pub(super) struct Inputs {
     undershoot: Entry<f64>,
     isolated_zero: Entry<f64>,
     tenths: Entry<f64>,
+    eleven: Entry<f64>,
     ordinary: Entry<f64>,
     gauge: Entry<f32>,
     portion: Entry<f32>,
@@ -46,6 +47,7 @@ const DENSE: Bounds<f64> = Bounds::new(0.0, 1e-9).step(1.1e-24);
 const UNDERSHOOT: Bounds<f64> = Bounds::new(0.0, 1.000000000000013e-11).step(1.1e-25);
 const ISOLATED_ZERO: Bounds<f64> = Bounds::new(0.0, 1e-59).step(1e-20);
 const TENTHS: Bounds<f64> = Bounds::new(0.0, 1.0).step(0.3);
+const ELEVEN: Bounds<f64> = Bounds::new(0.0, 1e-18).step(9.090909090909091e-20);
 const ORDINARY: Bounds<f64> = Bounds::new(0.0, 10.0).step(1.0);
 const GAUGE: Bounds<f32> = Bounds::new(0.025, 2_000_000.0).step(0.12);
 const PORTION: Bounds<f32> = Bounds::new(1e-12, 20.0).step(0.01);
@@ -70,6 +72,7 @@ impl Inputs {
             undershoot: 1.000000000000001e-11.into(),
             isolated_zero: 0.0.into(),
             tenths: 0.0.into(),
+            eleven: 0.0.into(),
             ordinary: 3.0.into(),
             gauge: (1_000_000.0_f32 + 0.125).into(),
             portion: 0.3.into(),
@@ -113,6 +116,7 @@ pub(super) async fn accept(req: Req, Form(input): Form<Inputs>) -> HtmlResult {
     check!(undershoot, UNDERSHOOT);
     check!(isolated_zero, ISOLATED_ZERO);
     check!(tenths, TENTHS);
+    check!(eleven, ELEVEN);
     check!(ordinary, ORDINARY);
     check!(gauge, GAUGE);
     check!(portion, PORTION);
@@ -152,6 +156,7 @@ fn document(req: &Req, values: &Inputs, errors: &Errors) -> HtmlResult {
                     <EndForm name={f.undershoot} bounds={UNDERSHOOT} value={&values.undershoot} errors={errors} />
                     <EndForm name={f.isolated_zero} bounds={ISOLATED_ZERO} value={&values.isolated_zero} errors={errors} />
                     <EndForm name={f.tenths} bounds={TENTHS} value={&values.tenths} errors={errors} />
+                    <EndForm name={f.eleven} bounds={ELEVEN} value={&values.eleven} errors={errors} />
                     <EndForm name={f.ordinary} bounds={ORDINARY} value={&values.ordinary} errors={errors} />
                     <EndForm name={f.gauge} bounds={GAUGE} value={&values.gauge} errors={errors} />
                     <EndForm name={f.portion} bounds={PORTION} value={&values.portion} errors={errors} />

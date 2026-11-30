@@ -107,8 +107,8 @@ export function sync(decrease, input, increase, root) {
 
 /** @param {HTMLInputElement} input @param {string} hint */
 function endpoint(input, hint) {
-  const [min, max, spacing, last, alias, pageFrom] = hint.split(",");
-  return min === input.min && max === input.max && spacing === input.step && last ? { last, alias, pageFrom } : undefined;
+  const [min, max, spacing, last, alias, pageFrom, aliasFrom] = hint.split(",");
+  return min === input.min && max === input.max && spacing === input.step && last ? { last, alias, pageFrom, aliasFrom } : undefined;
 }
 
 /**
@@ -128,8 +128,9 @@ function step(field, by, drawn) {
   try {
     if (hint && (end || (by === 10 && before !== "" && Number(before) >= Number(hint.pageFrom) && Number(before) <= Number(input.max)))) {
       const { last, alias } = hint;
-      input.value = alias ? input.max : last;
-      if (alias && !fits(input)) input.value = last;
+      const cap = alias && (end || !hint.aliasFrom || Number(before) >= Number(hint.aliasFrom));
+      input.value = cap ? input.max : last;
+      if (cap && !fits(input)) input.value = last;
     } else if (typeof by === "string") {
       input.value = input[by];
       // On an ordinary native grid the cap may lie between points (0..1 by 0.3).
