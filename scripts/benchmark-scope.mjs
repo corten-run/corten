@@ -79,8 +79,9 @@ export function selectEvidence(paths) {
 }
 
 export function selectKernel(paths) {
-  // The watchlist's browser smoke helpers are portable evidence inputs, not native fixtures.
-  return paths === undefined || paths.some(path => matches(path, kernelInputs) && !path.startsWith("scripts/smoke/"));
+  // The watchlist smoke helpers and the author-side Request Cost reader are portable inputs.
+  return paths === undefined || paths.some(path => matches(path, kernelInputs) && !path.startsWith("scripts/smoke/")
+    && path !== "scripts/request-cost-record.mjs" && path !== "scripts/contributor/request-cost-record.test.mjs");
 }
 
 export function selectRequestCost(paths) {
