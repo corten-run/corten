@@ -2868,7 +2868,8 @@ scope in same-boot bootstrap guardian registrations sampled between the
 session's creation and the observation. Registration reads are capped at 256 directory entries and 32
 records of 64 KiB each. These are nearby observations, not an atomic session
 snapshot: a scope match does not establish process identity, ownership, drainage
-or cause. The probe does not read leaders, stop sessions, or allow another wait.
+or cause. The probe does not parse, use, or retain leader IDs. It does not stop
+sessions or allow another wait.
 The existing packer archives only the resulting counts and fixed unavailable
 classes in `run.log`. Raw output and identities are never logged or added to
 guardian custody. Missing, stale or unreadable observations remain unknown.
