@@ -205,19 +205,11 @@ fn a_line_another_thread_reached_first_is_still_logged() {
 }
 
 #[test]
-fn first_capture_cannot_lose_to_an_earlier_registration() {
-    use std::sync::{mpsc, Mutex};
-    use tracing::{
-        level_filters::LevelFilter,
-        subscriber::{Interest, NoSubscriber},
-        Metadata,
-    };
-    use tracing_subscriber::{layer::SubscriberExt, Layer};
-
+fn the_first_capture_keeps_callsite_interest_thread_local_after_it_ends() {
     // The dispatch registry and the macro's callsite must both be fresh, even in a parallel run.
     const CHILD: &str = "CORTEN_TEST_FIRST_CAPTURE_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let test = concat!(module_path!(), "::first_capture_cannot_lose_to_an_earlier_registration");
+        let test = concat!(module_path!(), "::the_first_capture_keeps_callsite_interest_thread_local_after_it_ends");
         let (_, test) = test.split_once("::").unwrap();
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture"])
@@ -229,48 +221,28 @@ fn first_capture_cannot_lose_to_an_earlier_registration() {
         return;
     }
 
-    const TARGET: &str = "corten-test-first-capture";
-    const LIMIT: Duration = Duration::from_secs(10);
+    // Only the real capture helper has run before the probe. Its scoped subscriber is gone.
+    let first = Lines(std::sync::Arc::default());
+    {
+        let _logging = log_to(&first);
+        tracing::info!("first capture is active");
+    }
+    assert!(!first.0.lock().unwrap().is_empty(), "the first capture did not run");
+
     fn line() {
-        tracing::info!(target: TARGET, "registered before first capture");
+        tracing::info!("registered after the first capture ended");
     }
 
-    // Give the first silent dispatcher a probe without changing its rejection decision. Only the
-    // worker's first visit pauses; the capture thread must be free to rebuild this same callsite.
-    struct PauseFirst(mpsc::Sender<bool>, Mutex<Option<mpsc::Receiver<()>>>);
-    impl Layer<NoSubscriber> for PauseFirst {
-        fn register_callsite(&self, meta: &'static Metadata<'static>) -> Interest {
-            if meta.target() == TARGET {
-                let resume = self.1.lock().unwrap().take();
-                if let Some(resume) = resume {
-                    self.0.send(true).unwrap();
-                    resume.recv_timeout(LIMIT).unwrap();
-                }
-            }
-            Interest::never()
-        }
-    }
-
-    assert_eq!(LevelFilter::current(), LevelFilter::OFF);
-    let (started, arrival) = mpsc::channel();
-    let (resume, pause) = mpsc::channel();
-    let first = quiet_dispatch(NoSubscriber::new().with(PauseFirst(started.clone(), Mutex::new(Some(pause)))));
-    let early_level = LevelFilter::current();
-    let worker = std::thread::spawn(move || {
-        tracing::dispatcher::with_default(&first, line);
-        drop(first);
-        let _ = started.send(false);
-    });
-    let registered = arrival.recv_timeout(LIMIT).unwrap();
+    // Register a subscriber without making it the default. If it is the only one left in the
+    // registry, the first emission caches `never` from the silent default. Installing an already
+    // registered dispatcher changes the thread's default without rebuilding that cache.
     let lines = Lines(std::sync::Arc::default());
-    let _logging = log_to(&lines);
-    if registered {
-        resume.send(()).unwrap();
-    }
-    worker.join().unwrap();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time().with_writer(move || writer.clone()).finish();
+    let dispatch = tracing::Dispatch::new(subscriber);
     line();
+    assert!(lines.0.lock().unwrap().is_empty(), "the first emission must have no capture");
+    tracing::dispatcher::with_default(&dispatch, line);
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
-    assert!(text.contains("registered before first capture"), "capture missed the line (earlier registration: {registered})");
-    assert_eq!(early_level, LevelFilter::OFF);
-    assert!(!registered, "the macro reached registration before both silent dispatchers were ready");
+    assert!(text.contains("registered after the first capture ended"), "the silent first emission hid the line: {text:?}");
 }
