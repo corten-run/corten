@@ -2577,9 +2577,11 @@ rules something out.
     outside the issue; round 15's review found it, and the mark closes it in process (round 16;
     round 17 for the cookie and the endpoint-wide check). Over HTTP an answer carries only its
     headers, and no mark crosses that boundary. The error page drawn in place of an answer copies
-    its marks onto the page (`cache::Marks`), `NoStore` included; a failure Corten sends in place of
+    its marks onto the page (`cache::Marks`), `NoStore` included. A body read to keep a page
+    already has a positive public lifetime, so a read failure has no `NoStore` mark to copy;
+    `Error::corten` marks the replacement itself. A failure Corten sends in place of
     an answer it could not send as it was (a debug build's error, a page whose layout reads could
-    not be filled or that could not be read to be kept) is marked whatever that answer was and keeps
+    not be filled) is marked whatever that answer was and keeps
     its `NoStore` (`cache::unshared_in_place_of`), as does the `500` for a tuple whose header part
     is not one, whatever order its parts are in (round 15). Every failure Corten makes is made through
     `Error::corten`, `cache::unshared` or `cache::unshared_in_place_of`, and `tests::cache` holds the

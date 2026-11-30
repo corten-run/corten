@@ -1,0 +1,1 @@
+- When a public page's body fails while the page store reads it, Corten sends the same private 500 without marking it private twice. [Page caching](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching).

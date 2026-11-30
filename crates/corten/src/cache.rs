@@ -679,7 +679,7 @@ pub(crate) fn unshared(mut res: Response) -> Response {
 }
 
 /// `failed`, a failure Corten sends in the place of the answer whose extensions are `answer`, which
-/// it could not send as it was (a page it could not fill or keep, a debug build's diagnostic):
+/// it could not send as it was (a page it could not fill, a debug build's diagnostic):
 /// marked [`Unshared`] whatever that answer was, and a `NoStore` one's replacement is `NoStore` too
 /// ([`Marks`]), whatever a middleware then makes of its headers.
 #[cold]
