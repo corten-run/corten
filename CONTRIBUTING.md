@@ -1210,6 +1210,8 @@ establish a general ranking.
    different positive integer suffix for each entry in the pull request. Before you have a PR
    number, use `branch-<unique-slug>-<entry>.md`. Pick a branch slug unique in this repository
    (lowercase letters, digits and hyphens; add the fork owner or another discriminator if needed).
+   Keep that filename when the PR opens. Release preparation collects both forms; no rename
+   or second push is needed just to add a PR number.
    Say what changed for an app author in one to three lines and link the issue or pull request.
    Put measurements, reasoning and edge cases in the guide, pull request description or design
    Choice, not in the entry.
