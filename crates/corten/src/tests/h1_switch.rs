@@ -1471,24 +1471,32 @@ async fn a_stalled_switch_flush_times_out_without_starting_work() {
 
 /// One switch over a transport that at first takes none of the 101 (`3`: its writes wait) or
 /// holds it unsent (`1`: its flush waits): whether the switch's work had started while the
-/// transport waited, and everything the client then received.
-async fn stalled_switch(own: bool, mode: u8, fields: &str, body: &str) -> (bool, Vec<u8>) {
+/// transport waited, and everything the client then received. `/read` reads the request's body
+/// first; `/switch` drops it unread.
+async fn stalled_switch(own: bool, mode: u8, path: &str, fields: &str, body: &str) -> (bool, Vec<u8>) {
     let flush = Arc::new(Flush::default());
     let (started, mut runs) = mpsc::unbounded_channel();
-    let route = get(move |upgrade: Upgrade| {
+    let route = move |read: bool| {
         let started = started.clone();
-        async move {
-            upgrade.switch(HeaderMap::new(), move |mut stream, _| async move {
-                started.send(()).unwrap();
-                let _ = stream.write_all(b"switched").await;
-                let _ = stream.shutdown().await;
-            })
-        }
-    });
-    let server = Server::start(routes(Table::new().route("/switch", route)), own, Some(flush.clone()));
+        get(move |upgrade: Upgrade, req: Request<Body>| {
+            let started = started.clone();
+            async move {
+                if read {
+                    req.into_body().collect().await.unwrap();
+                }
+                upgrade.switch(HeaderMap::new(), move |mut stream, _| async move {
+                    started.send(()).unwrap();
+                    let _ = stream.write_all(b"switched").await;
+                    let _ = stream.shutdown().await;
+                })
+            }
+        })
+    };
+    let table = Table::new().route("/switch", route(false)).route("/read", route(true));
+    let server = Server::start(routes(table), own, Some(flush.clone()));
     let mut client = server.client();
     flush.set(mode);
-    client.write_all((ask("/switch", "echo", fields) + body).as_bytes()).await.unwrap();
+    client.write_all((ask(path, "echo", fields) + body).as_bytes()).await.unwrap();
     tokio::time::timeout(WAIT, flush.tried.notified()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     let early = runs.try_recv().is_ok();
@@ -1500,28 +1508,33 @@ async fn stalled_switch(own: bool, mode: u8, fields: &str, body: &str) -> (bool,
 
 /// The own connection starts a switch's work only once the 101 has gone through the transport,
 /// whatever the request's body and however the transport waits. hyper's connection does too for
-/// a request with no body or with a length, but where the handler dropped a chunked body unread
-/// hyper ends its HTTP connection, and hands over the socket, while the 101 still waits: the work
-/// starts early, and over a transport whose writes waited, the 101 hyper still held is never
-/// sent (`docs/design.md#limit-protocol-switch`). This records hyper's connection as it is.
+/// a request with no body, with a length, or with a chunked body the handler read, but where the
+/// handler dropped a chunked body unread hyper ends its HTTP connection, and hands over the
+/// socket, while the 101 still waits: the work starts early, and over a transport whose writes
+/// waited, the 101 hyper still held is never sent (`docs/design.md#limit-protocol-switch`).
+/// This records hyper's connection as it is.
 #[tokio::test]
 async fn a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection() {
     let switched = |got: &[u8]| got.starts_with(b"HTTP/1.1 101 ") && got.ends_with(b"\r\n\r\nswitched");
-    for (fields, body) in
-        [("", ""), ("Content-Length: 4\r\n", "body"), ("Transfer-Encoding: chunked\r\n", "4\r\nbody\r\n0\r\n\r\n")]
-    {
+    const CHUNKED: &str = "Transfer-Encoding: chunked\r\n";
+    for (path, fields, body) in [
+        ("/switch", "", ""),
+        ("/switch", "Content-Length: 4\r\n", "body"),
+        ("/read", CHUNKED, "4\r\nbody\r\n0\r\n\r\n"),
+        ("/switch", CHUNKED, "4\r\nbody\r\n0\r\n\r\n"),
+    ] {
         for mode in [1, 3] {
             for own in [true, false] {
-                let (early, got) = stalled_switch(own, mode, fields, body).await;
+                let (early, got) = stalled_switch(own, mode, path, fields, body).await;
                 let seen = (early, switched(&got), got == b"switched");
-                let expected = match (own, fields.starts_with("Transfer-Encoding"), mode) {
+                let expected = match (own, path == "/switch" && fields == CHUNKED, mode) {
                     (true, ..) | (false, false, _) => (false, true, false),
                     // hyper: the work started while the 101 waited in the transport, behind it.
                     (false, true, 1) => (true, true, false),
                     // hyper: the work started and the 101 was never sent.
                     (false, true, _) => (true, false, true),
                 };
-                assert_eq!(seen, expected, "own={own}, mode={mode}, {fields:?}: {:?}", String::from_utf8_lossy(&got));
+                assert_eq!(seen, expected, "own={own}, mode={mode}, {path} {fields:?}: {:?}", String::from_utf8_lossy(&got));
             }
         }
     }
@@ -1625,5 +1638,251 @@ async fn every_split_or_truncation_delivers_only_bytes_past_a_whole_request() {
             }
         }
         server.stop().await;
+    }
+}
+
+/// A helper's answer replaced by an ordinary one that keeps its marker, dropped by its handler,
+/// or lost with a future the deadline cancelled: each is answered as HTTP, starts nothing, and
+/// leaves the connection open for the next request, on both connections.
+#[tokio::test]
+async fn a_switch_replaced_with_its_marker_dropped_or_cancelled_leaves_the_connection_open() {
+    for own in [false, true] {
+        let (started, mut runs) = mpsc::unbounded_channel();
+        let work = move || {
+            let started = started.clone();
+            move |_: Stream, _: crate::Signal| async move { started.send(()).unwrap() }
+        };
+        let (replaced, dropped, cancelled) = (work.clone(), work.clone(), work);
+        let table = Table::new()
+            .route("/replaced", get(move |upgrade: Upgrade| std::future::ready(upgrade.switch(HeaderMap::new(), replaced()))))
+            .route(
+                "/dropped",
+                get(move |upgrade: Upgrade| {
+                    drop(upgrade.switch(HeaderMap::new(), dropped()));
+                    std::future::ready("dropped")
+                }),
+            )
+            .route(
+                "/cancelled",
+                get(move |upgrade: Upgrade| {
+                    let switch = upgrade.switch(HeaderMap::new(), cancelled());
+                    async move {
+                        std::future::pending::<()>().await;
+                        switch
+                    }
+                }),
+            );
+        let keep_marker = |mut res: Response| {
+            if res.status() != StatusCode::SWITCHING_PROTOCOLS {
+                return res;
+            }
+            let mut replaced = (StatusCode::OK, "replaced").into_response();
+            *replaced.extensions_mut() = std::mem::take(res.extensions_mut());
+            replaced
+        };
+        let app = routes(table).deadline(Duration::from_millis(100)).layer(tower::util::MapResponseLayer::new(keep_marker));
+        let server = Server::start(app, own, None);
+        for (path, status, body) in [("/replaced", 200, "replaced"), ("/dropped", 200, "dropped"), ("/cancelled", 503, "")] {
+            let mut client = server.client();
+            client.write_all((ask(path, "echo", "") + SENTINEL).as_bytes()).await.unwrap();
+            let received = tail(&mut client).await;
+            let statuses: Vec<_> = super::h1_fuzz::answers(&received).iter().map(|answer| answer.status).collect();
+            assert_eq!(statuses, [status, 200], "own={own}, {path}: {:?}", String::from_utf8_lossy(&received));
+            let text = String::from_utf8_lossy(&received);
+            assert!(text.contains(&format!("\r\n\r\n{body}")) && text.ends_with("\r\n\r\nsentinel answer"), "own={own}: {text}");
+        }
+        server.stop().await;
+        assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None, "own={own}: no work started");
+    }
+}
+
+/// A request whose handler takes the helper twice: the second finds the offer taken and is the
+/// connection's refusal, a 400, on both connections, and nothing starts.
+#[tokio::test]
+async fn a_second_extraction_of_the_helper_is_refused_alike() {
+    let mut seen = Vec::new();
+    for own in [false, true] {
+        let (started, mut runs) = mpsc::unbounded_channel();
+        let route = get(move |first: Upgrade, second: Option<Upgrade>| {
+            let started = started.clone();
+            async move {
+                drop(second);
+                first.switch(HeaderMap::new(), move |_, _| async move { started.send(()).unwrap() })
+            }
+        });
+        let server = Server::start(routes(Table::new().route("/switch", route)), own, None);
+        let mut client = server.client();
+        client.write_all((ask("/switch", "echo", "") + SENTINEL).as_bytes()).await.unwrap();
+        let received = super::h1::undated(&tail(&mut client).await);
+        let statuses: Vec<_> = super::h1_fuzz::answers(&received).iter().map(|answer| answer.status).collect();
+        assert_eq!(statuses, [400, 200], "own={own}: {:?}", String::from_utf8_lossy(&received));
+        seen.push(received);
+        server.stop().await;
+        assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None, "own={own}");
+    }
+    assert_eq!(seen[0], seen[1]);
+}
+
+/// The helper answers the request's `Sec-WebSocket-Version` as a layer left it; the connection
+/// checks the one that came over the wire. Rewritten to another version, the helper's 426 is
+/// sent; rewritten to 13 from another, the helper's 101 is the invalid 101, on both connections.
+#[tokio::test]
+async fn a_websocket_version_rewritten_by_a_layer_is_checked_on_the_wire() {
+    for own in [false, true] {
+        for (wire, rewritten, status) in [("13", "8", 426), ("8", "13", 500)] {
+            let (started, mut runs) = mpsc::unbounded_channel();
+            let route = get(move |upgrade: Upgrade| {
+                let started = started.clone();
+                async move { upgrade.websocket(move |_, _| async move { started.send(()).unwrap() }) }
+            });
+            let app =
+                routes(Table::new().route("/switch", route)).layer(tower::util::MapRequestLayer::new(move |mut req: Request<Body>| {
+                    req.headers_mut().insert(header::SEC_WEBSOCKET_VERSION, HeaderValue::from_static(rewritten));
+                    req
+                }));
+            let server = Server::start(app, own, None);
+            let mut client = server.client();
+            let fields = format!("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: {wire}\r\n");
+            client.write_all(ask("/switch", "websocket", &fields).as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}, {wire} as {rewritten}: {answer}");
+            drop(client);
+            server.stop().await;
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None, "own={own}");
+        }
+    }
+}
+
+/// The final 101's `Connection`, as a layer leaves it: `upgrade` in any case, alone or in a
+/// list, on one line or two, commits; without it, or with a `close` option anywhere, it is the
+/// invalid 101. Alike on both connections, for a WebSocket and for another protocol.
+#[tokio::test]
+async fn the_final_101s_connection_options_in_each_spelling_and_list() {
+    for own in [false, true] {
+        for protocol in ["websocket", "echo"] {
+            for (lines, accepted) in [
+                (&["Upgrade"][..], true),
+                (&["UPGRADE"], true),
+                (&["keep-alive, upgrade"], true),
+                (&["keep-alive", "Upgrade"], true),
+                (&["upgrade, close"], false),
+                (&["close", "upgrade"], false),
+                (&["keep-alive"], false),
+                (&[], false),
+            ] {
+                let (started, mut runs) = mpsc::unbounded_channel();
+                let route = get(move |upgrade: Upgrade| {
+                    let started = started.clone();
+                    async move {
+                        let run = move |_: Stream, _: crate::Signal| async move { started.send(()).unwrap() };
+                        if upgrade.protocol() == "websocket" {
+                            upgrade.websocket(run)
+                        } else {
+                            Ok(upgrade.switch(HeaderMap::new(), run))
+                        }
+                    }
+                });
+                let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(
+                    move |mut res: Response| {
+                        res.headers_mut().remove(header::CONNECTION);
+                        for line in lines {
+                            res.headers_mut().append(header::CONNECTION, HeaderValue::from_static(*line));
+                        }
+                        res
+                    },
+                ));
+                let server = Server::start(app, own, None);
+                let mut client = server.client();
+                let fields = if protocol == "websocket" { KEY } else { "" };
+                client.write_all(ask("/switch", protocol, fields).as_bytes()).await.unwrap();
+                let answer = head(&mut client).await;
+                let case = format!("own={own}, {protocol}, {lines:?}: {answer}");
+                if accepted {
+                    assert!(switching_to(&answer, protocol), "{case}");
+                } else {
+                    assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "{case}");
+                }
+                assert!(tail(&mut client).await.is_empty(), "{case}");
+                server.stop().await;
+                assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), accepted.then_some(()), "{case}");
+            }
+        }
+    }
+}
+
+/// On a connection handed to hyper after an HTTP/1.0 keep-alive request, a helper's 101 a layer
+/// made invalid is an empty 500 that closes the connection, and starts nothing.
+#[tokio::test]
+async fn an_invalid_101_after_the_handoff_to_hyper_is_a_500_that_closes() {
+    let (started, mut runs) = mpsc::unbounded_channel();
+    let route = get(move |upgrade: Upgrade| {
+        let started = started.clone();
+        async move { upgrade.switch(HeaderMap::new(), move |_, _| async move { started.send(()).unwrap() }) }
+    });
+    let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(|mut res: Response| {
+        if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+            res.headers_mut().insert(header::UPGRADE, HeaderValue::from_static("not-offered"));
+        }
+        res
+    }));
+    let server = Server::start(app, true, None);
+    let mut client = server.client();
+    client.write_all(b"GET /sentinel HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n").await.unwrap();
+    assert!(head(&mut client).await.starts_with("HTTP/1.0 200 "));
+    let mut body = [0; b"sentinel answer".len()];
+    tokio::time::timeout(WAIT, client.read_exact(&mut body)).await.unwrap().unwrap();
+    client.write_all((ask("/switch", "echo", "") + SENTINEL).as_bytes()).await.unwrap();
+    let refused = head(&mut client).await;
+    assert!(refused.starts_with("HTTP/1.1 500 ") && refused.contains("connection: close\r\n"), "{refused}");
+    assert!(tail(&mut client).await.is_empty(), "the connection closes behind the 500");
+    server.stop().await;
+    assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None);
+}
+
+/// Exactly one access event for a switched request on each of hyper's entry points: a server
+/// without the own connection, with connection data and without, and a connection the own
+/// connection handed to hyper after an HTTP/1.0 keep-alive request.
+#[cfg(feature = "log")]
+#[tokio::test]
+async fn access_logging_counts_a_switch_once_on_hypers_entry_points() {
+    let lines = Lines(Arc::new(Mutex::new(Vec::new())));
+    let _logging = log_to(&lines);
+    let (mut expected, mut switches) = (0, 0);
+    for (own, data) in [(false, false), (false, true), (true, false), (true, true)] {
+        let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
+        let app = routes(Table::new().route("/switch", route)).access_log(true).own_http1(own);
+        let (connect, accepted) = mpsc::unbounded_channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let task = if data {
+            let wrap = |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, crate::ConnectionInfo("data"))));
+            tokio::spawn(crate::app::run(vec![Piped(accepted)], wrap, app, stopped))
+        } else {
+            tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, app, stopped))
+        };
+        let (mut client, server) = tokio::io::duplex(8192);
+        connect.send(server).unwrap();
+        if own {
+            client.write_all(b"GET /sentinel HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n").await.unwrap();
+            assert!(head(&mut client).await.starts_with("HTTP/1.0 200 "));
+            let mut body = [0; b"sentinel answer".len()];
+            tokio::time::timeout(WAIT, client.read_exact(&mut body)).await.unwrap().unwrap();
+            expected += 1;
+        }
+        client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
+        assert!(head(&mut client).await.starts_with("HTTP/1.1 101 "), "own={own}, data={data}");
+        assert!(tail(&mut client).await.is_empty());
+        stop.send(()).unwrap();
+        tokio::time::timeout(WAIT, task).await.unwrap().unwrap().unwrap();
+        expected += 1;
+        switches += 1;
+        let log = String::from_utf8_lossy(&lines.0.lock().unwrap()).into_owned();
+        let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
+        assert_eq!(events.len(), expected, "own={own}, data={data}: {log}");
+        let switched: Vec<_> = events.iter().filter(|line| line.contains("path=\"/switch\"")).collect();
+        assert_eq!(switched.len(), switches, "own={own}, data={data}: {log}");
+        assert!(switched.iter().all(|line| line.contains("status=101 bytes=0")), "{log}");
     }
 }
