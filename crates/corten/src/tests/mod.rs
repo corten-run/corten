@@ -606,30 +606,33 @@ impl std::io::Write for Lines {
     }
 }
 
-/// A test's scoped subscriber for the current thread.
-#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
-pub(super) struct Logging {
-    _logging: tracing::subscriber::DefaultGuard,
-    _beside: tracing::Dispatch,
-}
-
-/// Logs what this thread logs to `lines`, without the time, until the [`Logging`] is dropped: a
+/// Logs what this thread logs to `lines`, without the time, until the guard is dropped: a
 /// test matches what a line says, and a time's digits would match by chance.
 #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
-pub(super) fn log_to(lines: &Lines) -> Logging {
+pub(super) fn log_to(lines: &Lines) -> tracing::subscriber::DefaultGuard {
     let writer = lines.clone();
     let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time().with_writer(move || writer.clone()).finish();
     log_with(subscriber)
 }
 
-/// Keep a silent subscriber registered beside the test's subscriber. With only one registered,
-/// `tracing` decides for the whole process whether a callsite is wanted based on the first thread
-/// to reach it, so a thread without a subscriber can cause this test to miss its lines
-/// (`tracing_core::callsite`, 0.1.36). With two, it decides by the thread that logs the line.
+/// Keep two silent dispatchers registered even between captures. In tracing-core 0.1.36,
+/// first registration with just one dispatcher can cache the emitting thread's interest after
+/// a capture has already rebuilt it. With two, first registration and dispatcher registration
+/// take the same registry's read and write locks. Keep the max level OFF while installing the
+/// pair so no logging macro can start registration in the one-dispatcher window. Ordinary unit
+/// tests register their subscribers here; the standalone ignored measurements use their own.
 #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
-pub(super) fn log_with(subscriber: impl tracing::Subscriber + Send + Sync + 'static) -> Logging {
-    let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    Logging { _logging: tracing::subscriber::set_default(subscriber), _beside }
+pub(super) fn log_with(subscriber: impl tracing::Subscriber + Send + Sync + 'static) -> tracing::subscriber::DefaultGuard {
+    static QUIET: std::sync::LazyLock<[tracing::Dispatch; 2]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|_| quiet_dispatch(tracing::subscriber::NoSubscriber::new())));
+    std::sync::LazyLock::force(&QUIET);
+    tracing::subscriber::set_default(subscriber)
+}
+
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+fn quiet_dispatch(subscriber: impl tracing::Subscriber + Send + Sync + 'static) -> tracing::Dispatch {
+    use tracing_subscriber::layer::SubscriberExt;
+    tracing::Dispatch::new(subscriber.with(tracing::level_filters::LevelFilter::OFF))
 }
 
 mod actions;

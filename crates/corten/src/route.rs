@@ -6336,9 +6336,8 @@ mod tests {
         use crate::tests::{log_to, Lines};
         use logged::{one, two};
         let lines = Lines(std::sync::Arc::default());
-        let unheard = tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-            one::Logged { path: "unheard/..".into() }.href()
-        });
+        let unheard =
+            tracing::dispatcher::with_default(&tracing::Dispatch::none(), || one::Logged { path: "unheard/..".into() }.href());
         assert_eq!(unheard, "/logged/one/unheard/..%FF");
         let hrefs = {
             let _logging = log_to(&lines);

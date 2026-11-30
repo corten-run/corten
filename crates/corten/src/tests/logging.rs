@@ -203,3 +203,74 @@ fn a_line_another_thread_reached_first_is_still_logged() {
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("corten: first reached on a thread with no subscriber"), "{text}");
 }
+
+#[test]
+fn first_capture_cannot_lose_to_an_earlier_registration() {
+    use std::sync::{mpsc, Mutex};
+    use tracing::{
+        level_filters::LevelFilter,
+        subscriber::{Interest, NoSubscriber},
+        Metadata,
+    };
+    use tracing_subscriber::{layer::SubscriberExt, Layer};
+
+    // The dispatch registry and the macro's callsite must both be fresh, even in a parallel run.
+    const CHILD: &str = "CORTEN_TEST_FIRST_CAPTURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::first_capture_cannot_lose_to_an_earlier_registration");
+        let (_, test) = test.split_once("::").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"), "child must actually run the test");
+        return;
+    }
+
+    const TARGET: &str = "corten-test-first-capture";
+    const LIMIT: Duration = Duration::from_secs(10);
+    fn line() {
+        tracing::info!(target: TARGET, "registered before first capture");
+    }
+
+    // Give the first silent dispatcher a probe without changing its rejection decision. Only the
+    // worker's first visit pauses; the capture thread must be free to rebuild this same callsite.
+    struct PauseFirst(mpsc::Sender<bool>, Mutex<Option<mpsc::Receiver<()>>>);
+    impl Layer<NoSubscriber> for PauseFirst {
+        fn register_callsite(&self, meta: &'static Metadata<'static>) -> Interest {
+            if meta.target() == TARGET {
+                let resume = self.1.lock().unwrap().take();
+                if let Some(resume) = resume {
+                    self.0.send(true).unwrap();
+                    resume.recv_timeout(LIMIT).unwrap();
+                }
+            }
+            Interest::never()
+        }
+    }
+
+    assert_eq!(LevelFilter::current(), LevelFilter::OFF);
+    let (started, arrival) = mpsc::channel();
+    let (resume, pause) = mpsc::channel();
+    let first = quiet_dispatch(NoSubscriber::new().with(PauseFirst(started.clone(), Mutex::new(Some(pause)))));
+    let early_level = LevelFilter::current();
+    let worker = std::thread::spawn(move || {
+        tracing::dispatcher::with_default(&first, line);
+        drop(first);
+        let _ = started.send(false);
+    });
+    let registered = arrival.recv_timeout(LIMIT).unwrap();
+    let lines = Lines(std::sync::Arc::default());
+    let _logging = log_to(&lines);
+    if registered {
+        resume.send(()).unwrap();
+    }
+    worker.join().unwrap();
+    line();
+    let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("registered before first capture"), "capture missed the line (earlier registration: {registered})");
+    assert_eq!(early_level, LevelFilter::OFF);
+    assert!(!registered, "the macro reached registration before both silent dispatchers were ready");
+}
