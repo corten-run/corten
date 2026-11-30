@@ -13995,7 +13995,10 @@ rules something out.
     not read is its receive buffer, with either.
 
     **Protocol switches.** The own connection offers a switch only when the request meets the
-    `Upgrade` extractor's predicate. On both connections the extractor still checks the origin,
+    `Upgrade` extractor's predicate. hyper keeps an upgrade for any HTTP/1.1 `Upgrade` line, but
+    hyper's connection captures the helper's offer only when the `Connection` the request came
+    with names `upgrade` too, by the own connection's function, so an option a layer adds makes
+    no offer on either. On both connections the extractor still checks the origin,
     and refuses an empty offer or malformed protocol token or version with 400 (RFC 9110 7.8).
     It ignores empty items and reads all `Upgrade` lines in order (RFC 9110 5.6.1.2). Instead of
     giving apps the first line verbatim, `protocol()` returns the first protocol in that order:
@@ -14009,13 +14012,24 @@ rules something out.
     to a response, in layer order (RFC 9110 7.8), each protocol offered. It also needs
     `Connection: upgrade` (RFC 9110 7.8) and no response `close` option (RFC 9112 9.6). A
     WebSocket 101 selects unversioned `websocket` alone and needs a single matching
-    `Sec-WebSocket-Accept` (RFC 6455 4.1, 4.2.2 and 11.3.3). Both the helper and the
+    `Sec-WebSocket-Accept` (RFC 6455 4.1, 4.2.2 and 11.3.3), and no `Sec-WebSocket-Protocol`
+    or one line holding exactly one value the request offered over the wire, compared byte for
+    byte: RFC 6455 4.2.2 has the server select one of the client's values or none, and 4.1 the
+    client fail any other. The offer is kept with the wire key, with nothing allocated when there
+    is none, and a 101 without the field costs one look. `Sec-WebSocket-Extensions` is not
+    checked: holding an answer to the offered extensions needs both lists parsed with their
+    parameters, quoted strings included. Both the helper and the
     final-response check require a single version 13 and a single key that is the canonical
     base64 of 16 bytes (RFC 6455 4.2.1, 11.3.1 and 11.3.5). A helper's 101 that fails this, or
-    carries another request's marker, gives an empty 500 and closes, on either connection. On
-    the own connection, a requested 101 without a marker also gives a 500; an unrequested bare
-    101 sends just its head and closes. Hyper's connection sends a 101 without a marker as it
-    is: that is a raw hyper upgrade, whose app took `OnUpgrade` itself and is not checked.
+    carries another request's marker of either connection's kind, whether or not its own
+    request offered a switch, gives an empty 500 and closes, on either connection. A marker names
+    only the request whose helper registered the work: a layer that builds a fresh 101 with the
+    same lines and moves the extension map onto it keeps the switch, since every line the rule
+    names is compared on the final answer against the request as it came over the wire. On
+    the own connection, a requested 101 without a marker also gives a 500; an unrequested 101
+    with no marker at all sends just its head and closes. Hyper's connection sends a 101 with no
+    marker as it is: that is a raw hyper upgrade, whose app took `OnUpgrade` itself and is not
+    checked.
 
     Building or converting a `Switch` starts nothing; it registers the work with the request's
     offer, and conversion adds the marker with the selection, so either may happen on any
@@ -14026,7 +14040,10 @@ rules something out.
     socket to hyper after HTTP/1.0 keep-alive (a type of its own, as the handoff's other types
     are, so a server without `own_http1` is compiled as before). Only there does Corten wait on hyper's
     `OnUpgrade`, which hyper can fulfill on an ordinary close of a connection whose upgrade
-    went unused. That future holds the request's offer and drops it, with any work and handle
+    went unused. hyper 1.12 also fulfills it, dropping a 101 still in its write buffer, once a
+    chunked body the handler dropped unread has closed its read side, so the work there can
+    start before the 101 is sent or without it, as on `main`, which waits on the same handle
+    ([Limit 13](#limit-protocol-switch)). That future holds the request's offer and drops it, with any work and handle
     left in it, when hyper drops the future after its answer, so a dropped or replaced
     `Switch`, an ordinary response, an error or a panic starts no work, even where middleware
     kept the marker. The own connection does not expose `OnUpgrade`.
@@ -14758,7 +14775,11 @@ rules something out.
     call of a body's against a panic, and holds up to 16 buffers or about 400 KB of an answer
     before it must write; Tokio 1.54.1 takes a socket it has just accepted for readable before
     the socket's first event; hyper has no public constructor for `OnUpgrade` or `Upgraded`,
-    so the native stream has its own IO implementation; RFC 9110 7.8 describes upgrade
+    so the native stream has its own IO implementation; it fulfills a pending upgrade once both
+    sides of its connection are closed, dropping what its write buffer still holds, which a
+    chunked body the handler dropped unread brings about before the 101 is written (one fixed
+    test, with a transport whose writes or flush wait, on this branch and on `main` as it was
+    on 2026-11-30); RFC 9110 7.8 describes upgrade
     negotiation and the required ordering of `100` and `101`, and RFC 9110 9.3.6 gives every
     `2xx` to `CONNECT` tunnel semantics; RFC 9112 6.3 ends a request with neither
     `Content-Length` nor `Transfer-Encoding` at its head);
@@ -14819,9 +14840,10 @@ rules something out.
     across placements with the switch on against off (a condition for the default, above);
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
     list; a browser sends a name on most requests that the list lacks, or no longer sends one
-    it has; a front end named above changes the case it writes a name in; or hyper is fixed
+    it has; a front end named above changes the case it writes a name in; hyper is fixed
     where the gate met it, which lets the gate send bodies over pipes that hold
-    little.
+    little; or hyper flushes a 101 before it fulfills the upgrade, which takes the sentence on
+    hyper's hand-over off [Limit 13](#limit-protocol-switch) once its fixed test reads so.
 
     Last checked: 2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
     2026-11-26, the counts and idle figures with `bench/request-cost` on `0e1d764fb` and on
@@ -14919,7 +14941,12 @@ rules something out.
     gates unchanged stream for stream from `19b83fdcd` (14 and 738 listed, none failed), the
     head-limit judge's evidence from submitted bytes alone (an unsent header shown to have
     justified a 400 at `19b83fdcd`), and the `bench/request-cost` comparison against `19b83fdcd`
-    and of its switch-off cases against `main` as it was that day, above.
+    and of its switch-off cases against `main` as it was that day, above;
+    2026-11-30, hyper 1.12.0's upgrade hand-over (`proto/h1/dispatch.rs`, `conn.rs` and `io.rs`)
+    read and tested with a transport whose writes or whose flush wait, on this branch and on
+    `main` as it was that day, with the `Sec-WebSocket-Protocol` rule read against RFC 6455 4.1
+    and 4.2.2 and both connections' focused tests for the wire `Connection` option, the selected
+    subprotocol and either kind of marker.
 
 ## Rules
 
@@ -15301,7 +15328,10 @@ by design; where it is known, a limit says what would lift it or why it is so.
     helper 101 gives an empty 500 and closes. A raw hyper upgrade (an app's own `OnUpgrade`,
     on hyper's connection only) is not checked. The own connection also proves where the
     request ends and flushes the 101 without content or framing headers before handing over
-    the socket ([Choice 78](#choice-own-http1)).
+    the socket ([Choice 78](#choice-own-http1)). hyper's connection does not after a chunked
+    request body the handler dropped unread: hyper hands over the socket with the 101 perhaps
+    still unwritten, so the work can start before the client has it, and the 101 is lost when
+    the socket cannot take it at once.
     Frames, message limits, buffering, per-message checks and how long
     the connection may sit idle are the WebSocket library's and the route's, though
     `App::send_timeout` still ends a write the client makes no room for. `App::header_timeout`

@@ -2813,7 +2813,9 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `Identify` (a request with `Origin` or `Sec-Fetch-Site`).
 2. A request that does not ask to switch gets a 400: the extractor serves tunnels too, so it
    cannot name a required protocol in the `Upgrade` header a 426 must carry. An HTTP/1.0
-   request does not ask, whatever its headers say, since HTTP/1.0 cannot switch. On either
+   request does not ask, whatever its headers say, since HTTP/1.0 cannot switch, nor does one
+   whose `Connection` named `upgrade` only once a layer added it: on either connection the
+   option must come over the wire, in any case and anywhere in its list. On either
    connection, an offer with no protocol or an invalid protocol name or version gets a 400.
    Corten ignores empty list items and reads all `Upgrade` lines in order (RFC 9110, 5.6.1.2).
    `upgrade.protocol()` returns the first protocol, with its original case and optional version:
@@ -2861,14 +2863,24 @@ answer stays HTTP and starts no work. A helper's 101 whose selection middleware 
 with an unoffered protocol, no `Connection: upgrade` or a response `close` option, becomes an
 empty 500 and the connection closes (RFC 9110, 7.8; RFC 9112, 9.6). A WebSocket 101 must
 select only unversioned `websocket`, with a valid request handshake and exactly one matching
-`Sec-WebSocket-Accept` (RFC 6455, 4.1, 4.2.2 and 11.3.3). Nothing is started when the handler
+`Sec-WebSocket-Accept` (RFC 6455, 4.1, 4.2.2 and 11.3.3). Its `Sec-WebSocket-Protocol`, if it
+has one, must be a single line holding exactly one of the values the client sent, compared in
+its case: a subprotocol the client did not offer, two of them, or one a layer added to the
+request is the same 500, since the client would end the connection (RFC 6455, 4.1).
+`Sec-WebSocket-Extensions` is not checked. Nothing is started when the handler
 builds or converts the `Switch`, so a `Switch` dropped, replaced, or lost to an error or a
-panic starts nothing; the work begins only for the valid 101 the connection sends. A raw
-`hyper::upgrade::on` upgrade is not one of the helper's and is not checked. On the own
-connection a requested 101 with no matching `Switch` is also a 500; a bare 101 when there was
-no offer sends just a head and closes. The own connection sends no HTTP body,
-`Content-Length`, `Transfer-Encoding` or `Trailer` with a switch, even if middleware added one,
-and flushes the head and previous replies before handing over the socket.
+panic starts nothing; the work begins only for the valid 101 the connection sends. A layer
+that builds a fresh 101 with the same lines and moves the response's extensions onto it keeps
+the switch; a 101 that carries another request's `Switch` is the 500 on either connection. A
+raw `hyper::upgrade::on` upgrade is not one of the helper's and is not checked. On the own
+connection a requested 101 with no matching `Switch` is also a 500; a bare 101, with no
+`Switch` at all, when there was no offer sends just a head and closes. The own connection
+sends no HTTP body, `Content-Length`, `Transfer-Encoding` or `Trailer` with a switch, even if
+middleware added one, and flushes the head and previous replies before handing over the
+socket. hyper's connection does not wait for that flush after a chunked request body the
+handler dropped unread: the work can start before the client has the 101, which is lost if
+the socket cannot take it at once, so a switch that may come with such a body reads it, or
+runs with `own_http1`.
 
 A request's `Connection: upgrade, close` can still switch on either connection. Its `close`
 ends HTTP persistence, not the switch at the interim 101. Unlike hyper, the own connection does
