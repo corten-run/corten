@@ -40,8 +40,9 @@ the nearby step instead of an off-step rounded value. Submitted text is not refo
 At large magnitudes, a browser can still refuse an exact server value: for example,
 Firefox reports a step mismatch for `100000000000000.0625` with a minimum of `0.0625`,
 a maximum of 200 trillion and a step of `1`. Corten keeps the fraction in this
-example rather than drawing a different number. When a stored `f32` equals the maximum,
-the formatter still will not substitute a spelling above the drawn cap.
+example rather than drawing a different number. A stored `f32` at its maximum and the
+native maximum hint can use the same grid spelling; see the
+[stepped maximum example](requests-and-forms.md). The formatter does not draw a value above that hint.
 On these finer-minimum grids, the buttons and Page Up and Down keep the browser's valid
 native step and pad without rounding. Home selects the minimum. When the server can identify
 the last step on an ordinary fixed-decimal grid whose minimum or maximum is finer than the

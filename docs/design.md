@@ -7757,7 +7757,10 @@ rules something out.
     on the grid and reads back as the same float. When rounding a stored `f32` misses that
     grid, the formatter can try the nearest step and its two neighbors. It substitutes a
     spelling only within the drawn bounds, for the same float bits, and when the handler
-    accepts the value. It does not snap an invalid value to a different one.
+    accepts the value. It does not snap an invalid value to a different one. For a stepped
+    `f32`, the native cap can use the first grid point above its shortest spelling if that
+    point reads as the stored maximum and the point below does not. This changes the native
+    spelling, not the server limit. Already reachable caps keep their hints.
     For an ordinary fixed-decimal grid whose
     minimum or cap has more decimal places than its step, `NumberField` can draw a
     handler-checked End candidate alongside the unchanged native hints. If the handler also

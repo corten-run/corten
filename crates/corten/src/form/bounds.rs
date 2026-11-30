@@ -391,7 +391,11 @@ impl<T: Numeric> Spacing<T> for T {
 
     fn render_attrs(bounds: &Bounds<T>, out: &mut String) {
         quoted(" min", &bounds.min, out);
-        quoted(" max", &Self::input_max(bounds), out);
+        if let Some(text) = bounds.max.adjusted_max(bounds.min, bounds.step) {
+            quoted(" max", &text.as_ref(), out);
+        } else {
+            quoted(" max", &Self::input_max(bounds), out);
+        }
         quoted(" step", &bounds.step, out);
     }
 
@@ -419,8 +423,19 @@ impl<T: Numeric> Spacing<T> for T {
             })
         };
         let min = hint(" min", bounds.min, out);
-        hint(" max", Self::input_max(bounds), out);
+        let adjusted = bounds.max.adjusted_max(bounds.min, bounds.step);
+        if let Some(text) = &adjusted {
+            quoted(" max", &text.as_ref(), out);
+        } else {
+            hint(" max", Self::input_max(bounds), out);
+        }
         let step = hint(" step", bounds.step, out);
+        if let (Some(text), Some((slot, v))) = (&adjusted, prefill) {
+            if v == bounds.max {
+                out.insert_str(slot, text.as_ref());
+                return;
+            }
+        }
         let prefill =
             prefill.map(|(slot, v)| (slot, v.shown_from(bounds.min, bounds.max, bounds.step, Some([&out[min], &out[step]]))));
         if let Some((slot, text)) = prefill {
@@ -434,6 +449,12 @@ impl<T: Numeric> Spacing<T> for T {
     }
 
     fn write_value_attr_from(self, bounds: &Bounds<T>, name: &str, value: T, out: &mut String) {
+        if value == bounds.max {
+            if let Some(text) = bounds.max.adjusted_max(bounds.min, bounds.step) {
+                quoted(name, &text.as_ref(), out);
+                return;
+            }
+        }
         quoted(name, &value.shown_from(bounds.min, bounds.max, self, None), out);
     }
 }
@@ -507,6 +528,10 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
     #[doc(hidden)]
     fn native_max(self, _from: Self, _step: Self) -> Self {
         self
+    }
+    #[doc(hidden)]
+    fn adjusted_max(self, _min: Self, _step: Self) -> Option<impl AsRef<str>> {
+        None::<&'static str>
     }
     /// Whether this integer is outside JavaScript Number's safe integer range.
     #[doc(hidden)]
@@ -741,6 +766,14 @@ macro_rules! float {
                 }
             }
 
+            fn adjusted_max(self, min: Self, step: Self) -> Option<impl AsRef<str>> {
+                if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS {
+                    adjusted_f32_max(self as f32, min as f32, step as f32)
+                } else {
+                    None
+                }
+            }
+
             fn write_number_field_end(self, min: Self, step: Self, name: &str, data: &mut String) {
                 if self.fract() == 0.0 && (min.fract() == 0.0 || min == step) { return; }
                 let start = data.len();
@@ -821,6 +854,67 @@ macro_rules! float {
     )*};
 }
 float!(f32, f64);
+
+fn adjusted_f32_max(max: f32, min: f32, step: f32) -> Option<Buf> {
+    if !(min < max && step > 0.0) || (min.fract() == 0.0 && step == 1.0 && max.fract() == 0.0) {
+        return None;
+    }
+    // On an ordinary grid, prove the existing maximum usable before formatting
+    // any decimals. Restrict the scaled operands to at most six decimal digits:
+    // the integer and the divisor are exact f32s and the division must round back.
+    fn thousandths(v: f32) -> Option<i32> {
+        let n = (v * 1000.0).round() as i32;
+        (n.unsigned_abs() < 1_000_000 && (n as f32) / 1000.0 == v).then_some(n)
+    }
+    if max.abs() < 16_777_216.0 {
+        if let (Some(lo), Some(gap)) = (thousandths(min), thousandths(step)) {
+            // Every such grid point below 1000 in magnitude is itself a shortest decimal.
+            if max.abs() < 1000.0 {
+                return None;
+            }
+            if max.fract() == 0.0 {
+                // The shortest cap is the exact integer. If the lower point is
+                // inside its rounding interval, it is already admissible. Strict
+                // comparison leaves exact midpoint ties to the decimal reader.
+                let distance = (i64::from(max as i32) * 1000 - i64::from(lo)) % i64::from(gap);
+                let half = (f64::from(max) - f64::from(max.next_down())) * 500.0;
+                if (distance as f64) < half {
+                    return None;
+                }
+            }
+        }
+    }
+    adjacent_f32_max(max, min, step)
+}
+
+fn adjacent_f32_max(max: f32, min: f32, step: f32) -> Option<Buf> {
+    let grid = FloatSteps::new(min, step)?;
+    let cap = Decimal::shortest_f32(max)?;
+    let scale = grid.exponent.min(cap.exponent);
+    let unit = 10_i128.checked_pow((grid.exponent - scale) as u32)?;
+    let distance = cap.at(scale)?.checked_sub(grid.base.checked_mul(unit)?)?;
+    let spacing = grid.step.checked_mul(unit)?;
+    if distance < 0 || distance % spacing == 0 {
+        return None;
+    }
+    let below = distance / spacing;
+    let spell = |k| {
+        let p = grid.point(k)?;
+        let exponent = p.exponent.min(0);
+        let digits = p.at(exponent)?;
+        if digits.unsigned_abs() >= 1_000_000_000_000_000_000 {
+            return None;
+        }
+        let text = Decimal { digits, exponent }.fixed()?;
+        (text.as_ref().bytes().filter(u8::is_ascii_digit).count() <= 18).then_some(text)
+    };
+    let lower = spell(below)?;
+    if lower.as_ref().parse::<f32>().ok()? == max {
+        return None;
+    }
+    let upper = spell(below.checked_add(1)?)?;
+    (upper.as_ref().parse::<f32>().ok()? == max).then_some(upper)
+}
 
 // Match the input's Display spelling. Integers below 2^24 are exact. Two
 // shortest binary32 spellings (at most nine significant digits) can differ
@@ -1145,6 +1239,66 @@ mod tests {
     use crate::form::Entry;
 
     #[test]
+    fn a_grid_point_at_the_inclusive_f32_max_submits_in_raw_and_widget_inputs() {
+        use crate::prelude::*;
+        for (min, cap, step, point, next) in [
+            (0.25_f32, 1_000_000.4375_f32, 0.1, "1000000.45", "1000000.55"),
+            (-1_010_000.25, -1_000_000.5625, 0.1, "-1000000.55", "-1000000.45"),
+        ] {
+            let bounds = Bounds::new(min, cap).step(step);
+            assert_eq!(bounds.read(&Entry::typed(point)), Some(cap));
+            assert_eq!(bounds.read(&Entry::typed(next)), None);
+            let entry = Entry::from(cap);
+            let entry = &entry;
+            let raw = html! { <input type="number" value={bounds.input_value(entry)} {..bounds}> }.to_html();
+            let widget = html! { <input type="number" {..bounds.number_field_attrs(entry)}> }.to_html();
+            for view in [raw, widget] {
+                assert!(view.contains(&format!(r#" max="{point}""#)), "{view}");
+                assert!(view.contains(&format!(r#" value="{point}""#)), "{view}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_existing_lower_grid_point_wins_and_a_halfway_point_for_the_next_float_is_refused() {
+        let cap = 1_000_000.4375_f32;
+        let original = Bounds::new(0.015_f32, cap).step(0.05);
+        for point in ["1000000.415", "1000000.465"] {
+            assert_eq!(original.read(&Entry::typed(point)), Some(cap));
+        }
+        assert!(adjusted_f32_max(cap, original.min, original.step).is_none());
+        let tie = Bounds::new(0.21875_f32, cap).step(0.25);
+        assert_eq!(Entry::<f32>::typed("1000000.46875").value(), Some(cap.next_up()));
+        assert_eq!(tie.read(&Entry::typed("1000000.46875")), None);
+        assert!(adjusted_f32_max(cap, tie.min, tie.step).is_none());
+        let even = cap.next_up();
+        let legal_tie = Bounds::new(0.03125_f32, even).step(0.25);
+        assert_eq!(legal_tie.read(&Entry::typed("1000000.53125")), Some(even));
+        assert_eq!(adjusted_f32_max(even, legal_tie.min, legal_tie.step).unwrap().as_ref(), "1000000.53125");
+    }
+
+    #[test]
+    fn the_thousandth_shortcut_agrees_with_the_decimal_grid() {
+        for cap in [-16_777_216.0_f32, -1024.0, -999.999, -0.001, 0.0, 0.3, 99.999, 999.0, 1000.0, 1024.0, 2e6, 16_777_216.0] {
+            for max in [cap.next_down(), cap, cap.next_up()] {
+                for min in [-1024.0_f32, -998.001, -0.025, 0.0, 0.025, 1e-12] {
+                    for step in [0.001_f32, 0.05, 0.12, 0.125, 0.25, 1.0, 2.5, 1000.0] {
+                        if min < max {
+                            let fast = adjusted_f32_max(max, min, step);
+                            let decimal = adjacent_f32_max(max, min, step);
+                            assert_eq!(
+                                fast.as_ref().map(AsRef::as_ref),
+                                decimal.as_ref().map(AsRef::as_ref),
+                                "{max}, {min}, {step}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shortest_fixed_f32_matches_lowerexp_including_ties_and_exponent_boundaries() {
         let check = |v| assert_eq!(Decimal::shortest_f32(v), Decimal::of(v), "{v:?}");
         for v in [0.0_f32, -0.0, 312985.125, -312985.125, 1000000.125, f32::MIN_POSITIVE, f32::MAX, f32::INFINITY, f32::NAN] {
@@ -1183,7 +1337,7 @@ mod tests {
         integer.render_attrs(&mut a);
         float.render_attrs(&mut b);
         assert_eq!(a, r#" min="0" max="33554430" step="3""#);
-        assert_eq!(b, r#" min="0" max="33554432" step="3""#);
+        assert_eq!(b, r#" min="0" max="33554433" step="3""#);
         let mut widget = String::new();
         integer.number_field_attrs(&Entry::default()).render_attrs(&mut widget);
         assert_eq!(widget, a);
@@ -1194,6 +1348,8 @@ mod tests {
         assert_eq!(integer.read(&Entry::typed("33554432")), None);
         assert_eq!(integer.read(&Entry::typed("33554430")), Some(33_554_430));
         assert_eq!(float.read(&Entry::typed("33554432")), Some(33_554_432.0));
+        assert_eq!(float.read(&Entry::typed("33554433")), Some(33_554_432.0));
+        assert_eq!(float.read(&Entry::typed("33554436")), None);
         assert_eq!(i128::MAX.native_max(i128::MIN, 2), i128::MAX - 1);
         assert_eq!(u128::MAX.native_max(0, u128::MAX), u128::MAX);
         assert_eq!((-1_i32).native_max(-10, 4), -2);
@@ -1495,6 +1651,10 @@ mod tests {
     }
 
     fn assert_f32_prefill(bounds: Bounds<f32>, value: f32, expected: &str) {
+        assert_f32_prefill_and_max(bounds, value, expected, &bounds.max().to_string());
+    }
+
+    fn assert_f32_prefill_and_max(bounds: Bounds<f32>, value: f32, expected: &str, max: &str) {
         let entry = Entry::from(value);
         let attr = bounds.input_value(&entry);
         let html = crate::html! { <input type="number" value={attr} {..bounds}> }.to_html();
@@ -1508,7 +1668,7 @@ mod tests {
         assert!(widget.starts_with(&format!(
             r#" value="{drawn}" min="{}" max="{}" step="{}""#,
             bounds.min(),
-            bounds.max(),
+            max,
             bounds.step_size()
         )));
     }
@@ -1528,9 +1688,9 @@ mod tests {
 
     #[test]
     fn f32_prefills_recover_a_grid_point_with_a_finer_minimum() {
-        assert_f32_prefill(Bounds::new(1e-12, 20.0).step(0.01), 0.3, "0.300000000001");
+        assert_f32_prefill_and_max(Bounds::new(1e-12, 20.0).step(0.01), 0.3, "0.300000000001", "20.000000000001");
         // Outside the bounded fixed-decimal repair, retain the original spelling.
-        assert_f32_prefill(Bounds::new(1e-16, 10.0).step(0.1), 1.0, "1.0");
+        assert_f32_prefill_and_max(Bounds::new(1e-16, 10.0).step(0.1), 1.0, "1.0", "10.0000000000000001");
     }
 
     #[test]
@@ -1539,8 +1699,8 @@ mod tests {
         for (value, expected) in [(bounds.min(), "0.5"), (bounds.max() - 2.0, "9999998.5"), (bounds.max(), "9999999.5")] {
             assert_f32_prefill(bounds, value, expected);
         }
-        // 0.300000000001 reads as this cap but is above the native max hint.
-        assert_f32_prefill(Bounds::new(1e-12, 0.3).step(0.01), 0.3, "0.30");
+        // The sole grid point that reads as this cap serves as both value and native maximum.
+        assert_f32_prefill_and_max(Bounds::new(1e-12, 0.3).step(0.01), 0.3, "0.300000000001", "0.300000000001");
     }
 
     #[test]

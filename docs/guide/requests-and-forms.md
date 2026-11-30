@@ -521,7 +521,13 @@ Bounds with a step stay off an end by starting a step inside it: above 0 in tent
 decimals when the spelling is on the grid and preserves the stored value. For example, on
 an `f32` field starting at zero in steps of `0.05`, the stored float nearest `335545.10`
 would round to `335545.09` at two places. The form writes `335545.10`: it is on the
-input's grid and submits as the same `f32`. Redisplaying submitted text does not change it. Integers cannot
+input's grid and submits as the same `f32`. At an inclusive `f32` maximum, the only grid
+point that reads as the maximum can lie above its shortest decimal spelling. For example,
+with minimum `0.25` and step `0.1`, `1000000.45_f32` prints as `1000000.44`. The input
+uses `1000000.45` for the native maximum and for a stored value at that maximum. The
+next step, `1000000.55`, is still out of bounds. An already reachable maximum keeps its
+hint. This correction uses fixed decimals of at most 18 digits; the typed bounds are
+unchanged. Redisplaying submitted text does not change it. Integers cannot
 opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the
