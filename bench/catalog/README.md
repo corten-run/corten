@@ -667,7 +667,8 @@ to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, 
 files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
 `bench/marketplace/corten` and `bench/live/apps/corten`, this guide and the listed fleet-controller files
 select Corten and both JSON jobs. This includes `bench/workloads/fleet.mjs` and its unit
-test. The Fullstack guide, paired counter (`count-pairs.mjs`, `count-perf.mjs`), and its
+test. The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
+paired counter (`count-pairs.mjs`, `count-perf.mjs`), and its
 `count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
 run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow

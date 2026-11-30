@@ -155,7 +155,8 @@ their absence cannot establish framework or host qualification.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
-The Catalog guide (`bench/catalog/README.md`), the workload overview
+The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
+(`bench/fullstack/server-refresh.md`), the workload overview
 (`bench/workloads/README.md`), the listed fleet-controller files and
 the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated

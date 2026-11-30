@@ -139,6 +139,17 @@ test("the standalone paired counter does not select unrelated Catalog parity bui
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/native-trace-cost.mjs"]), { apps: allApps, json: true });
 });
 
+test("the server refresh note keeps Corten, JSON and the affected apps without widening their scope", () => {
+  const note = "bench/fullstack/server-refresh.md";
+  assert.deepEqual(selectScope(allApps, [note]), { apps: ["corten"], json: true });
+  assert.deepEqual(selectScope(allApps, [note, "bench/fullstack/apps/django/requirements.txt", "bench/fullstack/apps/fastapi/requirements.txt"]),
+    { apps: allApps.filter(app => ["corten", "django", "fastapi"].includes(app)), json: true });
+  assert.equal(selectKernel([note]), true);
+  assert.equal(selectEvidence([note]), true);
+  for (const shared of [note + ".bak", "bench/fullstack/run.mjs", "package.json"])
+    assert.deepEqual(selectScope(allApps, [note, shared]), { apps: allApps, json: true });
+});
+
 test("only Corten consumes its Live and Marketplace Cargo locks; shared inputs still select every app", () => {
   for (const dir of ["bench/live/apps/corten", "bench/marketplace/corten"]) {
     const lock = `${dir}/Cargo.lock`;
