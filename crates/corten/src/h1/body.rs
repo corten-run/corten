@@ -162,8 +162,32 @@ impl Decoder {
             }
             Decoder::Chunked { state, size, extensions, lines, trailers, limit } => {
                 // How many bytes of framing have been read from the front of what is held.
-                let mut at = 0;
+                let mut at = if *state == State::DataCr && inbox.data().starts_with(b"\r\n") {
+                    *state = State::Start;
+                    2
+                } else {
+                    0
+                };
                 loop {
+                    // A size and its line end are usually in this read. Keep the number across
+                    // reads, but don't dispatch a state for each digit and each byte of CRLF.
+                    if matches!(*state, State::Start | State::Size) {
+                        let start = at;
+                        while let Some(digit) = inbox.data().get(at).and_then(|&b| (b as char).to_digit(16)) {
+                            if *size > u64::MAX >> 4 {
+                                return Step::Wrong;
+                            }
+                            *size = (*size << 4) | u64::from(digit);
+                            at += 1;
+                        }
+                        if at != start {
+                            *state = State::Size;
+                        }
+                        if *state == State::Size && inbox.data()[at..].starts_with(b"\r\n") {
+                            at += 2;
+                            *state = if *size == 0 { State::EndCr } else { State::Data };
+                        }
+                    }
                     if *state == State::Data {
                         inbox.skip(at);
                         if inbox.is_empty() {
@@ -182,14 +206,6 @@ impl Decoder {
                     };
                     at += 1;
                     *state = match (*state, byte) {
-                        (State::Start | State::Size, _) if byte.is_ascii_hexdigit() => {
-                            let digit = (byte as char).to_digit(16).map_or(0, u64::from);
-                            match size.checked_mul(16).and_then(|size| size.checked_add(digit)) {
-                                Some(more) => *size = more,
-                                None => return Step::Wrong,
-                            }
-                            State::Size
-                        }
                         (State::Size | State::SizeLws, b'\t' | b' ') => State::SizeLws,
                         (State::Size | State::SizeLws, b';') => State::Extension,
                         (State::Size | State::SizeLws | State::Extension, b'\r') => State::SizeLf,
@@ -643,6 +659,20 @@ mod tests {
             assert_eq!(chunks(sent), None, "{sent:?}");
         }
         assert!(matches!(Decoder::chunked(LIMIT).step(&mut Inbox::holding(b"FFFFFFFFFFFFFFFF\r\nhello")), Step::Piece(_)));
+        // The size past 64 bits is refused at its seventeenth digit and not before, wherever a
+        // read ends among its digits, and nothing is taken with the refusal.
+        let digits = b"10000000000000000";
+        for cut in 0..digits.len() {
+            let mut decoder = Decoder::chunked(LIMIT);
+            if cut > 0 {
+                let mut inbox = Inbox::holding(&digits[..cut]);
+                assert!(matches!(decoder.step(&mut inbox), Step::More), "cut at {cut}");
+                assert_eq!(inbox.len(), 0, "cut at {cut}");
+            }
+            let mut inbox = Inbox::holding(&digits[cut..]);
+            assert!(matches!(decoder.step(&mut inbox), Step::Wrong), "cut at {cut}");
+            assert_eq!(inbox.len(), digits.len() - cut, "cut at {cut}");
+        }
     }
 
     #[test]
@@ -712,6 +742,32 @@ mod tests {
                 assert_eq!(inbox.len(), 0);
             }
             assert_eq!((body, ended), (whole, Some(trailers)), "{sent:?}");
+        }
+        // And cut in two at every byte, where the second read holds the rest together: sizes of
+        // several digits, zeros before one, and the line ends behind sizes and chunks.
+        let sent = b"1\r\nx\r\n00A\r\n0123456789\r\n1a ;e\r\nabcdefghijklmnopqrstuvwxyz\r\n0\r\nx-t: 1\r\n\r\nTAIL";
+        let (whole, trailers, left) = read(Decoder::chunked(LIMIT), sent).unwrap();
+        assert_eq!((whole.len(), left), (37, 4));
+        for cut in 1..sent.len() - 4 {
+            let (mut decoder, mut body) = (Decoder::chunked(LIMIT), Vec::new());
+            let mut inbox = Inbox::holding(&sent[..cut]);
+            loop {
+                match decoder.step(&mut inbox) {
+                    Step::Piece(piece) => body.extend_from_slice(&piece),
+                    Step::More => break,
+                    Step::End(_) | Step::Wrong => panic!("cut at {cut}: ended or refused before the rest came"),
+                }
+            }
+            assert_eq!(inbox.len(), 0, "cut at {cut}");
+            let mut inbox = Inbox::holding(&sent[cut..]);
+            let ended = loop {
+                match decoder.step(&mut inbox) {
+                    Step::Piece(piece) => body.extend_from_slice(&piece),
+                    Step::End(trailers) => break trailers,
+                    Step::More | Step::Wrong => panic!("cut at {cut}: not read to its end"),
+                }
+            };
+            assert_eq!((&body, &ended, inbox.len()), (&whole, &trailers, 4), "cut at {cut}");
         }
         let mut decoder = Decoder::length(3);
         let mut inbox = Inbox::holding(b"abcd");
