@@ -11,7 +11,7 @@ dependency. The default profile's middleware, hosts and limits are unchanged.
 
 The default build retains the original three synchronous Gunicorn workers and
 does not install Granian. `docker build --build-arg PROFILE=matched` selects a
-separate production stage with `granian==2.8.8`; its default command executes
+separate production stage with `granian==2.8.9`; its default command executes
 `start_matched.py`, which replaces itself with Granian's native WSGI CLI. The
 application, templates, source fetch/parse and CSRF remain Django's normal WSGI
 path, with no ASGI adaptation or shared proxy/renderer/application-level cap.
@@ -22,7 +22,7 @@ deadline, and the native ASGI worker does not enforce its connection count.
 Uvicorn's immediate overload 503 is not the qualifier's queued admission behavior.
 Granian supplies native accept-loop backpressure and a header-read timeout.
 See [pinned Gunicorn source](https://github.com/benoitc/gunicorn/tree/26.2.0/gunicorn/workers)
-and [Granian's native settings](https://github.com/emmett-framework/granian/blob/v2.8.8/README.md).
+and [Granian's native settings](https://github.com/emmett-framework/granian/blob/v2.8.9/README.md).
 
 The matched command explicitly selects one worker, one Rust runtime thread,
 one runtime I/O blocking thread, and at most three Python blocking request threads.
