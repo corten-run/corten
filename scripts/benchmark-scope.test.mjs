@@ -124,6 +124,21 @@ test("known cloud controller tests keep their workload checks without building u
     assert.deepEqual(selectScope(allApps, [...tests, "bench/workloads/" + shared]), { apps: allApps, json: true });
 });
 
+test("the standalone paired counter does not select unrelated Catalog parity builds", () => {
+  const paths = ["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
+    .map(name => "bench/fullstack/" + name);
+  const expected = { apps: ["corten"], json: true };
+  for (const path of paths) {
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+    if (path.endsWith(".test.mjs")) assert.ok(packageScripts.check.split(" ").includes(path), path);
+  }
+  assert.deepEqual(selectScope(allApps, [...paths, "changelog.d/branch-catalog-count-preflight-1.md"]), expected);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/native-trace-cost.mjs"]), { apps: allApps, json: true });
+});
+
 test("only Corten consumes its Live and Marketplace Cargo locks; shared inputs still select every app", () => {
   for (const dir of ["bench/live/apps/corten", "bench/marketplace/corten"]) {
     const lock = `${dir}/Cargo.lock`;
