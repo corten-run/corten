@@ -674,10 +674,16 @@ macro_rules! float {
                         let (base, gap) = (Decimal::fixed_hint(lo, 15), Decimal::fixed_hint(spacing, 15));
                         drawn_grid = base.zip(gap);
                         let simple = |d: &Decimal| d.digits.unsigned_abs() < 10u128.pow(<$t>::DIGITS - 1);
-                        text.clear();
-                        write!(text, "{self:.finer$}").unwrap();
                         // Keep the ordinary fixed spelling when it is already on the grid.
-                        if let Some(point) = Decimal::fixed_hint(&text, usize::MAX) {
+                        let off_grid = <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS
+                            && base.filter(simple).zip(gap.filter(simple)).is_some_and(|(base, gap)| {
+                                exact_f32_point(self as f32, finer).is_some_and(|point| !point.on_fixed_grid(base, gap))
+                            });
+                        if !off_grid {
+                            text.clear();
+                            write!(text, "{self:.finer$}").unwrap();
+                        }
+                        if let Some(point) = (!off_grid).then(|| Decimal::fixed_hint(&text, usize::MAX)).flatten() {
                             if text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits())
                                 && base.filter(simple).or_else(|| Decimal::of(min))
                                     .zip(gap.filter(simple).or_else(|| Decimal::of(step)))
@@ -896,6 +902,15 @@ struct Decimal {
     exponent: i32,
 }
 
+// A binary32 significand times 5^6 still fits exactly in binary64; the rest of 10^n
+// is a power of two. Only accept an exact integer, so no rounding decision is made here.
+fn exact_f32_point(value: f32, places: usize) -> Option<Decimal> {
+    const UNITS: [f64; 7] = [1., 10., 100., 1000., 10_000., 100_000., 1_000_000.];
+    let scaled = f64::from(value) * UNITS.get(places)?;
+    let n = scaled as i32;
+    (f64::from(n) == scaled).then_some(Decimal { digits: i128::from(n), exponent: -(places as i32) })
+}
+
 impl Decimal {
     fn canonical_f32(self, value: f32) -> Option<Self> {
         // Adjacent decimals of at most six significant digits are at least one
@@ -1103,6 +1118,21 @@ impl<const N: usize> std::fmt::Write for Buf<N> {
 mod tests {
     use super::*;
     use crate::form::Entry;
+
+    #[test]
+    fn a_fixed_point_shortcut_only_accepts_the_exact_formatted_coefficient() {
+        for value in [1_000_000.125_f32, -0.25, -0.0, 2_147_483_520.0, -2_147_483_648.0] {
+            for places in 0..=6 {
+                if let Some(point) = exact_f32_point(value, places) {
+                    assert_eq!(Some(point), Decimal::fixed_hint(&format!("{value:.places$}"), 18));
+                }
+            }
+        }
+        assert_eq!(exact_f32_point(1_000_000.125, 3), Some(Decimal { digits: 1_000_000_125, exponent: -3 }));
+        assert_eq!(exact_f32_point(0.1, 1), None);
+        assert_eq!(exact_f32_point(2_147_483_648.0, 0), None);
+        assert_eq!(exact_f32_point(-0.125, 7), None);
+    }
 
     #[test]
     fn integer_input_hints_end_on_the_typed_grid_without_clipping_a_float() {
