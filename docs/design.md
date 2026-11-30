@@ -13456,8 +13456,8 @@ rules something out.
     handler that changes something has changed it. HTTP promises a client that pipelines
     nothing about a request whose answer it did not get, so the app is not wrong either way,
     but an app that counted on hyper's order here would be, and so would one whose handlers
-    for requests without a body are costly: it leaves the switch off, or bounds that work
-    itself, for each client or by how much runs at once. Matching hyper's one-answer bound
+    are costly, for requests with a body or without: it leaves the switch off, or bounds that
+    work itself, for each client or by how much runs at once. Matching hyper's one-answer bound
     would require a write and flush before each next handler rather than sharing a write.
     Tracking each answer's last byte instead would let partial writes grant credit; keeping
     the whole batch charged avoids that bookkeeping and does not admit more work on a stalled
@@ -13963,8 +13963,8 @@ rules something out.
     Three things here are not hyper's, and cannot be made so by a look. Each comes from what
     hyper has read by a time and this connection has not: hyper reads a piece of a body ahead
     of the app and writes each answer to its client before it reads the next request, and
-    this connection reads a body when the app asks and sends the answers to requests that
-    came together in one write. The same long run met all three, in five streams, and
+    this connection reads a body when the app asks and can send the answers to requests that
+    came together in one write, up to 16 of them between flushes. The same long run met all three, in five streams, and
     `a_body_held_or_given_back_is_cut_where_each_connection_has_read` holds each from both
     sides. First, a handler holds its body while the rest of it arrives in more than one
     write, and then drops it: hyper read the first of those ahead, finds one more piece when
@@ -14497,9 +14497,10 @@ rules something out.
     the decision linked above: it used to ask that the flood's peak with the switch on be no
     higher than with it off, which the answer count does not meet and which, by the kernel's
     rule as it was read, a rule on the size of this connection's writes would not. The three
-    parts as restated are met for the build and the kernel that were read, `11c2397fa`,
-    since when no line of this connection outside its tests has changed, and not read again at
-    a later head: the process held 30 to 41 MiB less, measured, and the difference at the
+    parts as restated are met for the build and the kernel that were read, `11c2397fa`, a
+    build from before this connection read request bodies; the flood has not been read again
+    with bodies read here, where the serving loop and the head's reader have changed, or at
+    any later head: the process held 30 to 41 MiB less, measured, and the difference at the
     peak, about 5%, is recorded above. The middle part is met by a second decision, not by a
     measured bound. The first was put with one 32,768-byte segment as the bound on both, which
     the lists do not bear out for either (the correction is beside the decision on the issue).
@@ -14827,9 +14828,9 @@ rules something out.
     that differ are the same source inlined otherwise; neither was proven for each instruction);
     bet (an app that turns this on and cannot give the kernel about 4 KB more for each
     connection that reads nothing sits behind a proxy that
-    does not pipeline, or bounds connections with `App::max_connections`; its handlers for
-    requests without a body are cheap enough, or bounded by the app itself, that a batch can
-    run ahead of a flush, and further batches can run while the transport takes their bytes;
+    does not pipeline, or bounds connections with `App::max_connections`; its handlers, for
+    requests with a body or without, are cheap enough, or bounded by the app itself, that a
+    batch can run ahead of a flush, and further batches can run while the transport takes their bytes;
     the names browsers send with a request without a body stay much the same as those three
     browsers sent);
     value (fast and proven fast, with a number behind the claim and none claimed that was not
