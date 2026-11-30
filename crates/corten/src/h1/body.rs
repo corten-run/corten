@@ -164,6 +164,25 @@ impl Decoder {
                 // How many bytes of framing have been read from the front of what is held.
                 let mut at = 0;
                 loop {
+                    // A size and its line end are usually in this read. Keep the number across
+                    // reads, but don't dispatch a state for each digit and each byte of CRLF.
+                    if matches!(*state, State::Start | State::Size) {
+                        let start = at;
+                        while let Some(digit) = inbox.data().get(at).and_then(|&b| (b as char).to_digit(16)) {
+                            if *size > u64::MAX >> 4 {
+                                return Step::Wrong;
+                            }
+                            *size = (*size << 4) | u64::from(digit);
+                            at += 1;
+                        }
+                        if at != start {
+                            *state = State::Size;
+                        }
+                        if *state == State::Size && inbox.data()[at..].starts_with(b"\r\n") {
+                            at += 2;
+                            *state = if *size == 0 { State::EndCr } else { State::Data };
+                        }
+                    }
                     if *state == State::Data {
                         inbox.skip(at);
                         if inbox.is_empty() {
@@ -182,14 +201,6 @@ impl Decoder {
                     };
                     at += 1;
                     *state = match (*state, byte) {
-                        (State::Start | State::Size, _) if byte.is_ascii_hexdigit() => {
-                            let digit = (byte as char).to_digit(16).map_or(0, u64::from);
-                            match size.checked_mul(16).and_then(|size| size.checked_add(digit)) {
-                                Some(more) => *size = more,
-                                None => return Step::Wrong,
-                            }
-                            State::Size
-                        }
                         (State::Size | State::SizeLws, b'\t' | b' ') => State::SizeLws,
                         (State::Size | State::SizeLws, b';') => State::Extension,
                         (State::Size | State::SizeLws | State::Extension, b'\r') => State::SizeLf,
