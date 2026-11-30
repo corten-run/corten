@@ -168,7 +168,39 @@ export function openPage(context, name) {
  * @type {WeakMap<import("@playwright/test").Browser, import("@playwright/test").Browser["newContext"]>} */
 const beforeInit = new WeakMap();
 
-/** A case owns its context as soon as it opens, even if creating its first page fails.
+/** Give the caller custody before init. Its setup clock must never include a close that init
+ * failure requires. A context that arrives after the acquisition step failed is closed uninitialized.
+ * @param {import("@playwright/test").Browser} browser
+ * @param {string} name
+ * @param {{
+ *   options?: import("@playwright/test").BrowserContextOptions,
+ *   closeMs?: number,
+ *   step?: ReturnType<typeof steps>["step"]
+ * }} [config] */
+export async function openOwnedContext(browser, name, { options, closeMs, step } = {}) {
+  const open = beforeInit.get(browser);
+  /** @type {Promise<import("@playwright/test").BrowserContext> | undefined} */
+  let opening;
+  const acquire = () => (opening = open ? open(options) : browser.newContext(options));
+  /** @type {import("@playwright/test").BrowserContext} */
+  let context;
+  try {
+    context = await (step ? step(acquire) : driverStep(`${name}: open context`, acquire(), 30_000));
+  } catch (error) {
+    // A timeout does not cancel creation. Dispose of a late context without running the case in it.
+    void opening?.then((late) => closeContext(late, name, closeMs), () => {}).catch((cleanup) => {
+      console.error("smoke late-context cleanup:", cleanup);
+    });
+    throw error;
+  }
+  return {
+    context,
+    async init() { if (open) await installTrustedTypes(context); },
+    close: async () => closeContext(context, name, closeMs),
+  };
+}
+
+/** A case owns its context even if creating its first page fails.
  * @template T
  * @param {import("@playwright/test").Browser} browser
  * @param {string} name
@@ -176,21 +208,10 @@ const beforeInit = new WeakMap();
  * @param {import("@playwright/test").BrowserContextOptions} [options]
  * @param {number} [closeMs] */
 export async function withContext(browser, name, run, options, closeMs) {
-  const open = beforeInit.get(browser);
-  const opening = open ? open(options) : browser.newContext(options);
-  let context;
-  try {
-    context = await driverStep(`${name}: open context`, opening, 30_000);
-  } catch (error) {
-    // A timeout does not cancel creation. Dispose of a late context without running the case in it.
-    void opening.then((late) => closeContext(late, name, closeMs), () => {}).catch((cleanup) => {
-      console.error("smoke late-context cleanup:", cleanup);
-    });
-    throw error;
-  }
+  const { context, init, close } = await openOwnedContext(browser, name, { options, closeMs });
   return withCleanup(async () => {
     try {
-      if (open) await installTrustedTypes(context);
+      await init();
       return await run(context);
     } catch (error) {
       // Closing the context drops its requests from the suite's later failure report.
@@ -202,7 +223,7 @@ export async function withContext(browser, name, run, options, closeMs) {
       }
       throw error;
     }
-  }, () => closeContext(context, name, closeMs));
+  }, close);
 }
 
 /** @template T

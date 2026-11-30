@@ -246,14 +246,65 @@ test("failure reporting still diagnoses a request dropped by closing its owned c
   assert.match(output.mock.calls[0].arguments[0], /diagnostics: still loading before context cleanup:[\s\S]*GET .*pending-smoke-fixture/);
 });
 
+for (const closeStalls of [false, true]) {
+  test(`failed-part keeps an immediate Trusted Types rejection when close ${closeStalls ? "stalls" : "succeeds"}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const never = new Promise(() => {});
+    let failure, inits = 0, closes = 0, pages = 0, browserClosed = false;
+    const context = {
+      on() {},
+      async addInitScript() {
+        inits++;
+        throw new Error("Trusted Types init rejected immediately");
+      },
+      async newPage() { pages++; },
+      async close() {
+        closes++;
+        if (closeStalls) await never;
+      },
+    };
+    const browser = { async newContext() { return context; }, async close() { browserClosed = true; } };
+    const run = withSmokeBrowser(browser, async (managed) => {
+      failure = await failedPartLink(managed);
+    });
+    await nextTurn();
+    assert.equal(inits, 1);
+    assert.equal(closes, 1);
+    if (closeStalls) {
+      t.mock.timers.tick(4999);
+      await nextTurn();
+      assert.equal(failure, undefined);
+      t.mock.timers.tick(1);
+      await nextTurn();
+    }
+    const settledWithinCloseBudget = failure !== undefined;
+    if (!settledWithinCloseBudget) {
+      // On the old path the acquisition timer, not the close timer, settles the case.
+      t.mock.timers.tick(5000);
+      await nextTurn();
+    }
+    assert.match(failure ?? "", /set up the failed part: Trusted Types init rejected immediately/);
+    assert.equal(settledWithinCloseBudget, true);
+    if (closeStalls) assert.match(failure, /; close the failed-part context: .*timed out after 5000 ms/);
+    else assert.doesNotMatch(failure, /; close the failed-part context:/);
+    await run;
+    assert.equal(closes, 1);
+    assert.equal(pages, 0);
+    assert.equal(browserClosed, true);
+  });
+}
+
 for (const pending of ["context", "page"]) {
-  test(`failed-part setup closes its context when opening the ${pending} times out`, async (t) => {
+  test(`failed-part setup closes its tracked context when opening the ${pending} times out`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const started = Promise.withResolvers();
     const release = Promise.withResolvers();
     let closed = 0;
+    let inits = 0;
     let pages = 0;
     const context = {
+      on() {},
+      async addInitScript() { inits++; },
       async newPage() {
         pages++;
         if (pending === "page") {
@@ -272,18 +323,23 @@ for (const pending of ["context", "page"]) {
         }
         return context;
       },
-      async newPage() { return (await this.newContext()).newPage(); },
+      async close() {},
     };
 
-    const result = failedPartLink(/** @type {any} */ (browser));
+    let failure;
+    const run = withSmokeBrowser(browser, async (managed) => {
+      failure = await failedPartLink(managed);
+    });
     await started.promise;
     t.mock.timers.tick(10_000);
-    assert.match(await result, /failed-part setup timed out/);
+    await run;
+    assert.match(failure, /failed-part setup timed out/);
     assert.equal(closed, pending === "page" ? 1 : 0);
 
     release.resolve();
     await nextTurn();
     assert.equal(closed, 1);
+    assert.equal(inits, pending === "page" ? 1 : 0, "do not initialize a late context");
     assert.equal(pages, pending === "page" ? 1 : 0, "do not open a page in a late context");
   });
 }
