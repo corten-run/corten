@@ -190,7 +190,7 @@ for (const mode of ["EMFILE", "ENFILE", "pending input"]) {
       child.stdin.unref = child.stdout.unref = () => {};
       child.stdin.end = () => { startedRead(); }; // The input write has not drained.
     }
-    t.mock.method(childProcess, "spawn", () => {
+    const spawnMock = t.mock.method(childProcess, "spawn", () => {
       if (!hasPipes) queueMicrotask(() => {
         // Capture the missing handler as a test failure rather than an uncaught
         // asynchronous error terminating the whole test file.
@@ -210,7 +210,11 @@ for (const mode of ["EMFILE", "ENFILE", "pending input"]) {
         assert.equal(child.stdin.destroyed, true);
       } else assert.ok(child.listenerCount("error"), "spawn failure must have an error listener even with no pipes");
       await Promise.resolve(); assert.equal(closed, false);
-    } finally { child.emit("close", 1, null); await finished; }
+    } finally {
+      child.emit("close", 1, null);
+      try { await finished; }
+      finally { spawnMock.mock.restore(); syncBuiltinESMExports(); }
+    }
     assert.equal(failure?.operation, "executable-hash-helper");
     if (!hasPipes) assert.equal(failure.code, mode);
   });
@@ -400,7 +404,9 @@ test("a gated Live removal refuses a synchronous timeout even with exit status z
 });
 
 function fakeDocker(t, reply) {
-  t.mock.method(childProcess, "spawn", (binary, args) => {
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, "spawn", (binary, args, ...rest) => {
+    if (binary === process.execPath && args[1] === "--hash-open-executables") return spawn(binary, args, ...rest);
     assert.equal(binary, "docker");
     const child = new EventEmitter();
     child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => true;
@@ -477,7 +483,7 @@ test("the Browser census fences exact removal across list and inspect; terminal 
   assert.equal(faults, 0);
 });
 
-test("strict Browser replay accepts an inventory captured after the exact removal", linux, async (t) => {
+test("strict Browser replay accepts an exact removal released after the soft cutoff", linux, async (t) => {
   const { gate } = anchor(t);
   let faults = 0, present = true;
   const f = await fixture(t, [], true, () => { faults++; }, 0, false, null, gate);
@@ -497,17 +503,21 @@ test("strict Browser replay accepts an inventory captured after the exact remova
     if (path === `/sys/fs/cgroup${scope}/memory.max`) return "1073741824\n";
   };
   f.clock = base + 100; await f.tick();
-  let unlock = lockBrowserDocker(gate, true), terminalAt;
+  const terminalAt = base + 1001, releasedAt = terminalAt + 5;
+  let unlock = lockBrowserDocker(gate, true);
   f.flock = (_args, options, acquire) => {
     assert.equal(probe(gate, "-s"), 75);
-    assert.ok(options.timeout > 100);
-    f.clock = base + 850; terminalAt = f.clock;
-    f.clock = base + 900; present = false; unlock(); unlock = undefined;
+    if (releasedAt >= f.clock + options.timeout) {
+      // The real flock must fail while the exclusive holder is still in place.
+      try { return acquire(); } finally { f.clock += options.timeout; }
+    }
+    f.clock = releasedAt; present = false; unlock(); unlock = undefined;
     return acquire();
   };
   try { f.clock = base + 800; await f.tick(); }
   finally { unlock?.(); delete f.flock; }
-  f.clock = base + 950;
+  assert.equal(faults, 0, "the interval must not refuse at the soft cutoff");
+  f.clock = base + 1050;
   const proof = await f.finish();
   const subject = { schema: "native-browser-host-subject/v2", executionWindow: { startedAt: base, endedAt: f.clock },
     participants: [{ id, imageId, role: "application", window: { startedAt: base + 50, endedAt: terminalAt },
@@ -515,7 +525,7 @@ test("strict Browser replay accepts an inventory captured after the exact remova
   assert.equal(proof.status, "verified");
   assert.equal(inspectBrowserParticipants(subject, proof), true, "post-removal absence must not be backdated into the running window");
   const absent = proof.samples.at(-2);
-  assert.equal(absent.at, base + 900); assert.deepEqual(absent.docker.inventory, []);
+  assert.equal(absent.at, releasedAt); assert.deepEqual(absent.docker.inventory, []);
   absent.at = base + 800;
   assert.equal(inspectBrowserParticipants(subject, proof), false, "the reader still refuses absence before the terminal receipt");
   assert.equal(faults, 0);
@@ -537,8 +547,8 @@ test("a Browser sample waits past 200 ms within its budget and stamps the actual
     f.flock = (args, options, acquire) => {
       const wait = 350;
       assert.equal(probe(gate, "-s"), 75);
-      assert.deepEqual(args, ["-s", "-E", "75", "-w", "0.8", "0"]);
-      assert.equal(options.timeout, 800);
+      assert.deepEqual(args, ["-s", "-E", "75", "-w", "0.9", "0"]);
+      assert.equal(options.timeout, 900);
       assert.ok(wait < options.timeout);
       f.clock += wait; unlock(); unlock = undefined;
       return acquire();
@@ -555,7 +565,7 @@ test("a Browser sample waits past 200 ms within its budget and stamps the actual
   assert.equal(faults, 0);
 });
 
-for (const group of [true, "live-delivery", "recoverable-live"]) test(`${group === true ? "Browser" : group}: contention exhausts the remaining 250 ms; a fresh terminal capture proves drain but keeps the gap`, linux, async (t) => {
+for (const group of [true, "live-delivery", "recoverable-live"]) test(`${group === true ? "Browser" : group}: contention exhausts the gate budget; a fresh terminal capture proves drain but keeps the gap`, linux, async (t) => {
   const { gate } = anchor(t);
   let faults = 0, lists = 0;
   const f = await fixture(t, [], group, () => { faults++; }, 0, false, null, gate);
@@ -569,8 +579,10 @@ for (const group of [true, "live-delivery", "recoverable-live"]) test(`${group =
   };
   try { f.clock += 650; await f.tick(); }
   finally { unlock(); delete f.flock; }
-  assert.deepEqual(attempt, [["-s", "-E", "75", "-w", "0.25", "0"], 250]);
-  assert.equal(f.clock, previous + 900);
+  const budget = group === true ? 350 : 250;
+  assert.deepEqual(attempt, [["-s", "-E", "75", "-w", String(budget / 1000), "0"], budget]);
+  const faultAt = previous + 650 + budget;
+  assert.equal(f.clock, faultAt);
   assert.equal(lists, 0); assert.equal(faults, 1);
   f.clock += 200; // Command close is outside the old periodic continuity window.
   f.flock = (args, options, acquire) => {
@@ -581,7 +593,7 @@ for (const group of [true, "live-delivery", "recoverable-live"]) test(`${group =
   const proof = await f.finish();
   delete f.flock;
   assert.equal(lists, 1);
-  assert.equal(f.samples().at(-1).at, previous + 1100);
+  assert.equal(f.samples().at(-1).at, faultAt + 200);
   assert.equal(f.terminal.empty, true); assert.equal(f.terminal.terminal, true);
   assert.equal(f.removed, true);
   assert.equal(proof.status, "blocked");
@@ -592,7 +604,7 @@ for (const group of [true, "live-delivery", "recoverable-live"]) test(`${group =
   assert.equal(f.terminal.observerError, "host-observation-gap");
   assert.equal(f.terminal.observerFailures.count, 1);
   assert.deepEqual(f.terminal.observerFailures.first, {
-    phase: "interval", operation: "docker-gate", code: "unknown", at: previous + 900, samples: 2, lastSampleAt: previous,
+    phase: "interval", operation: "docker-gate", code: "unknown", at: faultAt, samples: 2, lastSampleAt: previous,
   });
 });
 
@@ -664,16 +676,16 @@ test("Browser terminal gate: an independent abort still fences drain publication
   assert.equal(f.hasTerminal(), false); assert.equal(f.removed, undefined); assert.equal(settled, 0);
 });
 
-test("a free gate at 950 ms uses nonblocking flock without spending the optional reserve", linux, async (t) => {
+test("a free Browser interval gate at 950 ms gets only the remaining 50 ms", linux, async (t) => {
   const { gate } = anchor(t);
   let faults = 0, lists = 0;
   const f = await fixture(t, [], true, () => { faults++; }, 0, false, null, gate);
   const previous = f.samples().at(-1).at;
   f.docker = () => { lists++; return ""; };
   f.flock = (args, options, acquire) => {
-    assert.deepEqual(args, ["-s", "-E", "75", "-n", "0"]);
+    assert.deepEqual(args, ["-s", "-E", "75", "-w", "0.05", "0"]);
     assert.equal(options.timeout, 50);
-    // Prove the real nonblocking lock without making this fake-clock control depend on host scheduling.
+    // Let the fake clock drive the budget, independent of host scheduling.
     options.timeout = 1000;
     return acquire();
   };
@@ -708,7 +720,7 @@ test("cgroup capture cannot spend past the deadline after acquiring a free gate"
   const previous = f.samples().at(-1).at;
   f.docker = () => { lists++; return ""; };
   f.flock = (args, options, acquire) => {
-    assert.equal(args.includes("-n"), true); assert.equal(options.timeout, 50);
+    assert.equal(args.includes("-w"), true); assert.equal(options.timeout, 50);
     options.timeout = 1000; // The fake clock drives the budget, not host scheduling.
     return acquire();
   };
@@ -730,23 +742,37 @@ for (const phase of ["interval", "finish"]) {
     f.clock += 100; await f.tick();
     const previous = f.samples().at(-1).at;
     const commands = [];
+    let unlock;
+    if (phase === "interval") {
+      unlock = lockBrowserDocker(gate, true);
+      f.flock = (_args, options, acquire) => {
+        assert.equal(options.timeout, 900);
+        assert.equal(probe(gate, "-s"), 75);
+        f.clock = previous + 906; unlock(); unlock = undefined;
+        return acquire();
+      };
+    }
     f.docker = (argv, options) => {
       const command = argv[3]; commands.push([command, options?.timeout]);
       if (commands.length === 1) {
         assert.equal(command, "ls");
         if (phase === "finish") { f.clock += 950; return ""; }
-        f.clock += 200; return id;
+        f.clock += 40; return id;
       }
       if (command === "inspect") {
         assert.equal(argv[4], id);
-        f.clock += 750;
+        f.clock += 55;
         return JSON.stringify([{ Id: id, Image: "sha256:" + "b".repeat(64), RestartCount: 0,
           State: { Status: "created", Pid: 0, Running: false } }]);
       }
       return ""; // Only the terminal drain can now observe the empty scope.
     };
     f.clock += 100;
-    if (phase === "interval") await f.tick();
+    if (phase === "interval") {
+      try { await f.tick(); }
+      finally { unlock?.(); delete f.flock; }
+    }
+    const faultAt = previous + (phase === "interval" ? 1001 : 1050);
     const proof = await f.finish(true, () => { settled++; });
 
     assert.equal(proof.status, "blocked", "the early cgroup timestamp cannot qualify a late census");
@@ -755,13 +781,13 @@ for (const phase of ["interval", "finish"]) {
     assert.equal(proof.checks.observer, false);
     assert.equal(f.terminal.observerFailures.count, 1);
     assert.deepEqual(f.terminal.observerFailures.first, { phase, operation: "docker-inventory", code: "unknown",
-      at: previous + 1050, samples: 3, lastSampleAt: previous });
-    assert.deepEqual(f.samples().slice(-2).map(({ at }) => at), [previous, previous + 1050]);
+      at: faultAt, samples: 3, lastSampleAt: previous });
+    assert.deepEqual(f.samples().slice(-2).map(({ at }) => at), [previous, faultAt]);
     assert.deepEqual(f.samples().at(-1).docker, { inventory: [], participants: [], gaps: [] });
     assert.equal(f.removed, true); assert.equal(settled, 1);
     assert.equal(faults, phase === "interval" ? 1 : 0);
     assert.equal(Object.hasOwn(f.terminal, "terminalClock"), false);
-    assert.deepEqual(commands, phase === "interval" ? [["ls", 900], ["inspect", 700], ["ls", 1000]]
+    assert.deepEqual(commands, phase === "interval" ? [["ls", 94], ["inspect", 54], ["ls", 1000]]
       : [["ls", 900], ["ls", 1000]]);
   });
 }
@@ -880,6 +906,7 @@ test("a lock returned at the monotonic deadline is released without listing", li
   f.clock += 100; await f.tick();
   f.docker = () => { lists++; return ""; };
   f.flock = (_args, options, acquire) => {
+    assert.equal(options.timeout, 900);
     const result = acquire();
     f.clock += options.timeout;
     return result;
@@ -891,6 +918,34 @@ test("a lock returned at the monotonic deadline is released without listing", li
   assert.equal(faults, 1);
   assert.notEqual((await f.finish()).status, "verified");
   assert.equal(f.terminal.observerFailures.first.operation, "docker-gate");
+});
+
+test("a non-contention flock failure refuses the Browser interval without retry", linux, async (t) => {
+  const { gate } = anchor(t);
+  let faults = 0, lists = 0, attempts = 0;
+  const f = await fixture(t, [], true, () => { faults++; }, 0, false, null, gate);
+  const previous = f.samples().at(-1).at;
+  f.docker = () => { lists++; return ""; };
+  const statuses = [];
+  f.flock = (args, _options, acquire) => {
+    attempts++;
+    args[0] = "--invalid-option"; // Real flock fails for a reason other than contention.
+    try { return acquire(); }
+    catch (error) { statuses.push(error.status); throw error; }
+  };
+  f.clock += 100;
+  try { await f.tick(); }
+  finally { delete f.flock; }
+  assert.equal(attempts, 1);
+  assert.equal(statuses.length, 1);
+  assert.ok(Number.isInteger(statuses[0]) && statuses[0] !== 0 && statuses[0] !== 75);
+  assert.equal(faults, 1); assert.equal(lists, 0); assert.equal(probe(gate), 0);
+  assert.equal(f.samples().at(-1).at, previous);
+  const proof = await f.finish();
+  assert.equal(proof.status, "blocked"); assert.equal(proof.checks.empty, true);
+  assert.deepEqual(f.terminal.observerFailures.first, {
+    phase: "interval", operation: "docker-gate", code: "unknown", at: previous + 100, samples: 2, lastSampleAt: previous,
+  });
 });
 
 test("the isolated bootstrap passes the pinned descriptor to the runner without changing stdin", linux, async (t) => {

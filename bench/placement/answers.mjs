@@ -18,7 +18,7 @@
 // For an explicit method, body or batch, request.mjs sends one declared write on one socket,
 // with the same bytes used by the generated wrk script. Each reply's headers and body are kept.
 //
-//   node answers.mjs wire <say> <plan.json> <workload> <request.lua>
+//   node answers.mjs wire <say> <plan.json> <workload> <request.lua> <effective status>
 //       checks the script against the plan (prints "yes" for a declarative request)
 //   node answers.mjs compare-wire <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <expect or empty>
 //   node answers.mjs start-wire <say> <port> <plan.json> <workload> <request.lua> <out prefix>
@@ -437,8 +437,12 @@ async function main([mode, say, ...a]) {
   };
   if (!say) usage();
   try {
-    if (mode === "wire" && a.length === 3) {
-      if (planned(...a).wire) process.stdout.write("yes\n");
+    if (mode === "wire" && a.length === 4) {
+      const [file, name, script, effective] = a, { w, wire } = planned(file, name, script);
+      const bad = wireStatusProblem(w.request, w.status, true);
+      if (bad) refuse(bad);
+      if (w.request.countStatus !== undefined && status(effective) !== w.status) refuse("effective status differs from the counted status");
+      if (wire) process.stdout.write("yes\n");
     } else if (mode === "compare-wire" && a.length === 7) {
       const [dir, ap, bp, file, name, script, expect] = a, { w, wire } = planned(file, name, script);
       if (!wire) refuse("compare-wire needs a declarative request");

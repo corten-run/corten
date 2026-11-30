@@ -276,9 +276,11 @@ Docker census and the start of the next; a gap over one second still fails.
 In the bound Linux Browser invocation, the observer takes the shared `flock`
 before its cgroup census and sample timestamp, and holds it through the Docker
 census. This keeps post-removal absence out of samples dated before the runner's
-terminal receipt. The observer reserves 50 ms for
-capture and 50 ms for storage yield when waiting; inside that reserve it only
-tries a nonblocking lock, and never renews an expired periodic deadline. After a
+terminal receipt. A periodic Browser sample can wait for the gate until its
+original one-second deadline, but its full census and pre-enqueue check must
+still pass within that same deadline. Ordinary startup and final captures, and
+Live and Recoverable Live intervals, keep their 50 ms capture and 50 ms storage
+reserve when waiting, trying only a nonblocking lock within that reserve. After a
 recorded fault, or if the settled command's ordinary final capture misses its
 deadline, finish gets one fresh gate budget of at most one second to record drain.
 Finish records faults without requesting another command stop. The original sample
@@ -398,9 +400,12 @@ attributes a sampled process to its container, not an inode to an image layer, a
 does not inspect storage-driver mounts. The helper runs without holding the Docker gate
 or pausing the sampler. It inherits the pinned descriptors and checks the complete
 sampled identity before and after hashing and on return. Recurrence of a retired
-participant or inode refuses proof. A refused checkpoint, or one that times out while
-waiting for acknowledgement on a connected channel, blocks qualification. The runner
-still attempts owned cleanup when it reaches its cleanup path, and the native cleanup
+participant or inode refuses proof. The runner's acknowledgement wait and the
+supervisor's checkpoint each have a fixed five-minute limit. A refused checkpoint
+or an acknowledgement after the deadline blocks qualification. Runtime expiry or
+caller cancellation aborts a pending checkpoint and sends one refusal immediately
+on the connected channel rather than spending the stop grace waiting for the hash.
+The runner still attempts owned cleanup when it reaches its cleanup path, and the native cleanup
 receipt still requires original-ID removal and confirmed absence. After runner
 cleanup the supervisor allows up to five seconds for an outstanding image
 inspect or hash helper to close. If still unconfirmed, it does not finalize host
@@ -414,10 +419,15 @@ except that a strictly sealed pin may now have zero links and a new ctime after 
 checkpoint. Its other identity fields must still match, and hashing under that stable
 post-cleanup identity must reproduce the early digest. This does not establish which
 operation unlinked the descriptor. The saved sidecar still binds the original observation.
-The helper must exit successfully within the existing 30-second bootstrap bound before
-finish returns or another command starts. Descriptor closure is unconditional. Unresolved,
-changed or unsealed hashes cannot qualify; `executables.json` binds the resolved digest
-to its sampled reference. When sealing fails, `terminal.json` distinguishes starting or
+The final Browser hash runs asynchronously with a separate five-minute limit, so a
+watchdog revocation or cancellation received during the hash stops it before executable
+or terminal proof is published. An already-cancelled command can still retain its old
+nonqualifying drain evidence. The observer waits for the helper's close, allowing up
+to five seconds after stopping it; without close it does not publish terminal evidence
+or advance. Other groups' final hashes and initial readiness stay at 30 seconds.
+The observer always closes its own descriptors. Unresolved, changed or unsealed hashes
+cannot qualify; `executables.json` binds the resolved digest to its sampled reference.
+When the helper closes but sealing fails, `terminal.json` distinguishes starting or
 running the helper, reading an inherited descriptor, rechecking its identity, and publishing
 the proof. An identity failure can name its sampled reference, not the executable path or
 arbitrary helper output. A ctime-only mismatch without the early seal, zero links and

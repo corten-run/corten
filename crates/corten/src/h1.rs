@@ -30,19 +30,19 @@
 //! is written to the IO, and the IO flushed,
 //! 1. before the connection's task waits for anything: the rest of a head, the handler, the next
 //!    piece of an answer's body, or another task's turn ([`TURN`]); and
-//! 2. when it holds [`FLUSH_AT`] bytes, before any more is written into it.
+//! 2. when it holds [`FLUSH_AT`] bytes, before any more is written into it; and
+//! 3. when it has finished [`AHEAD`] answers since the last successful drain and flush, before
+//!    it parses the next head or asks the service for another answer.
 //!
 //! So a byte is never held while the server is idle, whatever the client sent behind the request
 //! (the rest of a pipeline, a stray CRLF, half a head), and the answers to requests that arrived
-//! together leave together. Nothing here looks at the bytes the client has sent to decide;
+//! together can leave together. Nothing here looks at the bytes the client has sent to decide;
 //! hyper's `pipeline_flush` does, which is what makes it unsafe.
 //!
-//! So the handlers of requests a client has sent run before the answers ahead of them have
-//! gone, until [`FLUSH_AT`] bytes of answers are written and not taken, where hyper, which
-//! flushes each answer before it reads the next head, runs one handler beyond what the socket
-//! takes. [`TURN`] does not bound them: its count begins again whenever the task has waited,
-//! for a handler or for a head, so it holds them to 16 only where every request had been read
-//! and no handler waited.
+//! A partial or pending send does not reset the answer count, and neither does a handler's
+//! wait or the fairness yield ([`TURN`]). A handler starts only when there is room for its
+//! answer in the count. A successful flush says the IO took the bytes, not that the peer read
+//! them. hyper ordinarily flushes each answer before it parses the next head.
 //!
 //! **What is held in memory.** Of what has not gone to the client, `out` holds less than
 //! [`FLUSH_AT`] bytes when more is written into it, and so at most that, one answer's head and
@@ -177,14 +177,17 @@ pub(crate) const LINES_KEPT: usize = 64;
 /// The largest body piece copied into the buffer of answers; a larger one is written from where
 /// it is, with the buffer in one vectored write where the IO has one.
 const COPIED: usize = 8 * 1024;
+/// How many answers can be finished without a complete send. A batch of sixteen small answers
+/// still fits in one write when the IO is ready.
+const AHEAD: u8 = 16;
 /// How many requests in a row a connection answers without waiting before it lets other tasks
-/// run, as hyper's loop (16 turns). Not a bound on the handlers that run ahead of a client that
-/// does not read: the count begins again when the task has waited, and what bounds those is
-/// [`FLUSH_AT`] bytes of answers unsent.
+/// run, as hyper's loop (16 turns). Independent of the send bound.
 const TURN: u32 = 16;
 
 #[cfg(test)]
 std::thread_local! {
+    /// How many nonempty heads this thread's connections have tried to parse.
+    pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most room an [`Inbox`] of this thread's connections has held, for a test of the bound.
     pub(crate) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most room a read buffer of this thread had that was made for a look, which had none.
@@ -455,6 +458,9 @@ struct Conn<I> {
     gone: u64,
     /// Where the last answer written begins in all that goes to the IO ([`Conn::mark`]).
     begun: u64,
+    /// Complete answers since the last successful drain and flush. A partially sent batch
+    /// still counts in full; no need to track where each answer ends.
+    ahead: u8,
     /// Bytes have gone to the IO, or an answer has ended, since its last flush completed.
     unflushed: bool,
     /// The last send waited for the IO to take more ([`Conn::poll_send`]).
@@ -532,6 +538,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             after: b"",
             gone: 0,
             begun: 0,
+            ahead: 0,
             unflushed: false,
             stalled: false,
             left: false,
@@ -550,6 +557,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if bytes.is_empty() {
             return Ok(None);
         }
+        #[cfg(test)]
+        PARSED.set(PARSED.get() + 1);
         let found = match self.partial {
             // A head found unfinished is looked through again when its end may have come, as
             // hyper looks (`is_complete_fast`), so one sent a few bytes at a time is not parsed
@@ -652,6 +661,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if self.unflushed {
             ready!(Pin::new(&mut self.io).poll_flush(cx))?;
             self.unflushed = false;
+            self.ahead = 0;
         }
         Poll::Ready(Ok(()))
     }
@@ -1158,36 +1168,47 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 crate::cache::unshared((status, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response());
             (response, warning)
         };
+        // The order the checks are made in decides which refusal an answer that fails more than
+        // one gets. A `CONNECT` is refused by its method first, whatever its 101 or 2xx carries:
+        // no tunnel is made here. Then a 101 that does not carry this request's switch is the
+        // empty 500, whatever the request's body; only a valid switch whose request's end cannot
+        // be proved (a body unread, or a client still waiting for `100 Continue`) is the 400.
         let (failure, warning) = if connect {
             refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT tunnels are not supported by Corten's own connection"))
         } else {
             let headers = answer.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);
-            let Some(SwitchRequest::Upgrade(offer)) = &self.switch else {
-                self.feed = None;
-                return;
-            };
-            if offer.expects {
-                refuse(StatusCode::BAD_REQUEST, None)
-            } else if !offer.selects(answer) {
-                refuse(StatusCode::INTERNAL_SERVER_ERROR, Some("a 101 did not carry a valid switch for its current request"))
-            } else {
-                if let Some(feed) = &self.feed {
-                    if let Asks::Dropped { ready, took } = feed.looks(cx) {
-                        self.pass(cx, ready, took);
-                    }
+            const INVALID: Option<&str> = Some("a 101 did not carry a valid switch for its current request");
+            match &self.switch {
+                Some(SwitchRequest::Upgrade(offer)) if !offer.selects(answer) => {
+                    refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID)
                 }
-                if self.feed.is_none() && !self.ends {
-                    // Only a committed switch keeps its offer past the final response. It ends
-                    // HTTP without closing the transport, so do not add a `close` response option.
-                    asked.keep_alive = true;
-                    if let Some(access) = access {
-                        access.write(answer);
+                Some(SwitchRequest::Upgrade(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
+                Some(SwitchRequest::Upgrade(_)) => {
+                    if let Some(feed) = &self.feed {
+                        if let Asks::Dropped { ready, took } = feed.looks(cx) {
+                            self.pass(cx, ready, took);
+                        }
                     }
+                    if self.feed.is_none() && !self.ends {
+                        // Only a committed switch keeps its offer past the final response. It ends
+                        // HTTP without closing the transport, so do not add a `close` option.
+                        asked.keep_alive = true;
+                        if let Some(access) = access {
+                            access.write(answer);
+                        }
+                        return;
+                    }
+                    refuse(StatusCode::BAD_REQUEST, None)
+                }
+                // A 101 to a request that offered no switch goes as it is, unless it carries a
+                // helper's marker: that is another request's switch.
+                _ if crate::upgrade::has_commit(answer) => refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID),
+                _ => {
+                    self.feed = None;
                     return;
                 }
-                refuse(StatusCode::BAD_REQUEST, None)
             }
         };
         self.switch = None;
@@ -1472,7 +1493,7 @@ where
         let mut first = true;
         // How many requests have been answered since the task last waited.
         let mut turn = 0;
-        'requests: loop {
+        let offer = loop {
             // Asked before a head is read, as hyper asks, and not with the request in hand: what is
             // held across a wait is held by every connection, in this future.
             if poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
@@ -1531,8 +1552,12 @@ where
                 drop(body);
                 // Never poll the HTTP reader again after writing this head. Release the work only
                 // after the same watched IO has finished flushing it (and all earlier answers).
+                // It is not counted in `ahead`: no head is parsed behind it, and the wait at the
+                // count came before its own head was parsed.
                 conn.send().await.ok()?;
-                break 'requests;
+                // Only a committed upgrade is left here: a CONNECT is answered 501 or as HTTP.
+                let Some(SwitchRequest::Upgrade(offer)) = conn.switch.take() else { return None };
+                break offer;
             }
             if coding != Coding::Length(0) {
                 let mut ahead = None;
@@ -1567,6 +1592,8 @@ where
             // answer's last bytes have gone already.
             drop(body);
             conn.unflushed = true;
+            // Count the whole answer before `poll_behind`, which can flush it while the body waits.
+            conn.ahead += 1;
             // The request's body, where it is unfinished: read past or given up if the app dropped
             // it, and read to its end for a task that holds it still, before anything behind it is
             // taken for a request.
@@ -1581,20 +1608,17 @@ where
                 }
             }
             last |= conn.ends;
-            // A piece too large to copy goes out before anything is written behind it, and so does a
-            // full buffer: a client that sends requests and reads no answers is not answered further.
-            // A client that closes its side while the answer waits for it to read is given up there
-            // (`deliver`), in each of the three waits below.
-            if (conn.large.is_some() || conn.out.len() - conn.sent >= FLUSH_AT) && !conn.deliver().await {
+            turn += 1;
+            let yielding = turn == TURN && !last;
+            // A large piece or a full buffer goes out before anything is written behind it. At the
+            // count limit, wait here as well, before reading another head. `deliver` still looks for
+            // the client's end while it waits, and uses the same send timeout.
+            if (conn.ahead == AHEAD || conn.large.is_some() || conn.out.len() - conn.sent >= FLUSH_AT || yielding)
+                && !conn.deliver().await
+            {
                 return None;
             }
-            turn += 1;
-            if turn == TURN && !last {
-                // A client that keeps sending requests does not keep the thread: what is written goes
-                // out, and other tasks run.
-                if !conn.deliver().await {
-                    return None;
-                }
+            if yielding {
                 tokio::task::yield_now().await;
                 conn.waited = true;
             }
@@ -1607,9 +1631,6 @@ where
                 }
                 return None;
             }
-        }
-        let Some(SwitchRequest::Upgrade(offer)) = conn.switch else {
-            unreachable!("only a committed switch returns the socket");
         };
         Some((conn.io, conn.inbox.rest(), offer))
     };

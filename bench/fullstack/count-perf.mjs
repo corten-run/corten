@@ -195,7 +195,7 @@ export function probeError(names, r, every = false) {
   if (r.error) return `${set}: ${r.error}`;
   if (r.status !== 0) return `${set} exited ${r.status ?? r.signal ?? "-"}${said ? `: ${said}` : ""}`;
   const { counts, unread } = parsePerfCounts(r.stdout ?? "");
-  if (unread.length) return `${set} printed a row for ${unread.map((e) => JSON.stringify(e)).join(", ")}, which a count does not read as an event of the set`;
+  if (unread.length) return `${set} printed a row for ${unread.map((e) => JSON.stringify(e)).join(", ")}, which a count does not read as an event of the set; use a host whose perf prints a recognized row, or capture the probe output to check a new alias`;
   for (const event of names.filter((e) => every || Object.values(REQUIRED).includes(e))) {
     const why = counts.has(event) ? counts.get(event) : "no row for it";
     if (why) return `${set} gave no count for ${event}: ${why}${stderr ? `; perf said: ${stderr}` : ""}`;

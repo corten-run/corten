@@ -6,20 +6,23 @@ import { createInterface } from "node:readline";
 import { checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { instructions } from "./allocations.mjs";
-import { COUNTED, WARM, alone } from "./figures.mjs";
+import { instructions, watchProfile, watchSweep } from "./allocations.mjs";
+import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, masked, unexpected } from "./requests.mjs";
 
 /**
  * The allocator every reading runs with: jemalloc preloaded with the thread cache the image
  * `corten new` writes sets (512 KiB). That image also turns jemalloc's background thread on; here
- * it is off, so whatever the allocator does is done by the thread that asked, which is the one
- * a count reads.
+ * it is off, so whatever the allocator does is done by the thread that asked.
  */
 const ALLOCATOR = { LD_PRELOAD: "libjemalloc.so.2", MALLOC_CONF: "background_thread:false,tcache_max:524288", PROBE_ALLOCATOR: "jemalloc" };
 const IDLE_FRAME = "IDLE_ALLOCATOR";
+// Clock::start caps its tick at 1 s, which the probe's default timeouts reach. Give the
+// clock and the connection task 250 ms extra so the tick can forget the last closed watch.
+const TURNOVER_SETTLE_MS = 1_250;
 const socketStats = promisify(execFile);
 const splitCuts = (/** @type {number} */ length) => [37, 2048, length - 2];
 
@@ -61,10 +64,10 @@ export class WithoutOwnHttp1 extends Error {}
  * `hosts` or, without it, not set, and `PROBE_OWN_HTTP1=1` with `own` or, without it, not set,
  * whatever this process's environment holds. With `callgrind`, under callgrind writing its
  * profiles to `callgrind.out`, with `callgrind.options` more.
- * @param {string} binary @param {"api" | "pages" | "public-page" | "screen"} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] } }} how
+ * @param {string} binary @param {"api" | "pages" | "public-page" | "screen" | "switch"} configuration
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
  */
-export async function start(binary, configuration, { cpu, port, hosts, own, callgrind, idleMemory = false }) {
+export async function start(binary, configuration, { cpu, port, hosts, own, callgrind, idleMemory = false, deadline }) {
   const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
@@ -78,7 +81,10 @@ export async function start(binary, configuration, { cpu, port, hosts, own, call
   const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), configuration], {
     env,
     stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
+    ...(deadline && { signal: deadline, killSignal: "SIGKILL" }),
   });
+  // Unlike once(child, "exit"), this still waits for the port to be released after an abort error.
+  const stopped = deadline && new Promise((resolve) => child.once("close", resolve));
   const samples = child.stdout && idleFrames(child.stdout);
   const closed = new AbortController();
   child.stdout?.once("close", () => closed.abort());
@@ -110,6 +116,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, call
     await ready;
   } catch (error) {
     child.kill("SIGKILL");
+    if (stopped) await stopped;
     throw error;
   } finally {
     clearTimeout(late);
@@ -142,6 +149,11 @@ export async function start(binary, configuration, { cpu, port, hosts, own, call
     },
     /** Stops the probe and waits until it has. */
     async stop() {
+      if (stopped) {
+        if (!deadline?.aborted) child.kill("SIGTERM");
+        await stopped;
+        return;
+      }
       if (child.exitCode !== null || child.signalCode !== null) return;
       const exited = once(child, "exit");
       const late = setTimeout(() => child.kill("SIGKILL"), 60_000);
@@ -300,33 +312,76 @@ export async function send(connection, name, count, depth = 1, reads) {
   return /** @type {Buffer} */ (first);
 }
 
+/** Each request opens a socket and must receive its complete answer through server EOF.
+ * @param {string} name @param {number} port @param {number} count @param {number} [patience]
+ * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, pace } = {}) {
+  const request = /** @type {typeof cases[string]} */ (cases[name]).request(port);
+  /** @type {Buffer | undefined} */
+  let first;
+  for (let at = 0; at < count; at += 1) {
+    if (pace && at > 0 && at % pace.batch === 0) await sleep(pace.pauseMs);
+    const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal: deadline ?? AbortSignal.timeout(patience) });
+    const gone = new Promise((resolve) => socket.once("close", resolve));
+    try {
+      socket.write(request);
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of socket) {
+        size += chunk.length;
+        if (size > 64 * 1024) throw new Error(`${name}: answer exceeds 64 KiB`);
+        chunks.push(chunk);
+      }
+      if (await gone) throw new Error(`${name}: the probe connection did not close cleanly`);
+      const answer = Buffer.concat(chunks, size);
+      const wrong = unexpected(name, answer);
+      if (wrong) throw new Error(`${name}: ${wrong}\n${answer.subarray(0, 400).latin1Slice()}`);
+      const same = masked(answer);
+      first ??= same;
+      if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
+    } catch (error) {
+      if ((/** @type {Error} */ (error)).name === "AbortError") throw new Error(`${name}: the probe did not close within ${patience / 1000} s`);
+      throw error;
+    } finally {
+      socket.destroy();
+    }
+  }
+  return /** @type {Buffer} */ (first);
+}
+
 /**
- * The window of a case's counted requests: on one connection, the probe under callgrind answers
- * any uncounted first request, `WARM` requests, then `COUNTED` more (`depth` at a time), with a dump before
- * them and one after. A dump writes what each thread ran since the dump before it, a file a
- * thread, so the second holds those requests and nothing of the probe's start, of the
- * connection's opening and closing, or of shutdown.
+ * The window of a case's counted requests: the probe under callgrind answers any uncounted first
+ * request, `WARM` requests, then `COUNTED` more, with a dump before them and one after. Kept cases
+ * use one socket (`depth` requests at a time); turnover cases count a socket's full life for each
+ * request. Each dump writes what each thread ran since the last, a file a thread, so the second
+ * holds those requests, but not the probe's start or shutdown.
  *
  * Resolves to the second dump of callgrind's thread 1, the probe's first thread, which is the
  * one its runtime serves on (`profile`, written without name compression: allocations.mjs reads
  * it), the instructions it holds (`serving`), what the other threads ran in the window together
  * (`others`, and how many `threads`), and how long the window lasted (`seconds`, from the first
- * dump asked for to the second written). Fails when the window is not a count (`alone` in
- * figures.mjs): the first thread did not serve, or another thread ran more than the clock does.
+ * dump asked for to the second written). Turnover cases return `otherProfiles` and prove both
+ * dumps with `watchFrees`. Only turnover allocation counts pace the counted connections and
+ * return that `pace`. Fails when the first thread did not serve, when the turnover sweep missed
+ * a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
- * @param {{ cpu: string, port: number, depth: number, scratch: string }} how `scratch`: a directory for the dumps
+ * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean }} how `scratch`: a directory for the dumps
  */
-export async function counted(binary, name, { cpu, port, depth, scratch }) {
+export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
-  const { configuration, hosts, own } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+  if (turnover && depth !== 1) throw new Error(`${name} sends one request per connection`);
+  const pace = turnover && allocations ? TURNOVER_ALLOCATION_PACE : undefined;
   const split = cases[name]?.split;
   const trace = join(directory, "syscalls");
   if (split) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
   const probe = await start(binary, configuration, { cpu, port, hosts, own, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
+  const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
+  const otherProfiles = (/** @type {number} */ part) => written(part).filter((file) => file !== `callgrind.${part}-01`).map(read);
   // callgrind_control exits 0 whether or not it reached the process: a dump is known by its files.
   const dump = (/** @type {number} */ part) => {
     execFileSync("callgrind_control", ["-d", String(probe.pid)], { stdio: "ignore" });
@@ -336,14 +391,18 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   let reads;
   try {
     reads = split ? followReads(trace) : undefined;
-    const connection = await connect(name, port);
-    await send(connection, name, WARM, depth, reads);
+    const connection = turnover ? undefined : await connect(name, port);
+    const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
+      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace });
+    await requests(WARM);
+    if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
     dump(1);
-    await send(connection, name, COUNTED, depth, reads);
+    await requests(COUNTED, pace);
+    if (turnover) await sleep(TURNOVER_SETTLE_MS);
     dump(2);
     seconds = (performance.now() - began) / 1000;
-    await connection.close();
+    await connection?.close();
   } finally {
     reads?.close();
     await probe.stop();
@@ -353,12 +412,24 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
     await checkSplitReads(lines, [...splitCuts(length), length], WARM + COUNTED);
   }
-  const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
   const first = "callgrind.2-01";
-  const rest = written(2).filter((file) => file !== first);
+  const rest = otherProfiles(2);
   // A thread that ran nothing in the window may have no file: that is none of its instructions.
   const profile = existsSync(join(directory, first)) ? read(first) : "totals: 0\n";
-  const window = { serving: instructions(profile), others: rest.reduce((sum, file) => sum + instructions(read(file)), 0), threads: rest.length, seconds };
-  alone(window, depth);
-  return { profile, ...window };
+  const window = { serving: instructions(profile), others: rest.reduce((sum, other) => sum + instructions(other), 0), threads: rest.length, seconds };
+  alone(window, depth, Boolean(turnover));
+  const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
+  const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
+  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace };
+}
+
+/** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */
+function verifyWatchFrees(profiles) {
+  const proof = watchSweep(profiles, COUNTED);
+  if (!proof?.valid) {
+    const seen = (/** @type {typeof profiles.warm} */ dump) => `${dump.reduce((sum, thread) => sum + thread.watch, 0)} (profiles: ${dump.filter((thread) => thread.watch > 0).length})`;
+    const threads = proof ? `matched thread IDs: warm-up ${proof.warm.matches === 1 ? proof.warm.thread : "not one"}, counted ${proof.counted.matches === 1 ? proof.counted.thread : "not one"}; expected the same thread` : "invalid non-serving profile evidence";
+    throw new Error(`not a count: matching clock frees: warm-up ${seen(profiles.warm)}, expected ${WARM} (profiles: 1); counted ${seen(profiles.counted)}, expected ${COUNTED} (profiles: 1); ${threads}`);
+  }
+  return { warm: proof.warm.watch, counted: proof.counted.watch };
 }

@@ -1288,9 +1288,9 @@ impl<M: Middleware> App<M> {
     /// which is not a promise of hyper's bytes for every answer. Every limit here holds as it
     /// does with hyper: [`App::header_timeout`], [`App::send_timeout`],
     /// [`App::max_request_head`], [`App::max_connections`], the [deadline](App::deadline) and
-    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): the answers
-    /// to requests that arrived together (pipelined) leave in one write, where hyper writes each
-    /// as it is made, and their handlers run before the answers ahead of them have gone (the
+    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): small, ready
+    /// answers to requests that arrived together (pipelined) can share a write, where hyper writes
+    /// each as it is made, and their handlers can run before earlier answers have gone (the
     /// next paragraph); an answer's trailers are not sent; a head refused at the limit, or
     /// before its end has come, may be refused with the other of 400 and 431, or sooner or
     /// later; an answer whose body fails after more than a buffer of it was ready is cut short
@@ -1308,29 +1308,20 @@ impl<M: Middleware> App<M> {
     /// client closed its side while none of it waited, or over a socket that takes little, is
     /// cut after more of it, or less, than hyper sends; and a client that
     /// pipelines requests and reads no answer holds more of the server's memory than it does
-    /// with hyper, which is why this is off unless an app asks
-    /// (`docs/design.md#choice-own-http1`, with what was measured and what would make it the
-    /// default). Behind a proxy that does not pipeline, that last does not arise.
+    /// with hyper, in the kernel's socket buffers: about 4 KB a connection in the one flood
+    /// measured (`docs/design.md#choice-own-http1`, with what was measured and what would make
+    /// this the default). Behind a proxy that does not pipeline, that last does not arise.
     ///
-    /// **Handlers run ahead of a client that does not read.** hyper begins a request only when
-    /// the socket has taken the answers before it, so for a client that sends requests and
-    /// reads no answer it runs one handler beyond what the socket takes. With this on, handlers
-    /// run for the requests such a client has sent until 16 KiB of their answers are written
-    /// and not taken, whatever the client reads. That bound is in bytes of answers, not in
-    /// requests: the connection also stops after 16 requests to let other tasks run, but that
-    /// holds the handlers to 16 only where all of them had been read and none of their handlers
-    /// waited, and a handler that waits, as any that does work does, begins the count again. So
-    /// how many run on one connection is 16 KiB over the length of an answer. Measured for a
-    /// client that reads nothing: 24 handlers for an answer of 697 bytes (two bytes of text with
-    /// the headers an app sends unless it says otherwise; 23 where every feature of the crate
-    /// is on, which makes that answer 720 bytes) where hyper ran 1, and 213 and 219 for
-    /// answers of 77 and 75 bytes, the shortest there are. Any of them can be
-    /// for a request whose answer is never sent, which hyper would not have begun, and a
-    /// request with a body is one of them like any other: a `POST` sent behind other requests
-    /// by a client that reads nothing is read and handled here while the answers ahead of it
-    /// wait. An app whose handlers are costly, or change something, should leave this
-    /// off or bound that work itself (for each client, or by how much runs at once), unless its
-    /// clients reach it through a proxy that does not pipeline.
+    /// **Handlers run ahead of a client that does not read.** For requests without a body,
+    /// hyper flushes each answer before it begins the next request. With this on, after finishing
+    /// 16 answers since its last complete drain and flush, the server must drain and flush again
+    /// before beginning another request. Answers to requests with bodies count too. Neither a
+    /// handler wait, a body read that waits, nor a partial write resets the count on its own.
+    /// The 16 KiB buffer threshold can require a flush sooner. A flush says the transport took
+    /// the bytes, not that the client read them. A handler can still run for a request whose
+    /// answer is never sent, which hyper would not have begun. An app whose handlers are costly,
+    /// or change something, should leave this off or bound that work itself (for each client, or
+    /// by how much runs at once), unless its clients reach it through a proxy that does not pipeline.
     pub fn own_http1(mut self, enabled: bool) -> Self {
         self.connections.own = enabled;
         self
@@ -2186,7 +2177,10 @@ where
                     _ => return,
                 }
             };
-            let service = hyper_util::service::TowerToHyperService::new(data.service(connection));
+            let service = data.service(connection);
+            // Clone at dispatch and call the always-ready service at first poll. The answer
+            // takes this clone's watch and deadline instead of cloning them again.
+            let service = hyper::service::service_fn(move |req| hyper_call::<D>(service.clone(), req));
             let io = hyper_util::rt::TokioIo::new(crate::watch::Watched { io, watch, _open: permit });
             // With the timer its requests' deadlines wait on, kept from one to the next.
             let mut conn = std::pin::pin!(crate::deadline::Keeps::new(http.serve_connection(io, service).with_upgrades()));
@@ -2384,17 +2378,14 @@ pub(crate) struct Connection {
 /// Selects the service once, after the step. The ordinary service stays non-generic: making
 /// it generic changed hyper's inlining and added instructions even for unit data (callgrind).
 pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
-    type Service: tower_service::Service<
-            hyper::Request<hyper::body::Incoming>,
-            Response = http::Response<crate::watch::Answered>,
-            Error = Infallible,
-            Future = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>,
-        > + tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future = OwnAnswer>
+    type Service: tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future = OwnAnswer>
         + Clone
         + Send
         + 'static;
 
     fn service(self, connection: Connection) -> Self::Service;
+    /// The clone hyper dispatched for this single request, consumed on its first poll.
+    fn answer(service: Self::Service, req: hyper::Request<hyper::body::Incoming>) -> HyperAnswer;
 }
 
 impl ConnectionData for () {
@@ -2403,6 +2394,10 @@ impl ConnectionData for () {
     fn service(self, connection: Connection) -> Connection {
         connection
     }
+
+    fn answer(connection: Connection, req: hyper::Request<hyper::body::Incoming>) -> HyperAnswer {
+        connection.hyper_answer(req)
+    }
 }
 
 impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<T> {
@@ -2410,6 +2405,11 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
 
     fn service(self, connection: Connection) -> Informed<T> {
         Informed { connection, info: self }
+    }
+
+    fn answer(service: Informed<T>, mut req: hyper::Request<hyper::body::Incoming>) -> HyperAnswer {
+        req.extensions_mut().insert(service.info.clone());
+        service.connection.hyper_answer(req)
     }
 }
 
@@ -2420,19 +2420,31 @@ pub(crate) struct Informed<T> {
     info: crate::ConnectionInfo<T>,
 }
 
-impl<T: Clone + Send + Sync + 'static> tower_service::Service<hyper::Request<hyper::body::Incoming>> for Informed<T> {
-    type Response = http::Response<crate::watch::Answered>;
-    type Error = Infallible;
-    type Future = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
+/// What a connection's service gives hyper for a request on a server without
+/// [`App::own_http1`]: the future whose output is the final response hyper is handed, which
+/// starts a helper's switch ([`crate::upgrade::HyperOffer`]).
+type HyperAnswer = crate::watch::Answer<
+    crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>,
+    Option<crate::upgrade::HyperOffer>,
+>;
 
-    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-        tower_service::Service::<hyper::Request<hyper::body::Incoming>>::poll_ready(&mut self.connection, cx)
-    }
-
-    fn call(&mut self, mut req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
-        req.extensions_mut().insert(self.info.clone());
-        self.connection.call(req)
-    }
+/// Hold the request or its answer, never space for both on an idle connection. Hyper drops
+/// the completed future before it writes the response; a cancelled future also drops its offer.
+fn hyper_call<D: ConnectionData>(
+    service: D::Service,
+    req: hyper::Request<hyper::body::Incoming>,
+) -> impl Future<Output = Result<http::Response<crate::watch::Answered>, Infallible>> {
+    use futures_util::future::Either;
+    let mut state = Either::Left(Some((service, req)));
+    std::future::poll_fn(move |cx| loop {
+        match &mut state {
+            Either::Left(request) => {
+                let (service, req) = request.take().expect("the request is taken once");
+                state = Either::Right(D::answer(service, req));
+            }
+            Either::Right(answer) => return std::pin::Pin::new(answer).poll(cx),
+        }
+    })
 }
 
 /// What a connection's service gives a request of a server with [`App::own_http1`]: the future
@@ -2440,9 +2452,9 @@ impl<T: Clone + Send + Sync + 'static> tower_service::Service<hyper::Request<hyp
 pub(crate) type OwnAnswer =
     crate::watch::Answer<crate::client::WithPeer<crate::h1::Apart<<Router as tower_service::Service<Request>>::Future>>>;
 
-/// The same service for a request Corten's own connection read ([`crate::h1`]). A second
-/// implementation, with a future of its own type, so the one hyper calls with the switch off
-/// is compiled as it is without this one.
+/// The same service for a request Corten's own connection read ([`crate::h1`]), whose body
+/// that connection reads as the app asks for it. Its future has a type of its own so the one
+/// hyper polls with the switch off is compiled as it is without this one.
 impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<T> {
     type Response = http::Response<crate::watch::Answered>;
     type Error = Infallible;
@@ -2480,32 +2492,30 @@ impl tower_service::Service<Request> for Connection {
         }
         let call = crate::h1::Apart(tower_service::Service::<Request>::call(&mut self.router, req));
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
-        crate::watch::Answer { inner, watch, connect }
+        crate::watch::Answer { inner, watch, connect, hyper_offer: () }
     }
 }
 
-impl tower_service::Service<hyper::Request<hyper::body::Incoming>> for Connection {
-    type Response = http::Response<crate::watch::Answered>;
-    type Error = std::convert::Infallible;
-    type Future = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
-
-    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-        tower_service::Service::<Request>::poll_ready(&mut self.router, cx)
-    }
-
-    fn call(&mut self, req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
+impl Connection {
+    fn hyper_answer(mut self, req: hyper::Request<hyper::body::Incoming>) -> HyperAnswer {
         // Marks a read of the body that waits for the client, for the deadline (#1061).
         let mut req = req.map(crate::extract::arriving);
         // An HTTP/1.1 message with no `Host` line, which only its reader knows of a request.
         crate::security::mark_unnamed(&mut req);
-        let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
+        // After the request is mapped: taken before, it cost every request a copy of the request
+        // (callgrind, about 30 instructions).
+        let hyper_offer = crate::upgrade::HyperOffer::for_request(&mut req);
+        let watch = self.watch.map(|watch| {
+            let head = watch.busy();
+            (watch, head)
+        });
         let connect = req.method() == http::Method::CONNECT;
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
         let call = tower_service::Service::<Request>::call(&mut self.router, req);
-        let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
-        crate::watch::Answer { inner, watch, connect }
+        let inner = crate::client::WithPeer::new(self.peer, self.bound, call);
+        crate::watch::Answer { inner, watch, connect, hyper_offer }
     }
 }
 

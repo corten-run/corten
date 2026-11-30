@@ -1628,8 +1628,9 @@ three runs:
    exempt legacy cache events from renaming. The v6.8 to v6.12 bracketed name can instead be an
    Arm PMU's; v6.8's source uses PMU-qualified names (`cpu_core/.../`, `cpu_atom/.../`) for
    hybrid Intel. A name the count does not recognize gives it no L1i row: a round can keep its
-   other events, and each `count-pairs.mjs` invocation is refused at its probe (below). An alias
-   is added only from a captured row.
+   other events. If the row is missing at startup, `count-pairs.mjs` refuses the paired run before
+   its first invocation. If it first goes missing later, the affected invocation is refused at its
+   own probe. An alias is added only from a captured row.
    A CPU the
    app never ran on during the load gives no running time either and cannot be told from one whose
    counter was not enabled, so it fails the count too: on a bench host the app is pinned to the one
@@ -1677,10 +1678,15 @@ three runs:
    event at the probe. An optional event that passes the probe but fails under load can still
    produce a null count, which the paired runner marks not valid. `count-kernel.txt` records
    this mode when enabled; for a direct `count.mjs` the variable must be `1` or unset.
-   When a probe under `count-pairs.mjs` refuses because an event lacks a whole count or a row
-   the count reads, that invocation exits before its load and is recorded as not valid, with the
-   reason in its log. The runner starts the next invocation and goes to its end; if all
-   invocations have this fault, the run has no bound. The probe checks names and counts only;
+   Before the first scheduled invocation, the paired runner probes those same event sets on the
+   count's CPUs in strict mode. A missing or unreadable counter stops the run before it tags an
+   image or starts a count. For an unfamiliar name, capture the printed probe command's output
+   to check an alias, or use a host whose perf gives the required row. After a confirmed refusal,
+   retry with the same prefix only if the recorded host, kit and settings are unchanged; use a
+   new prefix for a different host or perf version. If the preflight's end is unknown, the ledger retains `probe.pending`;
+   use a fresh host and prefix rather than rerunning it. A fault that appears only at a later
+   invocation still invalidates that invocation before load, with its own log, and the runner
+   continues after a confirmed refusal. The probe checks names and counts only;
    one row a CPU and the running times are the count's checks. Each set is written
    to `count-kernel.txt` before it runs, so a host that stops during one leaves its name. A host
    that stops cannot refuse: `droplet.mjs` notices one that does not answer (`--stall`). A count's

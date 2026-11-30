@@ -931,10 +931,12 @@ fn weak_tag(body: &[u8], headers: &HeaderMap) -> [u8; 20] {
 /// page's request (`bench/request-cost`, `page-browser`) counted more than with it in line.
 #[inline(always)]
 fn untagged(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::ETAG)
-        || headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
-        || headers.get_all(header::CACHE_CONTROL).iter().any(|line| {
+    // Keep this lookup separate from the many owned-name lookups in switch validation. Sharing
+    // their out-of-line get_all cost the compressed page even when it offered no switch.
+    static CACHE_CONTROL: header::HeaderName = header::CACHE_CONTROL;
+    static UNTAGGED: [header::HeaderName; 3] = [header::ETAG, header::CONTENT_ENCODING, header::CONTENT_RANGE];
+    UNTAGGED.iter().any(|name| headers.contains_key(name))
+        || headers.get_all(&CACHE_CONTROL).iter().any(|line| {
             // The default says neither, and most answers have it: it is compared, not searched.
             // An immutable answer is never asked about again.
             *line != PRIVATE

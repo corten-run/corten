@@ -35,6 +35,9 @@ for (const [name, paths, apps, json] of [
   ...["src/main.rs", "src/hosts.rs", "tests/check-parity.mjs", "tests/marketplace.json"]
     .map((path) => [`Topcoat parity input: ${path}`, [`bench/fullstack/apps/topcoat/${path}`], ["topcoat"], false]),
   ["workflow edit", [".github/workflows/catalog.yml"], allApps, true],
+  ["scope selector edit", ["scripts/benchmark-scope.mjs"], allApps, true],
+  ["scope test only", ["scripts/benchmark-scope.test.mjs"], [], false],
+  ["scope test and one app", ["scripts/benchmark-scope.test.mjs", "bench/fullstack/apps/rails/app.rb"], ["rails"], false],
   ["docs only", ["docs/design.md", "CHANGELOG.md"], [], false],
   ["JSON-only app", ["bench/fullstack/apps/aspnet-aot/Program.cs"], [], true],
   ["unknown app directory", ["bench/fullstack/apps/newapp/catalog.test.mjs"], allApps, true],
@@ -119,6 +122,21 @@ test("known cloud controller tests keep their workload checks without building u
   assert.deepEqual(selectScope(allApps, [...tests, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
   for (const shared of ["cloud-production.test.mjs.bak", "cloud-future.test.mjs", "cloud-provider-engine.mjs"])
     assert.deepEqual(selectScope(allApps, [...tests, "bench/workloads/" + shared]), { apps: allApps, json: true });
+});
+
+test("the standalone paired counter does not select unrelated Catalog parity builds", () => {
+  const paths = ["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
+    .map(name => "bench/fullstack/" + name);
+  const expected = { apps: ["corten"], json: true };
+  for (const path of paths) {
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+    if (path.endsWith(".test.mjs")) assert.ok(packageScripts.check.split(" ").includes(path), path);
+  }
+  assert.deepEqual(selectScope(allApps, [...paths, "changelog.d/branch-catalog-count-preflight-1.md"]), expected);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/native-trace-cost.mjs"]), { apps: allApps, json: true });
 });
 
 test("only Corten consumes its Live and Marketplace Cargo locks; shared inputs still select every app", () => {
@@ -729,6 +747,8 @@ for (const [name, paths, run] of [
   ["the workspace's manifest", ["Cargo.toml"], true],
   ["the kit's probe", ["bench/request-cost/probe/src/main.rs"], true],
   ["the kit's request cases", ["bench/request-cost/requests.mjs"], true],
+  ["the kit's request sender", ["bench/request-cost/probe.mjs"], true],
+  ["the kit's answer comparison", ["bench/request-cost/compare.mjs"], true],
   ["the job", [".github/workflows/request-cost.yml"], true],
   ["the scope script", ["scripts/benchmark-scope.mjs"], true],
   ["the Node pin", [".node-version"], true],

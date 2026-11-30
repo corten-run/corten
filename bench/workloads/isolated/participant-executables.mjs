@@ -69,9 +69,8 @@ export function hashExecutableDescriptor(fd, identity, checkDeadline) {
 }
 
 function sealExecutables(values, descriptors) {
-  let bytes;
   try {
-    bytes = execFileSync(process.execPath, [helper, "--hash-open-executables"], {
+    return execFileSync(process.execPath, [helper, "--hash-open-executables"], {
       input: serial(values), encoding: "utf8", timeout: limits.readyMs, maxBuffer: helperOutputLimit,
       stdio: ["pipe", "pipe", "ignore", ...descriptors], windowsHide: true,
       env: helperEnv,
@@ -79,7 +78,6 @@ function sealExecutables(values, descriptors) {
   } catch (error) {
     throw helperFailure(values, error);
   }
-  return checkSeal(bytes, values, descriptors);
 }
 
 function helperFailure(values, error) {
@@ -109,20 +107,31 @@ function checkSeal(bytes, values, descriptors) {
   return result;
 }
 
-// Only the Browser teardown checkpoint uses the asynchronous helper. It inherits
-// the same descriptors and never takes the Docker census gate.
-function sealWhileSampling(values, descriptors, signal) {
-  signal.throwIfAborted();
+export class ExecutableHelperUnsettled extends Error {
+  constructor() { super("Browser executable hash helper did not close"); }
+}
+
+// Browser uses the same inherited-descriptor protocol at checkpoint and finish.
+// The supervisor bounds checkpoint settlement; finish must bound its own.
+function sealAsync(values, descriptors, signal, timeout) {
+  signal?.throwIfAborted();
+  const deadline = timeout === undefined ? Infinity : performance.now() + timeout;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [helper, "--hash-open-executables"], {
       stdio: ["pipe", "pipe", "ignore", ...descriptors], windowsHide: true, env: helperEnv,
     });
     const { stdin, stdout } = child;
-    const chunks = []; let length = 0, problem, stopping = false;
+    const chunks = []; let length = 0, problem, stopping = false, timer, joinTimer, joinCutoff;
     function stop(error) {
       problem ??= error;
       if (stopping) return;
       stopping = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      if (timeout !== undefined) {
+        joinCutoff = performance.now() + limits.killMs;
+        joinTimer = setTimeout(() => reject(new ExecutableHelperUnsettled()), limits.killMs);
+      }
       // unref does not cancel an outstanding write request.
       stdin?.destroy();
       stdout?.destroy();
@@ -134,7 +143,10 @@ function sealWhileSampling(values, descriptors, signal) {
     // An asynchronous spawn failure can report no stdio handles.
     child.on("error", (error) => { problem ??= error; });
     child.once("close", (status, signalName) => {
-      signal.removeEventListener("abort", abort);
+      clearTimeout(timer); clearTimeout(joinTimer);
+      signal?.removeEventListener("abort", abort);
+      if (joinCutoff !== undefined && performance.now() >= joinCutoff) return reject(new ExecutableHelperUnsettled());
+      if (timeout !== undefined && performance.now() >= deadline) problem ??= { code: "ETIMEDOUT" };
       const output = Buffer.concat(chunks).toString("utf8");
       if (problem || !stdin || !stdout || status !== 0 || signalName)
         reject(helperFailure(values, problem ?? { status, signal: signalName, stdout: output }));
@@ -147,11 +159,11 @@ function sealWhileSampling(values, descriptors, signal) {
     });
     stdout?.on("error", stop);
     stdin?.on("error", stop);
-    // Close is still required; the supervisor's timers, not the helper's
-    // process or pipes, keep the bounded checkpoint alive.
+    // Neither the helper nor its pipes may keep the caller alive past its bound.
     child.unref(); stdin?.unref(); stdout?.unref();
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
+    if (timeout !== undefined) timer = setTimeout(() => stop({ code: "ETIMEDOUT" }), Math.max(0, Math.ceil(deadline - performance.now())));
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
     else if (stdin && stdout) stdin.end(serial(values));
   });
 }
@@ -159,6 +171,37 @@ function sealWhileSampling(values, descriptors, signal) {
 /** Pin the actual sampled inode, not a pathname that could be replaced after exit. */
 export function participantExecutables() {
   const entries = new Map(), transactions = [], retired = new Map(); let closed = false;
+  function closeEntries() { for (const { fd } of entries.values()) closeSync(fd); entries.clear(); }
+  function beginFinish() {
+    assert.equal(closed, false); assert.equal(transactions.length, 0); closed = true;
+  }
+  function finishInput() {
+    const captured = [...entries];
+    const values = captured.map(([ref, { fd, identity }]) => {
+      if (!retired.has(inode(identity))) return { ref, identity };
+      const info = fstatSync(fd, { bigint: true }), actual = fileIdentity(info);
+      if (actual.ctimeNs === identity.ctimeNs || info.nlink !== 0n ||
+        !keys.every((key) => key === "ctimeNs" || actual[key] === identity[key])) return { ref, identity };
+      // The measured identity closed before cleanup. For a later unlink,
+      // recheck the same pinned descriptor under its stable current identity.
+      return { ref: executableReference(actual), identity: actual };
+    });
+    return { captured, values, fds: captured.map(([, { fd }]) => fd) };
+  }
+  function finishProof({ captured, values, fds }, bytes) {
+    const sealed = checkSeal(bytes, values, fds);
+    const result = sealed.map(({ sha256 }, i) => {
+      const [ref, { identity }] = captured[i], early = retired.get(inode(identity));
+      if (early && sha256 !== early.sha256) throw executableProofFailure("executable-hash-recheck", { code: "ERR_ASSERTION" }, ref);
+      return { ref, identity, sha256 };
+    });
+    return { schema: "benchmark-participant-executables/v1", executables: result };
+  }
+  function sampledRef({ captured, values }, error) {
+    const i = values.findIndex(({ ref }) => ref === error?.executableRef);
+    return i >= 0 && captured[i][0] !== error.executableRef
+      ? executableProofFailure(error.operation, error, captured[i][0]) : error;
+  }
   return Object.freeze({
     transaction(action) {
       assert.equal(closed, false);
@@ -226,7 +269,7 @@ export function participantExecutables() {
       const fds = selected.map(({ fd }) => fd);
       const links = fds.map((fd) => fstatSync(fd, { bigint: true }).nlink);
       assert.ok(links.every((count) => count > 0n), "retiring executable already unlinked");
-      const bytes = await sealWhileSampling(values, fds, signal);
+      const bytes = await sealAsync(values, fds, signal);
       signal.throwIfAborted(); assert.ok(!closed && !transactions.length);
       recheck(); checkAliases();
       const result = checkSeal(bytes, values, fds);
@@ -238,36 +281,28 @@ export function participantExecutables() {
       result.forEach((entry) => retired.set(inode(entry.identity), entry));
     },
     finish() {
-      assert.equal(closed, false); assert.equal(transactions.length, 0); closed = true;
+      beginFinish();
       try {
-        const captured = [...entries];
-        const values = captured.map(([ref, { fd, identity }]) => {
-          if (!retired.has(inode(identity))) return { ref, identity };
-          const info = fstatSync(fd, { bigint: true }), actual = fileIdentity(info);
-          if (actual.ctimeNs === identity.ctimeNs || info.nlink !== 0n ||
-            !keys.every((key) => key === "ctimeNs" || actual[key] === identity[key])) return { ref, identity };
-          // The measured identity closed before cleanup. For a later unlink,
-          // recheck the same pinned descriptor under its stable current identity.
-          return { ref: executableReference(actual), identity: actual };
-        });
-        let sealed;
-        try { sealed = values.length ? sealExecutables(values, captured.map(([, { fd }]) => fd)) : []; }
-        catch (error) {
-          const i = values.findIndex(({ ref }) => ref === error?.executableRef);
-          if (i >= 0 && captured[i][0] !== error.executableRef) throw executableProofFailure(error.operation, error, captured[i][0]);
-          throw error;
-        }
-        const result = sealed.map(({ sha256 }, i) => {
-          const [ref, { identity }] = captured[i], early = retired.get(inode(identity));
-          if (early && sha256 !== early.sha256) throw executableProofFailure("executable-hash-recheck", { code: "ERR_ASSERTION" }, ref);
-          return { ref, identity, sha256 };
-        });
-        return { schema: "benchmark-participant-executables/v1", executables: result };
-      } finally { for (const { fd } of entries.values()) closeSync(fd); entries.clear(); }
+        const input = finishInput(), { values, fds } = input;
+        try { return finishProof(input, values.length ? sealExecutables(values, fds) : "[]"); }
+        catch (error) { throw sampledRef(input, error); }
+      } finally { closeEntries(); }
+    },
+    async finishBrowser(signal) {
+      beginFinish();
+      try {
+        signal?.throwIfAborted();
+        const input = finishInput(), { values, fds } = input;
+        try {
+          const bytes = values.length ? await sealAsync(values, fds, signal, limits.browserSealMs) : "[]";
+          signal?.throwIfAborted();
+          return finishProof(input, bytes);
+        } catch (error) { throw sampledRef(input, error); }
+      } finally { closeEntries(); }
     },
     close() {
       assert.equal(transactions.length, 0);
-      if (!closed) { closed = true; for (const { fd } of entries.values()) closeSync(fd); entries.clear(); }
+      if (!closed) { closed = true; closeEntries(); }
     },
   });
 }
