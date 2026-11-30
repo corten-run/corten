@@ -2076,3 +2076,42 @@ async fn a_switch_is_checked_before_its_request_end_and_a_connect_before_both() 
         assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), (!own).then_some(()), "own={own}");
     }
 }
+
+/// A committed helper 101 to which a layer gave a body of a known size and a `Content-Length`,
+/// or a `Transfer-Encoding`, goes without them (RFC 9110 15.2.2): its bytes on the wire are the
+/// same on both connections, and the work runs behind it.
+#[tokio::test]
+async fn a_committed_101_goes_without_a_body_or_framing_alike_on_both_connections() {
+    for (name, value) in [(header::CONTENT_LENGTH, "3"), (header::TRANSFER_ENCODING, "chunked")] {
+        let mut seen = Vec::new();
+        for own in [false, true] {
+            let route = get(|upgrade: Upgrade| async move {
+                upgrade.switch(HeaderMap::new(), |mut stream, _| async move {
+                    stream.write_all(b"switched").await.unwrap();
+                    stream.shutdown().await.unwrap();
+                })
+            });
+            let framing = name.clone();
+            let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(
+                move |mut res: Response| {
+                    if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+                        res.headers_mut().insert(framing.clone(), HeaderValue::from_static(value));
+                        *res.body_mut() = Body::from("bad");
+                    }
+                    res
+                },
+            ));
+            let server = Server::start(app, own, None);
+            let mut client = server.client();
+            client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
+            let received = super::h1::undated(&tail(&mut client).await);
+            let text = String::from_utf8_lossy(&received).into_owned();
+            let case = format!("own={own}, {name}: {text:?}");
+            assert!(text.starts_with("HTTP/1.1 101 ") && text.ends_with("\r\n\r\nswitched"), "{case}");
+            assert!(!text.contains("content-length:") && !text.contains("transfer-encoding:"), "{case}");
+            seen.push(received);
+            server.stop().await;
+        }
+        assert_eq!(seen[0], seen[1], "{name}");
+    }
+}

@@ -14204,7 +14204,10 @@ rules something out.
     otherwise valid: the marker and the selection are checked first, so a 101 that does not carry
     this request's switch is the empty 500 whatever the request's body or `Expect`, as on hyper's
     connection, which sends a valid switch's 101 to a client still waiting for its 100. The 101
-    carries no content or framing headers, including ones supplied by middleware.
+    carries no content or framing headers, including ones supplied by middleware, on either
+    connection: a committed helper 101 handed to hyper loses a body, `Content-Length` and
+    `Transfer-Encoding` a layer gave it, as the own connection drops them, and goes out byte for
+    byte as the own connection's does; a raw hyper upgrade's 101 is left as the app made it.
     After the previous answers and the switch head
     are flushed, the same watched socket and the bytes beyond the proved frame end go to the work
     behind `Stream`. It drains those bytes once before reading the socket, with no HTTP parse.

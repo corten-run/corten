@@ -2873,10 +2873,10 @@ that builds a fresh 101 with the same lines and moves the response's extensions 
 the switch; a 101 that carries another request's `Switch` is the 500 on either connection. A
 raw `hyper::upgrade::on` upgrade is not one of the helper's and is not checked. On the own
 connection a requested 101 with no matching `Switch` is also a 500; a bare 101, with no
-`Switch` at all, when there was no offer sends just a head and closes. The own connection
-sends no HTTP body, `Content-Length`, `Transfer-Encoding` or `Trailer` with a switch, even if
-middleware added one, and flushes the head and previous replies before handing over the
-socket.
+`Switch` at all, when there was no offer sends just a head and closes. Neither connection sends
+an HTTP body, `Content-Length` or `Transfer-Encoding` with a helper's switch, even if
+middleware added one (the own connection drops `Trailer` too, as it does from every answer),
+and the own connection flushes the head and previous replies before handing over the socket.
 hyper's connection does not wait for that flush after a chunked request body the
 handler dropped unread: the work can start before the client has the 101, which is lost if
 the socket cannot take it at once, so a switch that may come with such a body reads it, or

@@ -548,7 +548,8 @@ pub(crate) fn has_commit<B>(res: &http::Response<B>) -> bool {
 /// At the final 101 on hyper's connection, as Corten's service hands it to hyper: the one place
 /// the helper's work is started there. A 101 that carries this request's marker and still
 /// selects what the helper selected starts it, waiting on hyper's upgrade, which yields the
-/// socket once hyper has sent the 101. One with a marker of either connection that does not
+/// socket once hyper has sent the 101, and goes without a body, `Content-Length` or
+/// `Transfer-Encoding`, as on the own connection. One with a marker of either connection that does not
 /// becomes an empty 500 that closes, as on the own connection. Only a 101 with no marker at all
 /// (a raw hyper upgrade) is hyper's.
 #[cold]
@@ -565,6 +566,12 @@ where
         offer.filter(|offer| Arc::ptr_eq(&offer.0 .0, &request.0) && request.0.accepts(res, &selected, &subprotocol))
     });
     if let Some(offer) = work {
+        // A 101 has no content (RFC 9110 15.2.2): a body and framing lines a layer gave it are not
+        // sent, as on the own connection, where hyper would write the length it was given.
+        let headers = res.headers_mut();
+        headers.remove(header::CONTENT_LENGTH);
+        headers.remove(header::TRANSFER_ENCODING);
+        empty(res.body_mut());
         if let Pending::Work((on, start)) = offer.0 .0.close() {
             start(on);
         }
