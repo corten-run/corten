@@ -1008,6 +1008,50 @@ async fn head_and_incomplete_upgrade_offers_leave_both_connections_in_http() {
     }
 }
 
+/// A request offers a switch only if the `Connection` it came with names `upgrade`, in any case
+/// and anywhere in its lines: hyper keeps an upgrade for an `Upgrade` line alone, and an option a
+/// layer adds to the request does not make one an offer on either connection.
+#[tokio::test]
+async fn a_switch_needs_upgrade_among_the_wire_connection_options_on_both_connections() {
+    let add_option = |mut req: Request<Body>| {
+        if req.headers().contains_key("x-add-option") {
+            req.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+        }
+        req
+    };
+    for own in [false, true] {
+        let (started, mut runs) = mpsc::unbounded_channel();
+        let route = get(move |upgrade: Upgrade| {
+            let started = started.clone();
+            async move { upgrade.switch(HeaderMap::new(), move |_, _| async move { started.send(()).unwrap() }) }
+        });
+        let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapRequestLayer::new(add_option));
+        let server = Server::start(app, own, None);
+        let mut switched = 0;
+        for (connection, status) in [
+            ("", 400),
+            ("x-add-option: yes\r\n", 400),
+            ("Connection: Upgrade\r\n", 101),
+            ("Connection: UPGRADE\r\n", 101),
+            ("Connection: keep-alive, upgrade\r\n", 101),
+            ("Connection: keep-alive\r\nConnection: upgrade\r\n", 101),
+        ] {
+            let mut client = server.client();
+            let request = format!("GET /switch HTTP/1.1\r\nHost: localhost\r\n{connection}Upgrade: echo\r\n\r\n");
+            client.write_all(request.as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}, {connection:?}: {answer}");
+            drop(client);
+            switched += usize::from(status == 101);
+        }
+        server.stop().await;
+        for _ in 0..switched {
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), Some(()), "own={own}");
+        }
+        assert_eq!(runs.recv().await, None, "own={own}: work for a request that offered no switch");
+    }
+}
+
 #[tokio::test]
 async fn connect_target_forms_with_and_without_a_body() {
     for own in [false, true] {

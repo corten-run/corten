@@ -30,8 +30,9 @@ use crate::{Abort, Error, Signal};
 /// handler answers it with a [`Switch`], and its work then runs on the connection's [`Stream`].
 /// It is a route like any other, so it takes `Caller<T>` and is in a routes module, an area or an
 /// API, and a browser's switch from another site is refused (403) as a cross-site write is. A
-/// request that does not ask to switch is answered 400, and a route that does not take
-/// `Upgrade` never switches. An offer with no protocol or an invalid protocol name or version
+/// request that does not ask to switch is answered 400, as is one whose `Connection` named
+/// `upgrade` only once a layer added it, and a route that does not take `Upgrade` never
+/// switches. An offer with no protocol or an invalid protocol name or version
 /// also gets a 400. A URL that is both a page (or a relayed answer) and a socket takes
 /// `Option<Upgrade>`, which is `None` for a request that does not ask, and answers
 /// [`SwitchOr`].
@@ -446,17 +447,23 @@ impl HyperOffer {
     #[inline]
     pub(crate) fn for_request<B>(req: &mut http::Request<B>) -> Option<Self> {
         if req.extensions().get::<OnUpgrade>().is_some() && req.method() == Method::GET {
-            Some(Self::capture(req))
+            Self::capture(req)
         } else {
             None
         }
     }
 
+    /// hyper keeps an upgrade for an HTTP/1.1 request with an `Upgrade` line whatever its
+    /// `Connection` says; the request offers a switch, as on the own connection
+    /// ([`Offered::from_upgrade`]), only if the `Connection` it came with names `upgrade`.
     #[cold]
-    fn capture<B>(req: &mut http::Request<B>) -> Self {
+    fn capture<B>(req: &mut http::Request<B>) -> Option<Self> {
+        if !connection_upgrades(req.headers()) {
+            return None;
+        }
         let request = HyperRequest(Arc::new(Offer::new(req.headers())));
         req.extensions_mut().insert(request.clone());
-        Self(request)
+        Some(Self(request))
     }
 }
 
