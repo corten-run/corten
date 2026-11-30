@@ -105,28 +105,28 @@ function atMinimum(input, value) {
   const limit = Number(min);
   if (value !== limit) return value < limit;
   const text = input.value;
-  if (text === min || !/^\d+$/.test(input.step || "1")) return true;
-  // Binary64 ties even on adjacent u64 values. Leave fractional grids to the native input.
-  return decimalOrder(text, min) <= 0;
+  if (Math.abs(limit) <= Number.MAX_SAFE_INTEGER || text === min || !/^\d+$/.test(input.step || "1")) return true;
+  // Only distinct integers at an unsafe-size tie need to override the native comparison.
+  return !(wholeOrder(text, min) > 0);
 }
 
 /** @param {string} left @param {string} right */
-function decimalOrder(left, right) {
-  const a = decimal(left), b = decimal(right);
-  if (!a || !b) return NaN;
-  if (a.sign !== b.sign) return a.sign - b.sign;
-  if (a.order !== b.order) return a.sign * (a.order < b.order ? -1 : 1);
-  return a.digits === b.digits ? 0 : a.sign * (a.digits < b.digits ? -1 : 1);
+function wholeOrder(left, right) {
+  const a = whole(left), b = whole(right);
+  return a === undefined || b === undefined ? NaN : a === b ? 0 : a < b ? -1 : 1;
 }
 
 /** @param {string} text */
-function decimal(text) {
+function whole(text) {
   const m = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
-  if (!m || !(m[2] || m[3])) return;
+  if (!m) return;
   const fraction = m[3] ?? "";
   const digits = (m[2] + fraction).replace(/^0+/, "");
-  if (!digits) return { sign: 0, order: 0, digits };
-  return { sign: m[1] ? -1 : 1, order: Number(m[4] ?? 0) - fraction.length + digits.length, digits: digits.replace(/0+$/, "") };
+  const end = digits.length - fraction.length + Number(m[4] ?? 0);
+  // A finite valueAsNumber has at most 309 integer digits. Nonzero fractional digits
+  // mean this is not a whole value, even when Number(text) is an integer.
+  if (!digits || end < 1 || end > 309 || /[1-9]/.test(digits.slice(end))) return;
+  return BigInt(m[1] + digits.slice(0, end).padEnd(end, "0"));
 }
 
 /**
@@ -164,7 +164,7 @@ function commit(input, before) {
     // On a whole step there is no padding to add. Keep a large native result (possibly in
     // exponent form) rather than formatting the different integer its Number rounds to.
     if (places || Math.abs(value) <= Number.MAX_SAFE_INTEGER) input.value = value.toFixed(places);
-    else if (text !== before && value === Number(before) && decimalOrder(text, before) === 0) {
+    else if (text !== before && value === Number(before) && wholeOrder(text, before) === 0) {
       input.value = before;
       return false; // the browser changed only the notation, not the integer
     }

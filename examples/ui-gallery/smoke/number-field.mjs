@@ -160,6 +160,8 @@ async function integerMinimum(qty) {
         ["-9007199254740992", "-9007199254740993", true],
         ["0", "-0", true],
         ["9007199254740992", "9007199254740992.25", true, "0.25"],
+        ["1.25", "1.2500000000000001", true],
+        ["9007199254740992.25", "9007199254740992.5", true],
         ["1000000000000000200000", "1000000000000000300000", false, "100000", "1.0000000000000003e+21"],
       ]) {
         Object.assign(input, { min, max: "", step, value });
@@ -177,6 +179,14 @@ async function integerMinimum(qty) {
         rows.push({ value, ok: off === disabled && input.value === expected &&
           events.join(",") === (expected === value ? "" : "input,change"), off, actual: input.value, expected, events });
       }
+      const value = "1.0000000000000002e+21", events = [];
+      Object.assign(input, { min: "1000000000000000200000", max: "", step: "1", value });
+      const record = event => events.push(event.type);
+      for (const type of ["input", "change"]) input.addEventListener(type, record);
+      try { input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Home" })); }
+      finally { for (const type of ["input", "change"]) input.removeEventListener(type, record); }
+      rows.push({ value: "a Home that changes only notation", ok: input.value === value && !events.length,
+        actual: input.value, expected: value, events });
     } finally {
       [input.min, input.max, input.step, input.value] = saved;
       input.dispatchEvent(new Event("input", { bubbles: true }));

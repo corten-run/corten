@@ -39,8 +39,8 @@ holding the text the form sent, so a refused entry is shown back as typed, read 
 ui-gallery's listing has both.
 
 A whole-step field keeps the integer returned by the native input, even past JavaScript's safe
-integer range. Decrease compares the written value to the minimum when two different
-spellings round to the same JavaScript number. The browser still performs the step itself.
+integer range. Decrease compares the written integers when a large integer and its minimum
+round to the same JavaScript number. The browser still performs the step itself.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the
