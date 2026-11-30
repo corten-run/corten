@@ -140,5 +140,46 @@ export async function numberField(page) {
   check("the prefilled tiny stepped value is valid and finite f32 bounds block overflow in both directions",
     otherBounds === "true true true", otherBounds);
   await discount.fill("");
+  await integerMinimum(qty);
   return { qty, qtyButtons };
+}
+
+/** Exercise the connected widget with exact integer bounds; Rust tests cover their first render.
+ * @param {import("@playwright/test").Locator} qty */
+async function integerMinimum(qty) {
+  const rows = await qty.evaluate(input => {
+    const saved = [input.min, input.max, input.step, input.value];
+    const button = input.previousElementSibling;
+    const rows = [];
+    try {
+      for (const [min, value, disabled] of [
+        ["9007199254740992", "9007199254740994", false], // stepDown returns an odd integer
+        ["9007199254740992", "9007199254740993", false], // rounds to min
+        ["9007199254740992", "90071992547409920e-1", true],
+        ["-9007199254740993", "-9007199254740992", false],
+        ["-9007199254740992", "-9007199254740993", true],
+        ["0", "-0", true],
+      ]) {
+        Object.assign(input, { min, max: "", step: "1", value });
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        const native = input.cloneNode();
+        native.value = input.value;
+        native.stepDown();
+        const expected = disabled ? value : native.value;
+        const events = [];
+        const record = event => events.push(event.type);
+        const off = button.disabled;
+        for (const type of ["input", "change"]) input.addEventListener(type, record);
+        try { button.click(); }
+        finally { for (const type of ["input", "change"]) input.removeEventListener(type, record); }
+        rows.push({ value, ok: off === disabled && input.value === expected &&
+          events.join(",") === (expected === value ? "" : "input,change"), off, actual: input.value, expected, events });
+      }
+    } finally {
+      [input.min, input.max, input.step, input.value] = saved;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return rows;
+  });
+  for (const row of rows) check("Decrease preserves native integer stepping from " + row.value, row.ok, JSON.stringify(row));
 }

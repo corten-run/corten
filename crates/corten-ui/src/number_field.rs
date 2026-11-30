@@ -218,6 +218,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_server_draws_decrease_from_the_exact_integer_minimum() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            unsigned: Entry<u64>,
+            signed: Entry<i64>,
+        }
+        #[derive(Id)]
+        struct MinimumTieId;
+        fn check<T: Numeric>(field: FieldName<Entry<T>>, bounds: Bounds<T>, above: T, min: &str, below: &str, text: &str) {
+            for (value, spelling, disabled) in [
+                (above.into(), text, false),
+                (Entry::typed(text), text, false),
+                (Entry::typed(min), min, true),
+                (Entry::typed(below), below, true),
+            ] {
+                let number = Number { value, ..Number::new(MinimumTieId, field, bounds, "Less", "More") };
+                let html = NumberField { field: &number }.to_html();
+                assert!(html.contains(&format!(r#"value="{spelling}" min="{min}""#)), "{html}");
+                assert_eq!(html.contains(r#"aria-label="Less" tabindex="-1" disabled"#), disabled, "{html}");
+            }
+        }
+        check(
+            Form::FIELDS.unsigned,
+            Bounds::new(9_007_199_254_740_996, 9_007_199_254_741_010),
+            9_007_199_254_740_997,
+            "9007199254740996",
+            "9007199254740995",
+            "9007199254740997",
+        );
+        check(
+            Form::FIELDS.signed,
+            Bounds::new(-9_007_199_254_740_996, -9_007_199_254_740_980),
+            -9_007_199_254_740_995,
+            "-9007199254740996",
+            "-9007199254740997",
+            "-9007199254740995",
+        );
+    }
+
+    #[test]
     fn values_keep_the_decimals_of_the_step() {
         #[derive(Fields)]
         #[allow(dead_code)]

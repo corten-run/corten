@@ -94,8 +94,34 @@ export function sync(decrease, input, increase) {
   const value = input.valueAsNumber;
   const known = !Number.isNaN(value);
   const off = input.disabled || input.step === "any";
-  decrease.disabled = off || (known && input.min !== "" && value <= Number(input.min));
+  decrease.disabled = off || (known && atMinimum(input, value));
   increase.disabled = off || (known && input.max !== "" && value >= Number(input.max));
+}
+
+/** @param {HTMLInputElement} input @param {number} value */
+function atMinimum(input, value) {
+  const min = input.min;
+  if (!min) return false;
+  const limit = Number(min);
+  if (value !== limit) return value < limit;
+  const text = input.value;
+  if (text === min) return true;
+  // Binary64 ties even on adjacent u64 values. Compare only these differently spelled ties.
+  const a = decimal(text), b = decimal(min);
+  if (!a || !b) return false;
+  if (a.sign !== b.sign) return a.sign < b.sign;
+  if (a.order !== b.order) return a.sign > 0 ? a.order < b.order : a.order > b.order;
+  return a.sign < 0 ? a.digits >= b.digits : a.digits <= b.digits;
+}
+
+/** @param {string} text */
+function decimal(text) {
+  const m = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
+  if (!m || !(m[2] || m[3])) return;
+  const fraction = m[3] ?? "";
+  const digits = (m[2] + fraction).replace(/^0+/, "");
+  if (!digits) return { sign: 0, order: 0, digits };
+  return { sign: m[1] ? -1 : 1, order: Number(m[4] ?? 0) - fraction.length + digits.length, digits: digits.replace(/0+$/, "") };
 }
 
 /**
@@ -128,7 +154,11 @@ function set(input, value) {
  */
 function commit(input, before) {
   if (input.value !== "" && input.step !== "any") {
-    input.value = Number(input.value).toFixed((input.step.split(".")[1] ?? "").length);
+    const text = input.value, value = Number(text);
+    const places = (input.step.split(".")[1] ?? "").length;
+    // Keep the native step's integer; toFixed on its rounded Number can skip a step.
+    if (Math.abs(value) <= Number.MAX_SAFE_INTEGER || !/^-?\d+$/.test(text)) input.value = value.toFixed(places);
+    else if (places) input.value = text + "." + "0".repeat(places);
   }
   if (input.value === before) return false;
   input.dispatchEvent(new Event("input", { bubbles: true }));

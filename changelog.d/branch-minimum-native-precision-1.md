@@ -1,0 +1,1 @@
+- NumberField keeps Decrease available above a large integer minimum and preserves the integer selected by a native step. [#2362 NumberField disables Decrease for the integer just above its minimum when both round to the same JavaScript Number](https://github.com/corten-run/corten/issues/2362)

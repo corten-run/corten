@@ -38,6 +38,10 @@ holding the text the form sent, so a refused entry is shown back as typed, read 
 `t.parse_money(&input.price, USD)` in the page's locale into `Minor` units ([Views](views.md)).
 ui-gallery's listing has both.
 
+A step button keeps the integer returned by the native input, even past JavaScript's safe
+integer range. Decrease compares the written value to the minimum when two different
+spellings round to the same JavaScript number. The browser still performs the step itself.
+
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the
 platform when a control shadows a method. They do not recover a custom method that the browser's
