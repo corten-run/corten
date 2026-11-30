@@ -19,12 +19,13 @@ or remove Corten's features to manufacture parity.
 | Resilience and hardening (`hardening`) | ASP.NET Core, Spring Boot, Next.js (Pages Router), Django, Express | Gin + templ, Drogon, Topcoat | equal-legitimate-traffic, declared-deployment-budget, bounded-client-deadline, bounded-request-limit, dependency-recovery, useful-service, recovery |
 <!-- groups:end -->
 
-**Record sources.** None of these groups measures database reads or writes. Where a
-group compares record sources, the fixture serves records from memory and the API
-serves them over HTTP. This lets readers compare the same application work with and
-without an upstream request; neither row measures query execution or ORM overhead.
-For example, use the marketplace rows to compare rendering a listing, not to pick
-a framework for a database-backed search.
+**Record sources.** Where a group compares listing or item sources, the fixture
+serves records from memory and the API serves them over HTTP. These rows compare
+application work with and without an upstream request. An adapter may still use
+a database during that work: in Mixed Production, Django writes alerts to SQLite
+through its ORM and reads them back. The result includes that work but does not
+isolate its cost. Do not use these rows to rank ORMs or predict the latency of a
+database-backed search.
 
 A database comparison belongs in a separate study with a named query or write to
 compare. It would need equivalent data, schema and indexes, a declared driver and
