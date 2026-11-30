@@ -14030,6 +14030,17 @@ rules something out.
     left in it, when hyper drops the future after its answer, so a dropped or replaced
     `Switch`, an ordinary response, an error or a panic starts no work, even where middleware
     kept the marker. The own connection does not expose `OnUpgrade`.
+    That future costs a request on hyper's connection that switches nothing 27 to 29
+    instructions in every switch-off case of the request-cost kit (`a6cb35394` against
+    `19b83fdcd`, which counts as `main` at `04cfdc13c` does; `get` 17,867 against 17,839): about
+    13 for the look for hyper's upgrade, the offer's place in the future and its drop, and about
+    16 for the check for a 101, since a response a call that is not inlined borrows is copied on
+    every request (builds made for the count, committed nowhere: one without the check, and four
+    that moved it out of line, after the answer is made, or folded the `CONNECT` flag into the
+    offer, each as costly or more). A look before the request is mapped copied the request
+    too, about 30 more. On the own connection the final-response check changed how its task
+    is compiled, by 2 instructions a request (`pipeline-own` 9,487 against 9,485, found by
+    building the round's commits one by one).
 
     A request with `Connection: upgrade, close` can switch on either connection. RFC 9112 9.6
     requires no more HTTP requests and closure after the final response, not the interim 101;
@@ -14901,7 +14912,14 @@ rules something out.
     or at its CR still matches, a wrong byte behind that CR does not, and a merely long head does
     not justify 400, in the plain or replayed comparison. The test build before the WebSocket
     fixes kept the prior standard and canonical release totals, including the replay of stream
-    28203 (seed 20261124, 14 and 738 listed respectively, none failed).
+    28203 (seed 20261124, 14 and 738 listed respectively, none failed);
+    2026-11-29, at `a6cb35394`: the switch started only where hyper is handed the final response,
+    hyper 1.12.0's `dispatch.rs` and `role.rs` read for when it gives a request an `OnUpgrade`;
+    both test defaults, the public `shutdown` test, and the standard and long release gates,
+    unchanged stream for stream from `19b83fdcd` (14 and 738 listed, none failed); the
+    head-limit judge's evidence from submitted bytes alone, with an unsent header shown to
+    have justified a 400 at `19b83fdcd`; and the `bench/request-cost` comparison against
+    `19b83fdcd`, and of its switch-off cases against `main` at `04cfdc13c`, above.
 
 ## Rules
 
