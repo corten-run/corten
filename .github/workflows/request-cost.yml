@@ -73,9 +73,10 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         shell: bash
         run: bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"
-      # Each build's answers, then each run of the kit that compare.mjs names, on base and then on
-      # head, on one CPU. The limit is at most 120 seconds. If the clock sample is at or past
-      # STOP_AT, the reading does not start. A run that gave no figure is retried once if time remains.
+      # Each build's answers and each run of the kit that compare.mjs names, on base and then on
+      # head, on one CPU: the kept cases' answers and readings and the idle readings first, then the
+      # turnover cases' answers and readings. The limit is at most 120 seconds. If the clock sample is at or past
+      # STOP_AT, the reading does not start. A collection that exits nonzero is retried once if time remains.
       - name: Answers, counts, allocations and idle memory
         if: steps.scope.outputs.run == 'true'
         shell: bash
@@ -101,5 +102,7 @@ jobs:
             cat "$RUNNER_TEMP/table.md"
             echo
             echo "Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, on $(lscpu | sed -n 's/^Model name: *//p' | head -n 1), $(valgrind --version), $(rustc --version | cut -d' ' -f1-2). Seconds: $(paste -sd, "$builds/seconds" | sed 's/,/, /g'). The head is counted against the commit where it left the base's branch, not as merged: what the base gained since is in neither build. The description was read as it stood when this run started: a line added to it since is read by the next run a push or a reopening of the pull request starts, not by a rerun of this one."
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } | tee "$GITHUB_STEP_SUMMARY"
+          digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")
+          echo "Request Cost SHA-256: ${digest%% *}"
           exit "$status"

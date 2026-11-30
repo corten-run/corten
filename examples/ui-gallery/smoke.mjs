@@ -4,7 +4,7 @@
 import { runSmoke } from "./smoke/helpers.mjs";
 import { openGallery, noConsoleErrors, openOrders } from "./smoke/fixtures.mjs";
 import { closedTopLayer, modalDialogs, dialogLayout } from "./smoke/dialog.mjs";
-import { numberField } from "./smoke/number-field.mjs";
+import { integerSteps, numberField } from "./smoke/number-field.mjs";
 import { comboBox } from "./smoke/combo-box.mjs";
 import { checkboxGroup } from "./smoke/checkbox-group.mjs";
 import { requiredWhen } from "./smoke/required-when.mjs";
@@ -46,6 +46,7 @@ await runSmoke(async (browser) => {
   const { page, bug, errors } = opened;
   await closedTopLayer(page);
   const { qty, qtyButtons } = await numberField(page);
+  await integerSteps(browser);
   await comboBox(page, qty);
   const { lastResult, us, shipsValid } = await checkboxGroup(page, browser, bug, errors);
   const { floor, floorRequired } = await requiredWhen(page);

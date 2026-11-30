@@ -2507,8 +2507,9 @@ test("the probe reads each CPU's row by the names a count reads, notes for a rou
     ["cpu/L1-icache-load-misses/", `printed a row for "cpu/L1-icache-load-misses/", which a count does not read as an event of the set`],
   ]) {
     const text = captured[main.join(",")].replace("L1-icache-load-misses [cpu]", row);
-    assert.deepEqual(probeVerdict(main, out(text)), { refuse: null, note: `perf stat -e ${main.join(",")} ${why}; the count goes on with the events it reads, and repeats its first load with instructions:u alone where that is unusable` }, row);
-    assert.deepEqual(probeVerdict(main, out(text), true), { refuse: `perf stat -e ${main.join(",")} ${why}`, note: null }, row);
+    const diagnostic = `perf stat -e ${main.join(",")} ${why}; use a host whose perf prints a recognized row, or capture the probe output to check a new alias`;
+    assert.deepEqual(probeVerdict(main, out(text)), { refuse: null, note: `${diagnostic}; the count goes on with the events it reads, and repeats its first load with instructions:u alone where that is unusable` }, row);
+    assert.deepEqual(probeVerdict(main, out(text), true), { refuse: diagnostic, note: null }, row);
   }
   const unsupported = captured[main.join(",")].replace("CPU1,189026,,L1-icache-load-misses [cpu]", "CPU1,<not supported>,,L1-icache-load-misses [cpu]");
   assert.deepEqual(probeVerdict(main, out(unsupported)), { refuse: null, note: null });

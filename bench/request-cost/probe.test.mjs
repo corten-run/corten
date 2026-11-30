@@ -7,7 +7,7 @@ import test from "node:test";
 import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Connection, send } from "./probe.mjs";
+import { Connection, send, sendEach } from "./probe.mjs";
 import { cases } from "./requests.mjs";
 import { checkSplitReads, followReads } from "./split-reads.mjs";
 
@@ -90,6 +90,45 @@ test("send writes every request, one after each answer, and gives the first answ
   assert.equal(total(reads), 12);
   assert.equal(Math.max(...reads), 1);
   assert.equal(String(first), "HTTP/1.1 200 OK\r\ncontent-length: 1\r\ndate: -\r\n\r\n3");
+});
+
+test("turnover sends one request per socket and receives the bytes through server EOF", async (t) => {
+  const received = [];
+  let connections = 0;
+  const reply = Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: now\r\n\r\n\x88\x00", "latin1");
+  const live = new Set();
+  let mode = "complete";
+  const server = net.createServer((socket) => {
+    connections += 1;
+    live.add(socket);
+    socket.on("error", () => {});
+    socket.on("close", () => live.delete(socket));
+    let request = "";
+    socket.on("data", (chunk) => {
+      request += chunk.latin1Slice();
+      if (!request.includes("\r\n\r\n")) return;
+      received.push(request);
+      request = "";
+      socket.write(reply.subarray(0, -1));
+      setImmediate(() => {
+        if (mode === "complete") socket.end(reply.subarray(-1));
+        else if (mode === "short") socket.end();
+        else socket.write(reply.subarray(-1));
+      });
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => { for (const socket of live) socket.destroy(); server.close(resolve); }));
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  const got = await sendEach("switch", port, 3, 1500);
+  assert.equal(connections, 3);
+  assert.deepEqual(received, Array(3).fill(cases.switch?.request(port).latin1Slice()));
+  assert.equal(got.latin1Slice(), reply.latin1Slice().replace("date: now", "date: -"));
+  mode = "short";
+  await assert.rejects(sendEach("switch", port, 1, 1500), /not the body/);
+  mode = "held";
+  await assert.rejects(sendEach("switch", port, 1, 150), /did not close/);
 });
 
 test("send writes whole batches of the depth, each after the answers to the one before", async () => {

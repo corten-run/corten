@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|pages|public-page|screen>
+// Usage: <bin> <port> <api|pages|public-page|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -199,7 +199,7 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|pages|public-page|screen|check-mode>";
+    let usage = "usage: <port> <api|pages|public-page|screen|check-mode|switch>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let app = match args.get(2).map(String::as_str) {
         Some("api") => App::new(Routes::new()).api(url::api),
@@ -207,6 +207,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("screen") => App::new(screens::router()),
         Some("check-mode") => App::new(mode_check::router()),
+        Some("switch") => App::new(socket_switch::router()),
         _ => return Err(usage.into()),
     };
     let requested = own_http1()?;
@@ -235,4 +236,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         serve.await?;
     }
     Ok(())
+}
+
+#[corten::routes]
+mod socket_switch {
+    // Not `unstaged`: a handler that takes `Option<Upgrade>` needs the stages.
+    #[route("/socket", get = crate::socket_or_text)]
+    pub struct Socket;
+}
+
+async fn socket_or_text(upgrade: Option<corten::upgrade::Upgrade>) -> corten::Result<corten::upgrade::SwitchOr<&'static str>> {
+    use corten::upgrade::SwitchOr;
+    use tokio::io::AsyncWriteExt;
+
+    match upgrade {
+        Some(upgrade) => Ok(upgrade
+            .websocket(|mut stream, _signal| async move {
+                // One unmasked close frame with no payload, then drop the stream.
+                let _ = stream.write_all(b"\x88\x00").await;
+            })?
+            .into()),
+        None => Ok(SwitchOr::Answer("ok")),
+    }
 }

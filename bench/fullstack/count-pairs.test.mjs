@@ -116,9 +116,55 @@ function scratch() {
   return { results, kit, done: () => rmSync(results, { recursive: true, force: true }) };
 }
 const env = { BENCH_APP_CPUS: "1", BENCH_LOAD_CPUS: "4-7", PATH: "/usr/bin" };
-const options = (s, h, over = {}) => ({ prefix: "t1", images: { base: "cb-corten-base", head: "cb-corten-head" }, last: 6, targets: ["json"], results: s.results, kit: s.kit, exec: h.exec, bounded: h.bounded, which: h.which, env, now: () => 0, ...over });
+const goodProbe = async (_cmd, args) => ({ status: 0, cleanup: "confirmed", stdout: args[args.indexOf("-e") + 1].split(",").map(e => `CPU1,123,,${e},100,100.00`).join("\n") });
+const options = (s, h, over = {}) => ({ prefix: "t1", images: { base: "cb-corten-base", head: "cb-corten-head" }, last: 6, targets: ["json"], results: s.results, kit: s.kit, exec: h.exec, bounded: h.bounded, probe: goodProbe, which: h.which, env, now: () => 0, ...over });
 /** The calls that change what is counted: a tag or a count. */
 const counts = (h) => h.state.tags.length + h.state.counted.length;
+
+test("the paired run refuses an unread counter before any tag or count", async (t) => {
+  const s = scratch(), h = host(s.results), probes = [];
+  t.after(s.done);
+  const probe = async (cmd, args, opts) => {
+    probes.push({ cmd, args, env: opts.env });
+    return { status: 0, cleanup: "confirmed", stdout: "CPU1,123,,unread-row,100,100.00\n" };
+  };
+  await assert.rejects(runPairs(options(s, h, { probe })), /unread-row.*use a host.*capture/i);
+  assert.equal(probes.length, 1);
+  assert.equal(probes[0].cmd, "perf");
+  assert.ok(probes[0].args.includes("-A"));
+  assert.deepEqual(probes[0].args.slice(1, 3), ["-C", "1"]);
+  assert.equal(probes[0].env.LC_ALL, "C");
+  assert.equal(counts(h), 0);
+  assert.ok(!existsSync(join(s.results, "t1", "invocations.jsonl")));
+  assert.ok(!existsSync(join(s.results, "t1", "report.json")));
+});
+
+test("a stop during a preflight probe starts no further probe or count", async (t) => {
+  const s = scratch(), h = host(s.results);
+  t.after(s.done);
+  let stopped = false, probes = 0;
+  const probe = async (cmd, args) => {
+    probes++;
+    await new Promise(resolve => setImmediate(resolve));
+    stopped = true;
+    return goodProbe(cmd, args);
+  };
+  await assert.rejects(runPairs(options(s, h, { probe, stop: () => stopped })), /stopped before/);
+  assert.equal(probes, 1);
+  assert.equal(counts(h), 0);
+  assert.ok(!existsSync(join(s.results, "t1", "invocations.jsonl")));
+  assert.ok(!existsSync(join(s.results, "t1", "probe.pending")));
+});
+
+test("a run whose preflight did not confirm perf's exit cannot resume before a Docker call", async (t) => {
+  const s = scratch(), h = host(s.results);
+  t.after(s.done);
+  await assert.rejects(runPairs(options(s, h, { probe: async () => ({ cleanup: "unconfirmed" }) })), /preflight was not seen to end/);
+  assert.equal(counts(h), 0);
+  const calls = h.state.calls;
+  await assert.rejects(runPairs(options(s, h)), /preflight was not seen to end/);
+  assert.equal(h.state.calls, calls);
+});
 
 test("a run is four invocations a pair and target, the A/A the change with the base's image under both names", () => {
   const plan = schedule(100, ["page", "json"], "p1");
@@ -420,8 +466,7 @@ test("a count.mjs stopped by a signal stops the run as an exit 4 does: no furthe
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 3 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 3 })), /stopped before/);
     const name = schedule(6, ["json"], "t1")[3].name;
     for (const row of [{ name, want: "sha256:base", started: 0 }, { name, dispatched: 0 }, { name, exited: 0, rc: null, signal: "SIGKILL" }, { name, want: "sha256:base", started: 0, ended: 0, fresh: true, tagRc: 0, rc: null, signal: "SIGKILL", before: "sha256:base", after: "sha256:base", artifacts: {} }]) {
       appendFileSync(join(s.results, "t1", "invocations.jsonl"), JSON.stringify(row) + "\n");
@@ -590,8 +635,7 @@ test("a count.mjs started with no end recorded stops the run when run again: its
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 3 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 3 })), /stopped before/);
     appendFileSync(join(s.results, "t1", "invocations.jsonl"), JSON.stringify({ name: schedule(6, ["json"], "t1")[3].name, want: "sha256:base", started: 0 }) + "\n");
     const { targets } = await runPairs(options(s, h));
     assert.equal(h.state.counted.length, 7 * 4 - 1);
@@ -633,8 +677,7 @@ test("an invocation started and never ended is not run again and leaves its comp
   try {
     const h = host(s.results);
     // A first run stopped after 12 invocations, the 13th started and never ended.
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { last: 100, targets: ["page"], stop: () => ++n > 12 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { last: 100, targets: ["page"], stop: () => h.state.counted.length >= 12 })), /stopped before/);
     const name = schedule(100, ["page"], "t1")[12].name;
     appendFileSync(join(s.results, "t1", "invocations.jsonl"), JSON.stringify({ name, want: "sha256:base", started: 0 }) + "\n");
     const { targets } = await runPairs(options(s, h, { last: 100, targets: ["page"] }));
@@ -653,8 +696,7 @@ test("a run going on refuses another experiment's ledger: other images, pairs, t
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 3 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 3 })), /stopped before/);
     const before = h.state.counted.length;
     const refused = [
       [{ last: 8 }, /pairs, schedule differ/],
@@ -863,8 +905,7 @@ test("a run going on refuses where what the count runs or the host it runs on is
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 3 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 3 })), /stopped before/);
     const before = counts(h);
     const ledger = JSON.parse(readFileSync(join(s.results, "t1", "run.json"), "utf8"));
     for (const file of ["count.mjs", "apps.mjs", "ssr-load.js", "fixtures/items.json"]) assert.match(ledger.kit[file]?.sha256 ?? "", /^[0-9a-f]{64}$/, file);
@@ -942,8 +983,7 @@ test("a stop asked for after the last invocation is honored before the report is
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 7 * 4 })), /stopped before the report/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 7 * 4 })), /stopped before the report/);
     assert.equal(h.state.counted.length, 7 * 4);
     assert.ok(!existsSync(join(s.results, "t1", "report.json")));
     assert.equal(h.state.containers.size, 0);
@@ -1226,7 +1266,7 @@ function copyRoundScripts(/** @type {string} */ kit) {
   for (const file of ["run-all.mjs", "summarize.mjs"]) copy(join(here, file));
 }
 
-test("the runner records each real count.mjs probe refusal before load and goes on to the next invocation", posixStandIns, async (t) => {
+test("an unread perf row refuses the whole paired run at preflight, but one first seen later refuses each affected count", posixStandIns, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "count-pairs-probe-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { kit, bin, k6Image } = await standInCountKit(root);
@@ -1235,7 +1275,13 @@ test("the runner records each real count.mjs probe refusal before load and goes 
   const exec = (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {Parameters<typeof spawnExec>[2]} */ opts) =>
     cmd === process.execPath ? spawnExec(cmd, args, opts) : h.exec(cmd, args, opts);
   const env = { PATH: `${bin}:${process.env.PATH}`, BENCH_APP_CPUS: "1", FAKE_DIR: root, FAKE_K6: k6Image, FAKE_PROBE_ONLY: "1", FAKE_PERF_L1I: "cpu/L1-icache-load-misses/" };
-  const { targets } = await runPairs(options(s, h, { exec, env, last: MIN_PAIRS }));
+  await assert.rejects(runPairs(options(s, h, { exec, env, probe: undefined, last: MIN_PAIRS })), /preflight refused.*cpu\/L1-icache-load-misses\/.*capture/);
+  assert.equal(counts(h), 0);
+  assert.ok(!existsSync(join(s.results, "t1", "invocations.jsonl")));
+  assert.ok(!existsSync(join(root, "docker.json")));
+  // On retry only the later count subprocesses see the unfamiliar row.
+  const later = (cmd, args, opts) => cmd === process.execPath ? exec(cmd, args, { ...opts, env: { ...opts.env, FAKE_PERF_L1I: env.FAKE_PERF_L1I } }) : exec(cmd, args, opts);
+  const { targets } = await runPairs(options(s, h, { exec: later, env: { ...env, FAKE_PERF_L1I: "L1-icache-load-misses [cpu]" }, probe: undefined, last: MIN_PAIRS }));
   assert.equal(targets.json.reading.verdict, changeFailed);
   assert.equal(complete(targets), false);
   const plan = schedule(MIN_PAIRS, ["json"], "t1");

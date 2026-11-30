@@ -154,6 +154,11 @@ Use `pilot.mjs` and `--sized-from` for blocks: the older `size.mjs <comparison>`
 individual placements and cannot size a balanced-phase run. A balanced gated run requires
 `--sized-from` even when the plan gives a number for K.
 
+The [first predeclared balanced-phase pilot](https://github.com/corten-run/corten/tree/evidence/placement-balanced-phase-2337-pilot/placement-balanced-phase-evidence#the-predeclared-balanced-phase-pilot)
+read 100 complete blocks of `gzbr` on a Xeon Platinum 8168 at R = 8 and sized K = 16 blocks
+for that setup. It was an A/A, not a gated run. [Choice 72](../../docs/design.md#choice-placement-runs)
+records what the pilot showed and what remains untested.
+
 ## The commands, in order
 
 Run the kit from a checkout of the repository that has both of the plan's commits (`git fetch`
@@ -528,6 +533,20 @@ side's aligned sections, its list and the second pads' lines.
     that case after one build read its margin outside names the margin in `reads`; the report's
     pass or miss for it then says only whether the target comes under the case, and the single
     build's reading stands.
+15. It cannot verify a protocol switch or prove one connection per request. At plan validation,
+    the legacy GET form accepts `Connection: upgrade` with `Upgrade: websocket`, or
+    `Connection: close`, and can name status 101. `turns.sh` passes those headers to `wrk`.
+    The declarative request form refuses these connection headers and requires a final status
+    that allows HTTP content, so it rejects 101. The legacy curl capture can record status 101
+    and the bytes that follow, but does not check what follows the switch. It does not prove
+    one connection per request under load. `wrk` supplies no count of
+    requests per actual connection. In the measured trial with `wrk` 4.1.0 and the
+    request-cost kit at `db10054bd` built against `304b5841d`, the WebSocket handshake to
+    `/socket` reconnected under load but registered one read error for each request (83,935 of
+    each in a configured five-second turn on four connections, with `own_http1` on). `wrk`
+    checked neither the 101 nor the close frame, and the placement kit refuses a turn with a
+    socket error. With `Connection: close` and a length-framed `ok`, `wrk` reported 87,837
+    requests and no socket errors, which does not verify connection turnover.
 
 ## What is this host's alone
 

@@ -5,5 +5,6 @@ pub mod app;
 mod dialog_draw;
 mod gallery;
 mod glyphs;
+mod integer_steps;
 mod orders;
 pub mod ui;
