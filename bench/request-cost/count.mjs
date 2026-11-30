@@ -130,8 +130,6 @@ async function allocations() {
     const serving = allocatorCalls(window.profile);
     const turnover = cases[name]?.turnover;
     const requests = sent(COUNTED, depth);
-    const refusal = turnover && nonRequestCalls(serving.calls, requests);
-    if (refusal) throw new Error(refusal);
     const others = { allocations: 0, frees: 0 };
     const calls = { ...serving.calls };
     for (const profile of window.otherProfiles) {
@@ -140,6 +138,8 @@ async function allocations() {
       others.frees += found.frees;
       for (const [call, count] of Object.entries(found.calls)) calls[call] = (calls[call] ?? 0) + count;
     }
+    const refusal = turnover && nonRequestCalls(serving.calls, calls, requests);
+    if (refusal) throw new Error(refusal);
     const allocations = serving.allocations + others.allocations;
     const frees = serving.frees + others.frees;
     // Every case allocates for each request: fewer means the profile is not of the requests.

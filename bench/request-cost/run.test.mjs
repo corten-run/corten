@@ -8,6 +8,7 @@
 // anywhere.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -18,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as compare from "./compare.mjs";
 import { counted } from "./probe.mjs";
 import { cases, unexpected } from "./requests.mjs";
+import { answer } from "./test-answer.mjs";
 
 const kit = dirname(fileURLToPath(import.meta.url));
 const linux = process.platform === "linux" && spawnSync("sh", ["-c", "true"]).status === 0;
@@ -394,8 +396,44 @@ test("the batch pause is absent from turnover warm-up and instructions and from 
   }
 });
 
-for (const growing of ["base", "head"]) {
-  test(`job.sh retries a produced turnover reading with one extra realloc on ${growing}`, { skip }, async (t) => {
+test("a produced turnover allocation reading requires whole multiples on all threads", { skip }, async () => {
+  const args = ["--cases", "close", "--json", "--allocations"];
+  const options = { imports: [paceClock] };
+  const whole = await running("count.mjs", args, { STAND_IN_OTHER_MALLOCS: "1000" }, options);
+  assert.equal(whole.status, 0, whole.stderr);
+  const { calls, serving, watchFrees } = JSON.parse(whole.stdout);
+  assert.deepEqual(calls, { malloc: 17_000, free: 1000 });
+  assert.deepEqual(serving.calls, { malloc: 16_000 });
+  assert.deepEqual(watchFrees, { warm: 240, counted: 1000 });
+  const uneven = await running("count.mjs", args, { STAND_IN_OTHER_MALLOCS: "1" }, options);
+  assert.equal(uneven.status, 1, uneven.stderr || uneven.stdout);
+  assert.equal(uneven.stdout, "");
+  assert.match(uneven.stderr, /all threads malloc: 16001 calls in 1000 requests/);
+});
+
+/** Seed a complete counted comparison before running just the close allocation window.
+ * @param {string} at */
+function seedReadings(at) {
+  mkdirSync(join(at, "answers"));
+  for (const name of Object.keys(cases)) writeFileSync(join(at, "answers", `${name}.http`), answer(name));
+  const sweep = { watchFrees: { warm: 240, counted: 1000 }, watchProfiles: {
+    warm: [{ thread: 2, instructions: 24_243, free: 240, watch: 240 }], counted: [{ thread: 2, instructions: 100_243, free: 1000, watch: 1000 }],
+  } };
+  for (const { file, expect } of compare.readings()) {
+    const turnover = cases[expect.case]?.turnover;
+    const frees = turnover ? 1000 : 0;
+    const instructions = 1000 * expect.requests;
+    const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
+      serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
+    }) } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
+      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }),
+    }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
+    writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
+  }
+}
+
+for (const [growing, exhaust] of /** @type {const} */ ([["base", false], ["head", false], ["head", true]])) {
+  test(`job.sh ${exhaust ? "exhausts the retry for" : "retries"} a produced turnover reading with one extra realloc on ${growing}`, { skip }, async (t) => {
     const stand = standIns();
     t.after(stand.remove);
     const builds = join(stand.directory, "builds");
@@ -404,9 +442,17 @@ for (const growing of ["base", "head"]) {
     for (const side of ["base", "head"]) {
       mkdirSync(join(builds, side));
       writeFileSync(join(builds, side, "commit"), `${side}\n`);
-      copyFileSync(stand.probe, join(bin, side));
+      const binary = join(bin, side);
+      copyFileSync(stand.probe, binary);
+      if (exhaust) {
+        writeFileSync(binary, `# ${side}\n`, { flag: "a" });
+        writeFileSync(join(builds, side, "sha256"), `${createHash("sha256").update(readFileSync(binary)).digest("hex")}\n`);
+        seedReadings(join(builds, side));
+      }
     }
     const { script, options, file, expect } = compare.readings().find((reading) => reading.file === "allocations-close.json") ?? assert.fail("no close allocation reading");
+    const counted = () => compare.compare(join(builds, "base"), join(builds, "head"), { description: "Request path: counted" });
+    const control = exhaust ? counted() : null;
     const port = await free();
     copyFileSync(join(kit, "job.sh"), join(stand.directory, "job.sh"));
     writeFileSync(join(stand.directory, "requests.mjs"), 'export const cases = { close: { turnover: "close" } };\n');
@@ -415,12 +461,24 @@ for (const growing of ["base", "head"]) {
       process.argv.push("--port", ${JSON.stringify(String(port))}, "--cases", "close");
       await import(${JSON.stringify(new URL("count.mjs", import.meta.url).href)});\n`);
     const run = spawnSync("bash", [join(stand.directory, "job.sh"), "read", builds, "3"], {
-      env: { ...stand.env, STOP_AT: String(Math.floor(Date.now() / 1000) + 60), STAND_IN_GROWS_ONCE: growing }, encoding: "utf8",
+      env: { ...stand.env, STOP_AT: String(Math.floor(Date.now() / 1000) + 60), [exhaust ? "STAND_IN_GROWS" : "STAND_IN_GROWS_ONCE"]: growing }, encoding: "utf8",
     });
     assert.equal(run.status, 0, run.stderr);
     const reason = "Error: not a count: serving thread realloc: 1 calls in 1000 requests; something in the window was not per request";
-    assert.equal(readFileSync(join(builds, growing, `${file}.refused`), "utf8"), `${reason}\n`);
+    assert.equal(readFileSync(join(builds, growing, `${file}.refused`), "utf8"), `${reason}\n`.repeat(exhaust ? 2 : 1));
     assert.match(run.stdout, new RegExp(`${growing} allocations-close\\.json, attempt 2`));
+    if (control) {
+      assert.deepEqual([control.status, control.holds], [0, true], control.markdown);
+      assert.ok(!existsSync(join(builds, growing, file)));
+      const refused = counted();
+      assert.deepEqual([refused.status, refused.holds], [1, false]);
+      assert.match(refused.markdown, /^\*\*Does not pass as counted:\*\* `close`'s allocations has no figure on head/m);
+      assert.equal(refused.markdown.split("\n").filter((line) => line === `- \`${file}\` on head: \`${reason.slice(7)}\``).length, 2);
+      assert.match(refused.markdown, /^\| `close` \| 16\.00 \| none \|.*\| no figure \|$/m);
+      const unaffected = (/** @type {string} */ markdown) => markdown.split("\n").filter((line) => line.startsWith("| ") && !line.startsWith("| `close` | 16.00 |"));
+      assert.deepEqual(unaffected(refused.markdown), unaffected(control.markdown));
+      return;
+    }
     for (const side of ["base", "head"]) {
       const receipt = readFileSync(join(builds, side, file), "utf8");
       assert.equal(compare.figure(receipt, expect)?.allocations, 16_000, receipt);

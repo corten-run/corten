@@ -41,6 +41,8 @@
 //   STAND_IN_DELAY_WATCHES       hold warm or counted watches past their dump
 //   STAND_IN_WATCH_PROFILE       short warm, split, unrelated thread, clock lookalike, or moved
 //   STAND_IN_GROWS_ONCE=<probe>  add one serving realloc in this probe name's first counted dump
+//   STAND_IN_GROWS=<probe>       add it in every counted dump for this probe name
+//   STAND_IN_OTHER_MALLOCS=<n>   add n clock-thread allocations in the counted dump
 //   STAND_IN_REQUIRE_PACE=<n>    withhold the counted dump without a pause after each n connections
 //   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
 //   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
@@ -124,8 +126,11 @@ function serve() {
       count > 0 ? `cob=/usr/lib/libjemalloc.so.2\ncfn=${name}\ncalls=${count} 0\n1 ${count}\n` : "";
     const watch = process.env.STAND_IN_WATCH_PROFILE;
     const grew = join(/** @type {string} */ (state), "grew");
-    const growth = !end && n === 2 && process.env.STAND_IN_GROWS_ONCE === basename(rest[0] ?? "") && !existsSync(grew);
+    const probe = basename(rest[0] ?? "");
+    const growth = !end && n === 2 && (process.env.STAND_IN_GROWS === probe ||
+      (process.env.STAND_IN_GROWS_ONCE === probe && !existsSync(grew)));
     if (growth) writeFileSync(grew, "1");
+    const otherMallocs = n === 2 ? Number(process.env.STAND_IN_OTHER_MALLOCS ?? 0) : 0;
     const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ allocations, frees = 0) =>
       `# callgrind format\nversion: 1\ncreator: stand-in\npart: ${n}\nthread: ${thread}\nevents: Ir\nsummary: ${total}\n\nob=/stand-in/probe\nfn=serve\n` +
       call(malloc, allocations) + (thread === 1 && growth ? call("realloc", 1) : "") +
@@ -140,7 +145,7 @@ function serve() {
       const short = watch === "short warm" && n === 1 ? 1 : 0;
       writeFileSync(`${out}${named}-01`, serves === 1 ? profile(1, serving, mallocs) : profile(1, 0, 0));
       const clock = watch === "moved" && n === 2 ? 3 : 2;
-      writeFileSync(`${out}${named}-0${clock}`, serves === 2 ? profile(2, serving, mallocs) : profile(clock, others, 0, forgotten - split - short));
+      writeFileSync(`${out}${named}-0${clock}`, serves === 2 ? profile(2, serving, mallocs) : profile(clock, others, otherMallocs, forgotten - split - short));
       if (process.env.STAND_IN_THIRD) writeFileSync(`${out}${named}-03`, profile(3, Number(process.env.STAND_IN_THIRD), forgotten, split));
     } else if (out) {
       writeFileSync(`${out}${named}`, profile(1, serving + others, mallocs));

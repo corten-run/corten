@@ -180,7 +180,7 @@ export function figure(text, expect, refused) {
           servingTotal.allocations !== found.serving.allocations || servingTotal.frees !== found.serving.frees ||
           Object.entries(serving).some(([name, count]) => count > (found.calls[name] ?? 0)) ||
           (found.calls.free ?? 0) - (serving.free ?? 0) !== sweep.free) return null;
-      const why = nonRequestCalls(serving, found.requests);
+      const why = nonRequestCalls(serving, found.calls, found.requests);
       if (why) {
         refused?.(why);
         return null;

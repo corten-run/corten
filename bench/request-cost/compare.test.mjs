@@ -11,10 +11,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import zlib from "node:zlib";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { median } from "./figures.mjs";
 import { cases } from "./requests.mjs";
+import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
 /** The cases counted 16 at a time, and the idle readings, each taken RUNS times on a build. */
@@ -100,16 +100,6 @@ function printed(file, measured, page = 4_096) {
   // Resident memory is whole pages, so the reading before is one too, in either page size.
   const before = Math.ceil(7_577_600 / page) * page;
   return JSON.stringify({ ...of, bytes: Math.round(grown / of.connections), before, after: before + grown, grown, page, seconds: 0.6, ...observed, allocator: { ...observed.allocator, live: grown } }) + "\n";
-}
-
-const page = "<!DOCTYPE html><table><tr><td>119</td><td>A row of the page, about as long as a row of a listing is</td><td>833</td></tr></table></main></body></html>";
-/** The answer a case must get, as `count.mjs --answers` writes it. @param {string} name */
-function answer(name) {
-  const { body, encoding, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
-  if (turnover === "switch") return Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: -\r\n\r\n\x88\x00", "latin1");
-  const sent = typeof body === "string" ? Buffer.from(body) : encoding ? zlib.zstdCompressSync(page) : Buffer.from(page);
-  const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : name === "screen-json" ? "content-type: application/json\r\n" : turnover === "close" ? "connection: close\r\n" : "";
-  return Buffer.concat([Buffer.from(`HTTP/1.1 200 OK\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}${policy}date: -\r\n\r\n`), sent]);
 }
 
 /**
@@ -559,6 +549,24 @@ for (const side of /** @type {const} */ (["base", "head"])) {
     });
   }
 }
+
+test("a turnover allocation receipt requires whole multiples on all threads", () => {
+  const file = "allocations-close.json";
+  const reading = JSON.parse(printed(file, [26_000, 26_000]));
+  for (const extra of [1000, 1]) {
+    reading.calls.malloc = reading.allocations = 26_000 + extra;
+    reading.others.allocations = extra;
+    const reasons = /** @type {string[]} */ ([]);
+    const found = figure(JSON.stringify(reading), expect[file], (why) => reasons.push(why));
+    if (extra === 1000) {
+      assert.equal(found?.allocations, 27_000);
+      assert.deepEqual(reasons, []);
+    } else {
+      assert.equal(found, null);
+      assert.match(reasons.join("\n"), /all threads malloc: 26001 calls in 1000 requests/);
+    }
+  }
+});
 
 test("a turnover receipt cannot move all matching counted frees to a different thread", () => {
   for (const [file, measured] of /** @type {const} */ ([["count-switch.json", [20_000, 20_000, 20_000]], ["allocations-switch.json", [16_000, 16_000]]])) {

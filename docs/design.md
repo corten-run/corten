@@ -12463,9 +12463,15 @@ rules something out.
     readings, one per case and binary, matched those totals with every serving-thread
     allocator function at a whole number of calls per request. Eight unpaced controls
     instead added one or two `realloc` calls and were refused; the final kit's hosted subset
-    also measured equal allocation totals on both sides. These allocation results were
-    measured locally; the hosted runner's rate of refused windows is not known. The earlier
-    two separate builds of `304b5841d`, three windows a row in each run,
+    also measured equal allocation totals on both sides. Hosted runs
+    [46338915163](https://github.com/corten-run/corten/actions/runs/46338915163) on `c21cbd8d4`
+    and [46344582159](https://github.com/corten-run/corten/actions/runs/46344582159) on `1d1feff61`,
+    the latter with the serving-thread refusal rule, each measured eight paced allocation
+    windows of one binary: `close` 26,000, `switch` 40,000, `close-own` 23,000 and `switch-own`
+    46,000 calls in 1,000 requests each, on both sides. Every aggregate function count was a
+    whole multiple. No turnover reading was refused or retried. Sixteen measured windows of
+    one binary with no refusals do not rule out refusal rates below that order or describe a
+    distribution. The earlier two separate builds of `304b5841d`, three windows a row in each run,
     differed by up to 17 instructions in `switch-own` (0.04% in that row), within the
     build-directory differences observed above. The separate builds were not shown to be one
     binary. Historically, `switch` on both revisions and `close-own` on the switches build
@@ -12532,9 +12538,10 @@ rules something out.
     case, which fails no job and means its count no longer resolves the budget there (two binaries
     of the same crates that differ so are where the
     code was placed, which a count cannot tell from a change); after its retry, the hosted job
-    refuses a turnover allocation reading because a serving-thread allocator function's calls
-    are not a whole number per request on a change that did not touch allocation; the hosted
-    job reads a rise in idle allocator live growth between two builds of the same crates, which since the first of
+    refuses a turnover allocation reading because an allocator function's calls on the serving
+    thread or across all threads are not a whole multiple of the requests counted on a change
+    that did not touch allocation; two accepted turnover readings of one binary differ in an
+    allocation total; the hosted job reads a rise in idle allocator live growth between two builds of the same crates, which since the first of
     the required check's rulings fails no job where they are one binary, the verdict saying what
     the rule would have read, and so shows the runner reading more than the floor allows, which
     a change of two binaries is held to (under the earlier resident-memory rule, the first run of
@@ -12557,8 +12564,11 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-11-29, the final local run of the hosted subset and the paced and
-    unpaced turnover allocation windows with the kit at `945f8d14f`, the earlier turnover
+    Last checked: 2026-11-29, the allocation receipts, tables and verdicts of hosted runs
+    [46338915163](https://github.com/corten-run/corten/actions/runs/46338915163) on `c21cbd8d4`
+    and [46344582159](https://github.com/corten-run/corten/actions/runs/46344582159) on `1d1feff61`,
+    the final local run of the hosted subset and the paced and unpaced turnover allocation
+    windows with the kit at `945f8d14f`, the earlier turnover
     repeatability and clock-call evidence with the kit at `ee60c2d2a` in the local Linux runs
     above, the first local repeats with the kit at
     `0be36e6a8`, and the separate-build evidence with the earlier kit at `11b3ad5d0`; 2026-11-28, the measured-way rules at `d3630d9d9` compared with

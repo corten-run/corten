@@ -712,10 +712,13 @@ establish a general ranking.
       allocator live bytes (`idle.mjs --allocator`) is not above base's by more
       than the larger of base's three-run span and four pages (16,384 bytes with 4,096-byte
       pages, under 3.3 bytes a connection over the default 5,000). Turnover allocation rows compare
-      exact totals from paced windows, which make watch-list growth unlikely, but refuse a reading
-      if a serving-thread allocator function did not run a whole number of times per request,
-      including when a change allocates on only some requests, so the row has no figure until
-      the kit is taught that case.
+      exact totals from paced windows, which make watch-list growth unlikely. A reading has no figure
+      if any allocator function's calls, on the serving thread or across all threads, are not a
+      whole multiple of the requests counted. The rule cannot tell uneven work that sums to a
+      multiple from even work: twice on half the requests can pass. After one retry, a row still
+      without a figure fails the hosted check for two distinct binaries with `Request path: counted`;
+      the check names the row. Run the job again first to fill the missing row, not to replace a
+      decided miss. A change that really allocates unevenly takes the measured way.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:

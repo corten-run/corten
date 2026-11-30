@@ -414,14 +414,18 @@ of headroom. The six extra pauses add an estimated 7.5 seconds per allocation re
 60 seconds to the hosted job across both builds, before retries. Instruction windows and kept
 cases do not use this pace.
 
-The pace makes growth in the counted window unlikely, not impossible. Each turnover allocation
-window must show that every serving-thread allocator function, including frees, was called a
-whole number of times per request. A non-multiple is refused with the function, calls and
-requests; the known cause is a `realloc` from watch-list growth, but the kit does not guess
-which calls to subtract. The JSON receipt records the serving thread's calls by function
-and the batch size and pause as `pace`. The comparator requires both and checks the same
-rule before comparing exact totals. A real change that adds an allocation on only some
-requests is also refused, not passed: the row has no figure until the kit is taught the case.
+The pace makes growth in the counted window unlikely, not impossible. A turnover allocation
+reading is refused if any allocator function's calls, including frees, are not a whole
+multiple of the requests counted, on the serving thread or across all threads. The refusal
+names the scope, function, calls and requests. The JSON receipt keeps both call maps and the
+batch size and pause as `pace`; the comparator checks the same rule before comparing exact
+totals. The rule cannot tell even work from uneven work that sums to a multiple: allocating
+twice on half the requests can pass it. A non-multiple has no figure; no calls are subtracted.
+
+The hosted job takes a failed collection again once if time remains. If both attempts fail,
+the row has `no figure` and the check fails and names the row for two distinct binaries with
+`Request path: counted`. This is not a pass. Run the job again first to fill the missing row,
+not to replace a decided miss. A change that really allocates unevenly takes the measured way.
 
 **Idle memory.** The probe is started without callgrind and warmed with 50 connections. The
 client then opens the connections one after another, sends what the case says on each and reads

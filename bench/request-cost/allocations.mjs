@@ -44,11 +44,13 @@ export function allocatorCalls(profile, from) {
   return { ...allocatorTotals(calls), calls };
 }
 
-/** A turnover window with serving work that was not per request is not a count.
- * @param {Record<string, number>} calls @param {number} requests */
-export function nonRequestCalls(calls, requests) {
-  for (const [name, count] of Object.entries(calls)) {
-    if (count % requests !== 0) return `not a count: serving thread ${name}: ${count} calls in ${requests} requests; something in the window was not per request`;
+/** A turnover window with a non-multiple in either call map is not a count.
+ * @param {Record<string, number>} serving @param {Record<string, number>} all @param {number} requests */
+export function nonRequestCalls(serving, all, requests) {
+  for (const [scope, calls] of /** @type {const} */ ([["serving thread", serving], ["all threads", all]])) {
+    for (const [name, count] of Object.entries(calls)) {
+      if (count % requests !== 0) return `not a count: ${scope} ${name}: ${count} calls in ${requests} requests; something in the window was not per request`;
+    }
   }
   return null;
 }
