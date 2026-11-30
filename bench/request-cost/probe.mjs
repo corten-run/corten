@@ -8,7 +8,7 @@ import net from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { allocatorCalls, instructions } from "./allocations.mjs";
+import { instructions, watchProfile, watchSweep } from "./allocations.mjs";
 import { COUNTED, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, masked, unexpected } from "./requests.mjs";
@@ -65,9 +65,9 @@ export class WithoutOwnHttp1 extends Error {}
  * whatever this process's environment holds. With `callgrind`, under callgrind writing its
  * profiles to `callgrind.out`, with `callgrind.options` more.
  * @param {string} binary @param {"api" | "pages" | "public-page" | "screen" | "switch"} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] } }} how
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
  */
-export async function start(binary, configuration, { cpu, port, hosts, own, callgrind, idleMemory = false }) {
+export async function start(binary, configuration, { cpu, port, hosts, own, callgrind, idleMemory = false, deadline }) {
   const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
@@ -81,7 +81,10 @@ export async function start(binary, configuration, { cpu, port, hosts, own, call
   const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), configuration], {
     env,
     stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
+    ...(deadline && { signal: deadline, killSignal: "SIGKILL" }),
   });
+  // Unlike once(child, "exit"), this still waits for the port to be released after an abort error.
+  const stopped = deadline && new Promise((resolve) => child.once("close", resolve));
   const samples = child.stdout && idleFrames(child.stdout);
   const closed = new AbortController();
   child.stdout?.once("close", () => closed.abort());
@@ -113,6 +116,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, call
     await ready;
   } catch (error) {
     child.kill("SIGKILL");
+    if (stopped) await stopped;
     throw error;
   } finally {
     clearTimeout(late);
@@ -145,6 +149,11 @@ export async function start(binary, configuration, { cpu, port, hosts, own, call
     },
     /** Stops the probe and waits until it has. */
     async stop() {
+      if (stopped) {
+        if (!deadline?.aborted) child.kill("SIGTERM");
+        await stopped;
+        return;
+      }
       if (child.exitCode !== null || child.signalCode !== null) return;
       const exited = once(child, "exit");
       const late = setTimeout(() => child.kill("SIGKILL"), 60_000);
@@ -304,13 +313,13 @@ export async function send(connection, name, count, depth = 1, reads) {
 }
 
 /** Each request opens a socket and must receive its complete answer through server EOF.
- * @param {string} name @param {number} port @param {number} count @param {number} [patience] */
-export async function sendEach(name, port, count, patience = 30_000) {
+ * @param {string} name @param {number} port @param {number} count @param {number} [patience] @param {AbortSignal} [deadline] */
+export async function sendEach(name, port, count, patience = 30_000, deadline) {
   const request = /** @type {typeof cases[string]} */ (cases[name]).request(port);
   /** @type {Buffer | undefined} */
   let first;
   for (let at = 0; at < count; at += 1) {
-    const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal: AbortSignal.timeout(patience) });
+    const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal: deadline ?? AbortSignal.timeout(patience) });
     const gone = new Promise((resolve) => socket.once("close", resolve));
     try {
       socket.write(request);
@@ -404,23 +413,17 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   const profile = existsSync(join(directory, first)) ? read(first) : "totals: 0\n";
   const window = { serving: instructions(profile), others: rest.reduce((sum, other) => sum + instructions(other), 0), threads: rest.length, seconds };
   alone(window, depth, Boolean(turnover));
-  const watchFrees = turnover ? verifyWatchFrees(otherProfiles(1), rest) : undefined;
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees };
+  const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
+  const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
+  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles };
 }
 
-/** @param {string[]} warmProfiles @param {string[]} countedProfiles */
-function verifyWatchFrees(warmProfiles, countedProfiles) {
-  // The clock's weak reference is freed by its tick (inlined in the thread closure in the probe).
-  // Startup also frees on that thread, so count only calls from the clock, not all its frees.
-  const clock = (/** @type {string} */ fn) => /\bcorten::watch::Clock>?::(?:start|tick)\b/.test(fn);
-  const frees = (/** @type {string[]} */ profiles) => profiles.reduce((sum, profile) => sum + (allocatorCalls(profile, clock).calls.free ?? 0), 0);
-  const counted = frees(countedProfiles);
-  if (counted !== COUNTED) {
-    const why = counted > COUNTED ? "warm-up cleanup inside the counted window" : "counted cleanup outside the counted window";
-    throw new Error(`not a count: ${counted} watch frees for ${COUNTED} requests on other threads (${why})`);
+/** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */
+function verifyWatchFrees(profiles) {
+  const proof = watchSweep(profiles, COUNTED);
+  if (!proof?.valid) {
+    const seen = (/** @type {typeof profiles.warm} */ dump) => `${dump.reduce((sum, thread) => sum + thread.watch, 0)} (profiles: ${dump.filter((thread) => thread.watch > 0).length})`;
+    throw new Error(`not a count: matching clock frees: warm-up ${seen(profiles.warm)}, expected ${WARM} (profiles: 1); counted ${seen(profiles.counted)}, expected ${COUNTED} (profiles: 1)`);
   }
-  // Matching the second dump is not enough: extra and missing frees there could cancel.
-  const warm = frees(warmProfiles);
-  if (warm !== WARM) throw new Error(`not a count: ${warm} watch frees for ${WARM} warm-up requests on other threads (warm-up sweep not established before the counted window)`);
-  return { warm, counted };
+  return { warm: proof.warm.watch, counted: proof.counted.watch };
 }

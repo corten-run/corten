@@ -537,9 +537,9 @@ side's aligned sections, its list and the second pads' lines.
     the legacy GET form accepts `Connection: upgrade` with `Upgrade: websocket`, or
     `Connection: close`, and can name status 101. `turns.sh` passes those headers to `wrk`.
     The declarative request form refuses these connection headers and requires a final status
-    that allows HTTP content, so it rejects 101. The legacy curl capture also does not accept
-    101 as the final response or validate its upgraded bytes; a length-framed `ok` can be
-    captured, but that capture does not establish server EOF. `wrk` supplies no count of
+    that allows HTTP content, so it rejects 101. The legacy curl capture can record status 101
+    and the bytes that follow, but does not check what follows the switch. It does not prove
+    one connection per request under load. `wrk` supplies no count of
     requests per actual connection. In the measured trial with `wrk` 4.1.0 and the
     request-cost kit at `db10054bd` built against `304b5841d`, the WebSocket handshake to
     `/socket` reconnected under load but registered one read error for each request (83,935 of

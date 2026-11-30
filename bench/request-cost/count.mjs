@@ -64,6 +64,8 @@ if (values.answers !== undefined && values.json) throw new Error("--json is of a
 const reps = whole("reps", values.reps ?? "3");
 const port = whole("port", values.port);
 const cpu = values.cpu;
+// Four turnover captures use at most 4 x 10 s of the hosted batch's 120 s, aside from cleanup.
+const TURNOVER_CAPTURE_MS = 10_000;
 // The case's column: 14 wide, as it was before any case's name was longer, or the longest's and two.
 const width = Math.max(14, ...names.map((name) => name.length + 2));
 
@@ -80,18 +82,18 @@ async function count() {
   const row = (/** @type {(string | number)[]} */ [name, middle, least, most, seconds, others, ...counts]) =>
     String(name).padEnd(width) + [middle, least, most].map((n) => String(n).padStart(10)).join("") + String(seconds).padStart(9) + String(others).padStart(15) + "  " + counts.join(" ");
   if (!values.json) console.log(row(["case", "median", "least", "most", "seconds", "other threads", "counts"]));
-  for (const name of names) {
+  await forCases(names, "instruction counts", async (name) => {
     const windows = [];
     try {
       for (let rep = 0; rep < reps; rep += 1) windows.push(await counted(binary, name, { cpu, port, depth, scratch }));
     } catch (error) {
       if (!(error instanceof WithoutOwnHttp1)) throw error;
       unsupported("instructions", name, error);
-      continue;
+      return;
     }
     const turnover = cases[name]?.turnover;
-    const readings = windows.map(({ serving, seconds, others, threads, watchFrees }) => ({
-      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees }),
+    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles }) => ({
+      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }),
     }));
     const counts = readings.map(({ instructions }) => Math.round(each(instructions, depth)));
     // The longest window, and the most the other threads ran in one, with how many they were.
@@ -100,7 +102,7 @@ async function count() {
     const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
     console.log(values.json ? JSON.stringify(measured) : row([name, median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
-  }
+  });
 }
 
 /** What a line of `--json` opens with: the run it is of. @param {string} kind @param {string} name */
@@ -116,14 +118,14 @@ function unsupported(kind, name, error) {
 async function allocations() {
   const two = (/** @type {number} */ count) => each(count, depth).toFixed(2);
   if (!values.json) console.log("case".padEnd(width) + "allocations".padStart(12) + "frees".padStart(10) + "  calls");
-  for (const name of names) {
+  await forCases(names, "allocation counts", async (name) => {
     let window;
     try {
       window = await counted(binary, name, { cpu, port, depth, scratch });
     } catch (error) {
       if (!(error instanceof WithoutOwnHttp1)) throw error;
       unsupported("allocations", name, error);
-      continue;
+      return;
     }
     const { calls: servingCalls, ...serving } = allocatorCalls(window.profile);
     const others = { allocations: 0, frees: 0 };
@@ -139,13 +141,27 @@ async function allocations() {
     // Every case allocates for each request: fewer means the profile is not of the requests.
     if (allocations < sent(COUNTED, depth)) throw new Error(`${name}: the profile holds ${allocations} allocations for ${sent(COUNTED, depth)} requests`);
     const turnover = cases[name]?.turnover;
-    const { watchFrees } = window;
-    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees }) };
+    const { watchFrees, watchProfiles } = window;
+    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees, watchProfiles }) };
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
     const split = turnover ? ` (allocations/frees a request: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; ${allocations % measured.requests} allocation calls left over in ${measured.requests} requests; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
     const rate = turnover ? String(Math.floor(allocations / measured.requests)) : two(allocations);
     console.log(values.json ? JSON.stringify(measured) : name.padEnd(width) + rate.padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
+  });
+}
+
+/** @param {string[]} selected @param {string} what @param {(name: string) => Promise<void>} take */
+async function forCases(selected, what, take) {
+  const failed = [];
+  for (const name of selected) {
+    try {
+      await take(name);
+    } catch (error) {
+      if (!cases[name]?.turnover || selected.length === 1) throw error;
+      failed.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
+  if (failed.length) throw new Error(`turnover ${what} failed:\n${failed.join("\n")}`);
 }
 
 async function answers(/** @type {string} */ directory) {
@@ -154,34 +170,25 @@ async function answers(/** @type {string} */ directory) {
   for (const name of names) {
     for (const suffix of ["http", "unsupported"]) rmSync(join(directory, `${name}.${suffix}`), { force: true });
   }
-  const failed = [];
-  for (const name of names) {
-    try {
-      await capture(directory, name);
-    } catch (error) {
-      if (!cases[name]?.turnover) throw error;
-      // Still capture the remaining answers and capability refusals, even on a legacy base.
-      failed.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  if (failed.length) throw new Error(`turnover captures failed:\n${failed.join("\n")}`);
+  // Preserve the order within each group, but leave every kept capture before a turnover
+  // capture can spend time waiting for a probe or its EOF.
+  const ordered = [...names.filter((name) => !cases[name]?.turnover), ...names.filter((name) => cases[name]?.turnover)];
+  await forCases(ordered, "captures", (name) => capture(directory, name));
 }
 
 /** @param {string} directory @param {string} name */
 async function capture(directory, name) {
   const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+  const deadline = turnover ? AbortSignal.timeout(TURNOVER_CAPTURE_MS) : undefined;
   let probe;
   try {
-    probe = await start(binary, configuration, { cpu, port, hosts, own });
-  } catch (error) {
-    if (!(error instanceof WithoutOwnHttp1)) throw error;
-    writeFileSync(join(directory, `${name}.unsupported`), `${error.message}\n`);
-    return;
-  }
-  try {
+    probe = await start(binary, configuration, { cpu, port, hosts, own, deadline });
     const destination = join(directory, `${name}.http`);
-    if (turnover) {
-      writeFileSync(destination, await sendEach(name, port, 3));
+    if (deadline) {
+      const bytes = await sendEach(name, port, 3, TURNOVER_CAPTURE_MS, deadline);
+      await probe.stop();
+      deadline.throwIfAborted();
+      writeFileSync(destination, bytes);
     } else {
       const connection = await connect(name, port);
       if (name === "screen-json") {
@@ -192,7 +199,11 @@ async function capture(directory, name) {
       writeFileSync(destination, await send(connection, name, 3));
       await connection.close();
     }
+  } catch (error) {
+    if (deadline?.aborted) throw new Error(`capture did not finish within ${TURNOVER_CAPTURE_MS / 1000} s`);
+    if (!(error instanceof WithoutOwnHttp1)) throw error;
+    writeFileSync(join(directory, `${name}.unsupported`), `${error.message}\n`);
   } finally {
-    await probe.stop();
+    await probe?.stop();
   }
 }

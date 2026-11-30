@@ -74,19 +74,23 @@ function printed(file, measured, page = 4_096) {
   const of = /** @type {Record<string, any>} */ (expect[file]);
   const turnover = cases[of.case]?.turnover;
   const watchFrees = { warm: 240, counted: of.requests };
+  const watchProfiles = {
+    warm: [{ instructions: 24_243, free: 244, watch: 240 }],
+    counted: [{ instructions: 100_243, free: of.requests, watch: of.requests }],
+  };
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees }) };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }) };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
   if (of.kind === "allocations") {
     const [allocations, frees] = /** @type {[number, number]} */ (measured);
     const otherFrees = Math.min(1000, frees);
-    const split = turnover && { serving: { allocations, frees: frees - otherFrees }, others: { allocations: 0, frees: otherFrees }, watchFrees };
+    const split = turnover && { serving: { allocations, frees: frees - otherFrees }, others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles };
     return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
@@ -503,28 +507,59 @@ test("one case over the budget does not pass as counted, and the verdict names i
   assert.match(at16.markdown, /`text`, 16 at a time runs 48 more instructions a request than base's 9,500, over the budget of 47 \(\+0\.5%\)\. Read from the description: `Request path: counted`, at line 1\. By /);
 });
 
-test("turnover compares whole allocations per request and shows the remainder", (t) => {
-  const { base, head } = builds(t, (b, h) => {
-    b.allocations["close-own"] = [23_001, 23_000];
-    h.allocations["close-own"] = [23_002, 23_000];
+for (const [before, after] of /** @type {const} */ ([[23_001, 23_002], [23_002, 23_001], [23_000, 23_999], [23_000, 23_001], [23_999, 24_000]])) {
+  test(`turnover allocations ${before} to ${after} are undecided and show both exact remainders`, (t) => {
+    const { base, head } = builds(t, (b, h) => {
+      b.allocations["close-own"] = [before, 23_000];
+      h.allocations["close-own"] = [after, 23_000];
+    });
+    const report = compare(base, head, { description: counting });
+    assertMiss(report, counting);
+    const row = report.markdown.split("\n").find((line) => line.startsWith("| `close-own` |") && line.includes("allocations/frees: serving"));
+    assert.ok(row);
+    const columns = row.split("|").map((part) => part.trim());
+    assert.deepEqual(columns.slice(2, 4), [before, after].map((n) => `${Math.floor(n / 1000)} + ${n % 1000}/1,000`));
+    assert.equal(columns.at(-2), "not decided");
+    assert.ok(verdict(report.markdown).includes(`\`close-own\`'s allocations are not decided (${before.toLocaleString("en-US")} to ${after.toLocaleString("en-US")} in 1,000 requests, a difference below one a request)`));
+    assert.doesNotMatch(verdict(report.markdown), /no case's allocations rise/);
   });
-  for (const [b, h] of [[base, head], [head, base]]) {
-    const report = compare(b, h, { description: counting });
-    assert.equal(report.status, 0, report.markdown);
-    assert.match(report.markdown, /\| `close-own` \| 23 \+ [12]\/1,000 \| 23 \+ [12]\/1,000 \| 0 a request \|/);
-  }
-  writeFileSync(join(head, "allocations-close-own.json"), printed("allocations-close-own.json", [24_000, 23_000]));
-  const rise = compare(base, head, { description: counting });
-  assert.equal(rise.status, 1, rise.markdown);
-  assert.match(verdict(rise.markdown), /`close-own` makes 1 more allocations a request \(23 to 24\)/);
-  // The same one-call difference in a kept case still fails.
-  const kept = builds(t, (b, h) => {
+}
+
+test("turnover decides a whole-allocation rise and kept connections still compare exact totals", (t) => {
+  const { base, head } = builds(t, (b, h) => {
+    b.allocations["close-own"] = [23_002, 23_000];
+    h.allocations["close-own"] = [24_002, 23_000];
     b.allocations.get = [23_001, 23_000];
     h.allocations.get = [23_002, 23_000];
   });
-  const exact = compare(kept.base, kept.head, { description: counting });
-  assert.equal(exact.status, 1, exact.markdown);
-  assert.match(verdict(exact.markdown), /`get` makes 1 more allocations in 1,000 requests \(23,001 to 23,002\)/);
+  const rise = compare(base, head, { description: counting });
+  assertMiss(rise, counting);
+  assert.match(verdict(rise.markdown), /`close-own`'s allocations rise \(23,002 to 24,002 in 1,000 requests, at least one more a request\)/);
+  assert.match(verdict(rise.markdown), /`get` makes 1 more allocations in 1,000 requests \(23,001 to 23,002\)/);
+});
+
+test("a turnover allocation receipt cannot use other allocator calls in place of clock frees", () => {
+  const file = "allocations-switch.json";
+  const run = JSON.parse(printed(file, [16_000, 16_000]));
+  run.calls.free = 0;
+  run.calls.sdallocx = run.frees;
+  assert.equal(figure(JSON.stringify(run), expect[file]), null);
+});
+
+test("a turnover instruction receipt with proof cannot have zero other-thread instructions", () => {
+  const file = "count-switch.json";
+  const run = JSON.parse(printed(file, [20_000, 20_000, 20_000]));
+  run.windows[0].serving = run.windows[0].instructions;
+  run.windows[0].others = 0;
+  assert.equal(figure(JSON.stringify(run), expect[file]), null);
+});
+
+test("a turnover receipt cannot combine proof from more than one clock profile", () => {
+  const file = "count-switch.json";
+  const run = JSON.parse(printed(file, [20_000, 20_000, 20_000]));
+  run.windows[0].threads = 2;
+  run.windows[0].watchProfiles.counted = [{ instructions: 50_000, free: 500, watch: 500 }, { instructions: 50_243, free: 500, watch: 500 }];
+  assert.equal(figure(JSON.stringify(run), expect[file]), null);
 });
 
 test("an allocation more does not pass, however few they are among the requests and however the instructions read", (t) => {
@@ -858,6 +893,24 @@ function without(at) {
     writeFileSync(join(at, "answers", `${name}.unsupported`), `${WITHOUT}\n`);
   }
 }
+
+test("turnover evidence cannot take away the waiver for kept connections on a legacy base", (t) => {
+  const { base, head } = builds(t);
+  without(base);
+  const keptRows = (/** @type {string} */ markdown) => markdown.split("\n").filter((row) =>
+    /^\| (?:`[^`]+-own`|[^|]+own_http1 on \|)/.test(row) && !/^\| `(?:close|switch)-own`/.test(row));
+  const both = compare(base, head, { description: counting });
+  const kept = keptRows(both.markdown);
+  assert.ok(kept.length > 0 && kept.every((row) => row.endsWith("| not compared |")));
+
+  rmSync(join(base, "answers", "switch-own.unsupported"));
+  rmSync(join(base, "count-switch-own.json"));
+  writeFileSync(join(base, "allocations-close-own.json"), printed("allocations-close-own.json", [20_000, 20_000]));
+  const broken = compare(base, head, { description: counting });
+  assertMiss(broken, counting);
+  assert.deepEqual(keptRows(broken.markdown), kept);
+  assert.match(verdict(broken.markdown), /`switch-own` has no answer on base/);
+});
 
 test("a case with own_http1 on that base's probe could not run is not compared, and neither passes nor fails; one head's could not run is no figure", (t) => {
   // Head's rows with the switch on over the budget, up in allocations and up in idle memory: none is compared.

@@ -233,8 +233,12 @@ reading with the switch on, not against the one with it off.
 
 1. `--answers` clears past captures and refusals for the selected cases, then writes each
    answer as sent, with its `Date` and `ETag` values replaced, or the probe's refusal.
-   A failed turnover capture leaves no file for that case; the kit still takes the remaining
-   captures and switch-on refusals before reporting the failure.
+   It captures every kept case first. Each turnover capture has a 10-second deadline shared
+   by probe startup, all three answers through EOF and probe shutdown; an expired deadline kills
+   the probe. All four can spend 40 seconds of a hosted side's 120-second cap, leaving 80 seconds
+   for kept captures and overhead when the job has its full time. A failed turnover capture leaves
+   no file for that case; the kit takes the remaining captures and switch-on refusals before
+   reporting the failure.
    Compare the two builds' directories (`diff -r`) before counting: item 2 asks that the answers
    be verified, and a count of two builds that answer differently compares two different jobs.
    Every reading also checks each answer against the case's own, as above.
@@ -260,9 +264,10 @@ with what was measured, unrounded: each window's counted instructions, seconds a
 threads' instructions, the allocator's calls and the requests they are over, an idle run's bytes
 per connection, its connections, its resident before and after, growth and page size. It is what
 [`compare.mjs`](compare.mjs) reads; the text is for people. A count of several cases prints
-each case's line as it is counted, so one that fails at a later case has printed the earlier
-ones: the hosted job counts one case an invocation. `idle.mjs` prints its line once the probe
-has stopped.
+each case's line as it is counted. A failed turnover case leaves no figure, but both manual
+counters still take the remaining cases before reporting the failure. A failed kept case stops
+the command. The hosted job counts one case an invocation. `idle.mjs` prints its line once the
+probe has stopped.
 
 ### Allocator diagnostics
 
@@ -313,14 +318,21 @@ close. The kit waits 1.25 seconds after the last close of both warm-up and count
 before each dump. The probe's default header and send timeouts make `Clock::start` use its
 one-second maximum tick interval; the extra 250 ms gives the connection task and clock time
 to finish. The probe uses those fixed timeouts; the kit does not calibrate for another tick
-interval. The wait is not the proof. Both instruction and allocation runs read Callgrind's
-`calls=` records off the serving thread and require one clock call to `free` per warm-up request
-in the first dump and per counted request in the second. The first check also rules out a
-late warm-up free cancelling a missing counted free. The check depends on how the clock
-frees a watch today: a change to that path or a changed tick cap that moves cleanup across a
-dump makes the kit refuse until the proof holds again. A different tick interval that still
-fits both windows can pass, and the reading includes any extra idle ticks; the check does not
-measure the interval. The longer window counts idle tick work without subtracting it.
+interval. A different tick interval can fit both windows; the reading includes any extra idle
+work without subtracting it.
+
+The wait is not the proof. Both kinds of run count direct external calls to `free` whose
+Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other
+than the serving thread. The dumps give no Rust call-site file or line for these edges, so a
+free of another kind in either clock function would count too. Each dump must have exactly
+one matching call per request, all in one profile: 240 before the counted window and 1,000
+inside it. A short warm-up total or an excess in the second dump can mean a late warm-up
+sweep; a short counted total can mean a missed counted sweep. Either excess or shortfall can
+also mean the clock frees a watch differently or the compiler lays out the call differently.
+The refusal prints both totals and expectations without naming a cause. The receipt retains
+matching calls, all direct external `free` calls and instructions per non-serving profile;
+the comparator checks the same rule and cross-checks the counted profiles against the
+instruction split or allocator totals.
 Neither mode includes the probe's start, the first requests' one-time work or shutdown. Both
 include writing a dump (775 instructions measured on the serving thread over a window with no
 request, under one a request) and the serving thread's work by the clock, below.
@@ -391,13 +403,14 @@ profile of them.
 A turnover window also reads capacity growth whose timing depends on the sweep. In repeat
 `close-own` windows on one binary built against `fa9146420`, the serving thread made 21,000
 `malloc` and 2,000 `posix_memalign` calls each time, plus one or two `realloc` calls made when
-`Clock::watch` grew its watch vector. The clock itself only freed the watches in the counted
-window. The reallocation is work on the request path when the batch outgrows the capacity
-from warm-up, not a fixed cost of the first or last request, or of the dump. Which capacity
-is needed depends on how many watches accumulate before a tick. The kit keeps the raw calls
-but compares whole allocations a request for turnover (23 in both of these readings), and
-prints the remainder (one or two calls over 1,000). It does not resolve fractional increases
-within one whole value. Kept-connection cases still compare the exact totals.
+`Clock::watch` grew its watch vector. That growth depends on how many watches accumulate before a
+sweep. The dumps label its `realloc` caller `<alloc::raw_vec::RawVecInner>::finish_grow` on the
+serving thread, the same label and call site that also include other reallocations in the switch
+cases. The kit cannot reliably separate the growth, so it does not subtract it. Turnover rows show
+both exact totals as whole allocations a request plus the leftover calls over the window. A
+nonzero difference below one allocation a request is not decided, even across a whole-rate
+boundary. A rise of one or more a request fails. Kept-connection cases still compare the exact
+totals.
 
 **Idle memory.** The probe is started without callgrind and warmed with 50 connections. The
 client then opens the connections one after another, sends what the case says on each and reads
@@ -584,8 +597,9 @@ has more bytes than that (65,536-byte pages), four pages are more than four byte
 (52), and `idleRise` refuses the reading; `compare.mjs` refuses six runs not all of one page size before
 asking `idleRise`. Either way the reading is not decided and cannot be counted. Kept cases
 compare the allocator's exact calls over the same requests: 16,004 against 16,000 in 1,000
-requests is a rise even though both print as 16.00. Turnover compares whole allocations a
-request and shows the remainder. Both kinds of turnover reading must carry the sweep proof.
+requests is a rise even though both print as 16.00. A turnover allocation row shows the exact
+totals and does not decide a nonzero difference below one allocation a request. An undecided
+row cannot pass as counted. Both kinds of turnover reading must carry the sweep proof.
 
 An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
 after it, and must match the case. A switch capture instead contains the 101 head and exactly
@@ -598,11 +612,12 @@ that cannot be counted. The
 job fails when the head does not build, whatever is declared.
 
 `compare.mjs` treats the missing switch as a fact about a build, not about one file. Base's
-probe cannot run the switch only when its build record says `without` and every switch-on
-reading and answer is the probe's exact refusal in place of a figure or capture. An isolated
-refusal or contradictory evidence is a miss, not a waiver. With that fact established, a row
-with valid head evidence is `not compared`, neither passing nor failing; the verdict names
-what was not compared. The same checks apply to head whether or not base can run the switch:
+kept switch-on rows require a `without` build record and the probe's exact refusal in place
+of every kept switch-on figure and capture. Turnover rows also require every turnover
+switch-on refusal. Missing or contradictory turnover evidence is a miss but cannot remove
+the waiver for kept rows. A waived row with valid head evidence is `not compared`, neither
+passing nor failing; the verdict names what was not compared. The same checks apply to head
+whether or not base can run the switch:
 for idle memory, all three runs must give a figure in one page size with at least as many
 connections as the page has bytes. Missing or invalid head evidence is still a miss, even
 when neither probe can turn the switch on. A change whose code only the skipped rows would run is still of

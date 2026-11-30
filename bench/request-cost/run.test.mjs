@@ -117,15 +117,15 @@ function standInReadings(requests) {
 /**
  * A script of the kit run with the stand-ins and stand-in-status.mjs preloaded, so that idle.mjs
  * reads the stand-in's status; with `{ preload: false }` it is run as on a host.
- * @param {string} script @param {string[]} args @param {Record<string, string>} [asked] @param {{ preload?: boolean, capability?: string }} [how]
+ * @param {string} script @param {string[]} args @param {Record<string, string>} [asked] @param {{ preload?: boolean, capability?: string, imports?: string[], timeout?: number }} [how]
  */
-async function running(script, args, asked = {}, { preload = true, capability } = {}) {
+async function running(script, args, asked = {}, { preload = true, capability, imports = [], timeout } = {}) {
   const stand = standIns();
   try {
     if (capability !== undefined) writeFileSync(`${stand.probe}.own-http1`, `${capability}\n`);
     const port = await free();
-    const loaded = preload ? ["--import", pathToFileURL(join(kit, "stand-in-status.mjs")).href] : [];
-    const run = spawnSync(process.execPath, [...loaded, join(kit, script), stand.probe, "--cpu", "3", "--port", String(port), ...args], { env: { ...stand.env, ...asked }, encoding: "utf8" });
+    const loaded = preload ? [pathToFileURL(join(kit, "stand-in-status.mjs")).href, ...imports] : imports;
+    const run = spawnSync(process.execPath, [...loaded.flatMap((file) => ["--import", file]), join(kit, script), stand.probe, "--cpu", "3", "--port", String(port), ...args], { env: { ...stand.env, ...asked }, encoding: "utf8", timeout });
     // The request heads each connection to the probe sent, which the stand-in notes as it stops.
     const noted = join(stand.directory, "connections.json");
     const connections = existsSync(noted) ? /** @type {string[][]} */ (JSON.parse(readFileSync(noted, "utf8"))) : null;
@@ -177,6 +177,31 @@ test("a failed turnover capture leaves fresh kept captures and switch-on refusal
       "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1\n");
   }
   assert.deepEqual(readdirSync(directory).sort(), ["get-own.unsupported", "get.http", "switch-own.unsupported"]);
+});
+
+test("the answer batch captures kept cases first and bounds all four stalled turnover captures", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const answers = join(directory, "answers");
+  const log = join(directory, "starts");
+  const turnover = ["switch", "close", "switch-own", "close-own"];
+  // Speed up just the case deadline and the old per-request wait. The text must still name 10 s,
+  // and the fixture's own outer timeout is a backstop if the startup or stop paths are unbounded.
+  const clock = `data:text/javascript,${encodeURIComponent(`
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => timeout(ms === 10000 || ms === 30000 ? 800 : ms);
+  `)}`;
+  for (const stall of ["eof", "startup", "stop"]) {
+    writeFileSync(log, "");
+    const run = await running("count.mjs", ["--answers", answers, "--cases", "switch,close,get,switch-own,close-own,get-handed-own"],
+      { STAND_IN_HUNG_TURNOVER: stall, STAND_IN_CAPTURE_LOG: log }, { imports: [clock], timeout: 8_000 });
+    assert.ifError(run.error);
+    assert.equal(run.status, 1, run.stderr);
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["api off", "api on", "switch off", "switch off", "switch on", "switch on"], stall);
+    for (const name of turnover) assert.ok(run.stderr.includes(`${name}: capture did not finish within 10 s`), `${stall}: ${run.stderr}`);
+    assert.deepEqual(readdirSync(answers).sort(), ["get-handed-own.http", "get.http"], stall);
+    for (const name of ["get", "get-handed-own"]) assert.equal(unexpected(name, readFileSync(join(answers, `${name}.http`))), null);
+  }
 });
 
 test("probe startup leaves no readiness timer after READY or an early child exit", { skip }, () => {
@@ -258,8 +283,8 @@ test("turnover counts one opened and closed connection per request and keeps war
 });
 
 for (const [phase, why] of /** @type {const} */ ([
-  ["warm", /1240 watch frees for 1000 requests.*warm-up cleanup inside the counted window/],
-  ["counted", /0 watch frees for 1000 requests.*counted cleanup outside the counted window/],
+  ["warm", /warm-up 0 \(profiles: 0\), expected 240 \(profiles: 1\); counted 1240 \(profiles: 1\), expected 1000 \(profiles: 1\)/],
+  ["counted", /warm-up 240 \(profiles: 1\), expected 240 \(profiles: 1\); counted 0 \(profiles: 0\), expected 1000 \(profiles: 1\)/],
 ])) {
   test(`turnover refuses a late ${phase} sweep in either kind of reading`, { skip }, async () => {
     for (const options of [["--reps", "1"], ["--allocations"]]) {
@@ -270,6 +295,35 @@ for (const [phase, why] of /** @type {const} */ ([
     }
   });
 }
+
+test("turnover refuses a short warm-up proof even when the counted total matches", { skip }, async () => {
+  await assert.rejects(counting("close", 1, { STAND_IN_WATCH_PROFILE: "short warm" }),
+    /warm-up 239 \(profiles: 1\), expected 240 \(profiles: 1\); counted 1000 \(profiles: 1\), expected 1000 \(profiles: 1\)/);
+});
+
+test("turnover does not count another function's free on another thread as a clock free", { skip }, async () => {
+  const { window } = await counting("close", 1, { STAND_IN_WATCH_PROFILE: "unrelated thread", STAND_IN_THIRD: "50000" });
+  assert.deepEqual(window.watchFrees, { warm: 240, counted: 1000 });
+});
+
+test("turnover refuses matching frees split across two non-serving profiles", { skip }, async () => {
+  await assert.rejects(counting("close", 1, { STAND_IN_WATCH_PROFILE: "split", STAND_IN_THIRD: "50000" }),
+    /warm-up 240 \(profiles: 1\), expected 240 \(profiles: 1\); counted 1000 \(profiles: 2\), expected 1000 \(profiles: 1\)/);
+});
+
+test("turnover counts a different kind of free from a clock function and refuses the excess", { skip }, async () => {
+  await assert.rejects(counting("close", 1, { STAND_IN_WATCH_PROFILE: "clock lookalike" }),
+    /warm-up 240 \(profiles: 1\), expected 240 \(profiles: 1\); counted 1001 \(profiles: 1\), expected 1000 \(profiles: 1\)/);
+});
+
+test("manual counters continue after turnover failures and report them after the remaining cases", { skip }, async () => {
+  for (const options of [["--reps", "1"], ["--allocations"]]) {
+    const run = await running("count.mjs", ["--cases", "close,get,switch", "--json", ...options], { STAND_IN_BAD_TURNOVER: "1" });
+    assert.equal(run.status, 1, run.stderr);
+    assert.equal(JSON.parse(run.stdout).case, "get");
+    assert.match(run.stderr, /turnover (instruction|allocation) counts failed:\nclose:.*\n[\s\S]*\nswitch:/);
+  }
+});
 
 test("turnover figures include the other threads' instructions, allocations and frees", { skip }, async () => {
   const asked = { STAND_IN_THIRD: "50000" };
@@ -286,6 +340,10 @@ test("turnover figures include the other threads' instructions, allocations and 
     kind: "allocations", case: "close", depth: 1, requests: 1000, allocations: 17_000, frees: 1000,
     calls: { malloc: 17_000, free: 1000 }, serving: { allocations: 16_000, frees: 0 }, others: { allocations: 1000, frees: 1000 },
     watchFrees: { warm: 240, counted: 1000 },
+    watchProfiles: {
+      warm: [{ instructions: 24_243, free: 244, watch: 240 }, { instructions: 50_000, free: 0, watch: 0 }],
+      counted: [{ instructions: 100_243, free: 1000, watch: 1000 }, { instructions: 50_000, free: 0, watch: 0 }],
+    },
   });
 
   await assert.rejects(counting("get", 1, { ...asked, STAND_IN_OTHERS: "100243" }), /not a count: 2 other threads ran 150243 instructions/);

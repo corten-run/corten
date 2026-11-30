@@ -39,9 +39,12 @@
 //   STAND_IN_BAD_SWEEP=<n>        write an invalid observer frame before the nth valid reply
 //   STAND_IN_SWEEP_FRAME         split, eof, cr, missing, or oversized final observer reply
 //   STAND_IN_DELAY_WATCHES       hold warm or counted watches past their dump
+//   STAND_IN_WATCH_PROFILE       short warm, split, unrelated thread, or clock lookalike
 //   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
+//   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
+//   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
 import { once } from "node:events";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -69,6 +72,8 @@ function serve() {
   const rest = argv.filter((arg) => !arg.startsWith("--"));
   const [port, configuration] = /** @type {[string, string]} */ (rest.slice(-2));
   const out = options.find((option) => option.startsWith("--callgrind-out-file="))?.slice("--callgrind-out-file=".length);
+  const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
+  if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
     join(/** @type {string} */ (state), "started.json"),
     JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
@@ -112,16 +117,21 @@ function serve() {
     const malloc = options.includes("--compress-strings=no") ? "malloc" : "(7)";
     const call = (/** @type {string} */ name, /** @type {number} */ count) =>
       count > 0 ? `cob=/usr/lib/libjemalloc.so.2\ncfn=${name}\ncalls=${count} 0\n1 ${count}\n` : "";
+    const watch = process.env.STAND_IN_WATCH_PROFILE;
     const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ allocations, frees = 0) =>
       `# callgrind format\nversion: 1\ncreator: stand-in\npart: ${n}\nthread: ${thread}\nevents: Ir\nsummary: ${total}\n\nob=/stand-in/probe\nfn=serve\n` +
       call(malloc, allocations) + (thread === 2 && configuration === "switch" && n === 1 ? call("free", 4) : "") +
+      (thread === 3 && n === 2 && watch === "unrelated thread" ? call("free", 7) : "") +
       (frees > 0 ? `\nfn=std::sys::backtrace::__rust_begin_short_backtrace::<<corten::watch::Clock>::start::{closure#1}, ()>\n` + call("free", frees) : "") +
+      (thread === 2 && n === 2 && watch === "clock lookalike" ? `\nfn=<corten::watch::Clock>::tick\n${call("free", 1)}` : "") +
       `\ntotals: ${total}\n`;
     const serves = Number(process.env.STAND_IN_THREAD ?? 1);
     if (out && options.includes("--separate-threads=yes")) {
+      const split = watch === "split" && n === 2 ? Math.floor(forgotten / 2) : 0;
+      const short = watch === "short warm" && n === 1 ? 1 : 0;
       writeFileSync(`${out}${named}-01`, serves === 1 ? profile(1, serving, mallocs) : profile(1, 0, 0));
-      writeFileSync(`${out}${named}-02`, serves === 2 ? profile(2, serving, mallocs) : profile(2, others, 0, forgotten));
-      if (process.env.STAND_IN_THIRD) writeFileSync(`${out}${named}-03`, profile(3, Number(process.env.STAND_IN_THIRD), forgotten));
+      writeFileSync(`${out}${named}-02`, serves === 2 ? profile(2, serving, mallocs) : profile(2, others, 0, forgotten - split - short));
+      if (process.env.STAND_IN_THIRD) writeFileSync(`${out}${named}-03`, profile(3, Number(process.env.STAND_IN_THIRD), forgotten, split));
     } else if (out) {
       writeFileSync(`${out}${named}`, profile(1, serving + others, mallocs));
     }
@@ -191,6 +201,10 @@ function serve() {
           const response = head.split("\r\n").includes("Upgrade: websocket")
             ? `HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n${date}\r\n\x88\x00`
             : `HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n${date}\r\nok`;
+          if (hang === "eof") {
+            socket.write(response, "latin1");
+            return;
+          }
           part.closed += 1;
           pending += 1;
           release();
@@ -282,6 +296,7 @@ function serve() {
     });
   }
   process.on("SIGTERM", () => {
+    if (hang === "stop") return;
     writeFileSync(join(/** @type {string} */ (state), "connections.json"), JSON.stringify(connections));
     dump(true);
     process.exit(0);
@@ -291,7 +306,7 @@ function serve() {
     control.listen(0, "127.0.0.1", () => {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
       const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
-      process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}\n`);
+      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}\n`);
     });
   });
 }
