@@ -166,7 +166,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     // `step="any"` has no step for a button to add (`stepUp` throws).
     let stepless = f.bounds.is_any_step();
     let at_min = stepless || number.is_some_and(|v| v <= f.bounds.min());
-    let at_max = stepless || number.is_some_and(|v| v >= f.bounds.max());
+    let at_max = stepless || number.is_some_and(|v| v >= S::input_max(&f.bounds));
     let shown = f.bounds.input_value(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
