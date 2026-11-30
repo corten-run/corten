@@ -63,17 +63,19 @@ test("only true on a controlled prelogin v5 reservation selects the bounded APT 
     assert.throws(() => uploadedFiles({ ...ineligible, boundedBootstrapApt: true }), /bounded bootstrap APT/);
 });
 
-test("the uploaded APT step retries once, refuses partial success and bounds a stalled update", { skip: process.platform !== "linux" }, (t) => {
+test("the uploaded APT step bounds retries and stops helpers before retry or install", { skip: process.platform !== "linux" }, (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "bootstrap-apt-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const command = initialUpdate(uploadedFiles({ ...savedBootstrap(), boundedBootstrapApt: true })["job.sh"]);
   writeFileSync(join(cwd, "timeout"), String.raw`#!/bin/bash
 set -eu
+foreground=
+if [[ "$1" = --foreground ]]; then foreground=$1; shift; fi
 test "$1 $2 $3" = "-k 5 60"
 case "$MODE" in
-  hang|ignore-term) shift 3; exec /usr/bin/timeout -k 0.2 0.4 "$@" ;;
+  hang|ignore-term|orphan-*) shift 3; exec /usr/bin/timeout $foreground -k 0.2 0.4 "$@" ;;
 esac
-exec /usr/bin/timeout "$@"
+exec /usr/bin/timeout $foreground "$@"
 `, { mode: 0o700 });
   writeFileSync(join(cwd, "apt-get"), String.raw`#!/bin/bash
 set -eu
@@ -83,6 +85,25 @@ test "$*" = "-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acqui
 case "$MODE" in
   hang) exec /bin/sleep 10 ;;
   ignore-term) trap '' TERM; exec /bin/sleep 10 ;;
+  orphan-*)
+    attempt=$(/usr/bin/wc -l < "$MODE")
+    if (( attempt == 2 )); then
+      read -r first _ < "$MODE.orphan.1"
+      if [[ -e "/proc/$first/stat" ]] && read -r _ _ phase _ < "/proc/$first/stat"; then
+        case "$phase" in Z|X) ;; *) echo first-helper-overlapped-retry >&2; exit 91 ;; esac
+      fi
+      [[ "$MODE" != orphan-then-ok ]] || exit 0
+    fi
+    (
+      trap '' TERM
+      IFS= read -r self < "/proc/$BASHPID/stat"
+      printf '%s\n' "$self" > "$MODE.orphan.$attempt"
+      /bin/sleep 3
+    ) </dev/null >/dev/null 2>&1 &
+    trap 'exit 143' TERM
+    wait "$!"
+    exit 92
+    ;;
 esac
 if test "$MODE" = ok || { test "$MODE" = transient && test "$(/usr/bin/wc -l < "$MODE")" = 2; }; then exit 0; fi
 printf '%s\n' 'https://example.invalid/private-index-canary' >&2
@@ -94,9 +115,11 @@ exit 100
     ["partial", 100, ["started", "failed", "started", "failed"]],
     ["hang", 124, ["started", "timeout", "started", "timeout"]],
     ["ignore-term", 137, ["started", "killed", "started", "killed"]],
+    ["orphan-then-ok", 0, ["started", "timeout", "started", "ok"]],
+    ["orphan-twice", 124, ["started", "timeout", "started", "timeout"]],
   ]) {
     const r = spawnSync("/bin/bash", ["--norc", "-Eeuo", "pipefail", "-c", command + "echo install-reached"], {
-      cwd, env: { PATH: cwd, MODE: mode }, encoding: "utf8", timeout: 5000,
+      cwd, env: { PATH: cwd + ":/usr/bin:/bin", MODE: mode }, encoding: "utf8", timeout: 5000,
     });
     assert.ifError(r.error);
     assert.equal(r.status, status, mode + ": " + r.stderr);
@@ -105,6 +128,17 @@ exit 100
       outcomes.map((outcome, i) => `bootstrap: step=apt-index-update attempt=${1 + (i >> 1)} outcome=${outcome}`));
     assert.equal(r.stdout.includes("install-reached"), status === 0);
     assert.equal(r.stderr.includes("https://example.invalid/private-index-canary"), mode === "transient" || mode === "partial");
+    if (mode.startsWith("orphan-")) {
+      for (const attempt of mode === "orphan-twice" ? [1, 2] : [1]) {
+        const original = readFileSync(join(cwd, `${mode}.orphan.${attempt}`), "utf8");
+        const pid = original.split(" ", 1)[0];
+        function statFields(stat) { return stat.slice(stat.lastIndexOf(") ") + 2).split(" "); }
+        let live;
+        try { live = statFields(readFileSync(`/proc/${pid}/stat`, "utf8")); }
+        catch (error) { if (error.code !== "ENOENT" && error.code !== "ESRCH") throw error; }
+        assert.ok(!live || live[19] !== statFields(original)[19] || ["Z", "X"].includes(live[0]), "APT left a live helper");
+      }
+    }
   }
 });
 

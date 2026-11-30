@@ -892,11 +892,30 @@ CORTEN_GIT_CHECK
 )
 `;
 
-const boundedIndexUpdate = String.raw`update_package_indexes() {
+const boundedIndexUpdate = String.raw`run_index_update_attempt() {
+  local result status
+  result=$(mktemp) || return 125
+  # Keep the timeout and any APT helpers in a new group. The leader records
+  # the status and kills its own group even if apt-get has already exited.
+  { setsid --fork --wait /bin/bash -c '
+    if timeout --foreground -k 5 60 apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0 update -qq --error-on=any; then
+      status=0
+    else
+      status=$?
+    fi
+    printf "%s\n" "$status" >"$1" || :
+    kill -KILL 0
+  ' apt-index-update "$result" 2>&3 3>&-; } 3>&2 2>/dev/null || :
+  read -r status <"$result" || status=125
+  rm -f -- "$result" || return 125
+  [[ "$status" =~ ^[0-9]{1,3}$ ]] || return 125
+  return "$status"
+}
+update_package_indexes() {
   local attempt status outcome
   for attempt in 1 2; do
     printf 'bootstrap: step=apt-index-update attempt=%s outcome=started\n' "$attempt"
-    if timeout -k 5 60 apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0 update -qq --error-on=any; then
+    if run_index_update_attempt; then
       printf 'bootstrap: step=apt-index-update attempt=%s outcome=ok\n' "$attempt"
       return 0
     else
