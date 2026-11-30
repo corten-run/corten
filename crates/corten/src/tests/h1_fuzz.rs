@@ -2734,6 +2734,7 @@ async fn a_refusal_behind_a_switch_is_cut_by_hyper_where_the_socket_was_full() {
         ("two with bodies", bodies, false),
     ] {
         let (mut cut, mut differ) = (0, 0);
+        let mut saw_dated_cut = false;
         for pipe in (64..1200).step_by(3) {
             let bytes = format!("{before}{switch}{wrong}").into_bytes();
             let stream = Stream { index: 0, writes: vec![bytes], closes: false, pipe };
@@ -2741,7 +2742,9 @@ async fn a_refusal_behind_a_switch_is_cut_by_hyper_where_the_socket_was_full() {
             let (ours, b) = exchange_capturing(&own, &stream, capture_refusal).await;
             assert!(theirs.closed && ours.closed, "{name}, a pipe of {pipe}: hyper's {theirs:?}\nown: {ours:?}");
             cut += usize::from(!whole(&theirs));
-            if theirs == ours || alike && same_dated_cut(&theirs, a, &ours, b) {
+            let dated_cut = alike && same_dated_cut(&theirs, a, &ours, b);
+            saw_dated_cut |= dated_cut;
+            if theirs == ours || dated_cut {
                 continue;
             }
             differ += 1;
@@ -2769,6 +2772,7 @@ async fn a_refusal_behind_a_switch_is_cut_by_hyper_where_the_socket_was_full() {
         }
         println!("{name}: hyper's refusal cut short at {cut} of 379 sizes of pipe, the two differ at {differ}");
         assert!(cut > 0, "{name}: hyper's connection sent its refusal whole at every size");
+        assert!(!alike || saw_dated_cut, "{name}: no equal-sized cuts inside corroborated dates");
         assert_eq!(differ > 0, !alike, "{name}");
     }
 }
