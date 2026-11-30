@@ -115,6 +115,81 @@ const within = (ms, what, work) => {
   return /** @type {Promise<T>} */ (Promise.race([work, late])).finally(() => clearTimeout(timer));
 };
 
+/** Playwright has no timeout for interception updates or init-script registration.
+ * @template T @param {string} what @param {Promise<T>} work @param {number} [ms] */
+export const driverStep = (what, work, ms = 5000) => within(ms, `${what} timed out after ${ms} ms`, work);
+
+/** Cleanup must not replace the error that caused it to run.
+ * @template T @param {() => Promise<T>} run @param {() => Promise<void>} cleanup */
+export async function withCleanup(run, cleanup) {
+  let failed = false;
+  try {
+    return await run();
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      await cleanup();
+    } catch (error) {
+      if (!failed) throw error;
+      console.error("smoke cleanup:", error);
+    }
+  }
+}
+
+/** @param {import("@playwright/test").BrowserContext} context @param {string} name @param {number} [ms] */
+function closeContext(context, name, ms = 30_000) {
+  return driverStep(`${name}: close context`, context.close(), ms);
+}
+
+/** @param {import("@playwright/test").BrowserContext} context @param {string} name */
+export function openPage(context, name) {
+  return driverStep(`${name}: open page`, context.newPage(), 30_000);
+}
+
+/** A case owns its context as soon as it opens, even if creating its first page fails.
+ * @template T
+ * @param {import("@playwright/test").Browser} browser
+ * @param {string} name
+ * @param {(context: import("@playwright/test").BrowserContext) => Promise<T>} run
+ * @param {import("@playwright/test").BrowserContextOptions} [options]
+ * @param {number} [closeMs] */
+export async function withContext(browser, name, run, options, closeMs) {
+  const opening = browser.newContext(options);
+  let context;
+  try {
+    context = await driverStep(`${name}: open context`, opening, 30_000);
+  } catch (error) {
+    // A timeout does not cancel creation. Dispose of a late context without running the case in it.
+    void opening.then((late) => closeContext(late, name, closeMs), () => {}).catch((cleanup) => {
+      console.error("smoke late-context cleanup:", cleanup);
+    });
+    throw error;
+  }
+  return withCleanup(async () => {
+    try {
+      return await run(context);
+    } catch (error) {
+      // Closing the context drops its requests from the suite's later failure report.
+      const loading = pending(context);
+      if (loading.length) console.log(`[${engine}] ${name}: still loading before context cleanup:\n${loading.join("\n")}`);
+      if (error instanceof Error && loading.length) {
+        const requests = [...inflight].filter(([, at]) => at.context === context).map(([request]) => request);
+        failedRequests.set(error, [...(failedRequests.get(error) ?? []), ...requests]);
+      }
+      throw error;
+    }
+  }, () => closeContext(context, name, closeMs));
+}
+
+/** @template T
+ * @param {import("@playwright/test").Browser} browser @param {string} name
+ * @param {(page: import("@playwright/test").Page) => Promise<T>} run @param {number} [closeMs] */
+export function withPage(browser, name, run, closeMs) {
+  return withContext(browser, name, async (context) => run(await openPage(context, name)), undefined, closeMs);
+}
+
 /**
  * Work under one budget of `ms` that stops for good. Each step has what is left of the budget; a
  * step that settles after the budget has ended fails as one that ran out, though its result came
@@ -218,6 +293,9 @@ const busyEnded = (page) =>
  * @type {Map<import("@playwright/test").Request, { at: number, context: import("@playwright/test").BrowserContext }>}
  */
 const inflight = new Map();
+/** Requests removed by case teardown, kept only for the failure that triggered it.
+ * @type {WeakMap<Error, import("@playwright/test").Request[]>} */
+const failedRequests = new WeakMap();
 /** This run's peak of requests in flight in one context (any origin, fulfilled ones too), how many were streams, and the one that made it (#1149). */
 let busiest = { requests: 0, streams: 0, url: "" };
 /** The page a request is for, or null for a service worker's, which has no frame. @param {import("@playwright/test").Request} r */
@@ -264,27 +342,39 @@ function trusting(browser) {
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (...args) => {
     const context = await newContext(...args);
-    await context.addInitScript(() => {
-      /** @type {{ createHTML: (html: string) => unknown } | undefined} */
-      let policy;
-      Object.defineProperty(window, "__html", { value: (/** @type {string} */ html) => {
-        // This init script also runs on redirect destinations where the test writes no markup.
-        policy ??= /** @type {any} */ (globalThis).trustedTypes?.createPolicy("smoke", { createHTML: (/** @type {string} */ html) => html });
-        return policy ? policy.createHTML(html) : html;
-      } });
-    });
+    try {
+      await driverStep("install smoke Trusted Types init script", context.addInitScript(() => {
+        /** @type {{ createHTML: (html: string) => unknown } | undefined} */
+        let policy;
+        Object.defineProperty(window, "__html", { value: (/** @type {string} */ html) => {
+          // This init script also runs on redirect destinations where the test writes no markup.
+          policy ??= /** @type {any} */ (globalThis).trustedTypes?.createPolicy("smoke", { createHTML: (/** @type {string} */ html) => html });
+          return policy ? policy.createHTML(html) : html;
+        } });
+      }));
+    } catch (error) {
+      // The caller never gets the context if its init script fails.
+      try {
+        await closeContext(context, "smoke Trusted Types setup");
+      } catch (cleanup) {
+        console.error("smoke cleanup:", cleanup);
+      }
+      throw error;
+    }
     return context;
   };
 }
 /**
  * What is still loading, oldest first, each with its context's and page's number, so a stalled
  * request can be told apart from the open streams that share its connections (#1149).
+ * @param {import("@playwright/test").BrowserContext} [only]
  */
-function pending() {
+function pending(only) {
   const now = Date.now();
   /** @type {Map<import("@playwright/test").BrowserContext, { n: number, pages: Map<import("@playwright/test").Page, number> }>} */
   const contexts = new Map();
   return [...inflight]
+    .filter(([, at]) => !only || only === at.context)
     .sort((a, b) => a[1].at - b[1].at)
     .map(([r, { at, context }]) => {
       let c = contexts.get(context);
@@ -301,11 +391,12 @@ function pending() {
  * is stuck) and a 10 s bound, and says how long the server took: a fast answer here while the browser's waited says the
  * browser held the request, a slow one or none says the server or the machine did (#1149). A
  * request the smoke routed itself goes to the server here.
+ * @param {import("@playwright/test").Request[]} [beforeCleanup]
  */
-async function again() {
+async function again(beforeCleanup = []) {
   /** @type {Map<string, Record<string, string>>} */
   const gets = new Map();
-  for (const r of inflight.keys()) {
+  for (const r of [...beforeCleanup, ...inflight.keys()]) {
     if (r.method() !== "GET" || r.resourceType() === "eventsource" || gets.has(r.url())) continue;
     // Headers fetch refuses to send, and ones the connection sets for itself.
     const headers = Object.fromEntries(Object.entries(r.headers()).filter(([name]) => !/^(host|connection|keep-alive|transfer-encoding|upgrade|expect|content-length)$/i.test(name)));
@@ -342,6 +433,30 @@ function entriesWhileRecordingAddresses() {
   return navigation?.entries().length ?? 0;
 }
 
+/** The launched browser owns every remaining context if a case's context.close stalls.
+ * @param {import("@playwright/test").Browser} browser
+ * @param {(browser: import("@playwright/test").Browser) => Promise<void>} run */
+export function withSmokeBrowser(browser, run) {
+  return withCleanup(async () => {
+    track(browser);
+    trusting(browser);
+    try {
+      await run(browser);
+    } catch (error) {
+      console.log(`[${engine}] still loading when it failed:\n${pending().join("\n") || "  nothing"}`);
+      const repeated = await again(error instanceof Error ? failedRequests.get(error) : undefined)
+        .catch((error) => [`  request diagnostic failed: ${error}`]);
+      console.log(`[${engine}] the same requests sent now, outside the browser (#1149):\n${repeated.join("\n") || "  nothing"}`);
+      console.log(`[${engine}] this run's peak of requests in flight in one context: ${busiest.requests} (${busiest.streams} streams), at ${busiest.url}`);
+      throw error;
+    }
+  }, async () => {
+    busiest = { requests: 0, streams: 0, url: "" };
+    inflight.clear();
+    await driverStep("close the smoke browser", browser.close(), 30_000);
+  });
+}
+
 /** @param {(browser: import("@playwright/test").Browser) => Promise<void>} run */
 export async function runSmoke(run) {
   await validateServer(base);
@@ -349,20 +464,7 @@ export async function runSmoke(run) {
   await httpChecks(base, check);
   for (engine of names) {
     const browser = steady(await engines[engine].launch({ headless: true }), { gateInitialWebKitLoad: true });
-    track(browser);
-    trusting(browser);
-    try {
-      await run(browser);
-    } catch (error) {
-      console.log(`[${engine}] still loading when it failed:\n${pending().join("\n") || "  nothing"}`);
-      console.log(`[${engine}] the same requests sent now, outside the browser (#1149):\n${(await again()).join("\n") || "  nothing"}`);
-      console.log(`[${engine}] this run's peak of requests in flight in one context: ${busiest.requests} (${busiest.streams} streams), at ${busiest.url}`);
-      throw error;
-    } finally {
-      busiest = { requests: 0, streams: 0, url: "" };
-      inflight.clear();
-      await browser.close();
-    }
+    await withSmokeBrowser(browser, run);
   }
   if (skipped.length) console.log(`\n${skipped.length} skipped`);
   console.log(failures.length ? `\n${failures.length} failed:\n${failures.join("\n")}` : "\nall passed");

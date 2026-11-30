@@ -1,7 +1,167 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { failedPartLink } from "./parts.mjs";
+import { withPage, withSmokeBrowser } from "./helpers.mjs";
+import { pageWrites } from "./page-writes.mjs";
+
+for (const stuck of ["route", "close"]) {
+  test(`whole-place write names its stuck ${stuck} and starts cleanup within the bound`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const never = new Promise(() => {});
+    let closing = 0;
+    let failure;
+    let browserClosed = false;
+    let contextOpen = false;
+    const routes = [];
+    const context = {
+      on() {},
+      async addInitScript() {},
+      async newPage() { return own; },
+      async close() {
+        closing++;
+        if (stuck === "close") await never;
+        contextOpen = false;
+      },
+    };
+    const own = {
+      async route(_match, handle) {
+        if (stuck === "route") await never;
+        routes.push(handle);
+      },
+      async goto() {},
+      async evaluate() { return { path: "/news", hash: "#briefing" }; },
+      async click() {
+        await routes[1]({ request: () => ({ headers: () => ({ corten: "page" }) }), async fulfill() {} });
+      },
+      async waitForFunction() {},
+    };
+    const browser = {
+      async newContext() { contextOpen = true; return context; },
+      async close() { browserClosed = true; contextOpen = false; },
+    };
+    const shared = { async evaluate() { return true; } };
+    void withSmokeBrowser(browser, (managed) => pageWrites(shared, managed)).catch((error) => { failure = error; });
+    await nextTurn();
+    t.mock.timers.tick((stuck === "route" ? 5000 : 30_000) - 1);
+    await nextTurn();
+    assert.equal(failure, undefined);
+    assert.equal(contextOpen, true);
+    assert.equal(browserClosed, false);
+    t.mock.timers.tick(1);
+    await nextTurn();
+    assert.ok(failure, "the case must reject without waiting for the stuck driver call");
+    assert.match(failure.message, stuck === "route" ? /whole-place.*install.*\/whole-write/ : /whole-place.*close context/);
+    assert.equal(closing, 1);
+    assert.equal(browserClosed, true);
+    assert.equal(contextOpen, false);
+  });
+}
+
+test("Trusted Types init that never acknowledges closes its context before the case opens a page", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const init = Promise.withResolvers();
+  let pages = 0, closed = 0, browserClosed = false, failure;
+  const context = {
+    on() {},
+    addInitScript() { return init.promise; },
+    async newPage() { pages++; },
+    async close() { closed++; },
+  };
+  const browser = { async newContext() { return context; }, async close() { browserClosed = true; } };
+  void withSmokeBrowser(browser, (managed) => withPage(managed, "init control", async () => {
+    assert.fail("a context whose init script stalled cannot run the case");
+  })).catch((error) => { failure = error; });
+  await nextTurn();
+  t.mock.timers.tick(4999);
+  await nextTurn();
+  assert.equal(failure, undefined);
+  assert.equal(closed, 0);
+  t.mock.timers.tick(1);
+  await nextTurn();
+  assert.ok(failure, "the case must reject without waiting for the stuck init script");
+  assert.match(failure.message, /install smoke Trusted Types init script timed out after 5000 ms/);
+  assert.equal(pages, 0);
+  assert.equal(closed, 1);
+  assert.equal(browserClosed, true);
+  init.reject(new Error("init command rejected after the close"));
+  await nextTurn();
+});
+
+for (const stuck of ["context", "page"]) {
+  test(`owned page never enters the case after a stalled ${stuck} opens late`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const opening = Promise.withResolvers();
+    let pages = 0, closed = 0;
+    const page = {};
+    const context = {
+      newPage() { pages++; return stuck === "page" ? opening.promise : Promise.resolve(page); },
+      async close() { closed++; },
+    };
+    const browser = { newContext: () => stuck === "context" ? opening.promise : Promise.resolve(context) };
+    const failed = assert.rejects(withPage(browser, "owned open", async () => {
+      assert.fail("late setup cannot run the case");
+    }), new RegExp(`owned open: open ${stuck} timed out after 30000 ms`));
+    await nextTurn();
+    t.mock.timers.tick(30_000);
+    await failed;
+    assert.equal(closed, stuck === "page" ? 1 : 0);
+    opening.resolve(stuck === "page" ? page : context);
+    await nextTurn();
+    assert.equal(closed, 1);
+    assert.equal(pages, stuck === "page" ? 1 : 0);
+  });
+}
+
+test("owned page closes after a successful case and after a rejected case; cleanup cannot mask the rejection", async (t) => {
+  const page = {};
+  const original = new Error("case rejected");
+  const cleanup = new Error("close rejected");
+  const report = t.mock.method(console, "error", () => {});
+  const calls = [];
+  const context = {
+    async newPage() { calls.push("page"); return page; },
+    async close() {
+      calls.push("close");
+      if (calls.includes("failed case")) throw cleanup;
+    },
+  };
+  const browser = { async newContext() { calls.push("context"); return context; } };
+  assert.equal(await withPage(browser, "success", async (opened) => {
+    assert.equal(opened, page);
+    calls.push("passed case");
+    return "receipt";
+  }), "receipt");
+  await assert.rejects(withPage(browser, "failure", async () => {
+    calls.push("failed case");
+    throw original;
+  }), (error) => error === original);
+  assert.deepEqual(calls, ["context", "page", "passed case", "close", "context", "page", "failed case", "close"]);
+  assert.deepEqual(report.mock.calls.map((call) => call.arguments), [["smoke cleanup:", cleanup]]);
+});
+
+test("failure reporting still diagnoses a request dropped by closing its owned context", async (t) => {
+  const context = Object.assign(new EventEmitter(), {
+    async newPage() { return {}; },
+    async addInitScript() {},
+    async close() { this.emit("close"); },
+  });
+  const browser = { async newContext() { return context; }, async close() {} };
+  const error = new Error("case rejected with a request in flight");
+  const url = "http://127.0.0.1/pending-smoke-fixture";
+  const output = t.mock.method(console, "log", () => {});
+  const retry = t.mock.method(globalThis, "fetch", async () => new Response("answer"));
+  await assert.rejects(withSmokeBrowser(browser, (managed) => withPage(managed, "diagnostics", async () => {
+    context.emit("request", {
+      method: () => "GET", resourceType: () => "fetch", url: () => url, headers: () => ({}),
+    });
+    throw error;
+  })), (actual) => actual === error);
+  assert.equal(retry.mock.callCount(), 1);
+  assert.equal(retry.mock.calls[0].arguments[0], url);
+  assert.match(output.mock.calls[0].arguments[0], /diagnostics: still loading before context cleanup:[\s\S]*GET .*pending-smoke-fixture/);
+});
 
 for (const pending of ["context", "page"]) {
   test(`failed-part setup closes its context when opening the ${pending} times out`, async (t) => {
