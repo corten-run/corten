@@ -1671,18 +1671,15 @@ async fn the_answers_before_one_given_up_wait_for_their_client_on_both_connectio
 /// How many handlers each connection runs for a client that sends requests and reads nothing,
 /// which is where the two differ most in what an app is asked to do: hyper's flushes each
 /// answer before it reads the next request, so it runs one handler beyond what the socket
-/// takes; Corten's runs handlers until 16 KiB of answers are written and not taken
-/// ([`crate::h1::FLUSH_AT`]). Over a pipe that holds 64 bytes, with 400 requests sent, that is
-/// one handler against as many as 16 KiB and the pipe's 64 bytes hold of an app's `hi` with
-/// the headers an app sends unless it says otherwise, whether the handler waits or not and
-/// whether the requests come together or one every 10 ms: 24 for the answer of 697 bytes a
-/// build with the crate's default features writes, and 23 for the 720 bytes of a build with
-/// every feature. (`tests::h1` holds the bound for answers with no header of the app's, where
-/// the same 16 KiB is 213 handlers, and 219 for an answer with no body.)
+/// takes. Over a pipe that holds 64 bytes, not enough for a single answer, Corten's stops
+/// after 16 handlers whether the handler waits or not and whether the requests come together
+/// or one every 10 ms. The app's answer is small enough for the count to bind before the
+/// buffer's byte limit.
 #[tokio::test(start_paused = true)]
 async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection_and_not_on_hypers() {
     const PIPE: usize = 64;
     const SENT: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let mut counts = Vec::new();
     for waits in [false, true] {
         for together in [true, false] {
             let mut ahead = Vec::new();
@@ -1728,29 +1725,22 @@ async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection
                 });
                 tokio::time::sleep(Duration::from_secs(8)).await;
                 let ran = ran.load(SeqCst);
-                let name =
-                    format!("own: {own}, the handler waits: {waits}, requests together: {together}, an answer of {each} bytes");
-                if own {
-                    // Every handler but the last began with less than 16 KiB of answers unsent
-                    // beyond what the pipe took.
-                    let bound = (crate::h1::FLUSH_AT + PIPE).div_ceil(each);
-                    assert_eq!(ran, bound, "{name}");
-                } else {
-                    assert_eq!(ran, 1, "{name}");
-                }
                 ahead.push((each, ran));
                 writer.abort();
+                assert!(writer.await.unwrap_err().is_cancelled());
                 drop(reads);
             }
             // The same answer from both, of a length that is the build's: its features say which
             // headers an app sends.
             let name = format!("the handler waits: {waits}, requests together: {together}");
             assert!(ahead[0].0 == ahead[1].0 && (600..=800).contains(&ahead[0].0), "{name}: {ahead:?}");
-            assert!((21..=28).contains(&ahead[1].1), "{name}: {ahead:?}");
+            assert!(ahead[0].0 > PIPE && ahead[0].0 * 16 < crate::h1::FLUSH_AT, "{name}: {ahead:?}");
             println!(
                 "{name}: an answer of {} bytes, {} handler on hyper's connection, {} on Corten's",
                 ahead[0].0, ahead[0].1, ahead[1].1
             );
+            counts.push((ahead[0].1, ahead[1].1));
         }
     }
+    assert_eq!(counts, [(1, 16); 4], "handler counts with and without a wait, together and spaced");
 }

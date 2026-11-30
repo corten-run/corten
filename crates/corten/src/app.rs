@@ -1287,9 +1287,9 @@ impl<M: Middleware> App<M> {
     /// head hyper writes, which is not a promise of hyper's bytes for every answer. Every limit
     /// here holds as it does with hyper: [`App::header_timeout`], [`App::send_timeout`],
     /// [`App::max_request_head`], [`App::max_connections`], the [deadline](App::deadline) and
-    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): the answers
-    /// to requests that arrived together (pipelined) leave in one write, where hyper writes each
-    /// as it is made, and their handlers run before the answers ahead of them have gone (the
+    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): small, ready
+    /// answers to requests that arrived together (pipelined) can share a write, where hyper writes
+    /// each as it is made, and their handlers can run before earlier answers have gone (the
     /// next paragraph); an answer's trailers are not sent; a head refused at the limit, or
     /// before its end has come, may be refused with the other of 400 and 431, or sooner or
     /// later; an answer whose body fails after more than a buffer of it was ready is cut short
@@ -1300,24 +1300,17 @@ impl<M: Middleware> App<M> {
     /// it that had not been sent; an answer cut short because its client closed its side while
     /// none of it waited is cut after more of it, or less, than hyper sends; and a client that
     /// pipelines requests and reads no answer holds more of the server's memory than it does
-    /// with hyper, which is why this is off unless an app asks
-    /// (`docs/design.md#choice-own-http1`, with what was measured and what would make it the
-    /// default). Behind a proxy that does not pipeline, that last does not arise.
+    /// with hyper, in the kernel's socket buffers: about 4 KB a connection in the one flood
+    /// measured (`docs/design.md#choice-own-http1`, with what was measured and what would make
+    /// this the default). Behind a proxy that does not pipeline, that last does not arise.
     ///
-    /// **Handlers run ahead of a client that does not read.** hyper begins a request only when
-    /// the socket has taken the answers before it, so for a client that sends requests and
-    /// reads no answer it runs one handler beyond what the socket takes. With this on, handlers
-    /// run for the requests such a client has sent until 16 KiB of their answers are written
-    /// and not taken, whatever the client reads. That bound is in bytes of answers, not in
-    /// requests: the connection also stops after 16 requests to let other tasks run, but that
-    /// holds the handlers to 16 only where all of them had been read and none of their handlers
-    /// waited, and a handler that waits, as any that does work does, begins the count again. So
-    /// how many run on one connection is 16 KiB over the length of an answer. Measured for a
-    /// client that reads nothing: 24 handlers for an answer of 697 bytes (two bytes of text with
-    /// the headers an app sends unless it says otherwise; 23 where every feature of the crate
-    /// is on, which makes that answer 720 bytes) where hyper ran 1, and 213 and 219 for
-    /// answers of 77 and 75 bytes, the shortest there are. Any of them can be
-    /// for a request whose answer is never sent, which hyper would not have begun. An app whose
+    /// **Handlers run ahead of a client that does not read.** For requests without a body,
+    /// hyper flushes each answer before it begins the next request. With this on, the server
+    /// can finish up to 16 answers before it must drain and flush them to the transport before
+    /// beginning another request. The count holds across handler waits and partial writes, and
+    /// the 16 KiB buffer threshold can require a flush sooner. A flush says the transport took
+    /// the bytes, not that the client read them. A handler can still run for a request whose
+    /// answer is never sent, which hyper would not have begun. An app whose
     /// handlers for requests without a body are costly, or change something, should leave this
     /// off or bound that work itself (for each client, or by how much runs at once), unless its
     /// clients reach it through a proxy that does not pipeline.
