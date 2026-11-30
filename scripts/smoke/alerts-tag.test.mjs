@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { chromium, firefox } from "@playwright/test";
 import { retrying } from "../steady.mjs";
-import { alertsReadFixture, askingInPlace, captureAlertsDraw, pageRefresh } from "./page-refresh.mjs";
+import { alertsReadFixture, askingInPlace, captureAlertsDraw, pageRefresh, wholeAlertsNavigation } from "./page-refresh.mjs";
 import { base, within } from "./helpers.mjs";
 
 for (const [name, wrong] of [
@@ -232,6 +232,74 @@ test("a cleanup failure does not replace the original alerts failure", async (t)
   };
   await assert.rejects(pageRefresh(page, false, false, [], false), (error) => error === first);
   assert.ok(logged.mock.calls.some(({ arguments: args }) => args.includes(cleanup)));
+});
+
+test("a late alerts visit is seeded once and its real reread must stay in the document", { timeout: 30_000 }, async (t) => {
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const runtime = readFileSync(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
+  for (const mode of ["delayed", "no reread", "document fallback"]) await t.test(mode, async () => {
+    const hits = [];
+    let wrote = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/corten.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(runtime);
+      res.setHeader("content-type", "text/html");
+      if (req.url === "/start") return res.end('<!doctype html><head><script type="module" src="/corten.js"></script></head><main>Start</main>');
+      const saving = req.url === "/smoke/alerts/saving?saved=1";
+      if (!saving && req.url !== "/alerts?saved=1") return res.writeHead(404).end();
+      const kind = saving ? "seed" : req.headers.purpose === "prefetch" ? "prefetch" : req.headers.corten ?? "document";
+      hits.push({ kind, ms: performance.now() - wrote });
+      const status = saving || performance.now() - wrote < 1500 ? "Saving..." : "Saved.";
+      const tag = saving && mode !== "no reread" ? '<noscript data-corten-read-again="1" data-corten-head></noscript>' : "";
+      const main = `<p id="alert-status">${status}</p>`;
+      if (req.headers.corten === "nav") {
+        if (saving || mode !== "document fallback") res.setHeader("corten-page", "1");
+        return res.end(`${tag}${main}`);
+      }
+      res.end(`<!doctype html><main>${main}</main>`);
+    });
+    await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+    let page;
+    try {
+      page = await browser.newPage();
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const url = `${origin}/alerts?saved=1`;
+      await page.goto(`${origin}/start`);
+      if (mode === "delayed") await page.evaluate((target) => {
+        const fetchPage = window.fetch;
+        let first = true;
+        window.fetch = async (input, init) => {
+          if (first && String(input) === target && new Headers(init?.headers).get("corten") === "nav") {
+            first = false;
+            const prefetch = await fetchPage(input, { headers: { corten: "nav", purpose: "prefetch" } });
+            await prefetch.text();
+            await new Promise(resolve => setTimeout(resolve, 2500));
+          }
+          return fetchPage(input, init);
+        };
+      }, url);
+      wrote = performance.now() - (mode === "delayed" ? 0 : 1500);
+      if (mode === "no reread") {
+        await assert.rejects(wholeAlertsNavigation(page, url), /no successful alerts read after the seeded navigation/);
+        assert.deepEqual(hits.map(hit => hit.kind), ["seed"]);
+        return;
+      }
+      const { initial, final } = await wholeAlertsNavigation(page, url);
+      assert.equal(initial.status, "Saving...");
+      assert.equal(final.status, "Saved.");
+      assert.equal(final.at, url);
+      assert.deepEqual(hits.map(hit => hit.kind), mode === "delayed" ? ["prefetch", "seed", "nav"] : ["seed", "nav", "document"]);
+      assert.equal(final.sameDocument, mode === "delayed");
+      if (mode === "delayed") {
+        assert.ok(hits[1].ms > 1500, "navigation must reach the renderer after the write lag");
+        assert.ok(initial.key);
+        assert.equal(final.key, initial.key);
+        assert.equal(final.entries, initial.before + 1);
+      }
+    } finally {
+      try { await page?.close(); } finally { await new Promise((closed) => server.close(closed)); }
+    }
+  });
 });
 
 test("only the asking tag drawn into the original slot counts", { timeout: 30_000 }, async (t) => {
