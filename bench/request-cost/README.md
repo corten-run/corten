@@ -452,10 +452,13 @@ The probe is shaped as the placement kit asks of a plan's probe
 can name it for these requests rather than write another: its binary is called `probe` and it
 takes Corten from `../work/crates/corten`. It is started as `<bin> <port> <configuration>`, says
 `READY` on standard error once it listens, and `PROBE_ALLOCATOR` makes it refuse to start under
-another allocator, which a plan's `probe.start` would have to say. No placement run has been
-made with it, so the spread such a run records has not been recorded for this probe. Until one
-is, a difference between two commits of a few tens of instructions, as the 32 to 37 above, may
-be where the code was placed and not the change.
+another allocator, which a plan's `probe.start` would have to say. Three placement plans have
+been run with it, all on Corten's own HTTP/1.1 connection
+([design Choice 78](../../docs/design.md#choice-own-http1) gives their readings; their records
+are under the tag `evidence/own-http1-on-off-2361`), and each declared that it records no
+placement spread. So the spread such a run records has still not been recorded for this probe.
+Until one is, a difference between two commits of a few tens of instructions, as the 32 to 37
+above, may be where the code was placed and not the change.
 
 ## The hosted job
 
