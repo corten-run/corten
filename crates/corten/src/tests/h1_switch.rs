@@ -325,7 +325,9 @@ async fn kept_markers() -> Vec<(bool, ::http::Extensions)> {
 async fn a_101_with_another_requests_marker_of_either_kind_is_refused_on_both_connections() {
     let markers = kept_markers().await;
     for own in [false, true] {
-        for (from_own, marker) in markers.iter().map(|(from_own, marker)| (Some(*from_own), Some(marker.clone()))).chain([(None, None)]) {
+        for (from_own, marker) in
+            markers.iter().map(|(from_own, marker)| (Some(*from_own), Some(marker.clone()))).chain([(None, None)])
+        {
             let route = get(|| async { (StatusCode::SWITCHING_PROTOCOLS, [("connection", "upgrade"), ("upgrade", "echo")], "") });
             let app =
                 routes(Table::new().route("/bare", route)).layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
@@ -337,11 +339,8 @@ async fn a_101_with_another_requests_marker_of_either_kind_is_refused_on_both_co
             let server = Server::start(app, own, None);
             for offers in [false, true] {
                 let mut client = server.client();
-                let request = if offers {
-                    ask("/bare", "echo", "")
-                } else {
-                    "GET /bare HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned()
-                };
+                let request =
+                    if offers { ask("/bare", "echo", "") } else { "GET /bare HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned() };
                 client.write_all(request.as_bytes()).await.unwrap();
                 let answer = head(&mut client).await;
                 let refused = from_own.is_some() || (own && offers);
@@ -1735,11 +1734,12 @@ async fn a_websocket_version_rewritten_by_a_layer_is_checked_on_the_wire() {
                 let started = started.clone();
                 async move { upgrade.websocket(move |_, _| async move { started.send(()).unwrap() }) }
             });
-            let app =
-                routes(Table::new().route("/switch", route)).layer(tower::util::MapRequestLayer::new(move |mut req: Request<Body>| {
+            let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapRequestLayer::new(
+                move |mut req: Request<Body>| {
                     req.headers_mut().insert(header::SEC_WEBSOCKET_VERSION, HeaderValue::from_static(rewritten));
                     req
-                }));
+                },
+            ));
             let server = Server::start(app, own, None);
             let mut client = server.client();
             let fields = format!("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: {wire}\r\n");

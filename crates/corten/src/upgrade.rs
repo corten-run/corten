@@ -408,7 +408,12 @@ impl WebSocketKey {
     fn offers(&self, selected: &HeaderValue) -> bool {
         let Ok(selected) = selected.to_str() else { return false };
         token(selected)
-            && self.subprotocols.iter().filter_map(|line| line.to_str().ok()).flat_map(protocols).any(|offered| offered == selected)
+            && self
+                .subprotocols
+                .iter()
+                .filter_map(|line| line.to_str().ok())
+                .flat_map(protocols)
+                .any(|offered| offered == selected)
     }
 }
 

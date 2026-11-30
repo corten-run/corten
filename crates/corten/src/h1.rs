@@ -1183,7 +1183,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             const INVALID: Option<&str> = Some("a 101 did not carry a valid switch for its current request");
             match &self.switch {
                 Some(SwitchRequest::Upgrade(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
-                Some(SwitchRequest::Upgrade(offer)) if !offer.selects(answer) => refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID),
+                Some(SwitchRequest::Upgrade(offer)) if !offer.selects(answer) => {
+                    refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID)
+                }
                 Some(SwitchRequest::Upgrade(_)) => {
                     if let Some(feed) = &self.feed {
                         if let Asks::Dropped { ready, took } = feed.looks(cx) {
