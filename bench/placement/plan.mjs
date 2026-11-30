@@ -50,7 +50,7 @@ const FIELDS = {
   probe: ["dir", "tree", "toolchain", "env", "build", "binary", "start"],
   host: ["cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
   workload: ["name", "declared", "request", "status", "mask", "K", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "expect"],
-  request: ["path", "headers", "method", "body", "chunked", "batch", "script"],
+  request: ["path", "headers", "method", "body", "chunked", "batch", "script", "countStatus"],
 };
 const unknown = (o, kind, at) => (o !== null && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).filter((k) => !FIELDS[kind].includes(k)).map((k) => `${at}: "${k}" is not a field of a plan`) : []);
 
@@ -95,6 +95,8 @@ export function problems(plan, { historical = false } = {}) {
     const { script, ...request } = r;
     why.push(...requestProblems(historical && relative(script) ? request : r).map((x) => `${at}: ${x}`));
     const statusProblem = wireStatusProblem(r, w.status);
+    if (!historical && w.status >= 400 && w.status <= 599 && r.countStatus === undefined)
+      bad(`${at}: a timed refusal needs request.countStatus set to its exact status`);
     if (!int(w.status, 100) || w.status > 599) bad(`${at}: status`);
     else if (statusProblem) bad(`${at}: status: ${statusProblem}`);
     if (w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot"`);

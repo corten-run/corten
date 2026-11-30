@@ -17,7 +17,8 @@ import { fileURLToPath } from "node:url";
 import { cases } from "../request-cost/requests.mjs";
 import { capture, compare, create, handoff, masked, Refusal, sha256, turn } from "./answers.mjs";
 import { starts } from "./mask.mjs";
-import { readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
+import { problems } from "./plan.mjs";
+import { checkScript, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "placement-answers-")));
@@ -539,6 +540,49 @@ test("a handoff binds the outcome, diff.txt and bodies.txt: a regular file put i
 });
 
 const RESULT = "RESULT 100 0 0 0 0 0\n", PERF = "12345,,cycles:u,1000,100.00,,\n";
+test("an error workload must bind its exact timed status; ordinary GET scripts stay byte-identical", () => {
+  const plan = JSON.parse(readFileSync(join(here, "example/plan.json")));
+  const w = plan.workloads[0], r = w.request, original = readFileSync(join(here, "get.lua"));
+  assert.deepEqual(requestScript(r), original);
+  w.status = 404;
+  assert(problems(plan).some(x => x.includes("needs request.countStatus")));
+  assert.deepEqual(problems(plan, { historical: true }), []);
+  r.countStatus = 404;
+  assert.deepEqual(problems(plan), []);
+  assert.throws(() => checkScript(r, original), /not the kit's script/);
+  const exact = requestScript(r);
+  assert.equal(checkScript(r, exact), null); // No change to the pre-turn single GET capture.
+  r.countStatus = 500;
+  assert(problems(plan).some(x => x.includes("must match")));
+  assert.throws(() => checkScript(r, exact), /not the kit's script/);
+  for (const invalid of [200, 600, 404.5, "404", null]) {
+    r.countStatus = invalid;
+    assert(problems(plan).length);
+    assert.throws(() => requestScript(r), /invalid request.countStatus/);
+  }
+});
+
+test("wrk distinguishes the expected refusal from another error or an unexpected success", {
+  skip: process.env.CORTEN_TEST_WRK !== "1" && "set CORTEN_TEST_WRK=1 on a host with wrk",
+}, async () => {
+  const dir = fresh(), script = join(dir, "request.lua");
+  writeFileSync(script, requestScript({ path: "/", headers: [], countStatus: 404 }));
+  for (const other of [404, 500, 200]) {
+    let n = 0;
+    const s = await serving((_, res) => {
+      res.writeHead(++n === 5 ? other : 404, { "Content-Length": "1" });
+      res.end("3");
+    });
+    try {
+      const output = await new Promise((resolve, reject) => execFile("wrk",
+        ["-t2", "-c4", "-d1s", "-s", script, `http://127.0.0.1:${s.port}/`], { timeout: 10000 },
+        (err, stdout) => err ? reject(err) : resolve(Buffer.from(stdout))));
+      assert(n > 5);
+      if (other === 404) assert(Number(turn(Buffer.from(PERF), output, "cycles:u", "loopback").requests) > 5);
+      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"), /errors in loopback/);
+    } finally { await s.close(); }
+  }
+});
 test("a turn is recorded only from exactly one complete RESULT line of decimal counts and each event once, a count above zero at 100%", () => {
   const ok = (perf, wrk, events = "cycles:u") => turn(Buffer.from(perf, "latin1"), Buffer.from(wrk, "latin1"), events, "pair 1 base");
   const no = (perf, wrk, word, events) => assert.throws(() => ok(perf, wrk, events), (e) => e instanceof Refusal && e.message.includes(word), `${word}: ${JSON.stringify([perf, wrk])}`);

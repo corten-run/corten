@@ -50,7 +50,7 @@ for case in "$@"; do
     answers|failed|limit|zero)
         wire=$(env -i PATH="$PATH" timeout -k 5 30 node "$KIT/answers.mjs" wire selftest "$PL/plan.json" "$W" "$PL/request.lua") \
             || bad "cannot check the request script"
-        [ -z "$wire" ] || bad "answers, failed, limit and zero require the default GET request"
+        [ -z "$wire" ] && cmp -s "$PL/request.lua" "$KIT/get.lua" || bad "answers, failed, limit and zero require the default GET request"
         break ;;
     esac
 done
@@ -98,6 +98,8 @@ for case in "$@"; do
             || { tail -5 "$out/same.log"; bad "the probe's body under other headers did not stop the placement with a diff.txt ending in its bodies same line (exit $rc, rows $(rows "$out/same"))"; }
         echo "answers: the probe's body under other headers stopped the placement before any turn (exit $rc, no counts file), its difference ending: $(tail -n 1 "$out/same/answers/diff.txt")" ;;
     failed)
+        CORTEN_TEST_WRK=1 node --test --test-name-pattern='wrk distinguishes the expected refusal' "$KIT/answers.test.mjs" \
+            || bad "wrk did not account for each expected refusal"
         run "$out/failed" /no-such-path 404 "$B/base-p$first"; rc=$?
         [ $rc != 0 ] && grep -q "errors in pair" "$out/failed.log" && [ "$(rows "$out/failed")" = 0 ] \
             || { tail -5 "$out/failed.log"; bad "failed requests did not stop the turn (exit $rc, rows $(rows "$out/failed"))"; }
