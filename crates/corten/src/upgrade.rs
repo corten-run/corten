@@ -187,7 +187,7 @@ impl Upgrade {
         } else {
             HeaderValue::from_str(item).expect("a validated protocol is a header value")
         };
-        let websocket_key = websocket_key(&parts.headers).cloned();
+        let websocket_key = websocket_key(&parts.headers, on.wire_key()).cloned();
         Ok(Upgrade { on, protocol, websocket, websocket_key })
     }
 
@@ -226,13 +226,9 @@ impl Upgrade {
                     .with_status(StatusCode::BAD_REQUEST))
             }
         };
-        let offered = match &self.on {
-            On::Hyper(request, _) => &request.0.websocket_key,
-            On::Native(native) => &native.0.websocket_key,
-        };
         // A layer may have changed the request's key. The helper answers the key it was given;
         // the connection always checks the one that came over the wire.
-        let accepted = match offered {
+        let accepted = match self.on.wire_key() {
             Some(original) if original.key == *key => original.accept().clone(),
             _ => accept_value(key),
         };
@@ -306,6 +302,15 @@ where
 enum On {
     Hyper(HyperRequest, OnUpgrade),
     Native(Native),
+}
+
+impl On {
+    fn wire_key(&self) -> Option<&WebSocketKey> {
+        match self {
+            Self::Hyper(request, _) => request.0.websocket_key.as_ref(),
+            Self::Native(native) => native.0.websocket_key.as_ref(),
+        }
+    }
 }
 
 /// This request's offer on the own connection, which starts its work on the socket.
@@ -506,7 +511,7 @@ impl<W> Offer<W> {
     fn new(headers: &HeaderMap) -> Self {
         Self {
             protocols: Selection::from_headers(headers),
-            websocket_key: websocket_key(headers).ok().map(|key| WebSocketKey { key: key.clone(), accepted: OnceLock::new() }),
+            websocket_key: websocket_key(headers, None).ok().map(|key| WebSocketKey { key: key.clone(), accepted: OnceLock::new() }),
             pending: Mutex::new(Pending::Open),
         }
     }
@@ -596,11 +601,16 @@ enum BadHandshake {
     Version,
 }
 
-fn websocket_key(headers: &HeaderMap) -> Result<&HeaderValue, BadHandshake> {
+fn websocket_key<'a>(headers: &'a HeaderMap, validated: Option<&WebSocketKey>) -> Result<&'a HeaderValue, BadHandshake> {
     if single_header(headers, header::SEC_WEBSOCKET_VERSION).is_none_or(|version| version.as_bytes() != b"13") {
         return Err(BadHandshake::Version);
     }
     let key = single_header(headers, header::SEC_WEBSOCKET_KEY).ok_or(BadHandshake::Key)?;
+    // Multiplicity and version belong to the current request. Only the base64 alphabet and
+    // padding are already known when its key is byte-for-byte the validated wire value.
+    if validated.is_some_and(|wire| wire.key == *key) {
+        return Ok(key);
+    }
     let [first @ .., last, b'=', b'='] = key.as_bytes() else { return Err(BadHandshake::Key) };
     // The final sextet of the base64 of 16 bytes has two data bits and four zero pad bits.
     if first.len() == 21
