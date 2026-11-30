@@ -656,7 +656,7 @@ fn keyed_private(headers: &mut HeaderMap) {
 /// response (the router's `404`, `405`, `501` and named post's `400`, a typed [`crate::Refused`]
 /// whoever returned it, a panic or a passed deadline, a static file the version lacks), and
 /// [`unshared_in_place_of`] for one sent in the place of an answer Corten could not send (a page
-/// it could not fill or keep, a debug build's diagnostic), which keeps that answer's `NoStore`. A
+/// it could not fill, a debug build's diagnostic), which keeps that answer's `NoStore`. A
 /// typed rejection ([`crate::extract::BodyRejection`], the form's and the path's) marks itself as
 /// it becomes a response, and every extractor's rejection is marked where the handler or the error
 /// page meets it too. The audit of these places is in #1890; `tests::cache` checks each one and
