@@ -2400,7 +2400,7 @@ async fn a_switch_behind_answers_past_the_write_threshold_is_not_read_until_they
     use crate::h1::{FLUSH_AT, PARSED};
     use std::sync::atomic::AtomicUsize;
     const PIECE: usize = 6 * 1024;
-    assert!(2 * PIECE < FLUSH_AT && 3 * PIECE >= FLUSH_AT, "the third answer crosses the threshold");
+    const { assert!(2 * PIECE < FLUSH_AT && 3 * PIECE >= FLUSH_AT, "the third answer crosses the threshold") };
     let flush = Arc::new(Flush::default());
     flush.set(3);
     let (handled, asked) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
