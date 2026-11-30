@@ -323,6 +323,10 @@ export function validateState(s, round, options) {
   if (s.quietBootstrap !== undefined)
     assert.ok([true, "after-start", "prelogin"].includes(s.quietBootstrap) && dedicated
       && (s.control?.monitor || s.fleet.single?.offlineHandoff), "quiet bootstrap requires a registered group");
+  if (Object.hasOwn(s, "rootSessionDiagnostic"))
+    assert.ok(s.rootSessionDiagnostic === true && dedicated && s.group === "catalog-page"
+      && s.fleet.single?.group === s.group && !s.fleet.single.offlineHandoff && s.control?.monitor
+      && s.quietBootstrap === "prelogin", "root session diagnostic requires monitored single Catalog prelogin");
   if (s.fleet?.single?.offlineHandoff && (s.control || s.status !== "reserved"))
     assert.ok(s.control && !s.control.monitor && s.quietBootstrap === "prelogin",
     "offline handoff requires the prelogin policy and no monitor");
@@ -674,6 +678,129 @@ const observeRootManager = `    echo "root-manager: querying ActiveState" >&2
     [[ "$main_pid" =~ ^[0-9]{1,10}$ ]] || { echo "root-manager: invalid MainPID" >&2; exit 1; }
     echo "root-manager: ActiveState=$state MainPID=$main_pid" >&2`;
 
+// The guardian archive namespace admits only its own records. Compare in memory
+// against the live source of those records and emit only fixed classes/counts.
+function rootSessionDiagnostic(s) {
+  return String.raw`    import pathlib, re, select, stat, subprocess
+    def diagnostic():
+        end = min(observed + 1_000_000_000, (int(sys.argv[1]) + ${(rootManagerDrainSeconds + rootManagerCheckSeconds) * 1_000_000}) * 1000)
+        def remaining():
+            seconds = (end - time.monotonic_ns()) / 1e9
+            if seconds <= 0:
+                raise TimeoutError
+            return seconds
+        def boot_id():
+            with open("/proc/sys/kernel/random/boot_id", "rb") as stream:
+                raw = stream.read(38)
+            assert re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\n", raw)
+            return raw[:-1].decode("ascii")
+        def registrations(boot):
+            scopes = {}
+            root = pathlib.Path("/run/corten-bench-control-${s.token}")
+            info = root.lstat()
+            assert stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077
+            with os.scandir(root) as entries:
+                names = []
+                for index, entry in enumerate(entries):
+                    assert index < 256
+                    if re.fullmatch(r"registration-[0-9a-f]{32}\.json", entry.name):
+                        names.append(entry.name)
+                        assert len(names) <= 32
+            for name in names:
+                remaining()
+                fd = os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077 and info.st_nlink == 1
+                    raw = stream.read(65537)
+                    assert len(raw) == info.st_size and len(raw) <= 65536
+                value = json.loads(raw)
+                invocation, session, first = value["invocation"], value["session"], value["first"]
+                assert [invocation[k] for k in ("schema", "round", "commit", "token", "id", "purpose")] == [
+                    "benchmark-control-invocation/v1", "${s.round}", "${s.commit}", "${s.token}",
+                    name.removeprefix("registration-").removesuffix(".json"), "bootstrap"]
+                assert value["host"]["bootId"] == first["bootId"] == boot
+                assert re.fullmatch(r"[1-9][0-9]{0,19}", first["monoNs"]) and int(first["monoNs"]) <= observed
+                scope, at = session["scope"], int(first["monoNs"])
+                assert re.fullmatch(r"/user\.slice/user-0\.slice/session-c?[1-9][0-9]{0,19}\.scope", scope)
+                assert first["scope"]["path"] == scope and first["scope"]["exists"] is True
+                scopes[scope] = max(scopes.get(scope, 0), at)
+            return scopes
+        def session_properties(session_id):
+            remaining()
+            keys = ("Id", "User", "Scope", "State", "TimestampMonotonic")
+            with subprocess.Popen(["loginctl", "--no-pager", "--all", *("--property=" + key for key in keys),
+                                   "show-session", session_id],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+                data = bytearray()
+                try:
+                    while len(data) <= 1024:
+                        if not select.select([child.stdout], [], [], remaining())[0]:
+                            raise TimeoutError
+                        chunk = os.read(child.stdout.fileno(), 1025 - len(data))
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                    assert len(data) <= 1024 and child.wait(timeout=remaining()) == 0
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            lines = data.decode("ascii").splitlines()
+            props = dict(line.split("=", 1) for line in lines)
+            assert len(lines) == len(keys) and props.keys() == set(keys)
+            assert props["Id"] == session_id and props["User"] == "0"
+            created = props["TimestampMonotonic"]
+            assert re.fullmatch(r"[1-9][0-9]{0,19}", created) and int(created) <= observed // 1000
+            assert props["Scope"] == "session-" + session_id + ".scope"
+            return "/user.slice/user-0.slice/" + props["Scope"], props["State"], int(created) * 1000
+        roots = [row for row in sessions if row[1] == 0]
+        if len(roots) > 16:
+            return "unavailable=row-limit"
+        if not all(isinstance(row, list) and isinstance(row[0], str) for row in roots) or len({row[0] for row in roots}) != len(roots):
+            return "unavailable=list-identity"
+        remaining()
+        boot = boot_id()
+        try:
+            scopes = registrations(boot)
+            records = "read"
+        except TimeoutError:
+            raise
+        except Exception:
+            scopes, records = None, "unavailable"
+        states = dict.fromkeys(("opening", "online", "active", "closing"), 0)
+        unknown = matched = unmatched = 0
+        for session_id, _, _, _, path in roots:
+            try:
+                assert re.fullmatch(r"c?[1-9][0-9]{0,19}", session_id)
+                label = ("_%02x" % ord(session_id[0]) + session_id[1:]) if session_id[0].isdigit() else session_id
+                assert path == "/org/freedesktop/login1/session/" + label
+                scope, state, created = session_properties(session_id)
+                assert state in states
+            except (TimeoutError, subprocess.TimeoutExpired):
+                raise
+            except (OSError, ValueError, AssertionError):
+                unknown += 1
+                continue
+            states[state] += 1
+            if scopes is not None:
+                match = scopes.get(scope, 0) >= created
+                matched += match
+                unmatched += not match
+        remaining()
+        assert boot_id() == boot
+        remaining()
+        return (f"registrations={records} scope-match={matched} scope-no-record={unmatched} row-unavailable={unknown} "
+                + " ".join(f"{state}={size}" for state, size in states.items()))
+    try:
+        result = diagnostic()
+    except (TimeoutError, subprocess.TimeoutExpired):
+        result = "unavailable=deadline"
+    except Exception:
+        result = "unavailable=observation"
+    print("root-manager: session diagnostic " + result, file=sys.stderr)
+    sys.exit("root-manager: root session before provisioning")`.replace(/[\\"]/g, "\\$&");
+}
+
 export function installBenchmarkUnit(s) {
   const install = `bash -n /bench/job.sh && bash -n /bench/pack.sh && install -m 644 /bench/${s.unit} /etc/systemd/system/${s.unit} && systemd-analyze verify /etc/systemd/system/${s.unit}`;
   const binding = rootManagerBinding(s);
@@ -807,7 +934,9 @@ ${observeRootManager}
     esac
   done'
 ` : "";
-  const requireIdleUserManager = (stage) => `bootstrap_stage=${stage}
+  const requireIdleUserManager = (stage) => {
+    const diagnose = stage === "root-manager-idle" && s.rootSessionDiagnostic === true;
+    return `bootstrap_stage=${stage}
 timeout ${rootManagerCheckSeconds} bash -e -o pipefail -c '
     test -f "$1" && test ! -L "$1" || exit 1
     test -f "$2" && test ! -L "$2" || exit 1
@@ -822,10 +951,10 @@ sys.exit(not (reply[\\"type\\"] == \\"a(sbbsi)\\" and any(row[:4] == expected fo
 " "\${3#ConditionPathExists=!}" ||
       { echo "root-manager: effective binding condition missing" >&2; exit 1; }
 ${observeRootManager}
-${prelogin ? `    busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSessions |
+${prelogin ? `    busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSessions${diagnose ? " 2>/dev/null" : ""} |
       python3 -I -c "
 import json, os, sys, time
-raw = sys.stdin.buffer.read(8193)
+${diagnose ? 'sys.excepthook = lambda *_: print(\\"root-manager: session diagnostic unavailable=list-sessions\\", file=sys.stderr)\n' : ""}raw = sys.stdin.buffer.read(8193)
 assert len(raw) <= 8192
 reply = json.loads(raw)
 assert reply[\\"type\\"] == \\"a(susso)\\"
@@ -834,10 +963,14 @@ assert isinstance(sessions, list) and all(len(s) == 5 and type(s[1]) is int for 
 count = sum(s[1] == 0 for s in sessions)
 linger = os.path.exists(\\"/var/lib/systemd/linger/root\\")
 print(f\\"root-manager: monotonic-us={time.monotonic_ns() // 1000} root-sessions={count} linger-file={int(linger)}\\", file=sys.stderr)
-${stage === "root-manager-idle" ? 'if count: sys.exit(\\"root-manager: root session before provisioning\\")' : "# The registered monitor may now have a session."}"
+${diagnose ? `if count:
+    observed = time.monotonic_ns()
+${rootSessionDiagnostic(s)}" "$4"`
+      : `${stage === "root-manager-idle" ? 'if count: sys.exit(\\"root-manager: root session before provisioning\\")' : "# The registered monitor may now have a session."}"`}
 ` : ""}    test "$state" = inactive && test "$main_pid" = 0
-' root-manager '${marker}' '${rootManagerDropIn}' 'ConditionPathExists=!${marker}'
+' root-manager '${marker}' '${rootManagerDropIn}' 'ConditionPathExists=!${marker}'${diagnose ? ' "$start_us"' : ""}
 `;
+  };
   const pack = `#!/bin/bash
 set -euo pipefail
 cd /bench

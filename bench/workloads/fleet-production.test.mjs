@@ -993,7 +993,9 @@ function externalFailureFixture(p) {
     const initial = { ...reservation({ round, commit, group, token, fleet: manifest }, at),
       createIntentAt: at, provider: manifest.provider, fullGroupQualified: false };
     const monitor = { schema: "benchmark-supervised-control/v1", id: monitorId };
+    const markedCatalog = posted && group === "catalog-page";
     const state = posted ? { ...initial, skipHostChromium: true, status: "creating", createPending: { dropletId: "701", actionId: "801" },
+      ...(markedCatalog ? { quietBootstrap: "prelogin", rootSessionDiagnostic: true } : {}),
       control: { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: [],
         monitor: { ...monitor, phase: "pending" } } } : { ...initial, status: "running",
       id: "701", ip: "192.0.2.1",
@@ -1098,7 +1100,8 @@ function externalFailureFixture(p) {
       const statePath = path.join(local, "state.json");
       const { monitor, ...unmonitoredControl } = state.control;
       fs.writeFileSync(statePath, JSON.stringify({ ...state, control: unmonitoredControl }));
-      assert.throws(() => externalFailedHostBinding(fleet), /pending unregistered monitor/);
+      assert.throws(() => externalFailedHostBinding(fleet), markedCatalog
+        ? /quiet bootstrap requires a registered group/ : /pending unregistered monitor/);
       fs.writeFileSync(statePath, JSON.stringify(state));
       const artifact = path.join(local, "monitor-registration.json");
       fs.writeFileSync(artifact, "{}");
@@ -1180,14 +1183,17 @@ test("retained orphan receipt survives a proved reuse of its stopped Windows own
   } }), /external failure receipt changed during replay/);
 });
 
-for (const kind of ["attempt", "posted create", "orphaned supervisor"])
-for (const scenario of ["absent", "renamed old ID", "old tag on a different ID", "incomplete census", "late recovery"]) {
+for (const kind of ["attempt", "posted create", "marked Catalog create", "orphaned supervisor"])
+for (const scenario of kind === "marked Catalog create" ? ["absent", "renamed old ID"]
+  : ["absent", "renamed old ID", "old tag on a different ID", "incomplete census", "late recovery"]) {
   test(`external failed ${kind} before create: ${scenario}`, { timeout: 60000 }, async (t) => {
     const target = "hardening", next = "r21", p = fixture(t, "ssh-late", target), root = p.h.base;
     p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
     fs.writeFileSync(path.join(root, "index.json"), "[]");
     const { prepare, approve, seed } = externalFailureFixture(p);
-    const { old, local, state } = await seed("json-api", "r20", kind === "posted create", kind === "orphaned supervisor");
+    const markedCatalog = kind === "marked Catalog create";
+    const { old, local, state } = await seed(markedCatalog ? "catalog-page" : "json-api", "r20",
+      markedCatalog || kind === "posted create", kind === "orphaned supervisor");
     const custody = treeHash(old);
     assert.equal(await prepare(next, target), 3);
     const approved = await approve(next, target), recovery = path.join(local, "stream-recovery.lock");
