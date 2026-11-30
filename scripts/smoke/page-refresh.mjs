@@ -1,3 +1,4 @@
+import { errors as playwrightErrors } from "@playwright/test";
 import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, reportChecksAfter } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
@@ -565,23 +566,28 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       submit.click();
       return below;
     });
-    await page.waitForSelector('input[name=above][aria-invalid="true"]', { timeout: 5000 }).catch(() => {});
-    const refused = await page.evaluate(() => {
-      const field = /** @type {HTMLInputElement | null} */ (document.querySelector("input[name=above]"));
-      const rect = field?.getBoundingClientRect();
-      const result = {
-        message: document.getElementById("alert-form-above-error")?.textContent,
-        focused: document.activeElement === field,
-        value: field?.value,
-        inView: !!rect && rect.bottom > 0 && rect.top < innerHeight && scrollY > 0,
-      };
-      document.getElementById("smoke-refusal-spacer")?.remove();
-      return result;
-    });
+    const refused = await withCleanup(
+      async () => {
+        const handle = await driverStep("refused patch field: observe the marked field, message, focus and scroll", page.waitForFunction(() => {
+          const field = /** @type {HTMLInputElement | null} */ (document.querySelector('input[name=above][aria-invalid="true"]'));
+          if (!field || document.activeElement !== field || field.value !== "1.234") return false;
+          const rect = field.getBoundingClientRect();
+          return rect.bottom > 0 && rect.top < innerHeight && scrollY > 0
+            && document.getElementById("alert-form-above-error")?.textContent === "Enter a price in dollars and cents, such as 129.99.";
+        }, undefined, { timeout: 5000 }).catch((error) => {
+          if (error instanceof playwrightErrors.TimeoutError) return null;
+          throw error;
+        }), 10_000);
+        if (!handle) return false;
+        await driverStep("refused patch field: release observation", handle.dispose());
+        return true;
+      },
+      () => driverStep("refused patch field: remove spacer", page.evaluate(() => document.getElementById("smoke-refusal-spacer")?.remove())),
+    );
     check(
       "a refused patch field below the fold comes back marked, with its message and focus in view",
-      belowFold && refused.inView && refused.message === "Enter a price in dollars and cents, such as 129.99." && refused.focused && refused.value === "1.234",
-      JSON.stringify({ belowFold, ...refused }),
+      belowFold && refused,
+      `below fold before submit: ${belowFold}; marked, message, focus and in view within 5 s: ${refused}`,
     );
     // The browser logs the 422 as a failed resource; Corten adds nothing.
     const refusedLogs = errors.slice(errorsAtRefusal);
