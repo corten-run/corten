@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -311,6 +311,11 @@ test("turnover refuses matching frees split across two non-serving profiles", { 
     /warm-up 240 \(profiles: 1\), expected 240 \(profiles: 1\); counted 1000 \(profiles: 2\), expected 1000 \(profiles: 1\)/);
 });
 
+test("turnover refuses matching frees from a different thread in the counted dump", { skip }, async () => {
+  await assert.rejects(counting("close", 1, { STAND_IN_WATCH_PROFILE: "moved" }),
+    /matched thread IDs: warm-up 2, counted 3; expected the same thread/);
+});
+
 test("turnover counts a different kind of free from a clock function and refuses the excess", { skip }, async () => {
   await assert.rejects(counting("close", 1, { STAND_IN_WATCH_PROFILE: "clock lookalike" }),
     /warm-up 240 \(profiles: 1\), expected 240 \(profiles: 1\); counted 1001 \(profiles: 1\), expected 1000 \(profiles: 1\)/);
@@ -338,11 +343,11 @@ test("turnover figures include the other threads' instructions, allocations and 
   assert.equal(calls.status, 0, calls.stderr);
   assert.deepEqual(JSON.parse(calls.stdout), {
     kind: "allocations", case: "close", depth: 1, requests: 1000, allocations: 17_000, frees: 1000,
-    calls: { malloc: 17_000, free: 1000 }, serving: { allocations: 16_000, frees: 0 }, others: { allocations: 1000, frees: 1000 },
+    calls: { malloc: 17_000, free: 1000 }, serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 1000, frees: 1000 },
     watchFrees: { warm: 240, counted: 1000 },
     watchProfiles: {
-      warm: [{ instructions: 24_243, free: 244, watch: 240 }, { instructions: 50_000, free: 0, watch: 0 }],
-      counted: [{ instructions: 100_243, free: 1000, watch: 1000 }, { instructions: 50_000, free: 0, watch: 0 }],
+      warm: [{ thread: 2, instructions: 24_243, free: 244, watch: 240 }, { thread: 3, instructions: 50_000, free: 0, watch: 0 }],
+      counted: [{ thread: 2, instructions: 100_243, free: 1000, watch: 1000 }, { thread: 3, instructions: 50_000, free: 0, watch: 0 }],
     },
     pace: { batch: 160, pauseMs: 1250 },
   });
@@ -350,6 +355,80 @@ test("turnover figures include the other threads' instructions, allocations and 
   await assert.rejects(counting("get", 1, { ...asked, STAND_IN_OTHERS: "100243" }), /not a count: 2 other threads ran 150243 instructions/);
   await assert.rejects(counting("close", 1, { STAND_IN_THREAD: "2" }), /the probe's first thread ran 0 instructions for 1000 requests, so it did not serve them/);
 });
+
+// Observe each 1.25 s wait in the counter, before or after dump 1, without measuring network gaps.
+// Shorten the waits, but leave time for the stand-in's 100 ms sweep before each dump.
+const paceClock = `data:text/javascript,${encodeURIComponent(`
+  import { appendFileSync, existsSync, readFileSync } from "node:fs";
+  import { syncBuiltinESMExports } from "node:module";
+  import { join } from "node:path";
+  import timers from "node:timers/promises";
+  const wait = timers.setTimeout;
+  timers.setTimeout = (ms, ...args) => {
+    if (ms !== 1250) return wait(ms, ...args);
+    if (process.env.PACE_LOG) {
+      const parts = join(process.env.STAND_IN, "parts.json");
+      appendFileSync(process.env.PACE_LOG, (existsSync(parts) ? JSON.parse(readFileSync(parts)).length : 0) + "\\n");
+    }
+    return wait(180, ...args);
+  };
+  syncBuiltinESMExports();
+`)}`;
+
+test("the batch pause is absent from turnover warm-up and instructions and from kept windows", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-pace-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const log = join(directory, "waits");
+  for (const name of ["close", "get", "get-handed-own"]) {
+    for (const mode of ["instructions", "allocations"]) {
+      writeFileSync(log, "");
+      const run = await running("count.mjs", ["--cases", name, "--json", ...(mode === "allocations" ? ["--allocations"] : ["--reps", "1"])],
+        { PACE_LOG: log }, { imports: [paceClock] });
+      assert.equal(run.status, 0, run.stderr);
+      const waits = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(Number);
+      // A turnover window settles before each dump. Only the allocation window has six pauses
+      // after dump 1; both kept modes use the same send path and never wait between batches.
+      const expected = name === "close" ? [0, ...Array(mode === "allocations" ? 7 : 1).fill(1)] : [];
+      assert.deepEqual(waits, expected, `${name} ${mode}`);
+    }
+  }
+});
+
+for (const growing of ["base", "head"]) {
+  test(`job.sh retries a produced turnover reading with one extra realloc on ${growing}`, { skip }, async (t) => {
+    const stand = standIns();
+    t.after(stand.remove);
+    const builds = join(stand.directory, "builds");
+    const bin = join(builds, "bin");
+    mkdirSync(bin, { recursive: true });
+    for (const side of ["base", "head"]) {
+      mkdirSync(join(builds, side));
+      writeFileSync(join(builds, side, "commit"), `${side}\n`);
+      copyFileSync(stand.probe, join(bin, side));
+    }
+    const { script, options, file, expect } = compare.readings().find((reading) => reading.file === "allocations-close.json") ?? assert.fail("no close allocation reading");
+    const port = await free();
+    copyFileSync(join(kit, "job.sh"), join(stand.directory, "job.sh"));
+    writeFileSync(join(stand.directory, "requests.mjs"), 'export const cases = { close: { turnover: "close" } };\n');
+    writeFileSync(join(stand.directory, "compare.mjs"), `console.log(${JSON.stringify([file, script, ...options].join(" "))});\n`);
+    writeFileSync(join(stand.directory, "count.mjs"), `import ${JSON.stringify(paceClock)};
+      process.argv.push("--port", ${JSON.stringify(String(port))}, "--cases", "close");
+      await import(${JSON.stringify(new URL("count.mjs", import.meta.url).href)});\n`);
+    const run = spawnSync("bash", [join(stand.directory, "job.sh"), "read", builds, "3"], {
+      env: { ...stand.env, STOP_AT: String(Math.floor(Date.now() / 1000) + 60), STAND_IN_GROWS_ONCE: growing }, encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const reason = "Error: not a count: serving thread realloc: 1 calls in 1000 requests; something in the window was not per request";
+    assert.equal(readFileSync(join(builds, growing, `${file}.refused`), "utf8"), `${reason}\n`);
+    assert.match(run.stdout, new RegExp(`${growing} allocations-close\\.json, attempt 2`));
+    for (const side of ["base", "head"]) {
+      const receipt = readFileSync(join(builds, side, file), "utf8");
+      assert.equal(compare.figure(receipt, expect)?.allocations, 16_000, receipt);
+      assert.deepEqual(JSON.parse(receipt).serving.calls, { malloc: 16_000 });
+      if (side !== growing) assert.ok(!existsSync(join(builds, side, `${file}.refused`)));
+    }
+  });
+}
 
 test("the handed GET sends one POST before both dumps and counts only GETs on that connection", { skip }, async () => {
   const { window, started, parts, connections } = await counting("get-handed-own", 1);

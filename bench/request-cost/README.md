@@ -143,8 +143,8 @@ idle runs for them.
 A request that ends its connection also makes work for Corten's clock: it holds a weak
 reference to the connection's watch and frees it on its next tick. The turnover figures
 include that work and the clock's allocator calls, not just the serving thread's work.
-[How a number is read](#how-a-number-is-read) explains how the window contains the cleanup
-for the counted connections without counting cleanup from warm-up.
+[How a number is read](#how-a-number-is-read) explains how the kit checks the counts of
+matching cleanup calls on either side of the boundary, without identifying individual frees.
 
 Every request has a `Host` line and nothing else it does not need. An app that answers to any host
 reads its `Host` by itself and not against names, and finds it on a later line by other searches
@@ -235,9 +235,9 @@ reading with the switch on, not against the one with it off.
    answer as sent, with its `Date` and `ETag` values replaced, or the probe's refusal.
    It captures every kept case first. Each turnover capture has a 10-second deadline shared
    by probe startup, all three answers through EOF and probe shutdown; an expired deadline kills
-   the probe. All four can spend 40 seconds of a hosted side's 120-second cap, leaving 80 seconds
-   for kept captures and overhead when the job has its full time. A failed turnover capture leaves
-   no file for that case; the kit takes the remaining captures and switch-on refusals before
+   the probe. All four can spend 40 seconds of a hosted turnover batch's 120-second cap before
+   overhead. A failed turnover capture leaves no file for that case; the kit takes the remaining
+   captures and switch-on refusals before
    reporting the failure.
    Compare the two builds' directories (`diff -r`) before counting: item 2 asks that the answers
    be verified, and a count of two builds that answer differently compares two different jobs.
@@ -325,12 +325,13 @@ The wait is not the proof. Both kinds of run count direct external calls to `fre
 Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other
 than the serving thread. The dumps give no Rust call-site file or line for these edges, so a
 free of another kind in either clock function would count too. Each dump must have exactly
-one matching call per request, all in one profile: 240 before the counted window and 1,000
-inside it. A short warm-up total or an excess in the second dump can mean a late warm-up
+one matching call per request, all on the same non-serving thread by Callgrind's `thread:` ID:
+240 before the counted window and 1,000 inside it. Matching totals do not identify which
+objects were freed. A short warm-up total or an excess in the second dump can mean a late warm-up
 sweep; a short counted total can mean a missed counted sweep. Either excess or shortfall can
 also mean the clock frees a watch differently or the compiler lays out the call differently.
 The refusal prints both totals and expectations without naming a cause. The receipt retains
-matching calls, all direct external `free` calls and instructions per non-serving profile;
+the thread ID, matching calls, all direct external `free` calls and instructions per non-serving profile;
 the comparator checks the same rule and cross-checks the counted profiles against the
 instruction split or allocator totals.
 Neither mode includes the probe's start, the first requests' one-time work or shutdown. Both
@@ -413,11 +414,14 @@ of headroom. The six extra pauses add an estimated 7.5 seconds per allocation re
 60 seconds to the hosted job across both builds, before retries. Instruction windows and kept
 cases do not use this pace.
 
-The pace stands on the probe's one-second clock tick, with 250 ms for the clock and the
-connection task to finish. If that timing changes enough for the list to grow in the window,
-its reallocations are part of the exact total and a rise is visible to the gate. The JSON
-receipt records the batch size and pause as `pace`; a turnover allocation receipt without
-that pace is not a figure.
+The pace makes growth in the counted window unlikely, not impossible. Each turnover allocation
+window must show that every serving-thread allocator function, including frees, was called a
+whole number of times per request. A non-multiple is refused with the function, calls and
+requests; the known cause is a `realloc` from watch-list growth, but the kit does not guess
+which calls to subtract. The JSON receipt records the serving thread's calls by function
+and the batch size and pause as `pace`. The comparator requires both and checks the same
+rule before comparing exact totals. A real change that adds an allocation on only some
+requests is also refused, not passed: the row has no figure until the kit is taught the case.
 
 **Idle memory.** The probe is started without callgrind and warmed with 50 connections. The
 client then opens the connections one after another, sends what the case says on each and reads
@@ -555,11 +559,14 @@ On one runner it does what [Running it](#running-it) says, the first three by
    all, whatever it left, and the table is written without its figures. A successful build
    leaves its probe's SHA-256, which the log prints (`the probe built against base: sha256 ...`).
 2. Clears prior answers, figures, refusals and capability records in both readings directories
-   before either build can be skipped, then writes both builds' answers (`count.mjs --answers`).
+   before either build can be skipped, then takes kept-case answers on base and head
+   (`count.mjs --answers`).
 3. Takes each run [`compare.mjs`](compare.mjs) names (`node compare.mjs --readings`) with
-   `--json`, on base and then on head, a case a run: each case's instructions, three counts
-   each, the five at a depth of 16, each case's allocations, and the six idle readings, three
-   with the switch off and three with it on, three times a build. The cases with the switch
+   `--json`, a case a run, base then head for each: kept instructions (three windows each),
+   five kept rows at depth 16, kept allocations, and the six idle readings (three with the
+   switch off and three with it on, each repeated three times a build). Only after these
+   does it take turnover answers on both sides, then turnover instructions and allocations.
+   The cases with the switch
    on took the readings from 297 seconds to 452 on an 8-CPU host (`job.sh read`, one run
    each, with the kit at `2f8984ddc` and at `8c4957bea`), about half as long again; the hosted
    job's readings took 155 to 288 seconds before them, in its last four runs of the pull
@@ -570,10 +577,14 @@ On one runner it does what [Running it](#running-it) says, the first three by
    remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
    the sample, and a stopped run can take 10 more seconds to end. The six minutes left for
    the table are a reserve, not a guarantee. The checkout, the toolchain and the builds are
-   not held to those 24 minutes: a job they take past its 30 minutes ends with no table.
-   A failed reading is tried once more in the same job if time remains. The job keeps the
-   status and timing for statuses 124 and 137, and otherwise the kit's error, its last line
-   or its exit status. A reading is never taken again for its figure.
+   not held to those 24 minutes: the workflow's 30-minute job limit bounds everything, and
+   if setup or builds spend it there is no table. Turnover runs last inside those limits.
+   A failed reading, including a turnover allocation window with a non-multiple, gets one
+   retry (at most two attempts) in the same job if time remains. The job keeps the status
+   and timing for statuses 124 and 137, and otherwise the kit's error, its last line or its
+   exit status. If neither attempt gives a count, the summary says `no figure` for the row
+   and lists each reason under **Runs that gave no figure**. A reading is never taken again
+   for its figure.
 4. Runs `compare.mjs` on the two builds' directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
    the percent, every count of every run with its longest window and the most that other

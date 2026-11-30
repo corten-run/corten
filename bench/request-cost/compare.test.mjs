@@ -75,8 +75,8 @@ function printed(file, measured, page = 4_096) {
   const turnover = cases[of.case]?.turnover;
   const watchFrees = { warm: 240, counted: of.requests };
   const watchProfiles = {
-    warm: [{ instructions: 24_243, free: 244, watch: 240 }],
-    counted: [{ instructions: 100_243, free: of.requests, watch: of.requests }],
+    warm: [{ thread: 2, instructions: 24_243, free: 244, watch: 240 }],
+    counted: [{ thread: 2, instructions: 100_243, free: of.requests, watch: of.requests }],
   };
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
@@ -90,7 +90,10 @@ function printed(file, measured, page = 4_096) {
   if (of.kind === "allocations") {
     const [allocations, frees] = /** @type {[number, number]} */ (measured);
     const otherFrees = Math.min(1000, frees);
-    const split = turnover && { serving: { allocations, frees: frees - otherFrees }, others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 } };
+    const split = turnover && {
+      serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
+      others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
+    };
     return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
@@ -159,14 +162,18 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
     ["count-16-text.json", "--json --depth 16 --cases text", 992],
     ["count-16-pipeline-own.json", "--json --depth 16 --cases pipeline-own", 992],
   ]);
-  assert.deepEqual(all.filter(({ options }) => options.includes("--allocations")).map(({ options }) => options.at(-1)), names);
+  const kept = names.filter((name) => !cases[name]?.turnover);
+  const turnover = names.filter((name) => cases[name]?.turnover);
+  assert.deepEqual(all.filter(({ options }) => options.includes("--allocations")).map(({ options }) => options.at(-1)), [...kept, ...turnover]);
   // An idle reading's three runs are not one after another: the other readings are between them.
   const idle = all.filter(({ script }) => script === "idle.mjs");
   assert.deepEqual(idle.map(({ file, options }) => `${file} ${options.join(" ")}`), [1, 2, 3].flatMap((run) => [`idle-request-${run}.json --json --allocator`, `idle-browser-${run}.json --json --allocator --case get-browser --requests 3`, `idle-silent-${run}.json --json --allocator --silent`, `idle-request-own-${run}.json --json --allocator --case pipeline-own`, `idle-browser-own-${run}.json --json --allocator --case get-browser-own --requests 3`, `idle-silent-own-${run}.json --json --allocator --silent --case pipeline-own`]));
   assert.deepEqual(diagnosticPlan, idle.map(({ file, script, options, expect: of }) => ({
     file: file.replace("idle-", "idle-allocator-"), script, options, expect: { ...of, kind: "idle-allocator" },
   })));
-  assert.deepEqual(all.at(-1)?.expect, { kind: "idle-allocator", case: "pipeline-own", requests: 0, connections: 5000, addresses: 1 });
+  assert.deepEqual(all.slice(-(turnover.length * 2)).map(({ file }) => file),
+    ["count", "allocations"].flatMap((kind) => turnover.map((name) => `${kind}-${name}.json`)));
+  assert.equal(all.at(-turnover.length * 2 - 1)?.file, "idle-silent-own-3.json");
   // No two runs write one file, and none names the probe, its CPU or its port: the caller's.
   assert.equal(new Set(all.map(({ file }) => file)).size, all.length);
   assert.ok(all.every(({ options }) => !options.some((option) => option === "--cpu" || option === "--port")));
@@ -507,7 +514,7 @@ test("one case over the budget does not pass as counted, and the verdict names i
   assert.match(at16.markdown, /`text`, 16 at a time runs 48 more instructions a request than base's 9,500, over the budget of 47 \(\+0\.5%\)\. Read from the description: `Request path: counted`, at line 1\. By /);
 });
 
-for (const [before, after] of [[23_001, 23_002], [23_002, 23_001], [23_000, 23_999], [23_999, 24_000], [23_002, 24_002], [23_001, 23_001]]) {
+for (const [before, after] of [[24_000, 23_000], [23_000, 24_000], [23_000, 23_000]]) {
   test(`turnover allocations compare ${before} to ${after} exactly`, (t) => {
     const { base, head } = builds(t, (b, h) => {
       b.allocations["close-own"] = [before, 23_000];
@@ -527,6 +534,40 @@ for (const [before, after] of [[23_001, 23_002], [23_002, 23_001], [23_000, 23_9
     }
   });
 }
+
+for (const side of /** @type {const} */ (["base", "head"])) {
+  for (const [call, kind] of /** @type {const} */ ([["realloc", "allocations"], ["sdallocx", "frees"]])) {
+    test(`a turnover allocation receipt with one extra ${call} on ${side} has no figure`, (t) => {
+      const dirs = builds(t);
+      const file = "allocations-close-own.json";
+      const text = printed(file, [23_000, 23_000]);
+      assert.ok(figure(text, expect[file]));
+      const reading = JSON.parse(text);
+      // The other thread's calls offset this one modulo 1,000: only the serving split
+      // can show that neither allocator function was called a whole number per request.
+      reading.serving.calls[call] = 1;
+      reading.serving[kind] += 1;
+      reading.others[kind] += 999;
+      reading.calls[call] = 1000;
+      reading[kind] += 1000;
+      writeFileSync(join(dirs[side], file), JSON.stringify(reading));
+      assert.equal(figure(JSON.stringify(reading), expect[file]), null);
+      const report = compare(dirs.base, dirs.head, { description: counting });
+      assert.deepEqual([report.status, report.holds], [1, false]);
+      assert.ok(report.markdown.includes(`| \`close-own\` | ${side === "base" ? "none | 16.00" : "16.00 | none"} |`));
+      assert.match(verdict(report.markdown), new RegExp(`allocations has no figure on ${side}.*${call}.*1 calls.*1000 requests.*not per request`));
+    });
+  }
+}
+
+test("a turnover receipt cannot move all matching counted frees to a different thread", () => {
+  for (const [file, measured] of /** @type {const} */ ([["count-switch.json", [20_000, 20_000, 20_000]], ["allocations-switch.json", [16_000, 16_000]]])) {
+    const run = JSON.parse(printed(file, [...measured]));
+    const window = run.windows?.[0] ?? run;
+    window.watchProfiles.counted[0].thread = 3;
+    assert.equal(figure(JSON.stringify(run), expect[file]), null, file);
+  }
+});
 
 for (const [what, pace] of /** @type {const} */ ([
   ["without a pace", undefined],

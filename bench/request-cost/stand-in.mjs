@@ -39,7 +39,8 @@
 //   STAND_IN_BAD_SWEEP=<n>        write an invalid observer frame before the nth valid reply
 //   STAND_IN_SWEEP_FRAME         split, eof, cr, missing, or oversized final observer reply
 //   STAND_IN_DELAY_WATCHES       hold warm or counted watches past their dump
-//   STAND_IN_WATCH_PROFILE       short warm, split, unrelated thread, or clock lookalike
+//   STAND_IN_WATCH_PROFILE       short warm, split, unrelated thread, clock lookalike, or moved
+//   STAND_IN_GROWS_ONCE=<probe>  add one serving realloc in this probe name's first counted dump
 //   STAND_IN_REQUIRE_PACE=<n>    withhold the counted dump without a pause after each n connections
 //   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
 //   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
@@ -47,7 +48,7 @@
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const state = process.env.STAND_IN;
@@ -122,9 +123,13 @@ function serve() {
     const call = (/** @type {string} */ name, /** @type {number} */ count) =>
       count > 0 ? `cob=/usr/lib/libjemalloc.so.2\ncfn=${name}\ncalls=${count} 0\n1 ${count}\n` : "";
     const watch = process.env.STAND_IN_WATCH_PROFILE;
+    const grew = join(/** @type {string} */ (state), "grew");
+    const growth = !end && n === 2 && process.env.STAND_IN_GROWS_ONCE === basename(rest[0] ?? "") && !existsSync(grew);
+    if (growth) writeFileSync(grew, "1");
     const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ allocations, frees = 0) =>
       `# callgrind format\nversion: 1\ncreator: stand-in\npart: ${n}\nthread: ${thread}\nevents: Ir\nsummary: ${total}\n\nob=/stand-in/probe\nfn=serve\n` +
-      call(malloc, allocations) + (thread === 2 && configuration === "switch" && n === 1 ? call("free", 4) : "") +
+      call(malloc, allocations) + (thread === 1 && growth ? call("realloc", 1) : "") +
+      (thread === 2 && configuration === "switch" && n === 1 ? call("free", 4) : "") +
       (thread === 3 && n === 2 && watch === "unrelated thread" ? call("free", 7) : "") +
       (frees > 0 ? `\nfn=std::sys::backtrace::__rust_begin_short_backtrace::<<corten::watch::Clock>::start::{closure#1}, ()>\n` + call("free", frees) : "") +
       (thread === 2 && n === 2 && watch === "clock lookalike" ? `\nfn=<corten::watch::Clock>::tick\n${call("free", 1)}` : "") +
@@ -134,7 +139,8 @@ function serve() {
       const split = watch === "split" && n === 2 ? Math.floor(forgotten / 2) : 0;
       const short = watch === "short warm" && n === 1 ? 1 : 0;
       writeFileSync(`${out}${named}-01`, serves === 1 ? profile(1, serving, mallocs) : profile(1, 0, 0));
-      writeFileSync(`${out}${named}-02`, serves === 2 ? profile(2, serving, mallocs) : profile(2, others, 0, forgotten - split - short));
+      const clock = watch === "moved" && n === 2 ? 3 : 2;
+      writeFileSync(`${out}${named}-0${clock}`, serves === 2 ? profile(2, serving, mallocs) : profile(clock, others, 0, forgotten - split - short));
       if (process.env.STAND_IN_THIRD) writeFileSync(`${out}${named}-03`, profile(3, Number(process.env.STAND_IN_THIRD), forgotten, split));
     } else if (out) {
       writeFileSync(`${out}${named}`, profile(1, serving + others, mallocs));

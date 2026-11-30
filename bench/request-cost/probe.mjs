@@ -428,7 +428,8 @@ function verifyWatchFrees(profiles) {
   const proof = watchSweep(profiles, COUNTED);
   if (!proof?.valid) {
     const seen = (/** @type {typeof profiles.warm} */ dump) => `${dump.reduce((sum, thread) => sum + thread.watch, 0)} (profiles: ${dump.filter((thread) => thread.watch > 0).length})`;
-    throw new Error(`not a count: matching clock frees: warm-up ${seen(profiles.warm)}, expected ${WARM} (profiles: 1); counted ${seen(profiles.counted)}, expected ${COUNTED} (profiles: 1)`);
+    const threads = proof ? `matched thread IDs: warm-up ${proof.warm.matches === 1 ? proof.warm.thread : "not one"}, counted ${proof.counted.matches === 1 ? proof.counted.thread : "not one"}; expected the same thread` : "invalid non-serving profile evidence";
+    throw new Error(`not a count: matching clock frees: warm-up ${seen(profiles.warm)}, expected ${WARM} (profiles: 1); counted ${seen(profiles.counted)}, expected ${COUNTED} (profiles: 1); ${threads}`);
   }
   return { warm: proof.warm.watch, counted: proof.counted.watch };
 }

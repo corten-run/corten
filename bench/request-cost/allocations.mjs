@@ -44,6 +44,21 @@ export function allocatorCalls(profile, from) {
   return { ...allocatorTotals(calls), calls };
 }
 
+/** A turnover window with serving work that was not per request is not a count.
+ * @param {Record<string, number>} calls @param {number} requests */
+export function nonRequestCalls(calls, requests) {
+  for (const [name, count] of Object.entries(calls)) {
+    if (count % requests !== 0) return `not a count: serving thread ${name}: ${count} calls in ${requests} requests; something in the window was not per request`;
+  }
+  return null;
+}
+
+/** @param {unknown} calls @returns {calls is Record<string, number>} */
+export function isAllocatorCalls(calls) {
+  return calls !== null && typeof calls === "object" && !Array.isArray(calls) && Object.entries(calls).every(([name, count]) =>
+    (ALLOCATES.has(name) || FREES.has(name)) && Number.isSafeInteger(count) && count >= 0);
+}
+
 /** @param {Record<string, number>} calls */
 export function allocatorTotals(calls) {
   const total = (/** @type {Set<string>} */ names) => Object.entries(calls).reduce((sum, [name, count]) => sum + (names.has(name) ? count : 0), 0);
@@ -54,7 +69,8 @@ export function allocatorTotals(calls) {
  * @param {string} profile */
 export function watchProfile(profile) {
   const clock = (/** @type {string} */ fn) => /\bcorten::watch::Clock>?::(?:start|tick)\b/.test(fn);
-  return { instructions: instructions(profile), free: allocatorCalls(profile).calls.free ?? 0, watch: allocatorCalls(profile, clock).calls.free ?? 0 };
+  const thread = Number(/^thread: (\d+)$/m.exec(profile)?.[1]);
+  return { thread, instructions: instructions(profile), free: allocatorCalls(profile).calls.free ?? 0, watch: allocatorCalls(profile, clock).calls.free ?? 0 };
 }
 
 /** The same sweep rule for a new reading and a saved receipt. A missing profile is not proof.
@@ -63,18 +79,23 @@ export function watchSweep(profiles, requests) {
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && Number(n) >= 0;
   const sum = (/** @type {unknown} */ samples) => {
     if (!Array.isArray(samples)) return null;
-    const totals = { instructions: 0, free: 0, watch: 0, matches: 0, threads: samples.length };
+    const totals = { instructions: 0, free: 0, watch: 0, matches: 0, thread: 0, threads: samples.length };
+    const seen = new Set();
     for (const sample of samples) {
-      if (!sample || ![sample.instructions, sample.free, sample.watch].every(whole) || sample.watch > sample.free || sample.free > sample.instructions) return null;
+      if (!sample || ![sample.thread, sample.instructions, sample.free, sample.watch].every(whole) || sample.thread < 2 || seen.has(sample.thread) || sample.watch > sample.free || sample.free > sample.instructions) return null;
+      seen.add(sample.thread);
       totals.instructions += sample.instructions;
       totals.free += sample.free;
       totals.watch += sample.watch;
-      if (sample.watch > 0) totals.matches += 1;
+      if (sample.watch > 0) {
+        totals.matches += 1;
+        totals.thread = sample.thread;
+      }
     }
     return Object.values(totals).every(whole) ? totals : null;
   };
   const warm = sum(profiles?.warm);
   const counted = sum(profiles?.counted);
   if (!warm || !counted) return null;
-  return { warm, counted, valid: warm.watch === WARM && counted.watch === requests && warm.matches === 1 && counted.matches === 1 };
+  return { warm, counted, valid: warm.watch === WARM && counted.watch === requests && warm.matches === 1 && counted.matches === 1 && warm.thread === counted.thread };
 }

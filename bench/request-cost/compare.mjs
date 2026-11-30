@@ -58,7 +58,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { allocatorTotals, watchSweep } from "./allocations.mjs";
+import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, unexpected } from "./requests.mjs";
@@ -110,9 +110,9 @@ function checksum(directory) {
 }
 
 /**
- * The runs the rule reads, in the order to take them: every case's instructions, the five at a
- * depth of 16, every case's allocations, and each idle reading `RUNS` times, a reading's runs
- * apart from each other. Each is one run of a kit's script for one case, so a run the kit
+ * The runs the rule reads, in the order to take them: kept instructions, the five at a depth
+ * of 16, kept allocations, each idle reading `RUNS` times, then turnover instructions and
+ * allocations. Each is one run of a kit's script for one case, so a run the kit
  * refuses costs that case's figure alone. `expect` is what the run's JSON must say it is of.
  * With `allocator`, only the separate observer-on idle runs, with no request-count work.
  * @param {{ allocator?: boolean }} [options]
@@ -122,13 +122,24 @@ export function readings({ allocator = false } = {}) {
   const idle = idleReadings(allocator).map(({ file, script, options, expect }) => ({ file, script, options, expect }));
   if (allocator) return idle;
   const names = Object.keys(cases);
-  const count = (/** @type {string} */ kind, /** @type {string} */ name, /** @type {number} */ depth) => ({ kind, case: name, depth, requests: sent(COUNTED, depth) });
-  /** @type {ReturnType<typeof readings>} */
-  const all = [];
-  for (const name of names) all.push({ file: `count-${name}.json`, script: "count.mjs", options: ["--json", "--cases", name], expect: count("instructions", name, 1) });
-  for (const name of DEEP) all.push({ file: `count-16-${name}.json`, script: "count.mjs", options: ["--json", "--depth", "16", "--cases", name], expect: count("instructions", name, 16) });
-  for (const name of names) all.push({ file: `allocations-${name}.json`, script: "count.mjs", options: ["--json", "--allocations", "--cases", name], expect: count("allocations", name, 1) });
-  return [...all, ...idle];
+  const kept = names.filter((name) => !cases[name]?.turnover);
+  const turnover = names.filter((name) => cases[name]?.turnover);
+  /** @param {string} name @param {"instructions" | "allocations"} kind @param {number} [depth]
+   * @returns {ReturnType<typeof readings>[number]} */
+  const count = (name, kind, depth = 1) => ({
+    file: `${kind === "allocations" ? "allocations" : depth === 1 ? "count" : `count-${depth}`}-${name}.json`,
+    script: "count.mjs",
+    options: ["--json", ...(kind === "allocations" ? ["--allocations"] : depth === 1 ? [] : ["--depth", String(depth)]), "--cases", name],
+    expect: { kind, case: name, depth, requests: sent(COUNTED, depth) },
+  });
+  return [
+    ...kept.map((name) => count(name, "instructions")),
+    ...DEEP.map((name) => count(name, "instructions", 16)),
+    ...kept.map((name) => count(name, "allocations")),
+    ...idle,
+    ...turnover.map((name) => count(name, "instructions")),
+    ...turnover.map((name) => count(name, "allocations")),
+  ];
 }
 
 /**
@@ -136,9 +147,10 @@ export function readings({ allocator = false } = {}) {
  * every field of `expect` as given, whole numbers where the kit measures whole numbers, and for
  * instructions `RUNS` counts that are their windows' own and whose median is the one stated.
  * Null for anything else, so a figure is never read out of part of a run's output.
- * @param {string} text @param {Record<string, string | number>} expect @returns {any}
+ * @param {string} text @param {Record<string, string | number>} expect
+ * @param {(why: string) => void} [refused] the reason for an explicit refusal @returns {any}
  */
-export function figure(text, expect) {
+export function figure(text, expect, refused) {
   let found;
   try {
     found = JSON.parse(text);
@@ -160,10 +172,19 @@ export function figure(text, expect) {
     if (turnover) {
       if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
       const sweep = swept(found);
-      if (!sweep || !found.calls || typeof found.calls !== "object" || Array.isArray(found.calls) || !Object.values(found.calls).every(whole)) return null;
+      const serving = found.serving.calls;
+      if (!sweep || !isAllocatorCalls(found.calls) || !isAllocatorCalls(serving)) return null;
       const total = allocatorTotals(found.calls);
-      const onServing = (found.calls.free ?? 0) - sweep.free;
-      if (total.allocations !== found.allocations || total.frees !== found.frees || sweep.free > found.others.frees || onServing < 0 || onServing > found.serving.frees) return null;
+      const servingTotal = allocatorTotals(serving);
+      if (total.allocations !== found.allocations || total.frees !== found.frees ||
+          servingTotal.allocations !== found.serving.allocations || servingTotal.frees !== found.serving.frees ||
+          Object.entries(serving).some(([name, count]) => count > (found.calls[name] ?? 0)) ||
+          (found.calls.free ?? 0) - (serving.free ?? 0) !== sweep.free) return null;
+      const why = nonRequestCalls(serving, found.requests);
+      if (why) {
+        refused?.(why);
+        return null;
+      }
     }
     return found;
   }
@@ -266,7 +287,9 @@ function taken(directory, { file, expect }, digest) {
   } else {
     text = readFileSync(at, "utf8");
   }
-  const found = figure(text, expect);
+  let invalid;
+  const found = figure(text, expect, (why) => { invalid = why; });
+  if (invalid) return { figure: null, why: invalid, refused: [...refused, invalid] };
   const without = found === null ? unsupported(text, expect) : null;
   if (without !== null) return { figure: null, why: without, refused, unsupported: without };
   const why = expect.kind === "idle-allocator" && digest !== undefined ? "the run did not give a whole observer-on reading with all allocator counters and sweep times"

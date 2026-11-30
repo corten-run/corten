@@ -30,7 +30,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { allocatorCalls } from "./allocations.mjs";
+import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { WithoutOwnHttp1, connect, counted, send, sendEach, start } from "./probe.mjs";
 import { cases, countCases, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
@@ -127,9 +127,13 @@ async function allocations() {
       unsupported("allocations", name, error);
       return;
     }
-    const { calls: servingCalls, ...serving } = allocatorCalls(window.profile);
+    const serving = allocatorCalls(window.profile);
+    const turnover = cases[name]?.turnover;
+    const requests = sent(COUNTED, depth);
+    const refusal = turnover && nonRequestCalls(serving.calls, requests);
+    if (refusal) throw new Error(refusal);
     const others = { allocations: 0, frees: 0 };
-    const calls = { ...servingCalls };
+    const calls = { ...serving.calls };
     for (const profile of window.otherProfiles) {
       const found = allocatorCalls(profile);
       others.allocations += found.allocations;
@@ -139,8 +143,7 @@ async function allocations() {
     const allocations = serving.allocations + others.allocations;
     const frees = serving.frees + others.frees;
     // Every case allocates for each request: fewer means the profile is not of the requests.
-    if (allocations < sent(COUNTED, depth)) throw new Error(`${name}: the profile holds ${allocations} allocations for ${sent(COUNTED, depth)} requests`);
-    const turnover = cases[name]?.turnover;
+    if (allocations < requests) throw new Error(`${name}: the profile holds ${allocations} allocations for ${requests} requests`);
     const { watchFrees, watchProfiles, pace } = window;
     const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees, watchProfiles, pace }) };
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
