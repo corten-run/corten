@@ -182,6 +182,61 @@ for (const boundary of ["request", "answer", "close"]) test(`Browser runtime cut
   assert.equal(result.success, false);
 });
 
+test("an on-time Browser close keeps the helper join's separate cutoff", { timeout: 3000 }, async (t) => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const entered = Promise.withResolvers(), helper = Promise.withResolvers(), responses = [];
+  const child = fakeChild(() => child.emit("message", sealRequest)), send = child.send;
+  child.send = (message, sent) => {
+    assert.notEqual(message.type, "cancel");
+    if (message.type !== "browser-executable-seal-ack") return send(message, sent);
+    responses.push(message.ok); sent(null);
+  };
+  t.mock.method(childProcess, "spawn", () => child);
+  const running = supervise(plan("unused"), { cwd, env: {}, log() {}, onBrowserExecutableSeal(_message, signal) {
+    entered.resolve(signal); return helper.promise;
+  } }, { readyMs: 30, runMs: 40, browserSealMs: 20, stopMs: 120, killMs: 5 });
+  const signal = await entered.promise;
+  now += 39;
+  t.mock.timers.tick(39);
+  assert.deepEqual(responses, [false]);
+  assert.equal(signal.aborted, true);
+  child.close(0);
+  now += 2;
+  helper.resolve();
+  const result = await running;
+  assert.deepEqual({ terminal: result.terminal, cancelled: result.cancelled, success: result.success,
+    error: result.error }, { terminal: true, cancelled: false, success: false, error: browserSealRefusal });
+  assert.equal(browserSealUnsettled(result), false);
+});
+
+test("Browser IPC disconnect cannot extend the runtime of a pending checkpoint", { timeout: 3000 }, async (t) => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const entered = Promise.withResolvers(), helper = Promise.withResolvers();
+  const child = fakeChild(() => child.emit("message", sealRequest));
+  t.mock.method(childProcess, "spawn", () => child);
+  const running = supervise(plan("unused"), { cwd, env: {}, log() {}, onBrowserExecutableSeal(_message, signal) {
+    entered.resolve(signal); return helper.promise;
+  } }, { readyMs: 30, runMs: 40, browserSealMs: 300, stopMs: 120, killMs: 5 });
+  const signal = await entered.promise;
+  now += 39;
+  t.mock.timers.tick(39);
+  child.disconnect();
+  assert.equal(signal.aborted, false);
+  now += 1;
+  t.mock.timers.tick(1);
+  const abortedAtCutoff = signal.aborted;
+  child.close(0); helper.resolve();
+  const result = await running;
+  assert.equal(abortedAtCutoff, true);
+  assert.equal(result.terminal, true);
+  assert.equal(result.cancelled, true);
+  assert.equal(result.success, false);
+});
+
 for (const mode of ["on time", "timeout", "late acknowledgement"]) test(`Browser runner's default checkpoint bound: ${mode}`, async (t) => {
   let now = 100;
   t.mock.method(performance, "now", () => now);

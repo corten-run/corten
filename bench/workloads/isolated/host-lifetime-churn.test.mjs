@@ -644,7 +644,7 @@ test("an earlier sampling fault does not hide a later executable proof failure",
 test("Browser final hash handles a connected watchdog fault before publishing proof", { skip: process.platform !== "linux", timeout: 10000 }, async (t) => {
   const revoke = new AbortController(), f = await fixture(t, [], true, undefined, 0, false, null, undefined, revoke.signal);
   const exec = childProcess.execFileSync, launch = childProcess.spawn;
-  let watchdogClosed, hashClosed, heldAtRevocation = 0, settled = 0;
+  let watchdogClosed, hashClosed, heldAtRevocation = 0, settled = 0, observerKill = false, fallbackKill = false;
   function watchdog() {
     assert.equal(watchdogClosed, undefined);
     const child = launch(process.execPath, ["-e", "process.stdout.write('F')"], { stdio: ["ignore", "pipe", "ignore"] });
@@ -662,7 +662,15 @@ test("Browser final hash handles a connected watchdog fault before publishing pr
     assert.equal(args[1], "--hash-open-executables");
     // A real, still-running hash stand-in with the same inherited descriptor.
     const child = launch(file, ["-e", "require('node:fs').fstatSync(3); process.stdin.resume(); process.stdout.write('ready'); setInterval(() => {}, 1000)"],
-      { ...options, timeout: 5000, killSignal: "SIGKILL" });
+      options);
+    const kill = child.kill.bind(child);
+    child.kill = (signal) => {
+      observerKill = signal === "SIGKILL" && revoke.signal.aborted;
+      return kill(signal);
+    };
+    // Reap a broken stand-in without letting the fallback make the test pass.
+    const fallback = setTimeout(() => { fallbackKill = true; kill("SIGKILL"); }, 5000);
+    child.once("close", () => clearTimeout(fallback));
     hashClosed = once(child, "close");
     child.stdout.once("data", () => watchdog());
     return child;
@@ -673,6 +681,7 @@ test("Browser final hash handles a connected watchdog fault before publishing pr
   assert.match(outcome?.message ?? outcome?.status, /cancelled during storage drain/);
   assert.deepEqual(watchdogExit, [0, null]);
   assert.deepEqual(await hashClosed, [null, "SIGKILL"]);
+  assert.equal(observerKill, true); assert.equal(fallbackKill, false);
   assert.equal(heldAtRevocation, 1);
   assert.equal(f.held.size, 0); assert.equal(settled, 0);
   assert.throws(f.proof, { code: "ENOENT" });

@@ -131,8 +131,6 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
         rejectStartup(); return;
       }
       rejectStartup();
-      // Event delivery can reach close before the already-due runtime timer.
-      if (browserRuntimeElapsed()) cancelled = true;
       stopSeal();
       if (started && onBrowserExecutableSeal && !sealComplete) refuseSeal();
       clearTimeout(timer); clearTimeout(stopTimer); clearTimeout(killTimer); clearTimeout(setupTimer);
@@ -225,6 +223,9 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       child.on("disconnect", () => {
         if (exited || settled) return;
         // Normal process exit can close IPC before the exit/close events arrive.
+        // Keep the earlier runtime timer when its deadline is closer.
+        if (browserRuntimeElapsed()) return cancel();
+        if (browserRunCutoff !== undefined && browserRunCutoff - performance.now() <= deadlines.readyMs) return;
         clearTimeout(timer);
         timer = setTimeout(() => { error ??= "native IPC disconnected without exit"; cancel(); }, deadlines.readyMs);
       });
@@ -232,7 +233,12 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
         exited = true; code = value; exitSignal = reason;
         if (!expireElapsedSetup()) rejectStartup();
       });
-      child.once("close", (value, reason) => { code = value; exitSignal = reason; finish(true); });
+      child.once("close", (value, reason) => {
+        code = value; exitSignal = reason;
+        // Latch at runner close, not when the separate helper join finishes.
+        if (browserRuntimeElapsed()) cancelled = true;
+        finish(true);
+      });
       startupCutoff = performance.now() + deadlines.readyMs;
       timer = setTimeout(expireReady, deadlines.readyMs);
       setupTimer = setTimeout(expireSetup, deadlines.readyMs);
