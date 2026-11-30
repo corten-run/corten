@@ -190,7 +190,7 @@ for (const mode of ["EMFILE", "ENFILE", "pending input"]) {
       child.stdin.unref = child.stdout.unref = () => {};
       child.stdin.end = () => { startedRead(); }; // The input write has not drained.
     }
-    t.mock.method(childProcess, "spawn", () => {
+    const spawnMock = t.mock.method(childProcess, "spawn", () => {
       if (!hasPipes) queueMicrotask(() => {
         // Capture the missing handler as a test failure rather than an uncaught
         // asynchronous error terminating the whole test file.
@@ -210,7 +210,11 @@ for (const mode of ["EMFILE", "ENFILE", "pending input"]) {
         assert.equal(child.stdin.destroyed, true);
       } else assert.ok(child.listenerCount("error"), "spawn failure must have an error listener even with no pipes");
       await Promise.resolve(); assert.equal(closed, false);
-    } finally { child.emit("close", 1, null); await finished; }
+    } finally {
+      child.emit("close", 1, null);
+      try { await finished; }
+      finally { spawnMock.mock.restore(); syncBuiltinESMExports(); }
+    }
     assert.equal(failure?.operation, "executable-hash-helper");
     if (!hasPipes) assert.equal(failure.code, mode);
   });
@@ -400,7 +404,9 @@ test("a gated Live removal refuses a synchronous timeout even with exit status z
 });
 
 function fakeDocker(t, reply) {
-  t.mock.method(childProcess, "spawn", (binary, args) => {
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, "spawn", (binary, args, ...rest) => {
+    if (binary === process.execPath && args[1] === "--hash-open-executables") return spawn(binary, args, ...rest);
     assert.equal(binary, "docker");
     const child = new EventEmitter();
     child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => true;
