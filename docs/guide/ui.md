@@ -39,7 +39,7 @@ spellings can denote the same float; on an ordinary fixed-decimal grid the serve
 the nearby step instead of an off-step rounded value. Submitted text is not reformatted.
 At large magnitudes, a browser can still refuse an exact server value: for example,
 Firefox reports a step mismatch for `100000000000000.0625` with a minimum of `0.0625`,
-a maximum of `200000000000000` and a step of `1`. Corten keeps the fraction in this
+a maximum of 200 trillion and a step of `1`. Corten keeps the fraction in this
 example rather than drawing a different number. When a stored `f32` equals the maximum,
 the formatter still will not substitute a spelling above the drawn cap.
 On these finer-minimum grids, the buttons and Page Up and Down keep the browser's valid
