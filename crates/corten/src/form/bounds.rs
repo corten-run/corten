@@ -1327,6 +1327,14 @@ mod tests {
     }
 
     #[test]
+    fn a_lower_midpoint_that_rounds_away_cannot_hide_the_usable_upper_step() {
+        let max = 8_388_609.0_f32;
+        assert_eq!("8388608.5".parse::<f32>().unwrap(), max.next_down());
+        assert_eq!("8388609.25".parse::<f32>().unwrap(), max);
+        assert_eq!(adjusted_f32_max(max, 0.25, 0.75).unwrap().as_ref(), "8388609.25");
+    }
+
+    #[test]
     fn the_thousandth_shortcut_agrees_with_the_decimal_grid() {
         for cap in [-16_777_216.0_f32, -1024.0, -999.999, -0.001, 0.0, 0.3, 99.999, 999.0, 1000.0, 1024.0, 2e6, 16_777_216.0] {
             for max in [cap.next_down(), cap, cap.next_up()] {
