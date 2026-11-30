@@ -12477,8 +12477,8 @@ rules something out.
     cycles before the default changes; the counts do not bound that cost); measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
-    standard deviation of 1.23% to 1.73%); estimated (the fit above, a model of those pilots,
-    puts most of that in turn-to-turn noise for a bodyless `GET` and a fixed-length `POST`, and
+    standard deviation of 1.23% to 1.73%); reasoned (the fit above, a model of those pilots
+    whose shares are estimates, puts most of that in turn-to-turn noise for a bodyless `GET` and a fixed-length `POST`, and
     leaves sixteen pipelined requests undecided); measured (one hosted
     self-comparison on 2026-11-28: across six readings per case on one runner, live growth
     spanned 0, 0 and 2,048 bytes, all within 16,384 bytes; this does not bound variation on
@@ -12715,8 +12715,8 @@ rules something out.
     of its later head against `371e7aea5`, whose six idle readings each had equal medians of
     allocator live growth on the two sides; 2026-11-30, the maintainer's decision for code
     that runs only with the switch on, linked above, read against the rule at `c9f3d7c90`, and
-    the `own-http1-bodies` plan at `ace12e5c2` ([Choice 78](#choice-own-http1)): its three
-    pilots' per-pair counts (`own-http1-bodies-2277/own-http1-bodies/run/get-pilot`,
+    the `own-http1-bodies` plan ([Choice 78](#choice-own-http1)): the per-pair counts of its
+    three pilots of its base, `ace12e5c2`, against itself (`own-http1-bodies-2277/own-http1-bodies/run/get-pilot`,
     `post-pilot` and `pipeline-pilot` under `evidence/own-http1-bodies-2277`) read again for the
     spread and the fit above, and its runner's `log/status` there for the duration, from
     2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run).
