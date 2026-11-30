@@ -273,7 +273,7 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
         &self,
         entry: &'a super::Entry<T>,
     ) -> impl Attrs + AttrValue + crate::view::__private::Writes + use<'a, T, S> {
-        NumberFieldAttrs(*self, entry)
+        NumberFieldAttrs(*self, entry, S::widget_max(*self))
     }
 
     /// What a typed field reads as when it is a number these bounds hold: `None` when it is blank,
@@ -318,24 +318,24 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for Bounds<T, S> 
     const WRITES: &'static [&'static str] = &["min", "max", "step"];
 }
 
-struct NumberFieldAttrs<'a, T, S>(Bounds<T, S>, &'a super::Entry<T>);
+struct NumberFieldAttrs<'a, T, S, A>(Bounds<T, S>, &'a super::Entry<T>, Option<A>);
 
-impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldAttrs<'_, T, S> {
+impl<T: Numeric, S: Spacing<T>, A: AsRef<str>> Attrs for NumberFieldAttrs<'_, T, S, A> {
     fn render_attrs(&self, out: &mut String) {
-        S::render_number_field_attrs(&self.0, self.1, out);
+        S::render_number_field_attrs(&self.0, self.1, self.2.as_ref().map(AsRef::as_ref), out);
     }
 }
 
 // Only the widget's increase button consumes this value. App-owned attributes on the input
 // can neither override a checked endpoint nor supply one on an unhinted grid.
-impl<T: Numeric, S: Spacing<T>> AttrValue for NumberFieldAttrs<'_, T, S> {
+impl<T: Numeric, S: Spacing<T>, A: AsRef<str>> AttrValue for NumberFieldAttrs<'_, T, S, A> {
     fn write_attr(&self, name: &str, out: &mut String) {
-        S::write_number_field_end(&self.0, name, out);
+        S::write_number_field_end(&self.0, self.2.as_ref().map(AsRef::as_ref), name, out);
     }
 }
 
-impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldAttrs<'_, T, S> {
-    type Static = NumberFieldAttrs<'static, T, S>;
+impl<T: Numeric, S: Spacing<T>, A> crate::view::__private::Writes for NumberFieldAttrs<'_, T, S, A> {
+    type Static = NumberFieldAttrs<'static, T, S, ()>;
     const WRITES: &'static [&'static str] = &["value", "min", "max", "step"];
 }
 
@@ -356,9 +356,13 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
     fn render_attrs(bounds: &Bounds<T, Self>, out: &mut String);
     #[doc(hidden)]
-    fn write_number_field_end(_bounds: &Bounds<T, Self>, _name: &str, _out: &mut String) {}
+    fn widget_max(_bounds: Bounds<T, Self>) -> Option<impl AsRef<str> + Send + Sync> {
+        None::<&'static str>
+    }
     #[doc(hidden)]
-    fn render_number_field_attrs(bounds: &Bounds<T, Self>, entry: &super::Entry<T>, out: &mut String) {
+    fn write_number_field_end(_bounds: &Bounds<T, Self>, _adjusted: Option<&str>, _name: &str, _out: &mut String) {}
+    #[doc(hidden)]
+    fn render_number_field_attrs(bounds: &Bounds<T, Self>, entry: &super::Entry<T>, _adjusted: Option<&str>, out: &mut String) {
         bounds.input_value(entry).write_attr(" value", out);
         Self::render_attrs(bounds, out);
     }
@@ -399,11 +403,29 @@ impl<T: Numeric> Spacing<T> for T {
         quoted(" step", &bounds.step, out);
     }
 
-    fn write_number_field_end(bounds: &Bounds<T>, name: &str, out: &mut String) {
-        bounds.max.write_number_field_end(bounds.min, bounds.step, name, out);
+    fn widget_max(bounds: Bounds<T>) -> Option<impl AsRef<str> + Send + Sync> {
+        bounds.max.adjusted_max(bounds.min, bounds.step)
     }
 
-    fn render_number_field_attrs(bounds: &Bounds<T>, entry: &super::Entry<T>, out: &mut String) {
+    fn write_number_field_end(bounds: &Bounds<T>, adjusted: Option<&str>, name: &str, out: &mut String) {
+        if let Some(cap) = adjusted {
+            // One checked spelling for the input, the stale-hint check and the End destination.
+            out.push_str(name);
+            out.push_str("=\"");
+            bounds.min.write_widget_bound(out);
+            out.push(',');
+            out.push_str(cap);
+            out.push(',');
+            bounds.step.write_widget_bound(out);
+            out.push(',');
+            out.push_str(cap);
+            out.push('"');
+        } else {
+            bounds.max.write_number_field_end(bounds.min, bounds.step, name, out);
+        }
+    }
+
+    fn render_number_field_attrs(bounds: &Bounds<T>, entry: &super::Entry<T>, adjusted: Option<&str>, out: &mut String) {
         // Use the decimal hints we just wrote; do not format ordinary bounds twice.
         fn hint(name: &str, value: impl Numeric, out: &mut String) -> std::ops::Range<usize> {
             out.push_str(name);
@@ -423,16 +445,15 @@ impl<T: Numeric> Spacing<T> for T {
             })
         };
         let min = hint(" min", bounds.min, out);
-        let adjusted = bounds.max.adjusted_max(bounds.min, bounds.step);
-        if let Some(text) = &adjusted {
-            quoted(" max", &text.as_ref(), out);
+        if let Some(text) = adjusted {
+            quoted(" max", &text, out);
         } else {
             hint(" max", Self::input_max(bounds), out);
         }
         let step = hint(" step", bounds.step, out);
-        if let (Some(text), Some((slot, v))) = (&adjusted, prefill) {
+        if let (Some(text), Some((slot, v))) = (adjusted, prefill) {
             if v == bounds.max {
-                out.insert_str(slot, text.as_ref());
+                out.insert_str(slot, text);
                 return;
             }
         }
@@ -530,7 +551,7 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
         self
     }
     #[doc(hidden)]
-    fn adjusted_max(self, _min: Self, _step: Self) -> Option<impl AsRef<str>> {
+    fn adjusted_max(self, _min: Self, _step: Self) -> Option<impl AsRef<str> + Send + Sync> {
         None::<&'static str>
     }
     /// Whether this integer is outside JavaScript Number's safe integer range.
@@ -766,7 +787,7 @@ macro_rules! float {
                 }
             }
 
-            fn adjusted_max(self, min: Self, step: Self) -> Option<impl AsRef<str>> {
+            fn adjusted_max(self, min: Self, step: Self) -> Option<impl AsRef<str> + Send + Sync> {
                 if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS {
                     adjusted_f32_max(self as f32, min as f32, step as f32)
                 } else {
@@ -842,18 +863,6 @@ macro_rules! float {
                     Some((end, alias))
                 })();
                 if let Some((end, alias)) = endpoint {
-                    // The stale-hint check compares the native maximum's exact text.
-                    // When only the higher step reads as the cap, that step is both
-                    // the new native hint and the End destination.
-                    if alias && <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS {
-                        if let Some(cap) = self.adjusted_max(min, step) {
-                            data.replace_range(a + 1..b, cap.as_ref());
-                            data.push(',');
-                            data.push_str(cap.as_ref());
-                            data.push('"');
-                            return;
-                        }
-                    }
                     data.push(',');
                     data.push_str(end.as_ref());
                     if alias { data.push_str(",max"); }
@@ -910,8 +919,7 @@ fn adjacent_f32_max(max: f32, min: f32, step: f32) -> Option<Buf> {
         return None;
     }
     let below = distance / spacing;
-    let spell = |k| {
-        let p = grid.point(k)?;
+    let spell = |p: Decimal| {
         let exponent = p.exponent.min(0);
         let digits = p.at(exponent)?;
         if digits.unsigned_abs() >= 1_000_000_000_000_000_000 {
@@ -920,12 +928,21 @@ fn adjacent_f32_max(max: f32, min: f32, step: f32) -> Option<Buf> {
         let text = Decimal { digits, exponent }.fixed()?;
         (text.as_ref().bytes().filter(u8::is_ascii_digit).count() <= 18).then_some(text)
     };
-    let lower = spell(below)?;
-    if lower.as_ref().parse::<f32>().ok()? == max {
+    let lower = grid.point(below)?;
+    let upper = spell(grid.point(below.checked_add(1)?)?)?;
+    if upper.as_ref().parse::<f32>().ok()? != max {
         return None;
     }
-    let upper = spell(below.checked_add(1)?)?;
-    (upper.as_ref().parse::<f32>().ok()? == max).then_some(upper)
+    // The digit limit applies to the emitted hint, not to its unprinted neighbor.
+    let lower = if let Some(text) = spell(lower) {
+        text.as_ref().parse::<f32>().ok()?
+    } else {
+        use std::fmt::Write;
+        let mut text = Buf { bytes: [0; 64], len: 0 };
+        write!(text, "{}e{}", lower.digits, lower.exponent).ok()?;
+        text.as_ref().parse::<f32>().ok()?
+    };
+    (lower != max).then_some(upper)
 }
 
 // Match the input's Display spelling. Integers below 2^24 are exact. Two
@@ -1866,9 +1883,22 @@ mod tests {
             assert_eq!(bounds.holds(cap), lower || upper);
             let mut root = String::new();
             bounds.number_field_attrs(&Entry::default()).write_attr(" data-step-end", &mut root);
-            let suffix = if lower || upper { ",max" } else { "" };
-            assert_eq!(root, format!(" data-step-end=\"{min},{cap},{step},{last}{suffix}\""));
+            if upper && !lower {
+                assert_eq!(root, format!(" data-step-end=\"{min},{next},{step},{next}\""));
+            } else {
+                let suffix = if lower { ",max" } else { "" };
+                assert_eq!(root, format!(" data-step-end=\"{min},{cap},{step},{last}{suffix}\""));
+            }
         }
+    }
+
+    #[test]
+    fn the_unprinted_lower_neighbor_may_have_more_than_eighteen_digits() {
+        let bounds = Bounds::new(-1.417531e18_f32, -5.9863976e17).step(8.1889125e17);
+        let upper = "-598639750000000000";
+        assert_ne!(bounds.min, bounds.max);
+        assert_eq!(bounds.read(&Entry::typed(upper)), Some(bounds.max));
+        assert_eq!(adjusted_f32_max(bounds.max, bounds.min, bounds.step).unwrap().as_ref(), upper);
     }
 
     #[test]

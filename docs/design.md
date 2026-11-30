@@ -7760,10 +7760,13 @@ rules something out.
     accepts the value. It does not snap an invalid value to a different one. For a stepped
     `f32`, the native cap can use the first grid point above its shortest spelling if that
     point reads as the stored maximum and the point below does not. This changes the native
-    spelling, not the server limit. Already reachable caps keep their hints.
+    spelling, not the server limit. A decimal grid point at or below the old cap that
+    reads as the maximum keeps the old hint. A browser accepting an off-grid spelling
+    by tolerance is not such a point.
     For an ordinary fixed-decimal grid whose
     minimum or cap has more decimal places than its step, `NumberField` can draw a
-    handler-checked End candidate alongside the unchanged native hints. If the handler also
+    handler-checked End candidate alongside the native hints. When the native cap is
+    corrected, End uses that same spelling. Otherwise, if the handler also
     admits the cap as its declared number type, the browser can use it first; otherwise it
     only tries the last grid point. Native validation still applies to both. End leaves the
     edit alone if neither fits or the drawn bounds changed, unless only the maximum was
