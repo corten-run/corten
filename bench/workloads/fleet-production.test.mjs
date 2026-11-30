@@ -23,7 +23,7 @@ import { unitQuery } from "./cloud-options.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { createErroredReceipt, createErroredRecord, offlineNeverStarted, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript } from "./cloud-retirement.mjs";
 import { continuationAdmission, continuationLock, inspectContinuation } from "./group-continuation.mjs";
-import { groupNames } from "./registry.mjs";
+import { groupNames, jsonPreparationRound } from "./registry.mjs";
 import { syntheticDependencies } from "./fleet-production-fixture.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
@@ -214,6 +214,7 @@ const synthetic = (${syntheticDependencies.toString()})({
 export async function productionMain(...args) {
   const dispatch = ${JSON.stringify(dispatch ? { path: path.join(h.base, ...dispatch.path), cancel: dispatch.cancel,
     quarantine: dispatch.quarantine, rewriteIntent: dispatch.rewriteIntent, retainedReceipt: dispatch.retainedReceipt, changeArchive: dispatch.changeArchive,
+    offlineReservation: dispatch.offlineReservation,
     group: dispatch.group, round: dispatch.round } : undefined)};
   if (dispatch && (!dispatch.group || dispatch.group === syntheticGroup) && (!dispatch.round || dispatch.round === syntheticArgs[0])) {
     const previous = args[1].interrupted;
@@ -222,7 +223,11 @@ export async function productionMain(...args) {
       const target = syntheticPath.join(syntheticArgs[syntheticArgs.indexOf('--state-dir') + 1], 'groups-' + syntheticArgs[0], 'state.json');
       if (syntheticFs.existsSync(target) && JSON.parse(syntheticFs.readFileSync(target, 'utf8')).createIntentAt
           && ++afterIntent >= (dispatch.cancel || 1)) {
-        if (dispatch.changeArchive && afterIntent === 1) {
+        if (dispatch.offlineReservation && afterIntent === 1) {
+          const saved = JSON.parse(syntheticFs.readFileSync(target, 'utf8'));
+          saved.fleet.single.offlineHandoff = true;
+          syntheticFs.writeFileSync(target, JSON.stringify(saved));
+        } else if (dispatch.changeArchive && afterIntent === 1) {
           syntheticFs.appendFileSync(dispatch.path, 'changed');
         } else if (dispatch.retainedReceipt && afterIntent === 1) {
           const record = JSON.parse(syntheticFs.readFileSync(dispatch.path, 'utf8'));
@@ -971,15 +976,19 @@ for (const [retry, change] of [
 function externalFailureFixture(p) {
   const root = p.h.base;
   const args = (r, g) => [r, "--continuation-root", root, "--group", g];
-  const prepare = (r, g) => fleetMain([...args(r, g), "--prepare", "--commit", commit, "--ssh-key", "42",
-    "--account-id", accountId, "--context", context], p.deps);
-  const approve = async (r, g) => {
-    assert.equal(await fleetMain([...args(r, g), "--detach", "--print-approval"], p.deps), 3);
+  const prepare = (r, g, source = commit, deps = p.deps, account = accountId, extra = []) =>
+    fleetMain([...args(r, g), "--prepare", "--commit", source, "--ssh-key", "42", "--account-id", account, "--context", context, ...extra], deps);
+  const approve = async (r, g, deps = p.deps) => {
+    assert.equal(await fleetMain([...args(r, g), "--detach", "--print-approval"], deps), 3);
     return [...args(r, g), "--detach", "--approve-reviewed-merged-ready", p.output.at(-1).approvalSha256];
   };
-  async function seed(group = "json-api", round = "r20", posted = false, orphaned = false, auditSelection) {
-    assert.equal(await prepare(round, group), 3);
-    assert.equal(await fleetMain(await approve(round, group), { ...p.deps, main: async () => {
+  async function seed(group = "json-api", round = "r20", posted = false, orphaned = false, auditSelection, { stoppedAuditWait = false, source = commit } = {}) {
+    const seedDeps = source === commit ? p.deps : { ...p.deps,
+      spawn: (binary, argv) => binary === "git" && argv[0] === "rev-parse" && argv[1] === "HEAD"
+        ? { status: 0, stdout: source } : p.deps.spawn(binary, argv),
+      plan: (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] }) };
+    assert.equal(await prepare(round, group, source, seedDeps), 3);
+    assert.equal(await fleetMain(await approve(round, group, seedDeps), { ...seedDeps, main: async () => {
       if (!posted) return 2;
       throw Object.assign(new Error("provider read refused"), { controlUncertain: true, controllerStage: "provider-settlement",
         providerDiagnostic: { code: "create-action-request" } });
@@ -987,10 +996,12 @@ function externalFailureFixture(p) {
     const old = path.join(root, group), stateRoot = path.join(old, group), local = path.join(stateRoot, `groups-${round}`);
     fs.mkdirSync(local, { recursive: true });
     const fleet = readFleet(old, round), manifest = fleet.manifest, token = manifest.jobs[0].token;
-    const at = "2026-11-23T00:00:00.000Z", monitorId = "a".repeat(32), monitorBinding = { round, commit, token, helperSha256: guardianSha256 };
+    const at = "2026-11-23T00:00:00.000Z", monitorId = "a".repeat(32);
+    const monitorBinding = { round, commit: source, token, helperSha256: guardianSha256 };
     const app = { ...registration, id: monitorId, binding: monitorBinding,
-      ...(orphaned ? { host: { ...registration.host, hostname: manifest.jobs[0].name } } : {}) }, closedAtMs = Date.parse(at);
-    const initial = { ...reservation({ round, commit, group, token, fleet: manifest }, at),
+      ...(orphaned || stoppedAuditWait ? { host: { ...registration.host, hostname: manifest.jobs[0].name } } : {}) }, closedAtMs = Date.parse(at);
+    const recoverAfterMs = closedAtMs + 2 * streamLimits.leaseMs;
+    const initial = { ...reservation({ round, commit: source, group, token, fleet: manifest }, at),
       createIntentAt: at, provider: manifest.provider, fullGroupQualified: false };
     const monitor = { schema: "benchmark-supervised-control/v1", id: monitorId };
     const markedCatalog = posted && group === "catalog-page";
@@ -1002,33 +1013,52 @@ function externalFailureFixture(p) {
       control: { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: ["bootstrap"],
         monitor: { ...monitor, phase: orphaned ? "live" : "invalid", registrationSha256: digest(JSON.stringify(app)) } } };
     if (!posted) {
-      state.control.ledger.push({ request: controlRequest(state, "ssh", [`systemctl start ${state.unit}`], 60000, "bootstrap", []), localTerminal: true, code: 0 });
+      const add = (command, epoch, seal, code) => state.control.ledger.push({
+        request: controlRequest(state, "ssh", [command], 60000, epoch, seal),
+        localTerminal: code !== undefined, ...(code === undefined ? {} : { code }),
+      });
+      add(`systemctl start ${state.unit}`, "bootstrap", stoppedAuditWait ? undefined : [], 0);
+      if (stoppedAuditWait) {
+        state.bootstrapReady = { observedAt: at, sha256: "b".repeat(64) };
+        const key = "synthetic launch key";
+        state.launchHostKeySha256 = digest(key);
+        fs.writeFileSync(path.join(local, "known_hosts"), key);
+        for (let i = 1; i < 21; i++) add(unitQuery(state), "bootstrap", undefined, 0);
+        add(":", "bootstrap", state.control.ledger.map(({ request }) => request.invocation), 0);
+        add(unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID", "collection");
+      }
       for (const [name, value] of Object.entries(orphaned ? { "monitor-registration.json": app } : { "monitor-registration.json": app,
-        "monitor-invalid.json": { id: monitorId, binding: monitorBinding, publicationRevoked: true },
-        "monitor-local-closed.json": { id: monitorId, binding: monitorBinding, remoteDrained: false, closedAtMs, recoverAfterMs: closedAtMs + 2 * streamLimits.leaseMs } }))
+        "monitor-invalid.json": { id: monitorId, binding: monitorBinding, publicationRevoked: true, ...(stoppedAuditWait ? { remoteTerminal: false } : {}) },
+        "monitor-local-closed.json": { id: monitorId, binding: monitorBinding, remoteDrained: false, closedAtMs, recoverAfterMs,
+          ...(stoppedAuditWait ? { code: 255, signal: null } : {}) } }))
         fs.writeFileSync(path.join(local, name), JSON.stringify(value));
       fs.writeFileSync(path.join(local, "monitor-journal.jsonl"), JSON.stringify({ schema: "benchmark-control-frame/v1", id: monitorId,
         kind: "registered", sequence: 1, payload: app }) + "\n");
-      if (orphaned) {
+      if (orphaned || stoppedAuditWait) {
         const journal = path.join(local, "monitor-journal.jsonl");
         const frame = (kind, sequence, payload) => ({ schema: "benchmark-control-frame/v1", id: monitorId, kind, sequence, payload });
         const audit = syntheticDelivery(group);
         if (auditSelection) audit.bundle.receipts = auditSelection(audit.bundle.receipts);
         const identities = audit.bundle.receipts.map((r) => r.identity);
         const prefix = group === "json-api" ? "json" : "mixed";
-        const subject = { schema: `benchmark-${prefix}-audit-subject/v1`, commit, campaignSha256: "f".repeat(64),
+        const subject = { schema: `benchmark-${prefix}-audit-subject/v1`, commit: source, campaignSha256: "f".repeat(64),
+          ...(stoppedAuditWait ? { round: jsonPreparationRound(round) } : {}),
           ...(group === "json-api" ? { identities } : { requests: identities.map((identity) => ({ identity })) }) };
         const ready = { campaign: `${round}-0123456789abcdef`, group, subjectSha256: deploymentSha256(subject) };
         audit.subjectSha256 = audit.review.subjectSha256 = ready.subjectSha256;
         const queued = JSON.stringify(audit);
-        const frames = [frame("progress", 4, { round, state: "active" }), frame("audit-begin", 8, ready),
+        const frames = [frame("progress", 4, { round, state: "active",
+          ...(stoppedAuditWait ? { campaign: ready.campaign, campaignSha256: subject.campaignSha256 } : {}) }),
+          frame("audit-begin", 8, ready),
           frame("audit-end", 9, { group, subjectSha256: ready.subjectSha256 }),
-          frame("delivery-sealed", 10, { ...ready, bytes: Buffer.byteLength(queued), sha256: digest(queued) })];
-        fs.appendFileSync(journal, [...frames, { kind: "peer-lease", id: monitorId, atMs: closedAtMs }].map((row) => JSON.stringify(row)).join("\n") + "\n");
+          ...(orphaned ? [frame("delivery-sealed", 10, { ...ready, bytes: Buffer.byteLength(queued), sha256: digest(queued) })] : []),
+          { kind: "peer-lease", id: monitorId, atMs: closedAtMs },
+          ...(stoppedAuditWait ? [{ kind: "local-closed", code: 255, signal: null, remoteTerminal: false }] : [])];
+        fs.appendFileSync(journal, frames.map((row) => JSON.stringify(row)).join("\n") + "\n");
         fs.mkdirSync(path.join(local, "monitor-audit-" + group));
         fs.writeFileSync(path.join(local, `monitor-audit-${group}`, `${prefix}-audit-subject.json`), JSON.stringify({ ...subject, subjectSha256: ready.subjectSha256 }));
         fs.writeFileSync(path.join(local, "monitor-audit-" + group + "-ready.json"), JSON.stringify(ready));
-        fs.writeFileSync(path.join(local, "monitor-delivery-" + group + ".json"), queued);
+        if (orphaned) fs.writeFileSync(path.join(local, "monitor-delivery-" + group + ".json"), queued);
       }
     }
     fs.writeFileSync(path.join(local, "state.json"), JSON.stringify(state));
@@ -1038,6 +1068,12 @@ function externalFailureFixture(p) {
     fs.writeFileSync(path.join(old, ".fleet-operation.lock"), JSON.stringify({ pid, approvalSha256: readLaunchIntent(fleet).approvalSha256 }));
     fs.writeFileSync(path.join(stateRoot, ".groups-launch.lock"), JSON.stringify({ pid, round }));
     fs.writeFileSync(path.join(local, "operation.lock"), JSON.stringify({ pid, at }));
+    if (stoppedAuditWait) {
+      const recovery = spawnSync(process.execPath, ["-e", ""], { timeout: 5000 });
+      assert.equal(recovery.status, 0);
+      assert.notEqual(recovery.pid, pid);
+      fs.writeFileSync(path.join(local, "stream-recovery.lock"), JSON.stringify({ pid: recovery.pid, at: new Date(recoverAfterMs).toISOString() }));
+    }
     if (posted) {
       const outer = path.join(root, continuationLock);
       assert.ok(fs.existsSync(outer), "the original outer lock is retained");
@@ -1045,7 +1081,7 @@ function externalFailureFixture(p) {
       fs.unlinkSync(outer); // Synthetic operator, after independent process-tree review.
       await assert.rejects(prepare("r21", "hardening"), /unresolved custody|ESRCH/);
     }
-    const binding = externalFailedHostBinding(fleet, { orphaned });
+    const binding = externalFailedHostBinding(fleet, { orphaned, stoppedAuditWait });
     if (orphaned) {
       assert.throws(() => externalFailedHostBinding(fleet), /invalid attempt/);
       const journal = path.join(local, "monitor-journal.jsonl"), original = fs.readFileSync(journal);
@@ -1118,16 +1154,226 @@ function externalFailureFixture(p) {
       fs.writeFileSync(detach, original);
     }
     const receiptFile = path.join(old, "receipts", "external-failed-host.json"), receipt = {
-      schema: orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1",
-      binding, operatorProofSha256: "c".repeat(64), ...(orphaned ? { archiveSha256: "d".repeat(64) } : {}) };
+      schema: stoppedAuditWait ? "benchmark-external-failed-host/v3"
+        : orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1",
+      binding, operatorProofSha256: "c".repeat(64), ...(orphaned || stoppedAuditWait ? { archiveSha256: "d".repeat(64) } : {}) };
     if (orphaned) {
       fs.writeFileSync(receiptFile, JSON.stringify({ ...receipt, archiveSha256: undefined }));
       assert.throws(() => readExternalFailedHost(fleet), /archive hash required/);
     }
     fs.writeFileSync(receiptFile, JSON.stringify(receipt));
-    return { old, local, state };
+    return { old, local, state, receiptFile };
   }
   return { prepare, approve, seed };
+}
+
+test("external stopped JSON audit wait requires exact query, closed journal and stopped lock custody", { timeout: 30000 }, async (t) => {
+  const p = fixture(t, "ssh-late", "json-api"), group = "json-api", round = "r20";
+  p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+  fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
+  const { old, local, state, receiptFile } = await externalFailureFixture(p).seed(group, round, false, false, undefined, { stoppedAuditWait: true });
+  const fleet = readFleet(old, round), bind = () => externalFailedHostBinding(fleet, { stoppedAuditWait: true });
+  const original = fs.readFileSync(receiptFile);
+  assert.equal(readExternalFailedHost(fleet).externalFailureSha256, digest(original));
+  assert.throws(() => externalFailedHostBinding(fleet), /cannot supersede other evidence/);
+  assert.throws(() => externalFailedHostBinding(fleet, { orphaned: true }), /uncollected live attempt/);
+  const replace = (file, edit, reject, check = bind) => {
+    const bytes = fs.readFileSync(file);
+    try { fs.writeFileSync(file, edit(bytes)); assert.throws(check, reject); }
+    finally { fs.writeFileSync(file, bytes); }
+  };
+  const last = (s) => s.control.ledger.at(-1);
+  for (const [edit, refusal] of [
+    [(s) => { last(s).request.invocation.requestSha256 = digest("another read-only query"); }, /one unacknowledged read-only unit query/],
+    [(s) => { last(s).request.invocation.channel = "sftp"; }, /one unacknowledged read-only unit query/],
+    [(s) => { last(s).request.invocation.deadlineMs--; }, /one unacknowledged read-only unit query/],
+    [(s) => Object.assign(last(s), { localTerminal: true, code: 0 }), /one unacknowledged read-only unit query/],
+    [(s) => s.control.ledger.push({ request: { ...last(s).request, sequence: s.control.ledger.length,
+      invocation: { ...last(s).request.invocation, id: "f".repeat(32) } }, localTerminal: false }), /acknowledged start and sealed bootstrap/],
+    [(s) => { s.control.sealed = []; }, /acknowledged start and sealed bootstrap/],
+    [(s) => { s.control.ledger[0].code = 1; }, /acknowledged start and sealed bootstrap/],
+    [(s) => { s.auditIntent = { campaign: `${round}-0123456789abcdef`, sha256: "a".repeat(64), subjectSha256: "b".repeat(64) }; }, /cannot supersede a delivery/],
+  ]) replace(path.join(local, "state.json"), (bytes) => {
+    const saved = JSON.parse(bytes); edit(saved); return JSON.stringify(saved);
+  }, refusal);
+  const journal = path.join(local, "monitor-journal.jsonl");
+  for (const kind of ["terminal", "delivery-sealed", "audit-begin"]) {
+    replace(journal, (bytes) => {
+      const rows = bytes.toString().trimEnd().split("\n").map((line) => JSON.parse(line));
+      rows.splice(-1, 0, { ...rows.find((row) => row.kind === "audit-end"), sequence: 10, kind });
+      return rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+    }, /stopped JSON audit wait journal differs/);
+  }
+  replace(journal, (bytes) => bytes.subarray(0, -1), /incomplete monitor journal/);
+  replace(journal, (bytes) => {
+    const rows = bytes.toString().trimEnd().split("\n").map((line) => JSON.parse(line));
+    rows.find((row) => row.kind === "progress").payload.campaign = `${round}-fedcba9876543210`;
+    return rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+  }, /stopped JSON audit wait journal differs/);
+  replace(path.join(local, "monitor-audit-json-api-ready.json"),
+    (bytes) => JSON.stringify({ ...JSON.parse(bytes), campaign: "r99-0123456789abcdef" }), /stopped JSON audit wait journal differs/);
+  replace(path.join(local, "monitor-audit-json-api", "json-audit-subject.json"),
+    (bytes) => JSON.stringify({ ...JSON.parse(bytes), commit: "f".repeat(40) }), /stopped JSON audit wait subject differs/);
+  replace(path.join(local, "known_hosts"), () => "different host key", /launch host key differs/);
+  for (const name of ["monitor-delivery-json-api.json.pending", "json-audit-delivery.json", "results.tgz.download", "audit-delivery.lock",
+    "state.json.revoked-race.tmp", "monitor-terminal.json", "create-recheck.lock"]) {
+    const file = path.join(local, name);
+    try { fs.writeFileSync(file, "conflicting custody", { flag: "wx" }); assert.throws(bind, /cannot supersede other evidence/); }
+    finally { fs.unlinkSync(file); }
+  }
+  for (const [key, refusal] of [["archiveSha256", /archive hash required/], ["operatorProofSha256", /operator proof required/]]) {
+    replace(receiptFile, (bytes) => JSON.stringify({ ...JSON.parse(bytes), [key]: undefined }), refusal, () => readExternalFailedHost(fleet));
+  }
+  const recovery = path.join(local, "stream-recovery.lock"), op = path.join(local, "operation.lock");
+  const owner = JSON.parse(fs.readFileSync(op)).pid;
+  replace(recovery, (bytes) => JSON.stringify({ ...JSON.parse(bytes), at: state.createdAt }), /distinct recovery custody/);
+  replace(recovery, (bytes) => JSON.stringify({ ...JSON.parse(bytes), pid: owner }), /distinct recovery custody/);
+  replace(recovery, (bytes) => JSON.stringify({ ...JSON.parse(bytes), pid: process.pid }), /both controller owners stopped/);
+  replace(op, () => JSON.stringify({ pid: process.pid, at: state.createdAt }), /retained launch lock differs/);
+  // A new inode with copied bytes is not the reviewed recovery lock.
+  fs.renameSync(recovery, recovery + ".original");
+  fs.copyFileSync(recovery + ".original", recovery);
+  bind(); // The shape still binds when independently reviewed as a new record.
+  assert.throws(() => readExternalFailedHost(fleet), /external failure binding differs/);
+  assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
+});
+
+test("external stopped JSON audit wait refuses approval of an already-prepared offline replacement", { timeout: 60000 }, async (t) => {
+  const group = "json-api", round = "r20", next = "r21";
+  const p = fixture(t, "ssh-late", group), root = p.h.base;
+  p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+  fs.writeFileSync(path.join(root, "index.json"), "[]");
+  const { prepare, seed } = externalFailureFixture(p);
+  const { old } = await seed(group, round, false, false, undefined, { stoppedAuditWait: true, source: "b".repeat(40) });
+  const oldHash = treeHash(old);
+  assert.equal(await prepare(next, group), 3);
+  const slot = path.join(root, `${group}--${next}`), saved = path.join(slot, `fleet-${next}.json`);
+  // A valid offline manifest may have been saved by a controller predating the gate.
+  const { commit: measured, token, sshKey, provider, jobs, createdAt, host, single } = JSON.parse(fs.readFileSync(saved));
+  const offline = fleetPlan({ round: next, commit: measured, token, sshKey, provider,
+    tokens: Object.fromEntries(jobs.map(({ group, token }) => [group, token])) },
+    createdAt, host.region, { stagedPlacement: true, single: { ...single, offlineHandoff: true } });
+  fs.writeFileSync(saved, JSON.stringify(offline));
+  const args = [next, "--continuation-root", root, "--group", group, "--detach"];
+  const preview = [...args, "--print-approval"];
+  const approve = [...args, "--approve-reviewed-merged-ready", "f".repeat(64)];
+  await assert.rejects(fleetMain(preview, p.deps), /replacement for a stopped JSON audit wait must be monitored/);
+  await assert.rejects(fleetMain(approve, p.deps), /replacement for a stopped JSON audit wait must be monitored/);
+  assert.ok(!fs.existsSync(path.join(slot, "launch-intent.json")));
+  assert.ok(!fs.existsSync(path.join(slot, ".fleet-operation.lock")));
+  assert.ok(!fs.existsSync(path.join(root, ".continuation-operation.lock")));
+  assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
+  assert.equal(treeHash(old), oldHash);
+});
+
+for (const scenario of ["sibling", "replacement", "offline at dispatch", "wrong campaign plan", "wrong preparation round", "renamed old ID",
+  "incomplete census", "receipt after preview", "receipt at dispatch"]) {
+  test(`external stopped JSON audit wait before create: ${scenario}`, { timeout: 60000 }, async (t) => {
+    const group = "json-api", round = "r20", next = "r21", replacement = scenario === "replacement";
+    const sameGroup = replacement || scenario === "offline at dispatch";
+    const target = sameGroup ? group : "hardening", source = sameGroup ? "b".repeat(40) : commit;
+    const p = fixture(t, "ssh-late", target, ["receipt at dispatch", "offline at dispatch"].includes(scenario) ? {
+      path: [group, "receipts", "external-failed-host.json"], retainedReceipt: scenario === "receipt at dispatch",
+      offlineReservation: scenario === "offline at dispatch", group: target, round: next,
+    } : undefined);
+    p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+    const root = p.h.base;
+    fs.writeFileSync(path.join(root, "index.json"), "[]");
+    const { prepare, approve, seed } = externalFailureFixture(p);
+    const { old, local, state, receiptFile } = await seed(group, round, false, false, undefined, { stoppedAuditWait: true, source });
+    const original = treeHash(old), receipt = fs.readFileSync(receiptFile);
+    if (replacement) {
+      await assert.rejects(prepare(next, group, commit, p.deps, accountId, ["--offline-handoff"]), /must be monitored/);
+      assert.equal(fs.existsSync(path.join(root, `${group}--${next}`)), false, "no offline successor reservation");
+      assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
+      await assert.rejects(prepare(next, group, source), /different measured commit/);
+      await assert.rejects(prepare(round, group), /higher round/);
+      await assert.rejects(prepare(next, group, commit, p.deps, "user:other-account"), /same provider account/);
+    }
+    const view = await continuationAdmission(root, target, { repo: p.h.repo });
+    const row = view.rows.find((item) => item.group === group);
+    assert.equal(row.outcome, "external-failed-needs-census");
+    assert.ok(!row.knownResult);
+    assert.equal(view.subject.unconfirmed[0].externalFailureSha256, digest(receipt));
+    assert.equal(await prepare(next, target), 3);
+    const slot = sameGroup ? `${target}--${next}` : target;
+    const successor = () => JSON.parse(fs.readFileSync(path.join(root, slot, target, `groups-${next}`, "state.json")));
+    if (scenario === "wrong campaign plan" || scenario === "wrong preparation round") {
+      const journal = path.join(local, "monitor-journal.jsonl"), bytes = fs.readFileSync(journal);
+      const frames = bytes.toString().trimEnd().split("\n").map((line) => JSON.parse(line));
+      const rebound = JSON.parse(receipt);
+      const changed = new Map();
+      const write = (file, content) => { changed.set(file, fs.readFileSync(file)); fs.writeFileSync(file, content); };
+      if (scenario === "wrong campaign plan")
+        frames.find(({ kind }) => kind === "progress").payload.campaignSha256 = "1".repeat(64);
+      else {
+        const subjectFile = path.join(local, "monitor-audit-json-api", "json-audit-subject.json");
+        const readyFile = path.join(local, "monitor-audit-json-api-ready.json");
+        const { subjectSha256: originalDigest, ...subject } = JSON.parse(fs.readFileSync(subjectFile));
+        const ready = JSON.parse(fs.readFileSync(readyFile));
+        assert.equal(ready.subjectSha256, originalDigest);
+        subject.round = jsonPreparationRound(next);
+        const subjectSha256 = deploymentSha256(subject);
+        for (const frame of frames)
+          if (frame.kind === "audit-begin" || frame.kind === "audit-end") frame.payload.subjectSha256 = subjectSha256;
+        const newReady = JSON.stringify({ ...ready, subjectSha256 }), newSubject = JSON.stringify({ ...subject, subjectSha256 });
+        write(subjectFile, newSubject); write(readyFile, newReady);
+        [rebound.binding.monitorFiles[2], rebound.binding.monitorFiles[3]] = [digest(newReady), digest(newSubject)];
+      }
+      const mismatched = frames.map((frame) => JSON.stringify(frame)).join("\n") + "\n";
+      rebound.binding.monitorFiles[rebound.binding.monitorFiles.length - 1] = digest(mismatched);
+      write(journal, mismatched); write(receiptFile, JSON.stringify(rebound));
+      try { await assert.rejects(approve(next, target), scenario === "wrong campaign plan"
+        ? /stopped JSON audit wait journal differs/ : /stopped JSON audit wait subject differs/); }
+      finally { for (const [file, original] of changed) fs.writeFileSync(file, original); }
+      assert.ok(!fs.existsSync(path.join(root, slot, "launch-intent.json")));
+      assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
+      assert.equal(treeHash(old), original);
+      return;
+    }
+    const approved = await approve(next, target);
+    if (scenario === "renamed old ID") fs.writeFileSync(p.hosts, JSON.stringify([{ id: Number(state.id), name: "renamed", tags: [] }]));
+    if (scenario === "incomplete census") fs.writeFileSync(p.hosts + ".census-first", JSON.stringify({ droplets: [], meta: { total: 1 } }));
+    if (scenario === "receipt after preview") {
+      fs.writeFileSync(receiptFile, JSON.stringify({ ...JSON.parse(receipt), archiveSha256: "0".repeat(64) }));
+      await assert.rejects(fleetMain(approved, p.deps), /approval/);
+    } else {
+      const success = scenario === "sibling" || replacement;
+      assert.equal(await fleetMain(approved, p.deps), success ? 3 : 2, JSON.stringify(p.refusals()));
+      const calls = p.events().filter(({ boundary }) => boundary === "provider");
+      assert.ok(calls.some(({ method, path }) => method === "GET" && path === "/v2/droplets?page=1&per_page=200"));
+      if (scenario === "receipt at dispatch") {
+        const saved = successor();
+        assert.equal(saved.status, "reserved");
+        assert.equal(saved.createIntentAt, undefined);
+        assert.ok(p.refusals().flat().some((message) => /local custody or cancellation refused create before dispatch/.test(message)));
+      }
+      if (scenario === "offline at dispatch") {
+        const saved = successor();
+        assert.equal(saved.fleet.single.offlineHandoff, true, "drift introduced after intent");
+        assert.ok(p.refusals().flat().some((message) => /JSON API replacement reservation changed/.test(message)));
+      }
+      if (scenario === "renamed old ID" || scenario === "incomplete census") {
+        const saved = JSON.parse(fs.readFileSync(path.join(root, target, target, `groups-${next}`, "state.json")));
+        assert.equal(saved.createIntentAt, undefined);
+      }
+    }
+    const writes = p.events().filter(({ boundary, method }) => boundary === "provider" && method !== "GET");
+    assert.deepEqual(writes.map(({ method, group }) => [method, group]), ["sibling", "replacement"].includes(scenario) ? [["POST", target]] : []);
+    if (scenario.startsWith("receipt")) {
+      assert.notDeepEqual(fs.readFileSync(receiptFile), receipt, "fixture changed the receipt");
+      fs.writeFileSync(receiptFile, receipt);
+    }
+    if (scenario === "receipt at dispatch") {
+      const retry = "r22";
+      assert.equal(await prepare(retry, target), 3);
+      assert.equal(await fleetMain(await approve(retry, target), p.deps), 3, JSON.stringify(p.refusals()));
+      assert.deepEqual(p.events().filter(({ boundary, method }) => boundary === "provider" && method !== "GET")
+        .map(({ method, group }) => [method, group]), [["POST", target]]);
+    }
+    assert.equal(treeHash(old), original);
+    assert.ok(fs.existsSync(path.join(local, "stream-recovery.lock")));
+  });
 }
 
 test("retained orphan audit uses its sealed selection after the JSON registry grows", { timeout: 60000 }, async (t) => {

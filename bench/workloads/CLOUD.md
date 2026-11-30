@@ -796,6 +796,35 @@ trying to recover or qualify it.
 Replay checks the roster in the original digest-bound subject. A newly listed
 adapter is required for new deliveries, not for a previously sealed audit.
 
+For a monitored JSON API attempt stopped at audit wait, use
+`benchmark-external-failed-host/v3` only after the same independent archive and
+external-retirement review. The reviewed proof must cover both stopped
+controller trees, confirm the exact host's terminal failure without queued jobs
+or live benchmark work, bind the original failed archive hash, and establish the
+exact-ID 404 and complete same-account inventory. Review must rule out timing
+data or recoverable results. Keep the archive and operator proof outside the
+attempt and outside Git. Use the v2 receipt fields, with
+`binding` from `externalFailedHostBinding(fleet, { stoppedAuditWait: true })`.
+The reader requires a revoked, locally closed stream with the matching ready
+record, exported JSON preparation subject, active progress with the same campaign
+ID and plan digest, and audit begin/end frames, but no published or accepted
+delivery or terminal frame. The acknowledged
+unit start and sealed bootstrap may be followed only by the unacknowledged SSH
+unit-status query.
+The original three locks and the distinct stopped recovery lock must all remain
+unchanged. The reader pins their bytes and file identities and does not infer
+that either PID was reused. The external archive and proof hashes bind reviewed
+evidence; the receipt does not replay the archive or qualify the attempt.
+Other groups use normal approval. A JSON API replacement must be monitored and
+needs a higher round and a different reviewed merged commit. Preparation and
+approval both refuse offline mode, including a previously saved reservation.
+Both paths recheck
+the receipt and custody and require the complete same-account pre-create census
+to exclude the old ID, name and tag. A v3 receipt refusal at the last local
+check is a known unsent create: the controller clears the unchanged successor
+intent and a new round needs a new approval. This is not a way to retry
+collection or delete the old host.
+
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
 must have the posted droplet and action IDs, the exact uncertain create-action
