@@ -623,16 +623,15 @@ pub(super) fn log_to(lines: &Lines) -> tracing::subscriber::DefaultGuard {
 /// tests register their subscribers here; the standalone ignored measurements use their own.
 #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
 pub(super) fn log_with(subscriber: impl tracing::Subscriber + Send + Sync + 'static) -> tracing::subscriber::DefaultGuard {
-    static QUIET: std::sync::LazyLock<[tracing::Dispatch; 2]> =
-        std::sync::LazyLock::new(|| std::array::from_fn(|_| quiet_dispatch(tracing::subscriber::NoSubscriber::new())));
+    static QUIET: std::sync::LazyLock<[tracing::Dispatch; 2]> = std::sync::LazyLock::new(|| {
+        use tracing_subscriber::layer::SubscriberExt;
+        std::array::from_fn(|_| {
+            let quiet = tracing::subscriber::NoSubscriber::new().with(tracing::level_filters::LevelFilter::OFF);
+            tracing::Dispatch::new(quiet)
+        })
+    });
     std::sync::LazyLock::force(&QUIET);
     tracing::subscriber::set_default(subscriber)
-}
-
-#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
-fn quiet_dispatch(subscriber: impl tracing::Subscriber + Send + Sync + 'static) -> tracing::Dispatch {
-    use tracing_subscriber::layer::SubscriberExt;
-    tracing::Dispatch::new(subscriber.with(tracing::level_filters::LevelFilter::OFF))
 }
 
 mod actions;

@@ -206,6 +206,8 @@ fn a_line_another_thread_reached_first_is_still_logged() {
 
 #[test]
 fn the_first_capture_keeps_callsite_interest_thread_local_after_it_ends() {
+    use tracing::level_filters::LevelFilter;
+
     // The dispatch registry and the macro's callsite must both be fresh, even in a parallel run.
     const CHILD: &str = "CORTEN_TEST_FIRST_CAPTURE_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -228,6 +230,10 @@ fn the_first_capture_keeps_callsite_interest_thread_local_after_it_ends() {
         tracing::info!("first capture is active");
     }
     assert!(!first.0.lock().unwrap().is_empty(), "the first capture did not run");
+
+    // Dropping the scope does not refresh the global max. Rebuild with only the retained dispatchers.
+    tracing::callsite::rebuild_interest_cache();
+    assert_eq!(LevelFilter::current(), LevelFilter::OFF, "the retained dispatchers must leave tracing off");
 
     fn line() {
         tracing::info!("registered after the first capture ended");
