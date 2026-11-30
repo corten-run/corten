@@ -14057,7 +14057,15 @@ rules something out.
     offer, each as costly or more). A look before the request is mapped copied the request
     too, about 30 more. On the own connection the final-response check changed how its task
     is compiled, by 2 instructions a request (`pipeline-own` 9,487 against 9,485, found by
-    building the round's commits one by one).
+    building the round's commits one by one). The checks of the wire `Connection` option and
+    the selected subprotocol cost a switch on hyper's connection 817 instructions a request
+    (`switch` 41,833 at `fe2e3af94` against 41,016 at `2a533ef91`, medians of three with the kit
+    as on `main` on 2026-11-30): 469 for the wire `Connection` at capture and 346 for the
+    subprotocol. On the own connection the subprotocol alone costs 345 (`switch-own` 40,387
+    against 40,042): by callgrind, a header look at capture and one at the 101, about 111 each,
+    and about 125 to collect the empty list and drop it. Every turnover case stays below `main`
+    of that day (`switch` 42,490, `switch-own` 47,458, `close` 27,219, `close-own` 25,553), and no
+    case that does not switch moved by more than one instruction a request.
 
     A request with `Connection: upgrade, close` can switch on either connection. RFC 9112 9.6
     requires no more HTTP requests and closure after the final response, not the interim 101;
@@ -14946,7 +14954,11 @@ rules something out.
     read and tested with a transport whose writes or whose flush wait, on this branch and on
     `main` as it was that day, with the `Sec-WebSocket-Protocol` rule read against RFC 6455 4.1
     and 4.2.2 and both connections' focused tests for the wire `Connection` option, the selected
-    subprotocol and either kind of marker.
+    subprotocol and either kind of marker;
+    2026-11-30, at `fe2e3af94`: both test defaults, the public `shutdown` test, the standard and
+    long release gates with the totals of `2a533ef91` class by class (14 and 738 listed, none
+    failed), and the `bench/request-cost` comparison against `2a533ef91` and `main` as it was
+    that day, above.
 
 ## Rules
 
