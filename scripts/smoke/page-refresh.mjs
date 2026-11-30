@@ -565,23 +565,22 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       submit.click();
       return below;
     });
-    await page.waitForSelector('input[name=above][aria-invalid="true"]', { timeout: 5000 }).catch(() => {});
-    const refused = await page.evaluate(() => {
-      const field = /** @type {HTMLInputElement | null} */ (document.querySelector("input[name=above]"));
-      const rect = field?.getBoundingClientRect();
-      const result = {
-        message: document.getElementById("alert-form-above-error")?.textContent,
-        focused: document.activeElement === field,
-        value: field?.value,
-        inView: !!rect && rect.bottom > 0 && rect.top < innerHeight && scrollY > 0,
-      };
-      document.getElementById("smoke-refusal-spacer")?.remove();
-      return result;
-    });
+    const refused = await withCleanup(
+      () => steps(5000, "refused patch field: wait for the marked field, message, focus and scroll into view").poll(() =>
+        page.evaluate(() => {
+          const field = /** @type {HTMLInputElement | null} */ (document.querySelector('input[name=above][aria-invalid="true"]'));
+          if (!field || document.activeElement !== field || field.value !== "1.234") return false;
+          const rect = field.getBoundingClientRect();
+          return rect.bottom > 0 && rect.top < innerHeight && scrollY > 0
+            && document.getElementById("alert-form-above-error")?.textContent === "Enter a price in dollars and cents, such as 129.99.";
+        }),
+      ),
+      () => driverStep("refused patch field: remove spacer", page.evaluate(() => document.getElementById("smoke-refusal-spacer")?.remove())),
+    );
     check(
       "a refused patch field below the fold comes back marked, with its message and focus in view",
-      belowFold && refused.inView && refused.message === "Enter a price in dollars and cents, such as 129.99." && refused.focused && refused.value === "1.234",
-      JSON.stringify({ belowFold, ...refused }),
+      belowFold && refused,
+      `below fold before submit: ${belowFold}`,
     );
     // The browser logs the 422 as a failed resource; Corten adds nothing.
     const refusedLogs = errors.slice(errorsAtRefusal);
