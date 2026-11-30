@@ -366,6 +366,8 @@ impl Offered {
         })
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn start<I>(self, io: I, prefix: bytes::Bytes)
     where
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,

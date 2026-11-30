@@ -2190,7 +2190,18 @@ where
                     _ => return,
                 }
             };
-            let service = hyper_util::service::TowerToHyperService::new(data.service(connection));
+            let service = data.service(connection);
+            // Both connection services delegate readiness to the always-ready router, as on the
+            // HTTP/1.0 handoff. Clone at dispatch and call at first poll as the tower adapter
+            // does, without carrying its readiness state around the offer-bearing answer.
+            let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                let mut service = service.clone();
+                async move {
+                    let answer = tower_service::Service::call(&mut service, req);
+                    drop(service);
+                    answer.await
+                }
+            });
             let io = hyper_util::rt::TokioIo::new(crate::watch::Watched { io, watch, _open: permit });
             // With the timer its requests' deadlines wait on, kept from one to the next.
             let mut conn = std::pin::pin!(crate::deadline::Keeps::new(http.serve_connection(io, service).with_upgrades()));
