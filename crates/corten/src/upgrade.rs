@@ -812,9 +812,10 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// line and the extensions of this one is still this switch.
 ///
 /// The own connection ([`crate::App::own_http1`]) starts the work only once the 101 has gone
-/// through the transport. hyper's connection does too, except after a chunked request body the
-/// handler dropped unread: then it can start the work while the 101 waits, and lose the 101
-/// if the transport's writes wait (`docs/design.md#limit-protocol-switch`).
+/// through the transport. hyper's connection does too, except after a request body the handler
+/// dropped that hyper could not drain in its one attempt (a chunked one, or one of a length
+/// whose bytes had not all come): then it can start the work while the 101 waits, and lose the
+/// 101 if the transport's writes wait (`docs/design.md#limit-protocol-switch`).
 pub struct Switch {
     res: Response,
     registered: Option<Registered>,

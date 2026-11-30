@@ -14164,8 +14164,12 @@ rules something out.
     are, so a server without `own_http1` is compiled as before). Only there does Corten wait on hyper's
     `OnUpgrade`, which hyper can fulfill on an ordinary close of a connection whose upgrade
     went unused. hyper 1.12 also fulfills it, dropping a 101 still in its write buffer, once a
-    chunked body the handler dropped unread has closed its read side, so the work there can
-    start before the 101 is sent or without it, as on `main`, which waits on the same handle ([Limit 13](#limit-protocol-switch)). That future holds the request's offer and drops it, with any work and handle
+    body the handler dropped has closed its read side: hyper makes one attempt to drain a
+    dropped body and closes its read side whenever that attempt does not reach the body's end,
+    whatever the framing (a chunked body, read by the fixed test before this round, and one of
+    a length whose bytes had not all come when the handler answered, read by the same test
+    since). So the work there can start before the 101 is sent or without it, as on `main`,
+    which waits on the same handle ([Limit 13](#limit-protocol-switch)). That future holds the request's offer and drops it, with any work and handle
     left in it, when hyper drops the future after its answer, so a dropped or replaced
     `Switch`, an ordinary response, an error or a panic starts no work, even where middleware
     kept the marker. The own connection does not expose `OnUpgrade`.
@@ -15054,9 +15058,10 @@ rules something out.
     the socket's first event; hyper has no public constructor for `OnUpgrade` or `Upgraded`,
     so the native stream has its own IO implementation; it fulfills a pending upgrade once both
     sides of its connection are closed, dropping what its write buffer still holds, which a
-    chunked body the handler dropped unread brings about before the 101 is written (one fixed
-    test, with a transport whose writes or flush wait, on this branch and on `main` as it was
-    on 2026-11-30); RFC 9110 7.8 describes upgrade
+    body the handler dropped and hyper's one attempt to drain did not end brings about before
+    the 101 is written, a chunked one or one of a length not all come (one fixed test, with a
+    transport whose writes or flush wait, on this branch, and for the chunked body on `main`
+    as it was on 2026-11-30); RFC 9110 7.8 describes upgrade
     negotiation and the required ordering of `100` and `101`, and RFC 9110 9.3.6 gives every
     `2xx` to `CONNECT` tunnel semantics; RFC 9112 6.3 ends a request with neither
     `Content-Length` nor `Transfer-Encoding` at its head);
@@ -15634,10 +15639,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     helper 101 gives an empty 500 and closes. A raw hyper upgrade (an app's own `OnUpgrade`,
     on hyper's connection only) is not checked. The own connection also proves where the
     request ends and flushes the 101 without content or framing headers before handing over
-    the socket ([Choice 78](#choice-own-http1)). hyper's connection does not after a chunked
-    request body the handler dropped unread: hyper hands over the socket with the 101 perhaps
-    still unwritten, so the work can start before the client has it, and the 101 is lost when
-    the socket cannot take it at once.
+    the socket ([Choice 78](#choice-own-http1)). hyper's connection does not after a request
+    body the handler dropped that hyper could not drain in its one attempt (a chunked one, or
+    one of a length whose bytes had not all come): hyper hands over the socket with the 101
+    perhaps still unwritten, so the work can start before the client has it, and the 101 is
+    lost when the socket cannot take it at once.
     Frames, message limits, buffering, per-message checks and how long
     the connection may sit idle are the WebSocket library's and the route's, though
     `App::send_timeout` still ends a write the client makes no room for. `App::header_timeout`

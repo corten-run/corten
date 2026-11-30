@@ -2877,10 +2877,11 @@ connection a requested 101 with no matching `Switch` is also a 500; a bare 101, 
 an HTTP body, `Content-Length` or `Transfer-Encoding` with a helper's switch, even if
 middleware added one (the own connection drops `Trailer` too, as it does from every answer),
 and the own connection flushes the head and previous replies before handing over the socket.
-hyper's connection does not wait for that flush after a chunked request body the
-handler dropped unread: the work can start before the client has the 101, which is lost if
-the socket cannot take it at once, so a switch that may come with such a body reads it, or
-runs with `own_http1`.
+hyper's connection does not wait for that flush after a request body the handler dropped that
+hyper could not drain in its one attempt (a chunked one, or one of a length whose bytes had not
+all come): the work can start before the client has the 101, which is lost if the socket
+cannot take it at once, so a switch that may come with a body reads it, or runs with
+`own_http1`.
 
 A request's `Connection: upgrade, close` can still switch on either connection. Its `close`
 ends HTTP persistence, not the switch at the interim 101. Unlike hyper, the own connection does

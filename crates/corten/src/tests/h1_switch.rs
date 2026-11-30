@@ -1584,34 +1584,46 @@ async fn stalled_switch(own: bool, mode: u8, path: &str, fields: &str, body: &st
 }
 
 /// The own connection starts a switch's work only once the 101 has gone through the transport,
-/// whatever the request's body and however the transport waits. hyper's connection does too for
-/// a request with no body, with a length, or with a chunked body the handler read, but where the
-/// handler dropped a chunked body unread hyper ends its HTTP connection, and hands over the
-/// socket, while the 101 still waits: the work starts early, and over a transport whose writes
-/// waited, the 101 hyper still held is never sent (`docs/design.md#limit-protocol-switch`).
-/// This records hyper's connection as it is.
+/// whatever the request's body and however the transport waits, and answers a switch whose
+/// request's end it cannot prove (a body of a length not all come) with the empty 400. hyper's
+/// connection waits too for a request with no body, with a length that has all come, or with a
+/// chunked body the handler read. Where the handler dropped a body hyper could not drain in its
+/// one attempt (a chunked one, or one of a length whose bytes have not all come), hyper ends its
+/// HTTP connection, and hands over the socket, while the 101 still waits: the work starts early,
+/// and over a transport whose writes waited, the 101 hyper still held is never sent
+/// (`docs/design.md#limit-protocol-switch`). This records hyper's connection as it is.
 #[tokio::test]
 async fn a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection() {
     let switched = |got: &[u8]| got.starts_with(b"HTTP/1.1 101 ") && got.ends_with(b"\r\n\r\nswitched");
     const CHUNKED: &str = "Transfer-Encoding: chunked\r\n";
+    const LENGTH: &str = "Content-Length: 4\r\n";
     for (path, fields, body) in [
         ("/switch", "", ""),
-        ("/switch", "Content-Length: 4\r\n", "body"),
+        ("/switch", LENGTH, "body"),
         ("/read", CHUNKED, "4\r\nbody\r\n0\r\n\r\n"),
         ("/switch", CHUNKED, "4\r\nbody\r\n0\r\n\r\n"),
+        // The handler answers with two of the four bytes come.
+        ("/switch", LENGTH, "bo"),
     ] {
+        let unproved = fields == LENGTH && body.len() < 4;
         for mode in [1, 3] {
             for own in [true, false] {
                 let (early, got) = stalled_switch(own, mode, path, fields, body).await;
                 let seen = (early, switched(&got), got == b"switched");
-                let expected = match (own, path == "/switch" && fields == CHUNKED, mode) {
+                let case = format!("own={own}, mode={mode}, {path} {fields:?} {body:?}: {:?}", String::from_utf8_lossy(&got));
+                let expected = match (own, path == "/switch" && (fields == CHUNKED || unproved), mode) {
+                    // The own connection: the empty 400, and no work.
+                    (true, ..) if unproved => {
+                        assert!(got.starts_with(b"HTTP/1.1 400 "), "{case}");
+                        (false, false, false)
+                    }
                     (true, ..) | (false, false, _) => (false, true, false),
                     // hyper: the work started while the 101 waited in the transport, behind it.
                     (false, true, 1) => (true, true, false),
                     // hyper: the work started and the 101 was never sent.
                     (false, true, _) => (true, false, true),
                 };
-                assert_eq!(seen, expected, "own={own}, mode={mode}, {path} {fields:?}: {:?}", String::from_utf8_lossy(&got));
+                assert_eq!(seen, expected, "{case}");
             }
         }
     }
