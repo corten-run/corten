@@ -234,11 +234,11 @@ test("a cleanup failure does not replace the original alerts failure", async (t)
   assert.ok(logged.mock.calls.some(({ arguments: args }) => args.includes(cleanup)));
 });
 
-test("a late alerts visit is seeded once and its real reread must stay in the document", { timeout: 30_000 }, async (t) => {
+test("a late alerts visit is seeded once and its real reread must stay in the document", { timeout: 40_000 }, async (t) => {
   const browser = await firefox.launch();
   t.after(() => browser.close());
   const runtime = readFileSync(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
-  for (const mode of ["delayed", "no reread", "document fallback"]) await t.test(mode, async () => {
+  for (const mode of ["delayed", "no reread", "document fallback", "driver refusal", "teardown refusal"]) await t.test(mode, async (t) => {
     const hits = [];
     let wrote = 0;
     const server = createServer((req, res) => {
@@ -250,7 +250,7 @@ test("a late alerts visit is seeded once and its real reread must stay in the do
       const kind = saving ? "seed" : req.headers.purpose === "prefetch" ? "prefetch" : req.headers.corten ?? "document";
       hits.push({ kind, ms: performance.now() - wrote });
       const status = saving || performance.now() - wrote < 1500 ? "Saving..." : "Saved.";
-      const tag = saving && mode !== "no reread" ? '<noscript data-corten-read-again="1" data-corten-head></noscript>' : "";
+      const tag = saving && mode !== "no reread" && mode !== "driver refusal" ? '<noscript data-corten-read-again="1" data-corten-head></noscript>' : "";
       const main = `<p id="alert-status">${status}</p>`;
       if (req.headers.corten === "nav") {
         if (saving || mode !== "document fallback") res.setHeader("corten-page", "1");
@@ -279,13 +279,37 @@ test("a late alerts visit is seeded once and its real reread must stay in the do
         };
       }, url);
       wrote = performance.now() - (mode === "delayed" ? 0 : 1500);
-      if (mode === "no reread") {
-        await assert.rejects(wholeAlertsNavigation(page, url), /no successful alerts read after the seeded navigation/);
-        assert.deepEqual(hits.map(hit => hit.kind), ["seed"]);
+      const listeners = page.listenerCount("response");
+      const unroute = page.unroute.bind(page);
+      const refusal = new Error(mode === "driver refusal" ? "driver could not read the final page" : "seed unroute acknowledgement lost");
+      const removed = t.mock.method(page, "unroute", async (...args) => {
+        await unroute(...args);
+        if (mode === "teardown refusal") throw refusal;
+      });
+      if (mode === "driver refusal") {
+        const evaluate = page.evaluate.bind(page);
+        t.mock.method(page, "evaluate", (fn, ...args) => args.length ? evaluate(fn, ...args) : Promise.reject(refusal));
+      }
+      if (mode === "driver refusal" || mode === "teardown refusal") {
+        await assert.rejects(wholeAlertsNavigation(page, url), error => error === refusal);
+        assert.equal(removed.mock.calls.length, 1);
+        assert.equal(page.listenerCount("response"), listeners);
         return;
       }
-      const { initial, final } = await wholeAlertsNavigation(page, url);
+      const { initial, final, read } = await wholeAlertsNavigation(page, url);
+      assert.equal(page.listenerCount("response"), listeners);
+      assert.equal(removed.mock.calls.length, 1);
+      assert.equal(removed.mock.calls[0].arguments[0], url);
       assert.equal(initial.status, "Saving...");
+      if (mode === "no reread") {
+        assert.equal(read, false);
+        assert.equal(final.status, "Saving...");
+        assert.deepEqual(hits.map(hit => hit.kind), ["seed"]);
+        await page.goto(`${origin}/start`);
+        assert.equal(await page.locator("main").textContent(), "Start");
+        return;
+      }
+      assert.equal(read, true);
       assert.equal(final.status, "Saved.");
       assert.equal(final.at, url);
       assert.deepEqual(hits.map(hit => hit.kind), mode === "delayed" ? ["prefetch", "seed", "nav"] : ["seed", "nav", "document"]);
@@ -298,6 +322,39 @@ test("a late alerts visit is seeded once and its real reread must stay in the do
       }
     } finally {
       try { await page?.close(); } finally { await new Promise((closed) => server.close(closed)); }
+    }
+  });
+});
+
+test("a refused alerts precommit rejects finished without an unhandled committed rejection", { timeout: 30_000 }, async (t) => {
+  for (const engine of [chromium, firefox]) await t.test(engine.name(), async () => {
+    const browser = await engine.launch();
+    try {
+      const page = await browser.newPage();
+      await page.route("http://localhost/**", (route) => route.fulfill({ contentType: "text/html", body: "<main>Start</main>" }));
+      await page.goto("http://localhost/start");
+      await page.evaluate(() => {
+        navigation.addEventListener("navigate", event => event.preventDefault(), { once: true });
+        window.rejections = [];
+        window.addEventListener("unhandledrejection", event => {
+          event.preventDefault();
+          window.rejections.push(event.reason?.name);
+        });
+      });
+      await assert.rejects(wholeAlertsNavigation(page, "http://localhost/alerts?saved=1"), /AbortError|The operation was aborted/);
+      // Deliver a deliberate test rejection as a checkpoint after both navigation promises settled.
+      assert.deepEqual(await within(3000, "missing rejection checkpoint", page.evaluate(() => new Promise((resolve) => {
+        const checkpoint = new Error("checkpoint");
+        window.addEventListener("unhandledrejection", function done(event) {
+          if (event.reason !== checkpoint) return;
+          window.removeEventListener("unhandledrejection", done);
+          resolve(window.rejections);
+        });
+        Promise.reject(checkpoint);
+      }))), ["Error"]);
+      assert.equal(await page.locator("main").textContent(), "Start");
+    } finally {
+      await browser.close();
     }
   });
 });
