@@ -61,7 +61,8 @@ impl Flush {
 }
 
 /// A buffered transport taking at most seven bytes a write. Only a successful flush releases
-/// them, and a gated flush can fail or wait even when the transport's own write is ready.
+/// them, and a gated flush can wait (mode 1) or fail (2) even when the transport's own write is
+/// ready; in mode 3 every write waits.
 struct Buffered {
     io: DuplexStream,
     output: Vec<u8>,
@@ -76,7 +77,12 @@ impl AsyncRead for Buffered {
 }
 
 impl AsyncWrite for Buffered {
-    fn poll_write(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        if self.flush.mode.load(SeqCst) == 3 {
+            self.flush.waker.register(cx.waker());
+            self.flush.tried.notify_one();
+            return Poll::Pending;
+        }
         let take = buf.len().min(7);
         self.output.extend_from_slice(&buf[..take]);
         Poll::Ready(Ok(take))
@@ -1214,6 +1220,64 @@ async fn a_stalled_switch_flush_times_out_without_starting_work() {
     assert!(tail(&mut client).await.is_empty());
     server.stop().await;
     assert_eq!(runs.recv().await, None);
+}
+
+/// One switch over a transport that at first takes none of the 101 (`3`: its writes wait) or
+/// holds it unsent (`1`: its flush waits): whether the switch's work had started while the
+/// transport waited, and everything the client then received.
+async fn stalled_switch(own: bool, mode: u8, fields: &str, body: &str) -> (bool, Vec<u8>) {
+    let flush = Arc::new(Flush::default());
+    let (started, mut runs) = mpsc::unbounded_channel();
+    let route = get(move |upgrade: Upgrade| {
+        let started = started.clone();
+        async move {
+            upgrade.switch(HeaderMap::new(), move |mut stream, _| async move {
+                started.send(()).unwrap();
+                let _ = stream.write_all(b"switched").await;
+                let _ = stream.shutdown().await;
+            })
+        }
+    });
+    let server = Server::start(routes(Table::new().route("/switch", route)), own, Some(flush.clone()));
+    let mut client = server.client();
+    flush.set(mode);
+    client.write_all((ask("/switch", "echo", fields) + body).as_bytes()).await.unwrap();
+    tokio::time::timeout(WAIT, flush.tried.notified()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let early = runs.try_recv().is_ok();
+    flush.set(0);
+    let got = tail(&mut client).await;
+    server.stop().await;
+    (early, got)
+}
+
+/// The own connection starts a switch's work only once the 101 has gone through the transport,
+/// whatever the request's body and however the transport waits. hyper's connection does too for
+/// a request with no body or with a length, but where the handler dropped a chunked body unread
+/// hyper ends its HTTP connection, and hands over the socket, while the 101 still waits: the work
+/// starts early, and over a transport whose writes waited, the 101 hyper still held is never
+/// sent (`docs/design.md#limit-protocol-switch`). This records hyper's connection as it is.
+#[tokio::test]
+async fn a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection() {
+    let switched = |got: &[u8]| got.starts_with(b"HTTP/1.1 101 ") && got.ends_with(b"\r\n\r\nswitched");
+    for (fields, body) in
+        [("", ""), ("Content-Length: 4\r\n", "body"), ("Transfer-Encoding: chunked\r\n", "4\r\nbody\r\n0\r\n\r\n")]
+    {
+        for mode in [1, 3] {
+            for own in [true, false] {
+                let (early, got) = stalled_switch(own, mode, fields, body).await;
+                let seen = (early, switched(&got), got == b"switched");
+                let expected = match (own, fields.starts_with("Transfer-Encoding"), mode) {
+                    (true, ..) | (false, false, _) => (false, true, false),
+                    // hyper: the work started while the 101 waited in the transport, behind it.
+                    (false, true, 1) => (true, true, false),
+                    // hyper: the work started and the 101 was never sent.
+                    (false, true, _) => (true, false, true),
+                };
+                assert_eq!(seen, expected, "own={own}, mode={mode}, {fields:?}: {:?}", String::from_utf8_lossy(&got));
+            }
+        }
+    }
 }
 
 #[tokio::test]
