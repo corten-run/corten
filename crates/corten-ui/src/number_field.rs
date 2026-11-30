@@ -155,7 +155,7 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 ///
 /// let qty = Number { value: 1.into(), ..Number::new(QtyId, Order::FIELDS.qty, Bounds::new(1, 99), "Fewer", "More") };
 /// let html = NumberField { field: &qty }.to_html();
-/// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,@input,@increase,$s)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
+/// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,@input,@increase,$s,false)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
 /// assert!(html.contains(r#"<input data-ref="input" type="number" inputmode="decimal" id="ui-qty" name="qty" value="1" min="1" max="99" step="1""#));
 /// ```
 #[component(js)]
@@ -171,7 +171,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let wide = S::wide_integer_grid(&f.bounds, max);
     let shown = f.bounds.input_value(&f.value);
     html! {
-        <div on:connect={js::connect(decrease, input, increase, signal)}>
+        <div on:connect={js::connect(decrease, input, increase, signal, wide)}>
             <button
                 ref={decrease}
                 type="button"
@@ -179,8 +179,8 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 aria-label={f.decrease.label}
                 tabindex="-1"
                 disabled={f.disabled || at_min}
-                on:pointerdown={js::press(event, target, input, -1)}
-                on:click={js::click(event, target, input, -1)}
+                on:pointerdown={js::press(event, target, input, -1, wide)}
+                on:click={js::click(event, target, input, -1, wide)}
             >
                 {f.decrease.content}
             </button>
@@ -192,12 +192,11 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 name={f.name}
                 value={shown}
                 {..f.bounds}
-                data-wide-integer={wide}
                 required={f.required}
                 disabled={f.disabled}
-                on:keydown={js::key(event, input)}
-                on:input={js::sync(decrease, input, increase)}
-                on:change={js::sync(decrease, input, increase)}
+                on:keydown={js::key(event, input, wide)}
+                on:input={js::sync(decrease, input, increase, wide)}
+                on:change={js::sync(decrease, input, increase, wide)}
                 {..f.attrs}
             >
             <button
@@ -207,8 +206,8 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 aria-label={f.increase.label}
                 tabindex="-1"
                 disabled={f.disabled || at_max}
-                on:pointerdown={js::press(event, target, input, 1)}
-                on:click={js::click(event, target, input, 1)}
+                on:pointerdown={js::press(event, target, input, 1, wide)}
+                on:click={js::click(event, target, input, 1, wide)}
             >
                 {f.increase.content}
             </button>
@@ -234,7 +233,6 @@ mod tests {
             let field = Number { value: value.into(), ..Number::new(QtyId, Form::FIELDS.qty, bounds, "Less", "More") };
             let html = NumberField { field: &field }.to_html();
             assert!(html.contains(&format!(r#"min="-10" max="{last}" step="4""#)), "{html}");
-            assert!(!html.contains("data-wide-integer"), "{html}");
             let (_, button) = html.split_once(r#"data-ref="increase""#).unwrap();
             assert_eq!(button.contains(" disabled"), disabled, "{html}");
         }
@@ -253,13 +251,13 @@ mod tests {
         struct GridId;
         for (max, wide) in [(9_007_199_254_740_991_u128, false), (9_007_199_254_740_992, true), (u128::MAX, true)] {
             let f = Number::new(GridId, Form::FIELDS.whole, Bounds::new(0, max), "Less", "More");
-            assert_eq!(NumberField { field: &f }.to_html().contains("data-wide-integer"), wide);
+            assert_eq!(NumberField { field: &f }.to_html().contains("ui.number_field.key($e,@input,true)"), wide);
         }
         let bounds = Bounds::new(-9_007_199_254_740_991, 2).step(9_007_199_254_740_993);
         let signed = Number::new(GridId, Form::FIELDS.signed, bounds, "Less", "More");
-        assert!(NumberField { field: &signed }.to_html().contains("data-wide-integer"));
+        assert!(NumberField { field: &signed }.to_html().contains("ui.number_field.key($e,@input,true)"));
         let measure = Number::new(GridId, Form::FIELDS.measure, Bounds::new(0.0, 1e30).step(3.0), "Less", "More");
-        assert!(!NumberField { field: &measure }.to_html().contains("data-wide-integer"));
+        assert!(!NumberField { field: &measure }.to_html().contains("ui.number_field.key($e,@input,true)"));
     }
 
     #[test]
