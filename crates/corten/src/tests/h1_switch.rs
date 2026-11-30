@@ -1538,6 +1538,36 @@ async fn access_logging_counts_the_final_status_once() {
     }
 }
 
+#[cfg(feature = "log")]
+#[tokio::test]
+async fn access_logging_counts_an_http_1_0_101_with_a_foreign_marker_as_a_500() {
+    let markers = kept_markers().await;
+    let lines = Lines(Arc::new(Mutex::new(Vec::new())));
+    let _logging = log_to(&lines);
+    for (from_own, marker) in markers {
+        let route = get(move || {
+            let marker = marker.clone();
+            async move {
+                let mut response = StatusCode::SWITCHING_PROTOCOLS.into_response();
+                *response.extensions_mut() = marker;
+                response
+            }
+        });
+        let server = Server::start(routes(Table::new().route("/bare", route)).access_log(true), true, None);
+        let mut client = server.client();
+        let request = b"GET /bare HTTP/1.0\r\nHost: localhost\r\nConnection: upgrade, keep-alive\r\nUpgrade: echo\r\n\r\n";
+        client.write_all(request).await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.0 500 ") && answer.contains("content-length: 0\r\n"), "{answer}");
+        assert!(tail(&mut client).await.is_empty());
+        server.stop().await;
+        let log = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
+        let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
+        assert_eq!(events.len(), 1, "marker from own={from_own}: {log}");
+        assert!(events[0].contains("path=\"/bare\"") && events[0].contains("status=500 bytes=0"), "{log}");
+    }
+}
+
 #[tokio::test]
 async fn a_switch_starts_only_after_a_successful_flush() {
     for send in [false, true] {

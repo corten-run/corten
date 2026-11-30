@@ -2883,9 +2883,10 @@ panic starts nothing; the work begins only for the valid 101 the connection send
 that builds a fresh 101 with the same lines and moves the response's extensions onto it keeps
 the switch; a 101 that carries another request's `Switch` is the 500 on either connection. A
 raw `hyper::upgrade::on` upgrade is not one of the helper's and is not checked. On the own
-connection a requested 101 with no matching `Switch` is also a 500; a bare 101, with no
-`Switch` at all, when there was no offer sends just a head and closes. Neither connection sends
-an HTTP body, `Content-Length` or `Transfer-Encoding` with a helper's switch, even if
+connection a requested 101 with no matching `Switch` is also a 500. On HTTP/1.1, a bare 101
+with no `Switch` and no offer sends just a head and closes. On HTTP/1.0 a final 101 becomes an
+empty 500, as described above. Neither connection sends an HTTP body, `Content-Length` or
+`Transfer-Encoding` with a helper's switch, even if
 middleware added one (the own connection drops `Trailer` too, as it does from every answer),
 and the own connection flushes the head and previous replies before handing over the socket.
 hyper's connection does not wait for that flush after a request body the handler dropped that
@@ -2911,7 +2912,7 @@ on hyper's connection (RFC 9110, 10.1.1). Replacement responses are private and 
 A `CONNECT` on the own connection never opens a tunnel. If the app would send a `2xx` (or 101,
 whatever it carries), Corten sends an empty, non-cacheable `501 Not Implemented` and closes. The access log, when
 enabled, records the selected wire status for both CONNECT and switch replacements. Without
-an access event, unsupported tunnels and invalid 101s produce a `corten::h1` warning.
+an access event, unsupported tunnels and invalid HTTP/1.1 switches produce a `corten::h1` warning.
 Other responses, including a route's refusal and the 404 for an authority-form target, are
 ordinary HTTP. Apps using `hyper::upgrade::on` directly must leave `own_http1` off for
 `CONNECT` tunnels or raw hyper upgrades; the raw hyper API is unchanged.

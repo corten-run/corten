@@ -13488,8 +13488,8 @@ rules something out.
     **How far handlers run ahead.** For requests without a body, hyper flushes each answer
     before it parses the next head, so it runs one handler beyond what its transport takes.
     Corten counts the answers finished since the last successful drain and flush, including
-    answers to requests with bodies. At 16 it waits for the whole batch to flush before parsing
-    another head or calling the service. The EOF check can still prefetch a read without parsing
+    answers to requests with bodies and kept HTTP/1.0 requests. At 16 it waits for the whole batch
+    to flush before parsing another head or calling the service. The EOF check can still prefetch a read without parsing
     it. A partial write, a pending flush, a waiting handler or body read, and the fairness yield
     do not reset the count on their own. The 16 KiB
     threshold can require a flush sooner and the separate fairness yield still runs after
@@ -14130,6 +14130,8 @@ rules something out.
     cases in `tests/h1_fuzz.rs`. A final informational status returns an HTTP/1.0 500, including
     an unrequested `101` (hyper sends the `101` and closes, or writes an HTTP/1.1 500 for another
     informational status); `http_1_0_does_not_send_a_switch_or_an_interim_answer` holds both.
+    A marker kept from another request does not change the HTTP/1.0 refusal or stop its access
+    event: no switch check runs for that 101, so the event is written with the encoder's 500.
     An app-authored HTTP/2 reply without a keep-alive token goes out as HTTP/1.0 and closes here;
     hyper rewrites its version but can reuse the socket without the token.
     `http_1_0_normalizes_an_application_response` holds that difference (RFC 9112 9.3).
@@ -14266,8 +14268,8 @@ rules something out.
     would suggest an authorization refusal; a 400 would blame a well-formed request; a 500 would
     suggest an unexpected failure rather than a transport that intentionally cannot tunnel.
     Closing does not try to read another HTTP request from a client that sent tunnel bytes.
-    The replacement 400, 500 and 501 responses discard the app's headers and say
-    `Cache-Control: private, no-store`. The differential gate allows only the exact CONNECT
+    The switch check's replacement 400, 500 and 501 responses discard the app's headers and
+    say `Cache-Control: private, no-store`. The differential gate allows only the exact CONNECT
     replacement or a whole parser refusal after an unused Upgrade or a refused `CONNECT` where
     hyper sent a strict prefix of the refusal, before the last request of a stream or in the
     answer to it. The judge reads the last accepted request's version from the shared request

@@ -91,10 +91,11 @@ pub(crate) fn answer(
             Some(route) => route.take(),
             None => matched,
         };
-        // The connection may still replace these; it writes the event with what it sends.
+        // The switch check writes deferred events. An HTTP/1.0 101 goes straight to the encoder
+        // for its empty 500 even with a foreign marker, unless CONNECT already decides the status.
         let switching = res.status() == http::StatusCode::SWITCHING_PROTOCOLS;
         if (native_connect && (switching || res.status().is_success()))
-            || (switching && (native_offer || crate::upgrade::has_commit(&res)))
+            || (switching && sends_101 && (native_offer || crate::upgrade::has_commit(&res)))
         {
             res.extensions_mut().insert(Deferred(access, matched));
         } else {

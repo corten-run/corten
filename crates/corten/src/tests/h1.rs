@@ -1999,19 +1999,19 @@ async fn a_connection_keeps_its_deadlines_timer_across_request_versions() {
 }
 
 /// `App::max_connections` holds on both connections: a second connection is not served while the
-/// first is open, and is once it closes, whether the first is still Corten's own or was handed to
-/// hyper.
+/// first is open, and is once it closes, including after the first keeps an HTTP/1.0 request.
 #[tokio::test]
 async fn no_more_connections_are_open_than_the_app_allows() {
     for own in BOTH {
-        for handed in [false, true] {
+        for kept_http10 in [false, true] {
             let served = Served::start(App::new(routes()).header_timeout(None).max_connections(1), own).await;
             let mut held = TcpStream::connect(served.addr).await.unwrap();
             held.write_all(GET.as_bytes()).await.unwrap();
             assert_eq!(statuses(&one(&mut held).await), [200]);
-            if handed {
+            if kept_http10 {
                 held.write_all(KEPT_POST_10.as_bytes()).await.unwrap();
-                assert!(one(&mut held).await.ends_with("read 5"));
+                let answer = one(&mut held).await;
+                assert!(answer.starts_with("HTTP/1.0 200 ") && answer.ends_with("read 5"), "{answer}");
             }
             let addr = served.addr;
             let second = tokio::spawn(async move {
@@ -2020,10 +2020,13 @@ async fn no_more_connections_are_open_than_the_app_allows() {
                 read(&mut client, SOON).await
             });
             tokio::time::sleep(Duration::from_millis(300)).await;
-            assert!(!second.is_finished(), "own: {own}, handed: {handed}: a second connection waits while the first is open");
+            assert!(
+                !second.is_finished(),
+                "own: {own}, kept HTTP/1.0: {kept_http10}: a second connection waits while the first is open"
+            );
             drop(held);
             let (got, closed) = second.await.unwrap();
-            assert!(closed && statuses(&got) == [200], "own: {own}, handed: {handed}: {got}");
+            assert!(closed && statuses(&got) == [200], "own: {own}, kept HTTP/1.0: {kept_http10}: {got}");
             served.stop().await;
         }
     }
