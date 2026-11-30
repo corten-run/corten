@@ -14353,7 +14353,12 @@ rules something out.
     or later request to refuse. Both comparisons use only the bytes the pipe accepted for the
     connection that sent the 400, including partial writes and the probe. A planned write after
     a closed connection, or bytes accepted only by a replay that sent 431, cannot supply the
-    evidence.
+    evidence. The 431 is of the class only where the bytes its own connection had accepted when
+    it answered reach the limit too, and each refusal only where its connection closed in the
+    snapshot that holds its end; both hold on the replay path as well. Each check can only take
+    a stream out of the class (`a_431_sent_before_its_head_reached_the_limit_is_not_listed` and
+    `a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed`, the two gaps of
+    [#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446)).
     (Two reviews found the gate had
     compared the whole stream's length, which let a short head's refusal through behind requests
     that were long together, and had compared text read leniently, which lets bytes that only

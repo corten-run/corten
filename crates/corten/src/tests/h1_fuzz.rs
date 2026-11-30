@@ -53,7 +53,9 @@
 //!    so the same stream can be cut differently for it. The class is of that head, not the stream:
 //!    the bytes from where the first request neither server answered begins are as many as the limit
 //!    ([`unanswered_from`]), whatever was sent and answered before them, and no head ends in
-//!    the first that many of them ([`head_ends`]), whatever was sent behind it. Where hyper's
+//!    the first that many of them ([`head_ends`]), whatever was sent behind it; this holds in
+//!    the bytes each connection had accepted when it answered, and each connection closed in the
+//!    snapshot that holds its refusal's end ([`refusal_with_code`]). Where hyper's
 //!    refusal is cut short by the fourth difference below, and so is not complete, the complete
 //!    one is hyper's replay over a wide pipe: the class holds only if that replay sent whole
 //!    what the cut began and differs from own's outcome by this class alone.
@@ -480,13 +482,20 @@ fn empty_refusal(wire: &[u8], status: u16) -> bool {
 
 /// `outcome` with the status line of its last answer made the same whichever of the two it is,
 /// where that answer is the server's own refusal of a head as malformed (400) or as too long
-/// (431). `None` where its last answer is not one of those.
+/// (431), and the connection closed in the snapshot that holds that answer's end. `None` where
+/// its last answer is not one of those, or the connection stayed open behind it.
 fn refusal_alike(outcome: &Outcome) -> Option<Outcome> {
     refusal_with_code(outcome).map(|(outcome, _)| outcome)
 }
 
 fn refusal_with_code(outcome: &Outcome) -> Option<(Outcome, u16)> {
     const MASK: &[u8] = b" 4xx";
+    // The refusal is the last of what was sent (`empty_refusal`, below): its end is in `before`
+    // when nothing came after the last request, and it closes as a refusal of a head does.
+    let closed = if outcome.after.0.is_empty() { outcome.closed } else { outcome.closed_after };
+    if !closed {
+        return None;
+    }
     let sent = outcome.wire();
     let at = sent.windows(7).rposition(|window| window == b"HTTP/1.")?;
     let status = at + 8;
@@ -612,11 +621,16 @@ async fn limit_and_grammar(
     }
     // Only the connection that answered 400 can supply evidence that the refused head it
     // received was malformed. A planned write or bytes accepted only on replay cannot.
-    let (refusal, submitted) = match (hyper_status, own_status) {
-        (400, 431) => (hyper, hyper_sent),
-        (431, 400) => (own, own_sent),
+    let ((refusal, submitted), (long, long_sent)) = match (hyper_status, own_status) {
+        (400, 431) => ((hyper, hyper_sent), (own, own_sent)),
+        (431, 400) => ((own, own_sent), (hyper, hyper_sent)),
         _ => return false,
     };
+    // And a 431 is the class's only where the head it refused had reached the limit in what
+    // that connection itself had accepted when it answered.
+    if refused_head_reaches(long_sent, long, limit).is_none() {
+        return false;
+    }
     let Some(head) = refused_head_reaches(submitted, refusal, limit) else { return false };
     let mut fields = [httparse::EMPTY_HEADER; 100];
     match httparse::Request::new(&mut fields).parse(head) {
@@ -2121,6 +2135,66 @@ async fn a_merely_long_head_does_not_justify_a_400() {
 #[tokio::test(start_paused = true)]
 async fn a_replayed_refusal_of_a_merely_long_head_does_not_justify_a_400() {
     long_refusals(true).await;
+}
+
+/// The first class needs each side's own capture to show the head reached the limit: a 431 sent
+/// when its connection had accepted only the first 20 bytes of the head (the second write never
+/// went) is not listed beside a 400 whose connection took the whole malformed head, whichever
+/// connection sent which. With both captures at the limit, the same answers are listed.
+#[tokio::test(start_paused = true)]
+async fn a_431_sent_before_its_head_reached_the_limit_is_not_listed() {
+    const LIMIT: usize = 700;
+    let first = "GET / HTTP/1.1\r\nx: a";
+    let whole = format!("{first}{}\x01\r\n\r\n", "a".repeat(800));
+    let refused = |status: &str| Outcome {
+        before: format!("{status}{EMPTY_REFUSAL_HEAD}").as_str().into(),
+        closed: true,
+        after: Sent::default(),
+        closed_after: true,
+    };
+    let (bad, long) = (refused(BAD_REQUEST), refused(LONG_HEAD));
+    let wide_hyper = serve(false, 32 * 1024);
+    for hyper_is_long in [false, true] {
+        let (hyper, own) = if hyper_is_long { (&long, &bad) } else { (&bad, &long) };
+        let early = |outcome: &Outcome| if std::ptr::eq(outcome, &long) { first.as_bytes() } else { whole.as_bytes() };
+        let evidence = limit_and_grammar((hyper, early(hyper)), (own, early(own)), LIMIT, &wide_hyper).await;
+        assert!(!evidence, "hyper_is_long={hyper_is_long}");
+        let verdict = judge(hyper, own, evidence, None);
+        assert!(matches!(verdict, Verdict::Unlisted(_)), "hyper_is_long={hyper_is_long}: {verdict:?}");
+        let evidence = limit_and_grammar((hyper, whole.as_bytes()), (own, whole.as_bytes()), LIMIT, &wide_hyper).await;
+        assert!(evidence, "hyper_is_long={hyper_is_long}");
+        assert_eq!(judge(hyper, own, evidence, None), Verdict::Listed(LIMIT_OR_GRAMMAR));
+    }
+}
+
+/// A refusal of the first class closes the connection in the snapshot that holds its end: two
+/// refusals that leave it open (the last request then sent and answered by neither), or that
+/// close only once the last request came, are not listed, even beside evidence that the head
+/// was malformed.
+#[tokio::test(start_paused = true)]
+async fn a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed() {
+    const LIMIT: usize = 700;
+    let whole = format!("GET / HTTP/1.1\r\nx: {}\x01\r\n\r\n", "a".repeat(800));
+    let wide_hyper = serve(false, 32 * 1024);
+    for (closed, closed_after, listed) in [(false, false, false), (false, true, false), (true, true, true)] {
+        let refused = |status: &str| Outcome {
+            before: format!("{status}{EMPTY_REFUSAL_HEAD}").as_str().into(),
+            closed,
+            after: Sent::default(),
+            closed_after,
+        };
+        let (hyper, own) = (refused(BAD_REQUEST), refused(LONG_HEAD));
+        let evidence = limit_and_grammar((&hyper, whole.as_bytes()), (&own, whole.as_bytes()), LIMIT, &wide_hyper).await;
+        assert_eq!(evidence, listed, "closed={closed}, closed_after={closed_after}");
+        for evidence in [evidence, true] {
+            let verdict = judge(&hyper, &own, evidence, None);
+            if listed {
+                assert_eq!(verdict, Verdict::Listed(LIMIT_OR_GRAMMAR));
+            } else {
+                assert!(matches!(verdict, Verdict::Unlisted(_)), "closed={closed}, closed_after={closed_after}: {verdict:?}");
+            }
+        }
+    }
 }
 
 #[test]
