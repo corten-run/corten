@@ -90,6 +90,30 @@ test("listener re-registration after a blocked abort hook matches native Chromiu
   assert.deepEqual(observed, native.map((row) => ({ ...row, active: 1, remaining: 0 })));
 });
 
+test("a synthetic abort leaves the listener counted and removable until a real abort", { timeout: 10000 }, async (t) => {
+  const run = () => [false, true].map((realAbort) => {
+    const controller = new AbortController(), type = "after-synthetic-abort";
+    const count = () => window.retention?.resourceCounts().listeners.filter((entry) => entry === `window:${type}:bubble`).length;
+    let calls = 0;
+    const listener = () => { calls++; };
+    window.addEventListener(type, listener, { signal: controller.signal });
+    controller.signal.dispatchEvent(new Event("abort"));
+    window.dispatchEvent(new Event(type));
+    const afterSynthetic = { aborted: controller.signal.aborted, calls, count: count() };
+    if (realAbort) controller.abort();
+    else window.removeEventListener(type, listener);
+    window.dispatchEvent(new Event(type));
+    return { afterSynthetic, afterCleanup: { aborted: controller.signal.aborted, calls, count: count() } };
+  });
+  const native = await observeInChromium(t, run, false);
+  assert.deepEqual(native, [false, true].map((aborted) => ({
+    afterSynthetic: { aborted: false, calls: 1, count: undefined }, afterCleanup: { aborted, calls: 1, count: undefined },
+  })));
+  assert.deepEqual(await observeInChromium(t, run), native.map(({ afterSynthetic, afterCleanup }) => ({
+    afterSynthetic: { ...afterSynthetic, count: 1 }, afterCleanup: { ...afterCleanup, count: 0 },
+  })));
+});
+
 test("MessageChannel counts queued and delivered work but not posts to a closed peer", { timeout: 10000 }, async (t) => {
   const observed = await observeInChromium(t, async () => {
     const pending = () => retention.resourceCounts().pending.message;
@@ -203,6 +227,50 @@ test("detached app DOM is reported across cycles even with zero active resources
   }
   assert.deepEqual(result.signals.map((s) => s.kind), Array(3).fill("reachable-detached-dom"));
   assert.ok(result.contextClosed);
+});
+
+test("forced GC releases a view captured by an aborted listener but still finds a live leak", { timeout: 20000 }, async () => {
+  const result = await sampleRetention(browser, "react", react, { cycles: 2, testHook: (page, cycle) => page.evaluate((cycle) => {
+    const screen = document.getElementById("screen"), controller = new AbortController();
+    const type = "retain-view", touched = "data-retention-fired";
+    if (cycle === 1) controller.signal.addEventListener("abort", (event) => event.stopImmediatePropagation(), { once: true });
+    window.addEventListener(type, () => screen.setAttribute(touched, ""), { signal: controller.signal });
+    if (cycle === 2) return; // The un-aborted listener is the only intentional strong root.
+    window.clientSource.addEventListener("tick", function afterDisposal() {
+      if (screen.isConnected) return;
+      window.clientSource.removeEventListener("tick", afterDisposal);
+      controller.abort();
+      window.dispatchEvent(new Event(type));
+      if (screen.hasAttribute(touched)) throw new Error("Chromium kept the aborted listener");
+    });
+  }, cycle) });
+  assert.equal(result.failure, null, JSON.stringify(result.failure));
+  assert.ok(result.contextClosed);
+  const [aborted, live] = result.cycles;
+  assert.deepEqual(aborted.resources.listeners, []);
+  assert.deepEqual(aborted.dom.retained, {});
+  assert.deepEqual(live.resources.listeners, ["window:retain-view:bubble"]);
+  assert.equal(live.dom.retained[2]?.screen, 1);
+  assert.deepEqual(result.signals, [{ cycle: 2, kind: "active-resources" }, { cycle: 2, kind: "reachable-detached-dom" }]);
+});
+
+test("an abort observed after GC makes that sample inconclusive", { timeout: 20000 }, async () => {
+  const result = await sampleRetention(browser, "react", react, { cycles: 2, testHook: (page) => page.evaluate(() => {
+    const controller = new AbortController();
+    window.addEventListener("late-abort", () => {}, { signal: controller.signal });
+    const count = retention.resourceCounts;
+    retention.resourceCounts = (...args) => {
+      controller.abort();
+      return count(...args);
+    };
+  }) });
+  assert.ok(result.contextClosed);
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.failure.cycle, 1);
+  assert.equal(result.failure.phase, "check detached DOM reachability and resource counts");
+  assert.match(result.failure.reason, /listener abort changed during heap collection/);
+  const { pageHeap, resources, dom } = result.cycles[0];
+  assert.deepEqual({ pageHeap, resources, dom }, { pageHeap: null, resources: null, dom: null });
 });
 
 test("a sampled row moved outside the mount stays connected and fails disposal", { timeout: 20000 }, async () => {

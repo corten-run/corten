@@ -97,12 +97,13 @@ export async function sampleRetention(browser, app, assets, { cycles = 12, timeo
     }));
     const checkDocument = (token) => { assert.equal(token, identity, "the document was replaced"); checkBoundary(); };
     const collect = async () => {
+      const beforeGc = await page.evaluate(() => retention.pruneAborted());
       await cdp.send("HeapProfiler.collectGarbage"); await cdp.send("HeapProfiler.collectGarbage");
-      return heap(cdp);
+      return { beforeGc, pageHeap: await heap(cdp) };
     };
     const initial = await step("sample bootstrap resources", () => page.evaluate(() => ({ token: retention.identity, resources: retention.resourceCounts() })));
     checkDocument(initial.token);
-    result.baseline = { resources: initial.resources, pageHeap: await step("sample initial heap", collect) };
+    result.baseline = { resources: initial.resources, pageHeap: (await step("sample initial heap", collect)).pageHeap };
     phase = "verify bootstrap quiescence";
     assert.ok(noLiveResources(initial.resources), "bootstrap left active resources; see baseline.resources");
     let preceding = initial.resources;
@@ -127,11 +128,14 @@ export async function sampleRetention(browser, app, assets, { cycles = 12, timeo
       }
       await step("dispose native view", () => page.evaluate(() => retention.unmount()));
       await step("drive independent post-disposal tick and settle", () => page.evaluate(({ count, ms }) => retention.quiet(count, ms), { count: workload.cleanupProbe.count, ms: quietMs }));
-      sample.pageHeap = await step("collect garbage and sample page heap", collect);
-      const after = await step("check detached DOM reachability and resource counts", () => page.evaluate(() => ({ token: retention.identity, resources: retention.resourceCounts(), dom: retention.sample() })));
+      const { beforeGc, pageHeap } = await step("collect garbage and sample page heap", collect);
+      const after = await step("check detached DOM reachability and resource counts", () => page.evaluate((beforeGc) => ({
+        token: retention.identity, resources: retention.resourceCounts(beforeGc), dom: retention.sample(),
+      }), beforeGc));
+      checkDocument(after.token);
+      sample.pageHeap = pageHeap;
       sample.resources = preceding = after.resources;
       sample.dom = after.dom;
-      checkDocument(after.token);
     }
     const signals = result.cycles.flatMap(({ cycle, resources, dom }) => [
       ...(!noLiveResources(resources) ? [{ cycle, kind: "active-resources" }] : []),

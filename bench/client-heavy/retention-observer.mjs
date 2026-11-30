@@ -4,27 +4,31 @@ export function installRetention(app) {
   const doc = document, identity = crypto.randomUUID();
   const native = { add: EventTarget.prototype.addEventListener, remove: EventTarget.prototype.removeEventListener,
     raf: window.requestAnimationFrame.bind(window), timeout: window.setTimeout.bind(window) };
-  const registrations = new Map(), delegates = new Set(), timers = new Set(), tasks = new Map();
+  const registrations = new Set(), delegates = new Set(), timers = new Set(), tasks = new Map();
   const cortenDelegates = new Set(["document:DOMContentLoaded:false", "document:corten:module:false", "document:scroll:true:passive",
     "document:pointerover:false", "document:pointerout:false", "document:touchstart:false:passive", "document:change:true:passive",
     "window:pagehide:false", "window:submit:false", "window:submit:true",
     "document:click:false", "document:click:true", "document:input:false", "document:input:true", "document:input:true:passive"]);
   const ids = new WeakMap();
-  let samples = [], probeCount = 0, cycle, dispose, host, source, refused = 0;
+  let samples = [], probeCount = 0, cycle, dispose, host, source, refused = 0, prunedAborts = 0;
   const scope = (target) => target === window.clientSource ? "source" : target === window ? "window"
     : target === doc ? "document" : target === doc.body ? "body" : target === doc.documentElement ? "html" : null;
   const dictionary = (options) => options != null && (typeof options === "object" || typeof options === "function");
-  const release = (r) => {
-    const abort = registrations.get(r);
+  const pruneIfAborted = (r) => {
+    // The signal's state, not the (synthetic or suppressible) event, determines native removal.
+    if (!r.signal?.aborted) return false;
     registrations.delete(r);
-    if (abort) native.remove.call(r.signal, "abort", abort);
+    prunedAborts++;
+    return true;
+  };
+  const pruneAborted = () => {
+    for (const r of registrations) pruneIfAborted(r);
+    return prunedAborts;
   };
   const registration = (target, type, callback, capture) => {
-    for (const r of registrations.keys()) {
+    for (const r of registrations) {
       if (r.target !== target || r.type !== type || r.callback !== callback || r.capture !== capture) continue;
-      // The browser removes its listener even when an earlier abort handler blocks our hook.
-      if (r.signal?.aborted) release(r);
-      else return r;
+      if (!pruneIfAborted(r)) return r;
     }
   };
   EventTarget.prototype.addEventListener = function(type, callback, options) {
@@ -48,21 +52,19 @@ export function installRetention(app) {
       (app === "corten" && cortenDelegates.has(key) && /\/corten\/runtime\.js:\d+:\d+\)?$/.test(caller)) ||
       (app === "react" && key === "document:selectionchange:false" && /\/react\/app\.js:\d+:\d+\)?$/.test(caller)));
     r.wrapped = function(event) {
-      if (once) release(r);
+      if (once) registrations.delete(r);
       return typeof callback === "function" ? callback.call(this, event) : callback.handleEvent(event);
     };
-    const abort = signal && (() => release(r));
     native.add.call(this, type, r.wrapped, snapshot);
     if (r.infrastructure) delegates.add(key);
-    registrations.set(r, abort);
-    if (abort) native.add.call(signal, "abort", abort, { once: true });
+    registrations.add(r);
   };
   EventTarget.prototype.removeEventListener = function(type, callback, options) {
     if (!scope(this)) return native.remove.call(this, type, callback, options);
     const capture = dictionary(options) ? !!options.capture : !!options;
     const r = registration(this, type, callback, capture);
     if (!r) return native.remove.call(this, type, callback, capture);
-    release(r);
+    registrations.delete(r);
     return native.remove.call(this, type, r.wrapped, capture);
   };
   for (const [set, clear, repeat] of [["setTimeout", "clearTimeout", false], ["setInterval", "clearInterval", true],
@@ -118,15 +120,17 @@ export function installRetention(app) {
   for (const name of ["Worker", "SharedWorker", "WebSocket", "EventSource", "RTCPeerConnection", "WebTransport"]) {
     if (window[name]) window[name] = class { constructor() { refused++; throw new Error(`${name} is outside the local lifecycle diagnostic`); } };
   }
-  const resourceCounts = () => {
+  const resourceCounts = (beforeGc) => {
     if (window.clientSource !== source) throw new Error("the app replaced its input source");
     let subscriptions = 0;
     const listeners = [], infrastructure = [];
-    for (const r of registrations.keys()) {
-      if (r.signal?.aborted) { release(r); continue; }
+    for (const r of registrations) {
+      if (pruneIfAborted(r)) continue;
       if (r.owner === "source") subscriptions++;
       else (r.infrastructure ? infrastructure : listeners).push(`${r.owner}:${r.type}:${r.capture ? "capture" : "bubble"}${r.passive ? ":passive" : ""}`);
     }
+    // A callback dropped only after the pre-GC sweep may have kept its view alive during GC.
+    if (beforeGc !== undefined && beforeGc !== prunedAborts) throw new Error("listener abort changed during heap collection");
     for (const target of [window, doc, doc.documentElement, doc.body]) {
       const names = new Set();
       for (let p = target; p; p = Object.getPrototypeOf(p)) {
@@ -170,7 +174,7 @@ export function installRetention(app) {
   };
   window.clientObserver = { visible, settle, dom, loaded: () => JSON.parse(doc.getElementById("fixture").textContent).initial, now: () => performance.now() };
   window.retention = {
-    identity, resourceCounts,
+    identity, resourceCounts, pruneAborted,
     bindSource() {
       if (source || !(window.clientSource instanceof EventTarget)) throw new Error("expected one native input source");
       source = window.clientSource;
