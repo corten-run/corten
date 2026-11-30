@@ -12548,7 +12548,7 @@ rules something out.
     code was placed, which a count cannot tell from a change); after its retry, the hosted job
     refuses a turnover allocation reading because an allocator function's calls on the serving
     thread or across all threads are not a whole multiple of the requests counted on a change
-    that did not touch allocation; two accepted turnover readings of one binary differ in an
+    that did not touch allocation; two accepted readings of one turnover case on one binary differ in an
     allocation total; the hosted job reads a rise in idle allocator live growth between two builds of the same crates, which since the first of
     the required check's rulings fails no job where they are one binary, the verdict saying what
     the rule would have read, and so shows the runner reading more than the floor allows, which
