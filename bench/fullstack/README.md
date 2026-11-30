@@ -1628,8 +1628,9 @@ three runs:
    exempt legacy cache events from renaming. The v6.8 to v6.12 bracketed name can instead be an
    Arm PMU's; v6.8's source uses PMU-qualified names (`cpu_core/.../`, `cpu_atom/.../`) for
    hybrid Intel. A name the count does not recognize gives it no L1i row: a round can keep its
-   other events, and each `count-pairs.mjs` invocation is refused at its probe (below). An alias
-   is added only from a captured row.
+   other events. If the row is missing at startup, `count-pairs.mjs` refuses the paired run before
+   its first invocation. If it first goes missing later, the affected invocation is refused at its
+   own probe. An alias is added only from a captured row.
    A CPU the
    app never ran on during the load gives no running time either and cannot be told from one whose
    counter was not enabled, so it fails the count too: on a bench host the app is pinned to the one
