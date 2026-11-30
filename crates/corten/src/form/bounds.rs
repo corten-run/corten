@@ -420,6 +420,11 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
     fn native_max(self, _from: Self, _step: Self) -> Self {
         self
     }
+    /// Whether this integer is outside JavaScript Number's safe integer range.
+    #[doc(hidden)]
+    fn wide_integer(self) -> bool {
+        false
+    }
     /// `self` as an input's value, with the decimals of `step`: `12.5` in steps of `0.01` is
     /// `12.50`. A whole number as it is.
     #[doc(hidden)]
@@ -469,6 +474,10 @@ macro_rules! whole {
                 }
                 let remainder = (self as $u).wrapping_sub(from as $u) % (step as $u);
                 self - remainder as Self
+            }
+            #[inline]
+            fn wide_integer(self) -> bool {
+                size_of::<Self>() > 4 && (self as f64).abs() >= 9_007_199_254_740_992.0
             }
             fn shown(self, _: Self) -> String {
                 self.to_string()

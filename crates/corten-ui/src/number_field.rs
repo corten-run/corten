@@ -166,7 +166,9 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     // `step="any"` has no step for a button to add (`stepUp` throws).
     let stepless = f.bounds.is_any_step();
     let at_min = stepless || number.is_some_and(|v| v <= f.bounds.min());
-    let at_max = stepless || number.is_some_and(|v| v >= S::input_max(&f.bounds));
+    let max = S::input_max(&f.bounds);
+    let at_max = stepless || number.is_some_and(|v| v >= max);
+    let wide = f.bounds.min().wide_integer() || max.wide_integer();
     let shown = f.bounds.input_value(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
@@ -190,6 +192,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 name={f.name}
                 value={shown}
                 {..f.bounds}
+                data-wide-integer={wide}
                 required={f.required}
                 disabled={f.disabled}
                 on:keydown={js::key(event, input)}
@@ -231,9 +234,28 @@ mod tests {
             let field = Number { value: value.into(), ..Number::new(QtyId, Form::FIELDS.qty, bounds, "Less", "More") };
             let html = NumberField { field: &field }.to_html();
             assert!(html.contains(&format!(r#"min="-10" max="{last}" step="4""#)), "{html}");
+            assert!(!html.contains("data-wide-integer"), "{html}");
             let (_, button) = html.split_once(r#"data-ref="increase""#).unwrap();
             assert_eq!(button.contains(" disabled"), disabled, "{html}");
         }
+    }
+
+    #[test]
+    fn only_wide_integer_ranges_ask_the_widget_for_exact_steps() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            whole: Entry<u128>,
+            measure: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct GridId;
+        for (max, wide) in [(9_007_199_254_740_991_u128, false), (9_007_199_254_740_992, true), (u128::MAX, true)] {
+            let f = Number::new(GridId, Form::FIELDS.whole, Bounds::new(0, max), "Less", "More");
+            assert_eq!(NumberField { field: &f }.to_html().contains("data-wide-integer"), wide);
+        }
+        let measure = Number::new(GridId, Form::FIELDS.measure, Bounds::new(0.0, 1e30).step(3.0), "Less", "More");
+        assert!(!NumberField { field: &measure }.to_html().contains("data-wide-integer"));
     }
 
     #[test]

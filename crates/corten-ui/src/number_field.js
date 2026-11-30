@@ -94,6 +94,14 @@ export function sync(decrease, input, increase) {
   const value = input.valueAsNumber;
   const known = !Number.isNaN(value);
   const off = input.disabled || input.step === "any";
+  if (input.hasAttribute("data-wide-integer")) {
+    const n = whole(input.value), lo = whole(input.min), hi = whole(input.max);
+    if (n !== undefined && lo !== undefined && hi !== undefined) {
+      decrease.disabled = off || n <= lo;
+      increase.disabled = off || n >= hi;
+      return;
+    }
+  }
   decrease.disabled = off || (known && input.min !== "" && value <= Number(input.min));
   increase.disabled = off || (known && input.max !== "" && value >= Number(input.max));
 }
@@ -105,6 +113,17 @@ export function sync(decrease, input, increase) {
 function step(input, by) {
   if (input.disabled || input.readOnly) return false;
   const before = input.value;
+  if (input.hasAttribute("data-wide-integer")) {
+    const n = whole(before), lo = whole(input.min), hi = whole(input.max), stride = whole(input.step);
+    if (n !== undefined && lo !== undefined && hi !== undefined && lo <= hi && stride !== undefined && stride > 0n) {
+      if (n < lo) return by > 0 && selectWhole(input, before, n, lo);
+      if (n > hi) return by < 0 && selectWhole(input, before, n, hi);
+      // Like stepUp/stepDown, count the next grid point in this direction as the first step.
+      const remainder = (n - lo) % stride;
+      const target = n - remainder + BigInt(by) * stride + (by < 0 && remainder ? stride : 0n);
+      return selectWhole(input, before, n, target < lo ? lo : target > hi ? hi : target);
+    }
+  }
   try {
     if (by > 0) input.stepUp(by);
     else input.stepDown(-by);
@@ -118,6 +137,10 @@ function step(input, by) {
 function set(input, value) {
   if (input.disabled || input.readOnly) return;
   const before = input.value;
+  if (input.hasAttribute("data-wide-integer")) {
+    const bound = whole(value);
+    if (bound !== undefined) return selectWhole(input, before, whole(before), bound);
+  }
   input.value = value;
   commit(input, before);
 }
@@ -130,6 +153,39 @@ function commit(input, before) {
   if (input.value !== "" && input.step !== "any") {
     input.value = Number(input.value).toFixed((input.step.split(".")[1] ?? "").length);
   }
+  return changed(input, before);
+}
+
+/** A native whole number as written, including decimal and exponent spellings. The point
+ * can move at most 309 places into a finite number's significant digits.
+ * @param {string} text */
+function whole(text) {
+  const m = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
+  if (!m || !(m[2] || m[3])) return;
+  const fraction = m[3] ?? "";
+  const digits = (m[2] + fraction).replace(/^0+/, "");
+  if (!digits) return 0n;
+  const end = digits.length - fraction.length + Number(m[4] ?? 0);
+  if (end < 1 || end > 309 || /[1-9]/.test(digits.slice(end))) return;
+  return BigInt(m[1] + digits.slice(0, end).padEnd(end, "0"));
+}
+
+/** @param {HTMLInputElement} input @param {string} before @param {bigint | undefined} current @param {bigint} target */
+function selectWhole(input, before, current, target) {
+  if (current === target) return false;
+  input.value = String(target);
+  // Some engines reject an exact grid point at this magnitude. Don't strand a form
+  // on that value or bypass the browser's check. App-supplied custom validity is separate.
+  const v = input.validity;
+  if (v.stepMismatch || v.rangeOverflow || v.rangeUnderflow) {
+    input.value = before;
+    return false;
+  }
+  return changed(input, before);
+}
+
+/** @param {HTMLInputElement} input @param {string} before */
+function changed(input, before) {
   if (input.value === before) return false;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));

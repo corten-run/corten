@@ -1,4 +1,72 @@
-import { check } from "./helpers.mjs";
+import { base, check } from "./helpers.mjs";
+
+async function endTwice(input, last) {
+  const counts = await input.evaluateHandle(i => {
+    const events = [];
+    for (const type of ["input", "change"]) i.addEventListener(type, () => events.push(type));
+    return events;
+  });
+  try {
+    await input.press("End");
+    await input.press("End");
+    check("End reaches " + last + " and fires input/change only once",
+      await input.inputValue() === last && (await counts.jsonValue()).join(",") === "input,change");
+  } finally { await counts.dispose(); }
+}
+
+/** @param {import("playwright").Browser} browser */
+export async function integerSteps(browser) {
+  const last = "18014398509481993";
+  for (const script of [true, false]) {
+    const page = await browser.newPage({ javaScriptEnabled: script });
+    try {
+      await page.goto(base + "/integer-steps");
+      const copies = page.getByLabel("Copies", { exact: true });
+      const serial = page.getByLabel("Serial", { exact: true });
+      check("integer inputs advertise reachable maxima", await copies.getAttribute("max") === "100000000" && await serial.getAttribute("max") === last);
+      if (script) {
+        await endTwice(copies, "100000000");
+        check("Increase is disabled at the last whole step below the declared cap", await page.getByRole("button", { name: "More copies" }).isDisabled());
+        const next = page.getByRole("button", { name: "Next serial" }), prev = page.getByRole("button", { name: "Previous serial" });
+        await serial.fill("0");
+        await next.click();
+        check("Increase below the wide minimum lands on the exact minimum", await serial.inputValue() === "18014398509481990");
+        await next.click();
+        check("Increase can reach the adjacent integer with the same valueAsNumber", await serial.inputValue() === last && await next.isDisabled() && await prev.isEnabled());
+        await serial.fill("180143985094819930e-1");
+        await prev.click();
+        check("Decrease from an equivalent exponent spelling reaches the minimum", await serial.inputValue() === "18014398509481990" && await prev.isDisabled());
+        await endTwice(serial, last);
+      } else {
+        await copies.fill("100000001");
+        check("an unstepped cap is natively refused", await copies.evaluate(i => i.validity.rangeOverflow));
+        await copies.fill("100000000");
+        await serial.fill(last);
+      }
+      const [answer] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/integer-steps"),
+        page.getByRole("button", { name: "Submit" }).click(),
+      ]);
+      check("the typed handler accepts the exact integer endpoints " + (script ? "with script" : "without script"),
+        answer.status() === 200 && await answer.text() === "100000000 " + last);
+      if (script) {
+        // Separate from the actual form POST. The engines disagree on native validity
+        // at this endpoint; the widget must not exchange a valid value for a refusal.
+        await page.goto(base + "/integer-steps");
+        const nativeEnd = await serial.evaluate(i => {
+          const probe = document.createElement("input");
+          Object.assign(probe, { type: "number", min: "0", max: "9007199254740993", step: "3", value: "9007199254740993" });
+          i.min = probe.min;
+          i.max = probe.max;
+          i.value = "0";
+          return probe.validity.valid ? probe.value : "0";
+        });
+        await serial.press("End");
+        check("a wide End never strands the form on a native step mismatch", await serial.inputValue() === nativeEnd && await serial.evaluate(i => i.validity.valid));
+      }
+    } finally { await page.close(); }
+  }
+}
 
 export async function numberField(page) {
   // NumberField
