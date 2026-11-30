@@ -1035,8 +1035,8 @@ establish a general ranking.
       nothing again. A plan declared before this case was on
       `main` is read by the rule as it then stood (the Choice names four exceptions), and one
       declared before the count had its own A/A by the rule as it stood then, without one.
-      A workload with no single-build bound (a run that failed, too few pairs)
-      does not pass, as before, and a control the plan declared keeps
+      In a pull request's comparison, a workload with no single-build bound (a run that failed,
+      too few pairs) does not pass, as before, and a control the plan declared keeps
       [design Choice 71](docs/design.md#choice-layout-floor)'s rule. Item 2's other requirements
       apply to a run read across placements as to any other: every counter at 100%; the user and
       kernel split and, when the change adds or moves code, user L1 instruction-cache misses per

@@ -10476,8 +10476,9 @@ rules something out.
     at or above its lowest and at or below its highest. Inside does not decide the workload, a pass
     as much as a miss and a win no more than a loss, since the build's own placement could account
     for the whole distance either way; the pull request reads that workload across placements,
-    under a plan written before that run. Outside, the single-build bound is the reading, and a
-    placement run declared after it does not clear its miss. With no recorded spread for the
+    under a plan written before that run. Outside, in a pull request's comparison, the
+    single-build bound is the reading, and a placement run declared after it does not clear its
+    miss; the reading before the default takes none of this test (above). With no recorded spread for the
     run's setup, the same test is made against the default band (below).
     Item 2's other requirements, user L1 instruction-cache misses when a change adds or moves code
     among them, apply to a run read across placements as to any other. So a change whose
@@ -11507,8 +11508,9 @@ rules something out.
     one build of each side of the catalog's image inside the default band is a reading
     placement has been seen to account for, as any single build's is, so it says where the
     image's code landed, while the change read across placements on the probe workload its
-    plan names for the target is the reading this Choice takes for a change's cost; a workload
-    read across placements for that case after one build read it outside the band clears
+    plan names for the target is the reading this Choice takes for a change's cost; in a pull
+    request's comparison, a workload read across placements for that case after one build read
+    it outside the band clears
     nothing, that build's reading still binding; and a count declared before the
     plan's first turn and before it is taken, and taken once for a pull request, is not chosen
     by its result, nor is a workload named for a target before the run and not replaced after
@@ -11763,7 +11765,12 @@ rules something out.
     2026-11-29, reopened after reading the first predeclared balanced-phase pilot. Replayed its
     eligibility, 0.75% block-median SD and K = 16 from `evidence/placement-balanced-phase-2337-pilot`
     with the kit at `ac9317bcf3cca735e83aeb8eb9e206ed31b20a46`, re-verifying admission against the
-    qualifying ordinary pilot. The rule stands.
+    qualifying ordinary pilot. The rule stands;
+    2026-11-30, reopened by the change to [Choice 76](#choice-counted-or-measured) for code only
+    a server with `App::own_http1` on runs, and read against item 2 and 2.1 at `29060651c`:
+    each single-build test and binding here is a pull request's comparison's, and the reading
+    before that switch becomes the default is decided by its placement run alone. No run was
+    made for that reopening, and the measurements above keep their dates.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -12204,7 +12211,11 @@ rules something out.
     as P + W/R by least squares with P held at or above 0. P, the part more pairs do not
     remove, as an estimated share of the fitted variance at R = 8 on these pilots: 0% for the
     bodyless `GET` over R = 1 to 8 and over R = 4 to 8; 23% and 24% for the fixed-length
-    `POST`; and for the sixteen pipelined requests 10% and 68%, which does not decide. So, as
+    `POST`; and for the sixteen pipelined requests 10% and 68%, which does not decide. These
+    are point estimates. The correction linked below also gave approximate 95% intervals from
+    a bootstrap whose seed was not kept; a reviewer's 2,500 resamples of whole placements put
+    the upper end for the `GET` over R = 1 to 8 near 24%, not about 20%, so no interval is
+    stated here and nothing rests on one. So, as
     estimated, for the first two most of the spread is noise from turn to turn, which
     [a correction to the decision record](https://github.com/corten-run/corten/issues/2361#issuecomment-7279563639)
     states in place of its first reading. The trade-off is that a
@@ -12465,9 +12476,10 @@ rules something out.
     only with `App::own_http1` on help find the cause of a regression that first shows up in
     cycles before the default changes; the counts do not bound that cost); measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
-    base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians spread
-    by 1.23% to 1.73%, and the fit above puts most of that in turn-to-turn noise for a bodyless
-    `GET` and a fixed-length `POST`, and leaves sixteen pipelined requests undecided); measured (one hosted
+    base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
+    standard deviation of 1.23% to 1.73%); estimated (the fit above, a model of those pilots,
+    puts most of that in turn-to-turn noise for a bodyless `GET` and a fixed-length `POST`, and
+    leaves sixteen pipelined requests undecided); measured (one hosted
     self-comparison on 2026-11-28: across six readings per case on one runner, live growth
     spanned 0, 0 and 2,048 bytes, all within 16,384 bytes; this does not bound variation on
     other runners; the kit's
@@ -12599,8 +12611,9 @@ rules something out.
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
     or `App::own_http1` becomes the default, ending the rule that counts changes to code only a
-    server with the switch on runs; the placement reading before the default does not meet the
-    +1% margin its plan declares on a workload, or leaves one unresolved, so the rule is
+    server with the switch on runs; the placement reading before the default misses a
+    threshold its plan declares on a workload, the +1% margin or a CPU-cost win, or leaves one
+    unresolved, so the rule is
     reopened before the default changes and the counts of the pull requests counted under it
     are where the cause is looked for; the kit's cases with the switch on are taken out, so a
     change to that connection is of the fifth kind again; or a pull request counted
@@ -12701,10 +12714,12 @@ rules something out.
     [hosted count](https://github.com/corten-run/corten/actions/runs/46238816375/job/141270746227)
     of its later head against `371e7aea5`, whose six idle readings each had equal medians of
     allocator live growth on the two sides; 2026-11-30, the maintainer's decision for code
-    that runs only with the switch on, linked above, read against the rule at `c9f3d7c90` and
-    the record of the request-body plans at `1160f8d10` and `ace12e5c2` in
-    [Choice 78](#choice-own-http1), whose per-pair counts under `evidence/own-http1-bodies-2277`
-    were read again for the spread and the fit above (no new run).
+    that runs only with the switch on, linked above, read against the rule at `c9f3d7c90`, and
+    the `own-http1-bodies` plan at `ace12e5c2` ([Choice 78](#choice-own-http1)): its three
+    pilots' per-pair counts (`own-http1-bodies-2277/own-http1-bodies/run/get-pilot`,
+    `post-pilot` and `pipeline-pilot` under `evidence/own-http1-bodies-2277`) read again for the
+    spread and the fit above, and its runner's `log/status` there for the duration, from
+    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run).
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -14602,8 +14617,9 @@ rules something out.
     names which of them stand for the requests without a body and are read for the CPU-cost
     win above, holds the others to +1%, and says which request kinds counted under the rule in
     [Choice 76](#choice-counted-or-measured) each stands for (for example a bodyless `GET`, a
-    fixed-length or chunked `POST`, pipelined requests, a browser's header lines); the review
-    of the plan accepts the choice. The placement kit cannot time a protocol switch today, so this
+    fixed-length or chunked `POST`, pipelined requests, a browser's header lines), names each
+    such kind no workload stands for and says why it is left unread; the review of the plan
+    accepts the choice. The placement kit cannot time a protocol switch today, so this
     reading has no workload for a switch's own cycles; the request-cost kit's
     [`switch-own` case](../bench/request-cost/README.md#the-cases) counts a switch's
     instructions. Whether the default waits for a way to time a switch, or goes ahead with that
@@ -14629,7 +14645,8 @@ rules something out.
     on one CPU model, not a reading of latency, throughput, memory or TLS. The readings predate
     Corten reading request bodies; protocol switches and HTTP/1.0 keep-alive are still hyper's.
     This read the earlier browser-header condition, not the cycles condition now held on the
-    tree that makes the connection the default.
+    tree that makes the connection the default. The 2026-11-30 decision did not withdraw that
+    condition, so it stands, met by these readings, beside the reading before the default.
 
     The long run tests both connections on the tree as it stands, so a pass is evidence about
     that tree and not about each change in it: a difference one change brings and a later one
@@ -14962,7 +14979,8 @@ rules something out.
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
     probes are not one program; a placement reading with the switch on against off, on the tree
     that makes the connection the default or on another CPU model, no longer meets the +1% margin
-    on one of the three workloads above, or on one that reading's plan declares;
+    on one of the three workloads above, or misses or leaves unresolved a threshold that
+    reading's plan declares on a workload, the +1% margin or a CPU-cost win;
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
     list; a browser sends a name on most requests that the list lacks, or no longer sends one
     it has; a front end named above changes the case it writes a name in; or hyper is fixed
