@@ -241,7 +241,7 @@ impl Upgrade {
         // In the order the 101 has always had its lines: accept, connection, upgrade.
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-        Ok(self.register(headers, run, true))
+        Ok(Self::register(self.on, headers, run, true))
     }
 
     /// Switches with `headers` (an upstream's 101, relayed) and runs `run` on the connection
@@ -249,26 +249,26 @@ impl Upgrade {
     /// If omitted from `headers`, `Connection` defaults to `upgrade` and `Upgrade` to the first
     /// offered protocol (see [`Self::protocol`]). Supply `Upgrade` to select a different offer
     /// or list the protocol layers the upstream actually switched to.
-    pub fn switch<F, Fut>(self, headers: HeaderMap, run: F) -> Switch
-    where
-        F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
-    {
-        self.register(headers, run, false)
-    }
-
-    /// Leaves `run` with this request's offer, where only the connection can start it: nothing
-    /// is spawned or waited on here or when the [`Switch`] is converted to a response.
-    fn register<F, Fut>(self, mut headers: HeaderMap, run: F, websocket: bool) -> Switch
+    pub fn switch<F, Fut>(self, mut headers: HeaderMap, run: F) -> Switch
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         headers.entry(header::CONNECTION).or_insert(HeaderValue::from_static("upgrade"));
         headers.entry(header::UPGRADE).or_insert(self.protocol);
+        Self::register(self.on, headers, run, false)
+    }
+
+    /// Leaves `run` with this request's offer, where only the connection can start it: nothing
+    /// is spawned or waited on here or when the [`Switch`] is converted to a response.
+    fn register<F, Fut>(on: On, headers: HeaderMap, run: F, websocket: bool) -> Switch
+    where
+        F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
         let mut res = StatusCode::SWITCHING_PROTOCOLS.into_response();
         *res.headers_mut() = headers;
-        let registered = match self.on {
+        let registered = match on {
             On::Hyper(request, on) => {
                 let start: StartHyper = Box::new(|on| {
                     tokio::spawn(async move {
