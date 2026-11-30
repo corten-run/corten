@@ -389,12 +389,15 @@ function retainedReplacementFixture(t, indexed = []) {
 
 function retainedRetry(t, next = "r38", indexed) {
   const { f, root, group, state, original, local } = retainedReplacementFixture(t, indexed), output = [];
+  let head = commit;
   const args = [next, "--continuation-root", root, "--group", group];
   const prepare = [...args, "--prepare", "--commit", commit, "--ssh-key", "42", "--account-id", accountId, "--context", context];
   const preview = [...args, "--detach", "--print-approval"];
   const compiler = () => true, roleCheck = async () => [];
   const spawn = (binary, argv, opts) => {
     assert.equal(binary, "git", "synthetic retry must stop before SSH");
+    if (argv[0] === "rev-parse" && argv[1] === "HEAD") return { status: 0, stdout: head };
+    if (argv[0] === "ls-remote") return { status: 0, stdout: `${head}\trefs/heads/main\n` };
     return argv[0] === "show"
       ? { status: 0, stdout: readFileSync(new URL(`../../${argv[1].slice(41)}`, import.meta.url), "utf8").replaceAll("\r\n", "\n") }
       : f.h.run(binary, argv, opts.timeout);
@@ -408,6 +411,7 @@ function retainedRetry(t, next = "r38", indexed) {
   originalFiles.push(...["retained-download.json", "retained-download-abandonment.json"].map((name) => join(original, "receipts", name)));
   const originalBytes = originalFiles.map((file) => readFileSync(file));
   return { f, root, group, next, slot, childRoot, deps, prepare, preview, args, output, compiler, roleCheck, owned,
+    useCommit: (commit) => { head = commit; },
     sameOriginal: () => originalFiles.every((file, i) => readFileSync(file).equals(originalBytes[i])) };
 }
 
@@ -501,6 +505,48 @@ test("a consumed higher retry with no create permits preparing the next round", 
   assert.ok(sameOriginal());
 });
 
+async function prepareRetryWithWithdrawnPlacement({ root, group, next, prepare, preview, deps, output }) {
+  const round = `r${Number(next.slice(1)) - 1}`, slot = join(root, `${group}--${round}`);
+  const path = join(slot, `fleet-${round}.json`), calls = [];
+  const { catalogProvider } = deps;
+  try {
+    deps.catalogProvider = syntheticCatalogProvider(syntheticPlacement(), calls);
+    assert.equal(await fleetMain([round, ...prepare.slice(1)], deps), 3);
+    const bytes = readFileSync(path);
+    assert.equal(await fleetMain([round, ...preview.slice(1)], deps), 3);
+    const approval = output.at(-1);
+    deps.catalogProvider = syntheticCatalogProvider(syntheticPlacement([]), calls);
+    await assert.rejects(fleetMain([round, ...preview.slice(1, -1), "--approve-reviewed-merged-ready", approval.approvalSha256],
+      { ...deps, main: () => assert.fail("must not start the child") }), /reserved fleet placement not advertised/);
+    assert.deepEqual(readdirSync(slot), [basename(path)]);
+    assert.deepEqual(readFileSync(path), bytes);
+    assert.ok(calls.some(([domain, verb]) => domain === "compute" && verb === "placement"));
+    return { round, slot, path, bytes, approval };
+  } finally { deps.catalogProvider = catalogProvider; }
+}
+
+const nextRetainedCommit = "b".repeat(40);
+test("a higher retry left manifest-only by placement withdrawal can be superseded on a new commit", async (t) => {
+  const retry = retainedRetry(t, "r39"), { f, slot, prepare, preview, deps, output, sameOriginal } = retry;
+  assert.equal(await f.task().collect(), 1);
+  const prior = await prepareRetryWithWithdrawnPlacement(retry);
+  const calls = [], noCreate = { ...deps, catalogProvider: syntheticCatalogProvider(syntheticPlacement(), calls),
+    main: () => assert.fail("prepare and preview must not start a child") };
+  await assert.rejects(fleetMain(prepare, noCreate), /group already reserved/);
+  assert.ok(!existsSync(slot), "same-commit prepare must not reserve");
+  retry.useCommit(nextRetainedCommit);
+  assert.equal(await fleetMain(prepare.map((arg) => arg === commit ? nextRetainedCommit : arg), noCreate), 3);
+  assert.equal(await fleetMain(preview, noCreate), 3);
+  const { priorAttempts } = output.at(-1).subject.continuation;
+  assert.deepEqual(priorAttempts.find(({ round }) => round === prior.round),
+    { round: prior.round, commit, manifestSha256: digest(prior.bytes) });
+  assert.deepEqual(readdirSync(prior.slot), [basename(prior.path)]);
+  assert.deepEqual(readFileSync(prior.path), prior.bytes);
+  assert.deepEqual(readdirSync(slot), ["fleet-r39.json"]);
+  assert.ok(calls.some(([domain, verb]) => domain === "compute" && verb === "placement"));
+  assert.ok(sameOriginal());
+});
+
 test("an indexed higher retirement does not require a local retained retry slot", async (t) => {
   const indexed = indexedUnusedRetirement(t, "r38", "json-api");
   const { f, root, group, prepare, preview, deps, output, sameOriginal } = retainedRetry(t, "r39", [indexed]);
@@ -519,23 +565,30 @@ test("an indexed higher retirement does not require a local retained retry slot"
 });
 
 for (const scenario of ["absent", "renamed replacement", "original missing", "original changed", "incomplete census", "wrong account",
-  "account capacity", "dispatch mutation", "prior unchanged", "prior removed", "prior fleet locked", "indexed prior"]) {
+  "account capacity", "dispatch mutation", "prior unchanged", "prior removed", "prior fleet locked", "indexed prior",
+  "prepared unchanged", "prepared launch intent", "prepared state", "prepared lock", "prepared receipt", "prepared manifest replaced"]) {
   test(`higher retained retry private dispatch: ${scenario}`, async (t) => {
     const priorRetry = scenario.startsWith("prior ");
+    const priorPrepared = scenario.startsWith("prepared ");
     const indexed = scenario === "indexed prior" ? [indexedUnusedRetirement(t, "r38", "json-api")] : undefined;
-    const retry = retainedRetry(t, priorRetry || indexed ? "r39" : "r38", indexed);
+    const retry = retainedRetry(t, priorRetry || priorPrepared || indexed ? "r39" : "r38", indexed);
     const { f, root, group, next, slot, childRoot, deps, prepare, preview, output, compiler, roleCheck, owned, sameOriginal } = retry;
     assert.equal(await f.task().collect(), 1);
     const retired = f.h.saved(), receipt = join(f.h.local, "failed-native-host.json");
     const prior = priorRetry ? await consumeRetryWithoutCreate(retry) : undefined;
+    const prepared = priorPrepared ? await prepareRetryWithWithdrawnPlacement(retry) : undefined;
+    const measured = prepared ? nextRetainedCommit : commit;
+    retry.useCommit(measured);
     // Place the prepared fixture independently of the prepare-history control.
     const parked = join(f.h.temp, "prior-retry");
     if (prior) renameSync(prior, parked);
-    assert.equal(await fleetMain(prepare, deps), 3);
+    assert.equal(await fleetMain(prepare.map((arg) => arg === commit ? measured : arg), deps), 3);
     if (prior) renameSync(parked, prior);
     assert.equal(await fleetMain(preview, deps), 3);
     const { subject, approvalSha256 } = output.at(-1);
     if (prior) assert.ok(subject.continuation.priorAttempts.some(({ round }) => round === "r38"));
+    if (prepared) assert.deepEqual(subject.continuation.priorAttempts.find(({ round }) => round === prepared.round),
+      { round: prepared.round, commit, manifestSha256: digest(prepared.bytes) });
     // Use the exact fleet approval and locks that the private fleet worker
     // requires, with the existing fake REST boundary in a provider worker.
     writeRetryIntent(slot, output.at(-1));
@@ -547,21 +600,35 @@ for (const scenario of ["absent", "renamed replacement", "original missing", "or
     writeFileSync(hosts, JSON.stringify(rows));
     if (scenario === "incomplete census") writeFileSync(hosts + ".census-first", JSON.stringify({ droplets: rows, meta: { total: 2 } }));
     if (scenario === "account capacity") writeFileSync(hosts + ".limit", "1");
-    const cli = [next, "--state-dir", childRoot, "--detach", "--commit", commit, "--ssh-key", "42", "--account-id", accountId,
+    const cli = [next, "--state-dir", childRoot, "--detach", "--commit", measured, "--ssh-key", "42", "--account-id", accountId,
       "--context", context, "--group", group, "--fleet", join(slot, `fleet-${next}.json`),
       "--approve-reviewed-merged-ready", subject.jobs[0].approvalSha256];
     let fired = false;
+    const lateHistoryMutation = (priorRetry && scenario !== "prior unchanged") || (priorPrepared && scenario !== "prepared unchanged");
     const saved = join(childRoot, `groups-${next}`, "state.json");
     const run = productionMain(cli, { repo: f.h.repo, compiler, roleCheck, spawn: deps.spawn,
       interrupted() {
-        if (!fired && ["dispatch mutation", "prior removed", "prior fleet locked"].includes(scenario)
+        if (!fired && (scenario === "dispatch mutation" || lateHistoryMutation)
             && existsSync(saved) && JSON.parse(readFileSync(saved)).createIntentAt) {
           if (scenario === "prior removed") renameSync(prior, parked);
           else if (scenario === "prior fleet locked") {
             const { approvalSha256 } = JSON.parse(readFileSync(join(prior, "launch-intent.json")));
             writeFileSync(join(prior, ".fleet-operation.lock"), JSON.stringify({ pid: process.pid, approvalSha256 }));
           }
-          else appendFileSync(receipt, "\n");
+          else if (scenario === "prepared launch intent") writeRetryIntent(prepared.slot, prepared.approval);
+          else if (scenario === "prepared state") {
+            const local = join(prepared.slot, group, `groups-${prepared.round}`);
+            mkdirSync(local, { recursive: true });
+            writeFileSync(join(local, "state.json"), "{}");
+          } else if (scenario === "prepared lock") writeFileSync(join(prepared.slot, ".fleet-operation.lock"), "{}");
+          else if (scenario === "prepared receipt") {
+            mkdirSync(join(prepared.slot, "receipts"));
+            writeFileSync(join(prepared.slot, "receipts", "unexpected.json"), "{}");
+          } else if (scenario === "prepared manifest replaced") {
+            const staged = prepared.path + ".new";
+            writeFileSync(staged, Buffer.concat([prepared.bytes, Buffer.from("\n")]));
+            renameSync(staged, prepared.path);
+          } else appendFileSync(receipt, "\n");
           fired = true;
         }
         return false;
@@ -576,16 +643,19 @@ for (const scenario of ["absent", "renamed replacement", "original missing", "or
     const refusal = { absent: /completed create and owned host differ/, "renamed replacement": /retired named replacement host is listed/,
       "original missing": /owned droplet missing/, "original changed": /tag/, "incomplete census": /census incomplete/,
       "account capacity": /account capacity/, "dispatch mutation": /refused create before dispatch/, "wrong account": /provider account identity changed/ };
-    const lateHistoryMutation = priorRetry && scenario !== "prior unchanged";
     await assert.rejects(run, refusal[scenario] ?? (lateHistoryMutation ? refusal["dispatch mutation"] : refusal.absent));
     const events = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(events.filter(({ method, path }) => method === "POST" && path === "/v2/droplets").length,
-      ["absent", "prior unchanged", "indexed prior"].includes(scenario) ? 1 : 0);
+      ["absent", "prior unchanged", "indexed prior", "prepared unchanged"].includes(scenario) ? 1 : 0);
     assert.equal(events.some(({ method, path }) => method === "GET" && path === "/v2/droplets?page=1&per_page=200"), scenario !== "wrong account");
     assert.ok(!events.some(({ method, path }) => method === "DELETE" || path === `/v2/droplets/${owned.id}`));
     if (scenario === "dispatch mutation" || lateHistoryMutation) {
       assert.ok(fired);
       assert.equal(JSON.parse(readFileSync(saved)).createIntentAt, undefined);
+    }
+    if (scenario === "prepared unchanged") {
+      assert.deepEqual(readdirSync(prepared.slot), [basename(prepared.path)]);
+      assert.deepEqual(readFileSync(prepared.path), prepared.bytes);
     }
     assert.ok(sameOriginal());
   });

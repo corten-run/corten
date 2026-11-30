@@ -13,7 +13,7 @@ import { createContradiction, createErroredCustody, createErroredReceipt, create
   exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifyFailedNativeRetirement, verifyHistoricalFailedNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
-  postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
+  manifestOnly, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
   recheckRetainedRetryHistory, replacementQuarantine, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
   verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
@@ -72,8 +72,6 @@ export function requireSetupRetryCommit(attempts, commit) {
 }
 const acceptable = (row) => ["missing", "prepared", "verified", "running", "quarantined-create", "retained-download"].includes(row.outcome) || retryable(row);
 const unresolved = (row) => row.custodyUnresolved || row.outcome !== "known-result" && !acceptable(row) && !row.cleanupUnconfirmed;
-const manifestOnly = (fleet, entries = readdirSync(fleet.root)) =>
-  entries.length === 1 && entries[0] === `fleet-${fleet.manifest.round}.json`;
 const terminal = ({ state }) => state?.id && state.destroyedAt && ["collected", "retired"].includes(state.status);
 // A provider-errored create never had a host. It is settled once its child holds no
 // launch, operation ("available") or recheck lock, unless a later read saw its posted
@@ -522,7 +520,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       catch (error) { if (admittedGroup) throw error; }
     }
     const canRetry = (!retained || !historical && settledReplacements.has(group))
-      && !blocked && !result && slots.has(group) && retryable(last);
+      && !blocked && !result && slots.has(group) && (retryable(last) || retained && unlaunched.has(last.attemptRoot));
     if (!admittedGroup && rosterChanged) {
       catalogNeedsResult = true;
       catalogCanRun = !blocked && !retained && (!slots.has(group) || last.outcome === "prepared" || retryable(last));
@@ -531,6 +529,11 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       ...(blocked ? { unresolved: true } : {}), ...(result ? admittedGroup ? { knownResult: true } : { result } : {}),
       ...(canRetry ? { retryable: true } : {}), ...(retained === last && last?.replacementRound ? { replacementRound: last.replacementRound } : {}), attempts: history });
   }
+  const priorAttempts = (selected, replacement) => attempts.get(admittedGroup)
+    .filter((row) => retryable(row) || replacement && unlaunched.has(row.attemptRoot)
+      && Number(row.round.slice(1)) > Number(replacement.round.slice(1))
+      && Number(row.round.slice(1)) < Number(selected.round.slice(1)))
+    .map(({ round, commit, manifestSha256, stateSha256, launch }) => ({ round, commit, manifestSha256, stateSha256, launch }));
   const recheck = (operatingRoot, proposed) => {
     assert.ok(!interrupted?.());
     if (admittedGroup) recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
@@ -575,7 +578,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     if (replacement && Number(selected.round.slice(1)) > Number(replacement.round.slice(1))) {
       if (proposed) assert.equal(operatingRoot, join(root, `${admittedGroup}--${proposed.round}`), "proposed retained retry slot differs");
       recheckRetainedRetryHistory(root, indexSha256, selected, replacement,
-        { indexedCustody, priorAttempts: attempts.get(admittedGroup).filter(retryable) }, !!proposed);
+        { indexedCustody, priorAttempts: priorAttempts(selected, replacement) }, !!proposed);
     }
   };
   const recheckUnlaunched = (group) => {
@@ -590,8 +593,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   const higher = settledReplacement && Number(slots.get(admittedGroup).manifest.round.slice(1)) > Number(settledReplacement.round.slice(1));
   if (admittedGroup) return { root, indexSha256, slots, unlaunched, needsCensus, recheck, rows,
     subject: { indexSha256, indexedCustody, verified: [], // Keep report publication proofs separate from launch custody.
-      priorAttempts: attempts.get(admittedGroup).filter((row) => retryable(row)).map(({ round, commit, manifestSha256, stateSha256, launch }) =>
-        ({ round, commit, manifestSha256, stateSha256, launch })),
+      priorAttempts: priorAttempts(slots.get(admittedGroup)?.manifest, higher ? settledReplacement : undefined),
       ...(unconfirmed.length ? { unconfirmed } : {}),
       ...(createFailures.length ? { createFailures } : {}),
       ...(postedCreates.length ? { postedCreates } : {}),
