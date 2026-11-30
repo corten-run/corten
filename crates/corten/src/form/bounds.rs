@@ -649,6 +649,7 @@ macro_rules! float {
                 let mut text = if hints.is_none() { step.to_string() } else { String::new() };
                 let places = fraction_places(hints.map_or(text.as_str(), |[_, spacing]| spacing));
                 let mut finer_minimum = false;
+                let mut drawn_grid = None;
                 let mut defer_fallback = false;
                 if min != step && min.fract() != 0.0 && min <= self && self <= max && places < 14 {
                     let [lo, spacing] = match hints {
@@ -670,16 +671,16 @@ macro_rules! float {
                         // Short decimals well inside the float's precision have a unique
                         // shortest value. Reuse the Display spellings already in hand; keep
                         // the canonical conversion for precision-heavy and exceptional inputs.
-                        let simple = |s: &str| Decimal::fixed_hint(s, 15)
-                            .filter(|d| d.digits.unsigned_abs() < 10u128.pow(<$t>::DIGITS - 1));
-                        let (base, gap) = (simple(lo), simple(spacing));
+                        let (base, gap) = (Decimal::fixed_hint(lo, 15), Decimal::fixed_hint(spacing, 15));
+                        drawn_grid = base.zip(gap);
+                        let simple = |d: &Decimal| d.digits.unsigned_abs() < 10u128.pow(<$t>::DIGITS - 1);
                         text.clear();
                         write!(text, "{self:.finer$}").unwrap();
                         // Keep the ordinary fixed spelling when it is already on the grid.
                         if let Some(point) = Decimal::fixed_hint(&text, usize::MAX) {
                             if text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits())
-                                && base.or_else(|| Decimal::of(min))
-                                    .zip(gap.or_else(|| Decimal::of(step)))
+                                && base.filter(simple).or_else(|| Decimal::of(min))
+                                    .zip(gap.filter(simple).or_else(|| Decimal::of(step)))
                                     .is_some_and(|(min, step)| point.on_fixed_grid(min, step))
                                 && (self < max || Decimal::of(max).is_some_and(|max| point.at_most(max)))
                             {
@@ -698,7 +699,20 @@ macro_rules! float {
                     && min <= self && self <= max && step > 0.0
                 {
                     let legacy = (!defer_fallback).then_some(text.as_str());
-                    if let Some(point) = stored_f32_step(self as f32, min as f32, max as f32, step as f32, hints, legacy) {
+                    let operand = |v: Self, i: usize| match hints {
+                        Some(pair) => Decimal::fixed_hint(pair[i], 15),
+                        None => Decimal::fixed_hint(&v.to_html(), 15),
+                    };
+                    // On a finer-minimum grid we already read both spellings above,
+                    // including a pair outside the fixed-decimal limits.
+                    let grid = if finer_minimum {
+                        drawn_grid
+                    } else {
+                        operand(min, 0).and_then(|base| Some((base, operand(step, 1)?)))
+                    };
+                    if let Some(point) = grid.and_then(|grid| stored_f32_step(
+                        self as f32, min as f32, max as f32, step as f32, grid, legacy
+                    )) {
                         text.clear();
                         text.push_str(point.as_ref());
                         return text;
@@ -833,19 +847,20 @@ fn f32_may_lose_fixed_digits(value: f32, places: usize) -> bool {
     QUANTUM.get(places).is_some_and(|&unit| f64::from(value.abs()) * f64::from(f32::EPSILON) >= unit)
 }
 
-fn stored_f32_step(value: f32, min: f32, max: f32, step: f32, hints: Option<[&str; 2]>, legacy: Option<&str>) -> Option<Buf> {
-    let [lo, gap] = hints.map_or([None; 2], |[lo, gap]| [Some(lo), Some(gap)]);
-    let hint = |v: f32, text: Option<&str>, limit| match text {
-        Some(text) => Decimal::fixed_hint(text, limit),
-        None => Decimal::fixed_hint(&v.to_html(), limit),
-    };
-    let (base, gap) = (hint(min, lo, 15)?, hint(step, gap, 15)?);
+fn stored_f32_step(
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    (base, gap): (Decimal, Decimal),
+    legacy: Option<&str>,
+) -> Option<Buf> {
     if gap.digits <= 0 {
         return None;
     }
     // A point reading strictly below max cannot exceed the hint. At max itself
     // an upper grid neighbor can read as the same float, so compare the decimals.
-    let cap = if value == max { Some(hint(max, None, 18)?) } else { None };
+    let cap = if value == max { Some(Decimal::fixed_hint(&max.to_html(), 18)?) } else { None };
     let within_cap = |point: Decimal| cap.is_none_or(|cap| point.at_most(cap));
     let reads_as_stored = |text: &str| text.parse::<f32>().is_ok_and(|v| v.to_bits() == value.to_bits());
     if legacy.is_some_and(|text| {
@@ -1474,12 +1489,11 @@ mod tests {
     #[test]
     fn a_native_prefill_witness_alone_cannot_admit_a_value_on_a_different_handler_grid() {
         let value = 1_000_000.0_f32 + 0.125;
-        let hints = Some(["0.025", "0.12"]);
-        let repair = |min, step| stored_f32_step(value, min, 2e6, step, hints, Some("1000000.12"));
-        assert_eq!(repair(0.025, 0.12).unwrap().as_ref(), "1000000.105");
-        assert!(repair(0.025, 1.0).is_none());
-        assert!(repair(0.1, 0.12).is_none());
-        assert_eq!(repair(0.5, 0.12).unwrap().as_ref(), "1000000.105");
+        let shown = |min, step| value.shown_from(min, 2e6, step, Some(["0.025", "0.12"]));
+        assert_eq!(shown(0.025, 0.12), "1000000.105");
+        assert_eq!(shown(0.025, 1.0), "1000000.12");
+        assert_eq!(shown(0.1, 0.12), "1000000.12");
+        assert_eq!(shown(0.5, 0.12), "1000000.105");
     }
 
     #[test]
