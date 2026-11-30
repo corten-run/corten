@@ -67,7 +67,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
-| `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` hands the connection to hyper; bodiless `get` requests follow on the same connection | `3` |
+| `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post`, which Corten's connection reads (before it read bodies, the POST handed the connection to hyper); bodiless `get` requests follow on the same connection | `3` |
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
 an app has it unless it asks. All but `get-handed-own` repeat switch-off
@@ -75,11 +75,12 @@ requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
-of 2,560 bytes. On a build that hands request bodies to hyper, the first warm-up POST of
-`post-own` or `post-chunked-own` hands the connection over, and the count is of later POSTs.
-In `get-handed-own`, the initial POST's answer is checked before sending any GET, and the 240
-warm-up requests and the counted window contain only bodiless GETs. The handoff itself is not
-counted. The probe is started for the switch-on cases with
+of 2,560 bytes. Corten's connection reads request bodies too, so `post-own` and
+`post-chunked-own` count POSTs it reads; before it read them, the first warm-up POST handed the
+connection to hyper and the count was of later POSTs on hyper's. In `get-handed-own`, the
+initial POST's answer is checked before sending any GET, and the 240 warm-up requests and the
+counted window contain only bodiless GETs. No case ever counted a handoff itself. The probe is
+started for the switch-on cases with
 `PROBE_OWN_HTTP1=1`, read once as it starts; every other case is started without it, whatever
 the environment the kit runs in holds, so the cases without `-own` count what they counted
 before the switch was a case. The probe's `READY` line says which mode it applied. A switch-on
