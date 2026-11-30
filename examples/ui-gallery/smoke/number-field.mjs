@@ -498,15 +498,8 @@ async function typedEnd(page, enabled, engine) {
   };
   if (!enabled) {
     await page.goto(url);
-    const field = page.getByLabel("single", { exact: true });
-    const valid = await field.evaluate(i => i.validity.valid);
-    check("the server-drawn f32 cap keeps its prior native no-JS behavior", valid === cap, String(valid));
-    if (valid) {
-      const sent = await submit(field);
-      check("the unchanged f32 cap reaches the typed handler without JS", sent.status === 200 && sent.post === "single=2000000",
-        JSON.stringify(sent));
-    }
     for (const [name, expected] of [
+      ["single", "2000000.01"], ["signed_max", "1000000.45"], ["negative_max", "-1000000.55"],
       ["gauge", "1000000.105"], ["portion", "0.300000000001"], ["capacity", "9999999.5"],
       ["inside", "9999998.5"], ["zero_base", "335545.10"], ["offset_base", "1234567.35"],
     ]) {
@@ -515,6 +508,15 @@ async function typedEnd(page, enabled, engine) {
       const sent = await input.evaluate(i => i.validity.valid) ? await submit(input) : null;
       check("the drawn " + name + " is submittable without JavaScript", text === expected &&
         sent?.status === 200 && new URLSearchParams(sent.post).get(name) === expected, JSON.stringify({ text, sent }));
+    }
+    for (const [name, next] of [["signed_max", "1000000.55"], ["negative_max", "-1000000.45"]]) {
+      const input = page.getByLabel(name, { exact: true });
+      await input.fill(next);
+      check("the next distinct " + name + " is refused by the browser", await input.evaluate(i => i.validity.rangeOverflow));
+      await input.evaluate(i => { i.form.noValidate = true; });
+      const refused = await submit(input);
+      check("the typed handler also refuses the next " + name,
+        refused.status === 422 && await input.inputValue() === next, JSON.stringify(refused));
     }
     const refused = page.getByLabel("double", { exact: true });
     await refused.evaluate(i => { i.value = "2000000.00"; i.form.noValidate = true; });
@@ -530,8 +532,10 @@ async function typedEnd(page, enabled, engine) {
     ["last", "1000000.5100", "1000000.5100", false],
     ["last", "1000000.510000000000001", "1000000.51", true],
     ["last", "0.51", "1000000.51", true],
-    ["single", "0.01", cap ? "2000000.00" : "1000000.01", true],
-    ["single", "2000000.00", cap ? "2000000.00" : "1000000.01", !cap],
+    ["single", "0.01", "2000000.01", true],
+    ["single", "2000000.00", "2000000.01", true],
+    ["signed_max", "1000000.35", "1000000.45", true],
+    ["negative_max", "-1000000.65", "-1000000.55", true],
     ["double", "2000000.00", "1000000.01", true],
     ["below", null, "0.2", true],
     ["above", null, "0.3", true],
@@ -604,6 +608,14 @@ async function typedEnd(page, enabled, engine) {
   const posted = home.valid ? await submit(only) : null;
   check("Home selects the live minimum even when it equals the maximum", home.value === "0" &&
     home.edits === "input change " && posted?.status === 200 && posted.post === "only=0", JSON.stringify({ home, posted }));
+
+  await page.goto(url);
+  await ready("signed_max");
+  const adjusted = page.getByLabel("signed_max", { exact: true });
+  await adjusted.fill("1000000.35");
+  await adjusted.evaluate(i => { i.max = "1000000.44"; });
+  await adjusted.press("End");
+  check("restoring the old maximum does not revive a stale End hint", await adjusted.inputValue() === "1000000.35");
 
   await page.goto(url);
   await ready("ordinary");

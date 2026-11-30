@@ -842,6 +842,18 @@ macro_rules! float {
                     Some((end, alias))
                 })();
                 if let Some((end, alias)) = endpoint {
+                    // The stale-hint check compares the native maximum's exact text.
+                    // When only the higher step reads as the cap, that step is both
+                    // the new native hint and the End destination.
+                    if alias && <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS {
+                        if let Some(cap) = self.adjusted_max(min, step) {
+                            data.replace_range(a + 1..b, cap.as_ref());
+                            data.push(',');
+                            data.push_str(cap.as_ref());
+                            data.push('"');
+                            return;
+                        }
+                    }
                     data.push(',');
                     data.push_str(end.as_ref());
                     if alias { data.push_str(",max"); }

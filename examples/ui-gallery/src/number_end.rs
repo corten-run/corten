@@ -21,6 +21,8 @@ pub(super) struct Inputs {
     inside: Entry<f32>,
     zero_base: Entry<f32>,
     offset_base: Entry<f32>,
+    signed_max: Entry<f32>,
+    negative_max: Entry<f32>,
 }
 
 #[derive(Clone, Copy, Id)]
@@ -40,6 +42,8 @@ const PORTION: Bounds<f32> = Bounds::new(1e-12, 20.0).step(0.01);
 const CAPACITY: Bounds<f32> = Bounds::new(0.5, 10_000_000.0).step(1.0);
 const ZERO_BASE: Bounds<f32> = Bounds::new(0.0, 1_000_000.0).step(0.05);
 const OFFSET_BASE: Bounds<f32> = Bounds::new(0.35, 2_000_000.0).step(1.0);
+const SIGNED_MAX: Bounds<f32> = Bounds::new(0.25, 1_000_000.4375).step(0.1);
+const NEGATIVE_MAX: Bounds<f32> = Bounds::new(-1_010_000.25, -1_000_000.5625).step(0.1);
 
 impl Inputs {
     fn examples() -> Self {
@@ -59,6 +63,8 @@ impl Inputs {
             inside: 9_999_998.0.into(),
             zero_base: 335_545.1.into(),
             offset_base: (1_234_567.0_f32 + 0.375).into(),
+            signed_max: SIGNED_MAX.max().into(),
+            negative_max: NEGATIVE_MAX.max().into(),
         }
     }
 }
@@ -96,6 +102,8 @@ pub(super) async fn accept(req: Req, Form(input): Form<Inputs>) -> HtmlResult {
     check!(inside, CAPACITY);
     check!(zero_base, ZERO_BASE);
     check!(offset_base, OFFSET_BASE);
+    check!(signed_max, SIGNED_MAX);
+    check!(negative_max, NEGATIVE_MAX);
     if errors.is_empty() {
         document(&req, &shown, &errors)
     } else {
@@ -129,6 +137,8 @@ fn document(req: &Req, values: &Inputs, errors: &Errors) -> HtmlResult {
                     <EndForm name={f.inside} bounds={CAPACITY} value={&values.inside} errors={errors} />
                     <EndForm name={f.zero_base} bounds={ZERO_BASE} value={&values.zero_base} errors={errors} />
                     <EndForm name={f.offset_base} bounds={OFFSET_BASE} value={&values.offset_base} errors={errors} />
+                    <EndForm name={f.signed_max} bounds={SIGNED_MAX} value={&values.signed_max} errors={errors} />
+                    <EndForm name={f.negative_max} bounds={NEGATIVE_MAX} value={&values.negative_max} errors={errors} />
                 </main>
             </body>
         </html>
