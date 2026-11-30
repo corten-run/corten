@@ -9365,11 +9365,12 @@ rules something out.
     connections on two other CPUs, the order of the two turned about from each pair to the next,
     the app's cycles counted by `perf stat` over each turn and divided by the requests answered; 2026-11-21, a
     page made and kept with room at `df1856704` under glibc, and at `92a745a63`, `bfb957ebb`, `1f248f657`, `3278beb10`, `09170f7ec` and `eb20c55bb` under
-    glibc and under jemalloc, for pages of 5,208 to 7,979 bytes, under callgrind as above in
+    glibc and under jemalloc, for pages of 5,208 to 7,979 bytes, with the
+    [kept-with-room callgrind protocol](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9200-L9206) in
     `rust:1-trixie`, with the faults counted from `/proc/self/stat` over 5,000 requests and the
     calls to the allocator from callgrind's call counts; 2026-11-21, a page and a JSON body made
-    and kept with room at `b573520d1` against `04c209fca` under glibc and under jemalloc, as
-    above, the JSON in a build with the `json` and `compress` features; 2026-11-22, the same at
+    and kept with room at `b573520d1` against `04c209fca` under glibc and under jemalloc with
+    that kept-with-room protocol, the JSON in a build with the `json` and `compress` features; 2026-11-22, the same at
     `63ec8bd65` against `a0eeeacca`; 2026-11-22, the cycles of a page and a JSON body at `30ff52ca0`
     against `e7e89add8` on the dedicated Xeon Platinum 8280 with jemalloc 5.3.0
     ([host and protocol](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9273-L9286)); 2026-11-22,
