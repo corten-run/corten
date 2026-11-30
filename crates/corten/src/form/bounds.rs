@@ -919,11 +919,16 @@ fn exact_f32_point(value: f32, places: usize) -> Option<Decimal> {
 
 impl Decimal {
     fn shortest_f32(value: f32) -> Option<Self> {
+        // The fixed shortcut below takes no digit past the twelfth decimal place.
+        if value.abs() < 1e-12 {
+            return Self::of(value);
+        }
         let mut buf = zmij::Buffer::new();
         if let Some(d) = Self::fixed_hint(buf.format(value), 15) {
             // The two shortest-decimal writers break exact ties differently. At
             // these scales multiplication is exact, so a half unit is detectable.
-            if (-12..0).contains(&d.exponent) && d.digits % 10 != 0
+            if (-12..0).contains(&d.exponent)
+                && d.digits % 10 != 0
                 && (f64::from(value) * FIXED_UNITS[(-d.exponent) as usize]).fract().abs() != 0.5
             {
                 return Some(d);
