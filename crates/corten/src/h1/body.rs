@@ -403,9 +403,9 @@ impl http_body::Body for Coming {
     type Data = Bytes;
     type Error = Broken;
 
-    // Construct the frame in the boxed body's poll, rather than passing it through the deadline
-    // and error adapters as a separate return value for every piece.
-    #[inline(always)]
+    // In the request-cost probe this removes the boxed body's call to Coming::poll_frame;
+    // post-chunked-own counted about 980 fewer instructions a request (callgrind).
+    #[inline]
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Broken>>> {
         let mut shared = locked(&self.shared.app);
         if let Some(piece) = shared.piece.take() {
