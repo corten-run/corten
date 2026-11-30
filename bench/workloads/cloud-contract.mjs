@@ -323,6 +323,9 @@ export function validateState(s, round, options) {
   if (s.quietBootstrap !== undefined)
     assert.ok([true, "after-start", "prelogin"].includes(s.quietBootstrap) && dedicated
       && (s.control?.monitor || s.fleet.single?.offlineHandoff), "quiet bootstrap requires a registered group");
+  if (Object.hasOwn(s, "boundedBootstrapApt"))
+    assert.ok(s.boundedBootstrapApt === true && dedicated && stagedFleet(s.fleet)
+      && s.quietBootstrap === "prelogin" && s.control, "bounded bootstrap APT requires a controlled prelogin v5 reservation");
   if (Object.hasOwn(s, "rootSessionDiagnostic"))
     assert.ok(s.rootSessionDiagnostic === true && dedicated && s.group === "catalog-page"
       && s.fleet.single?.group === s.group && !s.fleet.single.offlineHandoff && s.control?.monitor
@@ -889,6 +892,27 @@ CORTEN_GIT_CHECK
 )
 `;
 
+const boundedIndexUpdate = String.raw`update_package_indexes() {
+  local attempt status outcome
+  for attempt in 1 2; do
+    printf 'bootstrap: step=apt-index-update attempt=%s outcome=started\n' "$attempt"
+    if timeout -k 5 60 apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0 update -qq --error-on=any; then
+      printf 'bootstrap: step=apt-index-update attempt=%s outcome=ok\n' "$attempt"
+      return 0
+    else
+      status=$?
+    fi
+    case "$status" in
+      124) outcome=timeout ;;
+      137) outcome=killed ;;
+      *) outcome=failed ;;
+    esac
+    printf 'bootstrap: step=apt-index-update attempt=%s outcome=%s\n' "$attempt" "$outcome"
+  done
+  return "$status"
+}
+update_package_indexes`;
+
 export function remoteFiles(s) {
   validateRemoteFileState(s);
   const loadLayout = savedLoadLayout(s);
@@ -1000,7 +1024,7 @@ ${sshIngress ? "timeout -k 5 30 " : ""}systemctl disable --now apt-daily.timer a
 timeout 900 systemd-run --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service --wait /bin/true
 export DEBIAN_FRONTEND=noninteractive
 bootstrap_stage=package-prerequisites
-timeout 900 apt-get update -qq
+${Object.hasOwn(s, "boundedBootstrapApt") ? boundedIndexUpdate : "timeout 900 apt-get update -qq"}
 timeout 900 apt-get install -y -qq gnupg curl ca-certificates build-essential
 ${sshIngress ? `bootstrap_stage=ssh-ingress-install
 ${installSshIngress}

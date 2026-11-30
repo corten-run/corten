@@ -283,7 +283,7 @@ function unboundCreateBinding(fleet, { report = false, removed = false } = {}) {
     assert.ok(Object.keys(state).every((k) => [
       "schema", "round", "commit", "token", "name", "tag", "unit", "host", "selection", "group", "fleet", "createdAt",
       "status", "provider", "fullGroupQualified", "benchPackage", "gitSource", "trixieUpstream", "skipHostChromium", "quietBootstrap",
-      "rootSessionDiagnostic", "control", "createIntentAt", "createPending",
+      "rootSessionDiagnostic", "boundedBootstrapApt", "control", "createIntentAt", "createPending",
     ].includes(k)), "external posted create cannot claim setup or collection");
   }
   assert.ok(!state.control || state.control.ledger.length === 0 && state.control.sealed.length === 0
