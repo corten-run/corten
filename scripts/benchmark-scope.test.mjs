@@ -106,7 +106,7 @@ test("the workload overview keeps Corten and JSON checks without hiding shared i
 });
 
 test("known cloud controller tests keep their workload checks without building unrelated Catalog apps", () => {
-  const tests = ["account-diagnostics", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
+  const tests = ["account-diagnostics", "bootstrap", "bootstrap-execution", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
     "preplan-archive", "production", "provider-worker", "public-errors", "recovery", "setup-recovery"]
     .map(name => `bench/workloads/cloud-${name}.test.mjs`);
   const expected = { apps: ["corten"], json: true };
@@ -120,7 +120,7 @@ test("known cloud controller tests keep their workload checks without building u
   }
   assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
   assert.deepEqual(selectScope(allApps, [...tests, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
-  for (const shared of ["cloud-production.test.mjs.bak", "cloud-future.test.mjs", "cloud-provider-engine.mjs"])
+  for (const shared of ["cloud-production.test.mjs.bak", "cloud-future.test.mjs", "isolated/bootstrap.mjs", "cloud-provider-engine.mjs"])
     assert.deepEqual(selectScope(allApps, [...tests, "bench/workloads/" + shared]), { apps: allApps, json: true });
 });
 
