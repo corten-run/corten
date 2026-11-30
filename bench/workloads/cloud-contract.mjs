@@ -893,7 +893,7 @@ CORTEN_GIT_CHECK
 `;
 
 const boundedIndexUpdate = String.raw`run_index_update_attempt() {
-  local result status
+  local result session status extra snapshot sid state pending check
   result=$(mktemp) || return 125
   # Keep the timeout and any APT helpers in a new group. The leader records
   # the status and kills its own group even if apt-get has already exited.
@@ -903,13 +903,27 @@ const boundedIndexUpdate = String.raw`run_index_update_attempt() {
     else
       status=$?
     fi
-    printf "%s\n" "$status" >"$1" || :
+    printf "%s %s\n" "$$" "$status" >"$1" || :
     kill -KILL 0
   ' apt-index-update "$result" 2>&3 3>&-; } 3>&2 2>/dev/null || :
-  read -r status <"$result" || status=125
+  read -r session status extra <"$result" || status=
   rm -f -- "$result" || return 125
-  [[ "$status" =~ ^[0-9]{1,3}$ ]] || return 125
-  return "$status"
+  [[ "$session" =~ ^[1-9][0-9]*$ && "$status" =~ ^[0-9]{1,3}$ && -z "$extra" ]] || return 125
+  # Waiting for the leader alone does not prove its helpers released resources.
+  # Observe the session without sending any signals to a reused numeric ID.
+  for check in 1 2 3 4 5; do
+    snapshot=$(LC_ALL=C /usr/bin/timeout -k 0.1 0.25 ps -e -o sid=,stat=) || return 125
+    pending=
+    while read -r sid state; do
+      if [[ "$sid" == "$session" && "$state" != [ZX]* ]]; then
+        pending=1
+        break
+      fi
+    done <<<"$snapshot"
+    [[ -n "$pending" ]] || return "$status"
+    sleep 0.05 || return 125
+  done
+  return 125
 }
 update_package_indexes() {
   local attempt status outcome
@@ -923,10 +937,12 @@ update_package_indexes() {
     fi
     case "$status" in
       124) outcome=timeout ;;
+      125) outcome=unconfirmed ;;
       137) outcome=killed ;;
       *) outcome=failed ;;
     esac
     printf 'bootstrap: step=apt-index-update attempt=%s outcome=%s\n' "$attempt" "$outcome"
+    if (( status == 125 )); then return "$status"; fi
   done
   return "$status"
 }

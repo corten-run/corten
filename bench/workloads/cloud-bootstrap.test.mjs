@@ -104,10 +104,36 @@ case "$MODE" in
     wait "$!"
     exit 92
     ;;
+  settles-after-check|unconfirmed)
+    /bin/ps -o sid= -p "$$" > "$MODE.session"
+    exit 0
+    ;;
+  held-lock)
+    (
+      /usr/bin/flock -x 9
+      for unused in {1..64}; do /bin/sleep 3 & done
+    ) 9>"$MODE.lock"
+    exit 0
+    ;;
 esac
 if test "$MODE" = ok || { test "$MODE" = transient && test "$(/usr/bin/wc -l < "$MODE")" = 2; }; then exit 0; fi
 printf '%s\n' 'https://example.invalid/private-index-canary' >&2
 exit 100
+`, { mode: 0o700 });
+  writeFileSync(join(cwd, "ps"), String.raw`#!/bin/bash
+set -eu
+case "$MODE" in
+  settles-after-check|unconfirmed)
+    if [[ "$MODE" = unconfirmed || ! -e "$MODE.checked" ]]; then
+      echo check >> "$MODE.checked"
+      read -r sid < "$MODE.session"
+      printf '%s S\n' "$sid"
+      exit 0
+    fi
+    echo check >> "$MODE.checked"
+    ;;
+esac
+exec /bin/ps "$@"
 `, { mode: 0o700 });
   for (const [mode, status, outcomes] of [
     ["ok", 0, ["started", "ok"]],
@@ -117,8 +143,12 @@ exit 100
     ["ignore-term", 137, ["started", "killed", "started", "killed"]],
     ["orphan-then-ok", 0, ["started", "timeout", "started", "ok"]],
     ["orphan-twice", 124, ["started", "timeout", "started", "timeout"]],
+    ["settles-after-check", 0, ["started", "ok"]],
+    ["unconfirmed", 125, ["started", "unconfirmed"]],
+    ["held-lock", 0, ["started", "ok"]],
   ]) {
-    const r = spawnSync("/bin/bash", ["--norc", "-Eeuo", "pipefail", "-c", command + "echo install-reached"], {
+    const install = mode === "held-lock" ? '/usr/bin/flock --exclusive --nonblock "$MODE.lock" /bin/true\n' : "";
+    const r = spawnSync("/bin/bash", ["--norc", "-Eeuo", "pipefail", "-c", command + install + "echo install-reached"], {
       cwd, env: { PATH: cwd + ":/usr/bin:/bin", MODE: mode }, encoding: "utf8", timeout: 5000,
     });
     assert.ifError(r.error);
@@ -128,6 +158,8 @@ exit 100
       outcomes.map((outcome, i) => `bootstrap: step=apt-index-update attempt=${1 + (i >> 1)} outcome=${outcome}`));
     assert.equal(r.stdout.includes("install-reached"), status === 0);
     assert.equal(r.stderr.includes("https://example.invalid/private-index-canary"), mode === "transient" || mode === "partial");
+    if (mode === "settles-after-check" || mode === "unconfirmed")
+      assert.equal(readFileSync(join(cwd, mode + ".checked"), "utf8"), "check\n".repeat(mode === "unconfirmed" ? 5 : 2));
     if (mode.startsWith("orphan-")) {
       for (const attempt of mode === "orphan-twice" ? [1, 2] : [1]) {
         const original = readFileSync(join(cwd, `${mode}.orphan.${attempt}`), "utf8");

@@ -2952,9 +2952,12 @@ per attempt (130 seconds of command budget total). The private `run.log` records
 fixed `apt-index-update` attempt and outcome markers before packaging; raw APT
 output stays in that log, not in public controller errors. If both attempts
 fail, the job exits before package installation.
-Each attempt sends KILL to its isolated process group before returning, even
-if APT itself exits while a fetch helper is still running. Install commands and
-native timing are unchanged, and unmarked reservations regenerate their original job,
+Each attempt sends KILL to its isolated process group, even if APT itself
+exited while a fetch helper was still running. A bounded process census must
+confirm there is no live process in the attempt's session before another
+attempt or package installation. Unconfirmed settlement ends the job without
+a retry. Install commands and native timing are unchanged, and unmarked
+reservations regenerate their original job,
 packer and unit bytes. This bounds the setup failure seen in r154; the archived
 timeout did not identify a mirror.
 
