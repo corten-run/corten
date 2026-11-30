@@ -449,6 +449,46 @@ pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
 #[derive(Debug)]
 pub(crate) struct Unsendable;
 
+/// Adjusts the headers of an HTTP/1.0 reply and returns whether they permit reuse.
+#[cold]
+fn http10_headers(
+    headers: &mut HeaderMap,
+    version: Version,
+    status: StatusCode,
+    body: Known,
+    asked: Asked,
+) -> Result<bool, Unsendable> {
+    // Reuse requires a `keep-alive` token on the wire. As hyper does, we can add it to a
+    // reply authored as HTTP/1.1; rewriting HTTP/2 alone cannot keep the socket.
+    let mut keep_alive = asked.keep_alive;
+    let says = headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "keep-alive"));
+    if !says {
+        if version == Version::HTTP_11 && keep_alive {
+            headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+        } else {
+            keep_alive = false;
+        }
+    }
+    for value in headers.get_all(header::CONTENT_LENGTH) {
+        let value = value.as_bytes();
+        if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+            return Err(Unsendable);
+        }
+    }
+    if status == StatusCode::NO_CONTENT {
+        headers.remove(header::CONTENT_LENGTH);
+    } else if can_chunk(status, asked) {
+        // A kept connection must agree with the length it advertised. The 1.1 path keeps
+        // hyper's convention of trusting the app's length for an exactly sized body.
+        if let (Known::Exactly(length), Some(value)) = (body, headers.get(header::CONTENT_LENGTH)) {
+            if digits(value.as_bytes()) != Some(length) {
+                return Err(Unsendable);
+            }
+        }
+    }
+    Ok(keep_alive)
+}
+
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
 /// written and whether the connection closes after it.
 ///
@@ -471,34 +511,8 @@ pub(crate) fn write(
     let mut keep_alive = asked.keep_alive;
     let mut version = version;
     if !asked.http11 {
-        // Reuse requires a `keep-alive` token on the wire. As hyper does, we can add it to a
-        // reply authored as HTTP/1.1; unlike hyper, rewriting HTTP/2 alone cannot keep the socket.
-        let says = headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "keep-alive"));
-        if !says {
-            if version == Version::HTTP_11 && keep_alive {
-                headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
-            } else {
-                keep_alive = false;
-            }
-        }
+        keep_alive = http10_headers(headers, version, status, body, asked)?;
         version = Version::HTTP_10;
-        for value in headers.get_all(header::CONTENT_LENGTH) {
-            let value = value.as_bytes();
-            if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-                return Err(Unsendable);
-            }
-        }
-        if status == StatusCode::NO_CONTENT {
-            headers.remove(header::CONTENT_LENGTH);
-        } else if can_chunk(status, asked) {
-            // A kept connection must agree with the length it advertised. The 1.1 path keeps
-            // hyper's convention of trusting the app's length for an exactly sized body.
-            if let (Known::Exactly(length), Some(value)) = (body, headers.get(header::CONTENT_LENGTH)) {
-                if digits(value.as_bytes()) != Some(length) {
-                    return Err(Unsendable);
-                }
-            }
-        }
     } else if !keep_alive && !headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "close")) {
         headers.append(header::CONNECTION, HeaderValue::from_static("close"));
     }
