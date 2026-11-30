@@ -7590,6 +7590,10 @@ fn what_settling_a_page_costs() {
     let requests: usize = std::env::var("SETTLE_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
     let case = std::env::var("SETTLE_CASE").unwrap_or_else(|_| "public".to_string());
     let cdn = std::env::var("SETTLE_CDN").ok();
+    assert!(
+        cdn.is_none() || !matches!(case.as_str(), "denied-html" | "denied-caller" | "unstaged" | "control"),
+        "SETTLE_CDN needs a case that runs the staged middleware; {case} does not"
+    );
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     if case == "denied-html" || case == "denied-caller" {
         let router = denied_page_app(case == "denied-caller");
