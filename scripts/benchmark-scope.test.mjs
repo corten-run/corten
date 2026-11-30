@@ -653,7 +653,7 @@ function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8"))
 }
 
 test("the native input guard sees a module before a shell command terminator", () => {
-  const helper = "scripts/smoke/parts.test.mjs";
+  const helper = "scripts/smoke/parts.unit.test.mjs";
   const { modules } = kernelEntries(path => readFileSync(new URL(path, root), "utf8") +
     (path === "scripts/benchmark-ssh-ingress-ci.sh" ? `\nif true; then "$node" ${helper}; fi\n` : ""));
   assert.ok(modules.includes(helper));

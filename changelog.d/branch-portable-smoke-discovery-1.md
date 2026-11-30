@@ -1,0 +1,1 @@
+- New portable smoke tests run in the ordinary checks without a root manifest edit that would select every Catalog adapter. See [#2481 Registering one portable smoke test in package.json selects all 20 Catalog parity jobs](https://github.com/corten-run/corten/issues/2481).

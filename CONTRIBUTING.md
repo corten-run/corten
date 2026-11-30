@@ -217,6 +217,10 @@ For a new contributor-tool test that runs on any checkout without extra setup, p
 without a change to `package.json`. Keep tests that need a browser, Docker, a particular
 platform or a benchmark fixture in the suite that provides it.
 
+For portable smoke tests that use stand-ins rather than launching a browser, name the file
+`scripts/smoke/<name>.unit.test.mjs`. The same command picks it up without a manifest edit.
+Keep browser-backed smoke tests in their browser job.
+
 `npm run check` fails on a commit the Markdown cites that is not on the checkout's history or
 under `refs/tags/evidence/` (`scripts/design-refs.mjs`), so it needs the whole history and those
 tags, which keep cited commits no branch has. A plain `git clone` of corten-run/corten has both,
