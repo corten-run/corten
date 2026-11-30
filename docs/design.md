@@ -10540,7 +10540,9 @@ rules something out.
     choosing one (but for the catalog's two targets, below). The test gives what it gives with a
     spread of the setup's own. A negative
     control keeps [design Choice 71](#choice-layout-floor)'s rule. Each threshold a plan
-    declared for a workload, its margin and a reduction, is tested on its own distance: one
+    declared for a workload, its margin and a reduction, is tested on its own distance (but for
+    the reading before `App::own_http1` becomes the default, read across placements whatever
+    one build reads, [Choice 78](#choice-own-http1)): one
     outside stays as one build read it, whatever a placement run then reads, and one inside is
     not decided and is read
     across placements with the dead ends that reading already has: an A/A that does not resolve
@@ -12196,12 +12198,14 @@ rules something out.
     `evidence/own-http1-bodies-2277`), the standard deviation of placement medians was 1.27%,
     1.23% and 1.73% (`GET`, `POST`, sixteen pipelined requests), and that of a pair's change
     about its own placement's median 5.4%, 3.2% and 4.0%. Fitting the variance of placement
-    medians as P + W/R over every subset of R = 1 to 8 of a placement's pairs, with whole
-    placements resampled for intervals, puts P, the part more pairs do not remove, near 0% of
-    the variance at R = 8 for the bodyless `GET` (at most about 20%) and at about 23% for the
-    fixed-length `POST`: mostly noise from turn to turn. For the sixteen pipelined requests it
-    does not decide: P is 10% by the fit over R = 1 to 8 and 68% (52% to 79%) by the fit over
-    R = 4 to 8. The trade-off is that a
+    medians as P + W/R, by least squares with P held at or above 0, to the variance of the
+    medians of every subset of R of a placement's 8 pairs, gives P, the part more pairs do not
+    remove, as an estimated share of the fitted variance at R = 8: 0% for the bodyless `GET`
+    over R = 1 to 8 and over R = 4 to 8; 23% and 24% for the fixed-length `POST`; and for the
+    sixteen pipelined requests 10% and 68%, which does not decide. So for the first two most of
+    the spread is noise from turn to turn, which
+    [a correction to the decision record](https://github.com/corten-run/corten/issues/2361#issuecomment-7279563639)
+    states in place of its first reading. The trade-off is that a
     regression the counts do not show can go unnoticed until the tree that makes the connection
     the default is read across placements against the switch off ([Choice 78](#choice-own-http1)).
     The counts from each pull request help narrow down where the regression came from. The
@@ -14592,10 +14596,11 @@ rules something out.
     The placement run reads the tree that makes the connection the default, with bodies read
     here, the switch on against off, under a plan declared before the run
     ([Choice 72](#choice-placement-runs)), across placements whatever one build reads. The
-    plan declares its workloads before the run; for the request kinds counted under the rule
-    in [Choice 76](#choice-counted-or-measured), they include at least a bodyless `GET`, a
-    fixed-length `POST`, a chunked `POST`, sixteen pipelined requests, and a request with a
-    browser's header lines. The placement kit cannot time a protocol switch today, so this
+    plan declares its workloads before the run, each with the threshold the conditions above
+    give it, and says which request kinds counted under the rule in
+    [Choice 76](#choice-counted-or-measured) each stands for (for example a bodyless `GET`, a
+    fixed-length or chunked `POST`, pipelined requests, a browser's header lines); the review
+    of the plan accepts the choice. The placement kit cannot time a protocol switch today, so this
     reading has no workload for a switch's own cycles; the request-cost kit's
     [`switch-own` case](../bench/request-cost/README.md#the-cases) counts a switch's
     instructions. Whether the default waits for a way to time a switch, or goes ahead with that

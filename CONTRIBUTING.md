@@ -684,9 +684,9 @@ establish a general ranking.
          requests it counts, not only at startup or before them. Code that a server with the
          switch off also runs, shared code and the code that picks the connection included,
          is held to all of item 2.1 as before. A pull request that changes both is measured
-         when either part is: it says `Request path: measured`, gives the counts of both
-         parts, and measures what its measured part asks for. Changed code no `-own` case
-         runs, a count over budget, a rise in allocations or idle memory, or a case the kit
+         when either part is: it says `Request path: measured`, gives every count the kit
+         takes, names any case the kit leaves out or refuses, and measures each part that
+         needs it. Switch-on-only code that no `-own` case runs, a count over budget, a rise in allocations or idle memory, or a case the kit
          cannot count still sends the change to the measured way, and a pull request that
          has already declared a placement plan stays measured.
 
@@ -989,7 +989,10 @@ establish a general ranking.
       the reading by the rules above, binding by policy, not because placement is shown unable to
       move it. Each threshold a plan declared for a workload, its margin and a reduction, is
       tested on its own distance: one outside stays as one build read it, whatever a placement
-      run then reads, and that run reads only those left inside, but for the case that follows.
+      run then reads, and that run reads only those left inside, but for the case that follows
+      and for the reading before `App::own_http1` becomes the default, which is not a pull
+      request's: its plan's thresholds are read across placements whatever one build reads
+      ([design Choice 78](docs/design.md#choice-own-http1)).
       One case is read otherwise, the catalog's `page` and `json`, since no tool reads the image
       `count.mjs` starts across placements
       ([design Choice 72](docs/design.md#choice-placement-runs)). Where a plan reads one or more
