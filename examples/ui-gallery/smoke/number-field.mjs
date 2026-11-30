@@ -28,6 +28,13 @@ export async function integerSteps(browser) {
         await endTwice(copies, "100000000");
         check("Increase is disabled at the last whole step below the declared cap", await page.getByRole("button", { name: "More copies" }).isDisabled());
         const next = page.getByRole("button", { name: "Next serial" }), prev = page.getByRole("button", { name: "Previous serial" });
+        await serial.fill("");
+        await next.click();
+        check("the first click from blank preserves the native integer", await serial.inputValue() === "18014398509481990");
+        await serial.fill("18014398509481990.5");
+        check("a fraction strictly between the endpoints enables both buttons", await next.isEnabled() && await prev.isEnabled());
+        if (await next.isEnabled()) await next.click();
+        check("Increase from that fraction reaches the next exact grid point", await serial.inputValue() === last);
         await serial.fill("0");
         await next.click();
         check("Increase below the wide minimum lands on the exact minimum", await serial.inputValue() === "18014398509481990");

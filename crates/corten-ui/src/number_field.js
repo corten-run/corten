@@ -95,10 +95,10 @@ export function sync(decrease, input, increase) {
   const known = !Number.isNaN(value);
   const off = input.disabled || input.step === "any";
   if (input.hasAttribute("data-wide-integer")) {
-    const n = whole(input.value), lo = whole(input.min), hi = whole(input.max);
-    if (n !== undefined && lo !== undefined && hi !== undefined) {
-      decrease.disabled = off || n <= lo;
-      increase.disabled = off || n >= hi;
+    const p = position(input.value), lo = whole(input.min), hi = whole(input.max);
+    if (p && lo !== undefined && hi !== undefined) {
+      decrease.disabled = off || p.floor < lo || (p.floor === lo && !p.fraction);
+      increase.disabled = off || p.floor >= hi;
       return;
     }
   }
@@ -114,23 +114,40 @@ function step(input, by) {
   if (input.disabled || input.readOnly) return false;
   const before = input.value;
   if (input.hasAttribute("data-wide-integer")) {
-    const n = whole(before), lo = whole(input.min), hi = whole(input.max), stride = whole(input.step);
-    if (n !== undefined && lo !== undefined && hi !== undefined && lo <= hi && stride !== undefined && stride > 0n) {
-      if (n < lo) return by > 0 && selectWhole(input, before, n, lo);
-      if (n > hi) return by < 0 && selectWhole(input, before, n, hi);
+    const p = position(before), lo = whole(input.min), hi = whole(input.max), stride = whole(input.step);
+    if (lo !== undefined && hi !== undefined && lo <= hi && stride !== undefined && stride > 0n) {
+      if (!p) {
+        // A blank input has no starting number. Let the platform supply its first step,
+        // but don't round that text through Number or publish an off-grid result.
+        if (!nativeStep(input, by)) return false;
+        const first = whole(input.value);
+        if (first !== undefined && lo <= first && first <= hi && (first - lo) % stride === 0n) {
+          return selectWhole(input, before, undefined, first);
+        }
+        input.value = before;
+        return false;
+      }
+      const n = p.floor, current = p.fraction ? undefined : n;
+      if (n < lo) return by > 0 && selectWhole(input, before, current, lo);
+      if (n > hi || (n === hi && p.fraction)) return by < 0 && selectWhole(input, before, current, hi);
       // Like stepUp/stepDown, count the next grid point in this direction as the first step.
       const remainder = (n - lo) % stride;
-      const target = n - remainder + BigInt(by) * stride + (by < 0 && remainder ? stride : 0n);
-      return selectWhole(input, before, n, target < lo ? lo : target > hi ? hi : target);
+      const target = n - remainder + BigInt(by) * stride + (by < 0 && (remainder || p.fraction) ? stride : 0n);
+      return selectWhole(input, before, current, target < lo ? lo : target > hi ? hi : target);
     }
   }
+  return nativeStep(input, by) && commit(input, before);
+}
+
+/** @param {HTMLInputElement} input @param {number} by */
+function nativeStep(input, by) {
   try {
     if (by > 0) input.stepUp(by);
     else input.stepDown(-by);
   } catch {
     return false; // step="any" has no step
   }
-  return commit(input, before);
+  return true;
 }
 
 /** @param {HTMLInputElement} input @param {string} value */
@@ -156,18 +173,27 @@ function commit(input, before) {
   return changed(input, before);
 }
 
-/** A native whole number as written, including decimal and exponent spellings. The point
- * can move at most 309 places into a finite number's significant digits.
+/** The integer floor and whether a decimal lies strictly above it. This is all the
+ * ordering a whole-number grid needs, including for a fraction typed between steps.
  * @param {string} text */
-function whole(text) {
+function position(text) {
   const m = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
   if (!m || !(m[2] || m[3])) return;
   const fraction = m[3] ?? "";
   const digits = (m[2] + fraction).replace(/^0+/, "");
-  if (!digits) return 0n;
+  if (!digits) return { floor: 0n, fraction: false };
   const end = digits.length - fraction.length + Number(m[4] ?? 0);
-  if (end < 1 || end > 309 || /[1-9]/.test(digits.slice(end))) return;
-  return BigInt(m[1] + digits.slice(0, end).padEnd(end, "0"));
+  if (end > 309) return; // a finite native number has at most 309 integer digits
+  if (end < 1) return { floor: m[1] ? -1n : 0n, fraction: true };
+  const rest = /[1-9]/.test(digits.slice(end));
+  const truncated = BigInt(m[1] + digits.slice(0, end).padEnd(end, "0"));
+  return { floor: rest && m[1] ? truncated - 1n : truncated, fraction: rest };
+}
+
+/** @param {string} text */
+function whole(text) {
+  const p = position(text);
+  return p && !p.fraction ? p.floor : undefined;
 }
 
 /** @param {HTMLInputElement} input @param {string} before @param {bigint | undefined} current @param {bigint} target */
