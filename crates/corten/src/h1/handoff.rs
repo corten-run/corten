@@ -96,9 +96,9 @@ where
     type Error = Infallible;
     type Future = HandedAnswer<S::Future>;
 
-    fn call(&self, mut req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
+    fn call(&self, req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
+        let mut req = req.map(crate::extract::arriving);
         let offer = crate::upgrade::HyperOffer::for_request(&mut req);
-        let req = req.map(crate::extract::arriving);
         // Called without `poll_ready`: the router's is ready at once, always
         // (`docs/design.md#choice-axum-router`), and a connection's service only passes it on.
         HandedAnswer(self.0.clone().call(req), offer)

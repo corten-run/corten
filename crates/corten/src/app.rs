@@ -2545,12 +2545,14 @@ impl tower_service::Service<hyper::Request<hyper::body::Incoming>> for Connectio
         tower_service::Service::<Request>::poll_ready(&mut self.router, cx)
     }
 
-    fn call(&mut self, mut req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
-        let hyper_offer = crate::upgrade::HyperOffer::for_request(&mut req);
+    fn call(&mut self, req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
         // Marks a read of the body that waits for the client, for the deadline (#1061).
         let mut req = req.map(crate::extract::arriving);
         // An HTTP/1.1 message with no `Host` line, which only its reader knows of a request.
         crate::security::mark_unnamed(&mut req);
+        // After the request is mapped: taken before, it cost every request a copy of the request
+        // (callgrind, about 30 instructions).
+        let hyper_offer = crate::upgrade::HyperOffer::for_request(&mut req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
         let connect = req.method() == http::Method::CONNECT;
         if let Some(bound) = &self.bound {

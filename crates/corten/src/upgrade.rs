@@ -393,7 +393,7 @@ impl HyperOffer {
     /// Only a request hyper keeps an upgrade for has one; for any other this is one look at
     /// extensions, which are empty.
     #[inline]
-    pub(crate) fn for_request(req: &mut hyper::Request<hyper::body::Incoming>) -> Option<Self> {
+    pub(crate) fn for_request<B>(req: &mut http::Request<B>) -> Option<Self> {
         if req.extensions().get::<OnUpgrade>().is_some() && req.method() == Method::GET {
             Some(Self::capture(req))
         } else {
@@ -402,7 +402,7 @@ impl HyperOffer {
     }
 
     #[cold]
-    fn capture(req: &mut hyper::Request<hyper::body::Incoming>) -> Self {
+    fn capture<B>(req: &mut http::Request<B>) -> Self {
         let request = HyperRequest(Arc::new(Offer::new(req.headers())));
         req.extensions_mut().insert(request.clone());
         Self(request)
