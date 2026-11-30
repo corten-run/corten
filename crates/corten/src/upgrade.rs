@@ -212,8 +212,10 @@ impl Upgrade {
     /// them.
     ///
     /// A subprotocol the route selects ([`Switch::header`] with `Sec-WebSocket-Protocol`) must be
-    /// one of the values the client offered, alone on one line and in the client's case (RFC 6455
-    /// 4.2.2); a 101 with any other `Sec-WebSocket-Protocol` is answered with an empty 500.
+    /// one of the values the client offered, alone on one line and in the client's case, with no
+    /// space around it (RFC 6455 4.2.2); a 101 with any other `Sec-WebSocket-Protocol` is
+    /// answered with an empty 500. So is a 101 whose subprotocol a layer replaced or removed, or
+    /// added where the route selected none: the work runs for the route's choice only.
     pub fn websocket<F, Fut>(self, run: F) -> crate::Result<Switch>
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -252,7 +254,8 @@ impl Upgrade {
     /// or list the protocol layers the upstream actually switched to. A relayed WebSocket 101
     /// (`Upgrade: websocket`) is held to what [`Self::websocket`]'s is: its
     /// `Sec-WebSocket-Accept` and any `Sec-WebSocket-Protocol` are checked against the request as
-    /// it came over the wire.
+    /// it came over the wire, and the final 101 must carry the `Sec-WebSocket-Protocol` given here
+    /// (or none, if none is).
     pub fn switch<F, Fut>(self, mut headers: HeaderMap, run: F) -> Switch
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -338,16 +341,38 @@ enum Registered {
 /// The marker a [`Switch`] adds when it is converted to a response: which request's helper
 /// registered the work, and what it selected, and nothing more. A layer that builds a fresh 101
 /// with the same lines and moves the whole extension map onto it has kept the helper's answer,
-/// since every line the rule names is compared on the final answer against the request as it
-/// came over the wire ([`Offer::accepts`]); one that changes any of them starts nothing. A 101
-/// with either connection's marker that does not commit its own request's switch is an empty
-/// 500 that closes, on both connections ([`has_commit`]).
+/// since every line the rule names is compared on the final answer against the selection and
+/// against the request as it came over the wire ([`Offer::accepts`]); one that changes any of
+/// them starts nothing. A 101 with either connection's marker that does not commit its own
+/// request's switch is an empty 500 that closes, on both connections ([`has_commit`]).
 #[derive(Clone)]
-struct Commit(Native, Selection);
+struct Commit(Native, Selection, Subprotocol);
 
 /// [`Commit`] on hyper's connection.
 #[derive(Clone)]
-struct HyperCommit(HyperRequest, Selection);
+struct HyperCommit(HyperRequest, Selection, Subprotocol);
+
+/// The `Sec-WebSocket-Protocol` a [`Switch`] carried when it became a response: a WebSocket's
+/// final 101 must carry the same, as it must name the same `Upgrade` ([`Selection`]).
+#[derive(Clone)]
+enum Subprotocol {
+    None,
+    One(HeaderValue),
+    /// More than one line, which no final 101 can carry (RFC 6455 4.2.2).
+    Several,
+}
+
+impl Subprotocol {
+    /// One look at a response with no subprotocol, and nothing allocated.
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let mut lines = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter();
+        match (lines.next(), lines.next()) {
+            (None, _) => Self::None,
+            (Some(one), None) => Self::One(one.clone()),
+            (Some(_), Some(_)) => Self::Several,
+        }
+    }
+}
 
 /// The `Upgrade` the helper selected, in order, before middleware: a 101 that names anything
 /// else does not start the work registered for it.
@@ -397,11 +422,16 @@ impl WebSocketKey {
     }
 
     /// RFC 6455 4.2.2 and 4.1: the 101 selects no subprotocol, or one line holding exactly one of
-    /// the values the client offered, compared byte for byte. One look at a 101 that has none.
-    fn selects_subprotocol(&self, headers: &HeaderMap) -> bool {
+    /// the values the client offered, compared byte for byte; and it is what the `Switch` carried
+    /// when it became a response (`chosen`), so a layer can neither replace nor remove the
+    /// route's choice, nor add one where the route chose none. One look at a 101 that has none.
+    fn selects_subprotocol(&self, headers: &HeaderMap, chosen: &Subprotocol) -> bool {
         let mut lines = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter();
-        let Some(selected) = lines.next() else { return true };
-        lines.next().is_none() && self.offers(selected)
+        match (lines.next(), chosen) {
+            (None, Subprotocol::None) => true,
+            (Some(selected), Subprotocol::One(chosen)) => selected == chosen && lines.next().is_none() && self.offers(selected),
+            _ => false,
+        }
     }
 
     #[cold]
@@ -447,8 +477,8 @@ impl Offered {
     }
 
     pub(crate) fn selects(&self, res: &http::Response<crate::watch::Answered>) -> bool {
-        res.extensions().get::<Commit>().is_some_and(|Commit(request, selected)| {
-            Arc::ptr_eq(&self.native.0, &request.0) && self.native.0.accepts(res, selected)
+        res.extensions().get::<Commit>().is_some_and(|Commit(request, selected, subprotocol)| {
+            Arc::ptr_eq(&self.native.0, &request.0) && self.native.0.accepts(res, selected, subprotocol)
         })
     }
 
@@ -531,8 +561,8 @@ where
         return;
     }
     let access = res.extensions_mut().remove::<crate::access::Deferred>();
-    let work = commit.and_then(|HyperCommit(request, selected)| {
-        offer.filter(|offer| Arc::ptr_eq(&offer.0 .0, &request.0) && request.0.accepts(res, &selected))
+    let work = commit.and_then(|HyperCommit(request, selected, subprotocol)| {
+        offer.filter(|offer| Arc::ptr_eq(&offer.0 .0, &request.0) && request.0.accepts(res, &selected, &subprotocol))
     });
     if let Some(offer) = work {
         if let Pending::Work((on, start)) = offer.0 .0.close() {
@@ -585,8 +615,8 @@ impl<W> Offer<W> {
 
     /// Whether a final 101 switches as the helper selected: `Connection: upgrade` and no `close`
     /// option (RFC 9110 7.8, RFC 9112 9.6), and `Upgrade` naming the selected protocols in their
-    /// order, each of them offered.
-    fn accepts(&self, res: &http::Response<impl Sized>, selected: &Selection) -> bool {
+    /// order, each of them offered; a WebSocket's with the subprotocol the `Switch` carried.
+    fn accepts(&self, res: &http::Response<impl Sized>, selected: &Selection, subprotocol: &Subprotocol) -> bool {
         if !matches!(res.version(), Version::HTTP_11 | Version::HTTP_2) {
             return false;
         }
@@ -597,7 +627,7 @@ impl<W> Offer<W> {
             && single_header(headers, header::CONNECTION).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"upgrade"))
             && single_header(headers, header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
         {
-            return self.accepts_websocket(headers);
+            return self.accepts_websocket(headers, subprotocol);
         }
         if selected.lines().iter().any(|v| v.to_str().is_err())
             || !connection_upgrades(headers)
@@ -633,13 +663,13 @@ impl<W> Offer<W> {
             && (!websocket
                 || (single_header(headers, header::UPGRADE)
                     .is_some_and(|value| value.as_bytes().trim_ascii().eq_ignore_ascii_case(b"websocket"))
-                    && self.accepts_websocket(headers)))
+                    && self.accepts_websocket(headers, subprotocol)))
     }
 
-    fn accepts_websocket(&self, headers: &HeaderMap) -> bool {
+    fn accepts_websocket(&self, headers: &HeaderMap, subprotocol: &Subprotocol) -> bool {
         self.websocket_key.as_ref().is_some_and(|key| {
             single_header(headers, header::SEC_WEBSOCKET_ACCEPT).is_some_and(|value| value == key.accept())
-                && key.selects_subprotocol(headers)
+                && key.selects_subprotocol(headers, subprotocol)
         })
     }
 }
@@ -767,8 +797,9 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// response, after middleware, is this 101 and still selects what the helper selected:
 /// `websocket` alone for [`Upgrade::websocket`], and for [`Upgrade::switch`] the `Upgrade` the
 /// answer has when it is converted to a response (one set with [`Switch::header`] included). A
-/// WebSocket's 101 also needs its accept, and no `Sec-WebSocket-Protocol` or exactly one value
-/// the client offered. A 101 that selects anything else, or carries another request's
+/// WebSocket's 101 also needs its accept, and the `Sec-WebSocket-Protocol` the answer had when
+/// it was converted: none, or the one value, which must be one the client offered. A 101 that
+/// selects anything else, or carries another request's
 /// `Switch`, is answered with an empty 500 and starts nothing. Dropping the answer, or
 /// replacing it with another response, starts nothing either. A rebuilt 101 that keeps every
 /// line and the extensions of this one is still this switch.
@@ -798,17 +829,19 @@ impl IntoResponse for Switch {
     }
 
     /// Marks the response with the selection, which needs no runtime: a conversion on a thread
-    /// of its own starts nothing.
+    /// of its own starts nothing. The selection is the `Upgrade` and the `Sec-WebSocket-Protocol`
+    /// the answer has now, after the route's [`Switch::header`] and before any layer.
     fn into_response(self) -> Response {
         let Switch { mut res, registered, websocket } = self;
         if let Some(registered) = registered {
             let selected = if websocket { Selection::WebSocket } else { Selection::from_headers(res.headers()) };
+            let subprotocol = Subprotocol::from_headers(res.headers());
             match registered {
                 Registered::Native(native) => {
-                    res.extensions_mut().insert(Commit(native, selected));
+                    res.extensions_mut().insert(Commit(native, selected, subprotocol));
                 }
                 Registered::Hyper(request) => {
-                    res.extensions_mut().insert(HyperCommit(request, selected));
+                    res.extensions_mut().insert(HyperCommit(request, selected, subprotocol));
                 }
             }
         }

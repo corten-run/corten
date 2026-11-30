@@ -2861,9 +2861,12 @@ empty 500 and the connection closes (RFC 9110, 7.8; RFC 9112, 9.6). A WebSocket 
 select only unversioned `websocket`, with a valid request handshake and exactly one matching
 `Sec-WebSocket-Accept` (RFC 6455, 4.1, 4.2.2 and 11.3.3). Its `Sec-WebSocket-Protocol`, if it
 has one, must be a single line holding exactly one of the values the client sent, compared in
-its case: a subprotocol the client did not offer, two of them, or one a layer added to the
-request is the same 500, since the client would end the connection (RFC 6455, 4.1).
-`Sec-WebSocket-Extensions` is not checked. Nothing is started when the handler
+its case: a subprotocol the client did not offer, two of them, one with space around it, or
+one a layer added to the request is the same 500, since the client would end the connection
+(RFC 6455, 4.1). It must also be the one the route selected (with `Switch::header`, or among a
+relay's headers), or none where the route selected none: a 101 whose subprotocol a layer
+replaced, removed or added is the same 500, so the work never runs for a subprotocol its route
+did not choose. `Sec-WebSocket-Extensions` is not checked. Nothing is started when the handler
 builds or converts the `Switch`, so a `Switch` dropped, replaced, or lost to an error or a
 panic starts nothing; the work begins only for the valid 101 the connection sends. A layer
 that builds a fresh 101 with the same lines and moves the response's extensions onto it keeps
@@ -2873,7 +2876,8 @@ connection a requested 101 with no matching `Switch` is also a 500; a bare 101, 
 `Switch` at all, when there was no offer sends just a head and closes. The own connection
 sends no HTTP body, `Content-Length`, `Transfer-Encoding` or `Trailer` with a switch, even if
 middleware added one, and flushes the head and previous replies before handing over the
-socket. hyper's connection does not wait for that flush after a chunked request body the
+socket.
+hyper's connection does not wait for that flush after a chunked request body the
 handler dropped unread: the work can start before the client has the 101, which is lost if
 the socket cannot take it at once, so a switch that may come with such a body reads it, or
 runs with `own_http1`.

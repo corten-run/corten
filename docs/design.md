@@ -14130,8 +14130,16 @@ rules something out.
     `Sec-WebSocket-Accept` (RFC 6455 4.1, 4.2.2 and 11.3.3), and no `Sec-WebSocket-Protocol`
     or one line holding exactly one value the request offered over the wire, compared byte for
     byte: RFC 6455 4.2.2 has the server select one of the client's values or none, and 4.1 the
-    client fail any other. The offer is kept with the wire key, with nothing allocated when there
-    is none, and a 101 without the field costs one look. `Sec-WebSocket-Extensions` is not
+    client fail any other. A value with space around it is not the offered token, and empty
+    members of the request's list are no values. The 101's line must also be the one the
+    `Switch` had when it was converted to a response, which its marker keeps (none, or the one
+    value, for `websocket()` and a relayed WebSocket alike; a `Switch` that had two lines
+    commits nothing): a layer that replaces the route's subprotocol with another the client
+    offered, removes it, or adds one where the route chose none gets the 500, so the work never
+    runs for a subprotocol its route did not choose. The offer is kept with the wire key, with
+    nothing allocated when there is none; a switch that selects none looks for the field once
+    more, when it is converted, beside the looks at capture and at the 101, and allocates
+    nothing for it. `Sec-WebSocket-Extensions` is not
     checked: holding an answer to the offered extensions needs both lists parsed with their
     parameters, quoted strings included. Both the helper and the
     final-response check require a single version 13 and a single key that is the canonical
@@ -14157,8 +14165,7 @@ rules something out.
     `OnUpgrade`, which hyper can fulfill on an ordinary close of a connection whose upgrade
     went unused. hyper 1.12 also fulfills it, dropping a 101 still in its write buffer, once a
     chunked body the handler dropped unread has closed its read side, so the work there can
-    start before the 101 is sent or without it, as on `main`, which waits on the same handle
-    ([Limit 13](#limit-protocol-switch)). That future holds the request's offer and drops it, with any work and handle
+    start before the 101 is sent or without it, as on `main`, which waits on the same handle ([Limit 13](#limit-protocol-switch)). That future holds the request's offer and drops it, with any work and handle
     left in it, when hyper drops the future after its answer, so a dropped or replaced
     `Switch`, an ordinary response, an error or a panic starts no work, even where middleware
     kept the marker. The own connection does not expose `OnUpgrade`.
@@ -14193,8 +14200,9 @@ rules something out.
     the same when the framing indicates content, the request expects `100-continue`, and body
     demand did not schedule the 100 (RFC 9110 7.8, the paragraph beginning "A client cannot begin").
     It sends no late 100. When framing indicates there is no content, it commits without a 100 as
-    hyper does (RFC 9110 10.1.1, Requirements for servers). The 101 carries no content or framing
-    headers, including ones supplied by middleware. After the previous answers and the switch head
+    hyper does (RFC 9110 10.1.1, Requirements for servers). The 101
+    carries no content or framing headers, including ones supplied by middleware.
+    After the previous answers and the switch head
     are flushed, the same watched socket and the bytes beyond the proved frame end go to the work
     behind `Stream`. It drains those bytes once before reading the socket, with no HTTP parse.
     The permit and send timeout stay, the header clock and request deadline end, and both

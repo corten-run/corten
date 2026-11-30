@@ -1012,6 +1012,84 @@ async fn a_websocket_101_selects_no_subprotocol_or_one_the_wire_request_offered(
     }
 }
 
+/// A WebSocket's work runs for the subprotocol its route chose: the final 101 carries the
+/// `Sec-WebSocket-Protocol` the `Switch` had when it became a response, or none where it had
+/// none. A layer that replaces the route's choice with the other value the client offered,
+/// removes it, or adds one where the route chose none makes the 101 the empty 500 that closes,
+/// and starts nothing, on both connections; so does a relayed `Switch` that had two lines when it
+/// became a response, whatever a layer leaves of them.
+#[tokio::test]
+async fn a_websocket_101_keeps_the_subprotocol_its_route_selected() {
+    const OFFER: &str = "Sec-WebSocket-Protocol: chat, superchat\r\n";
+    const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+    // The route's lines, the lines a layer leaves on the 101, and whether it commits.
+    for (chosen, kept, accepted) in [
+        (&["chat"][..], &["chat"][..], true),
+        (&[], &[], true),
+        (&["chat"], &["superchat"], false),
+        (&["chat"], &[], false),
+        (&[], &["chat"], false),
+        (&["chat", "superchat"], &["chat"], false),
+        (&["chat", "superchat"], &["chat", "superchat"], false),
+    ] {
+        // `websocket()` takes one line at the most, by `Switch::header`.
+        for relayed in [true, false].into_iter().filter(|relayed| *relayed || chosen.len() < 2) {
+            for own in [false, true] {
+                let (started, mut runs) = mpsc::unbounded_channel();
+                let route = get(move |upgrade: Upgrade| {
+                    let started = started.clone();
+                    async move {
+                        let run = move |_: Stream, _: crate::Signal| async move { started.send(()).unwrap() };
+                        if relayed {
+                            let mut headers = HeaderMap::new();
+                            headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+                            headers.insert(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::from_static(ACCEPT));
+                            for value in chosen {
+                                headers.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(value));
+                            }
+                            return Ok(upgrade.switch(headers, run));
+                        }
+                        let switch = upgrade.websocket(run)?;
+                        Ok::<_, crate::Error>(match chosen.first() {
+                            Some(first) => switch.header(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(first)),
+                            None => switch,
+                        })
+                    }
+                });
+                let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(
+                    move |mut res: Response| {
+                        if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+                            res.headers_mut().remove(header::SEC_WEBSOCKET_PROTOCOL);
+                            for value in kept {
+                                res.headers_mut().append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(value));
+                            }
+                        }
+                        res
+                    },
+                ));
+                let server = Server::start(app, own, None);
+                let mut client = server.client();
+                client.write_all(ask("/switch", "websocket", &format!("{OFFER}{KEY}")).as_bytes()).await.unwrap();
+                let answer = head(&mut client).await;
+                let lines: Vec<_> = answer.lines().filter_map(|line| line.strip_prefix("sec-websocket-protocol: ")).collect();
+                let case = format!("own={own}, relayed={relayed}, {chosen:?} then {kept:?}: {answer}");
+                if accepted {
+                    assert!(switching_to(&answer, "websocket") && lines == kept, "{case}");
+                } else {
+                    assert!(
+                        answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n") && lines.is_empty(),
+                        "{case}"
+                    );
+                }
+                assert!(tail(&mut client).await.is_empty(), "{case}");
+                server.stop().await;
+                assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), accepted.then_some(()), "{case}");
+                assert_eq!(runs.recv().await, None, "{case}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_bodiless_switch_needs_no_continue_on_either_connection() {
     for own in [false, true] {
