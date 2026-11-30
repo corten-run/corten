@@ -13495,7 +13495,9 @@ rules something out.
     101 that commits its switch is not counted, since HTTP ends there and no head is parsed
     behind it, and its work still starts only once the answers before it and the 101 have
     been flushed (Protocol switches, below). The 400, 500 or 501 that replaces a 101 or a
-    tunnel is counted as any answer is, and closes the connection.
+    tunnel takes the ordinary path, which counts it as any answer, and the connection closes
+    behind it, so nothing behind it is parsed or run and the count has no effect that can be
+    seen.
 
     Before the count, the byte threshold alone let a waiting handler run 219 times for an
     answer of 75 bytes, 213 for one of 77, and 25 for one of 677, measured at `93247e58b` on

@@ -2336,11 +2336,13 @@ async fn a_switch_behind_a_body_still_being_read_starts_after_that_body_and_its_
 }
 
 /// A refused switch (the empty 500) and a `CONNECT` (the 501) as the sixteenth answer behind a
-/// blocked flush, on the own connection: each is counted with the fifteen before it and each
-/// closes, so the request behind it is never read; once the flush goes, the fifteen answers and
-/// the refusal come in order, and nothing more.
+/// blocked flush, on the own connection: its head is parsed and its handler run while the fifteen
+/// answers before it wait, and it closes, so the request behind it is never read; once the flush
+/// goes, the fifteen answers and the refusal come in order, and nothing more. The refusal takes
+/// the ordinary path, which counts it as any answer, but no test can see that count: a refusal
+/// closes the connection, so no head is parsed and no handler run behind it, counted or not.
 #[tokio::test(start_paused = true)]
-async fn a_refused_switch_or_a_connect_as_the_sixteenth_answer_is_counted_and_closes() {
+async fn a_refused_switch_or_a_connect_as_the_sixteenth_answer_goes_in_order_and_closes() {
     use crate::h1::PARSED;
     use std::sync::atomic::AtomicUsize;
     let connect = "CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned();
