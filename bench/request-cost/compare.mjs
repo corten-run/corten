@@ -30,7 +30,8 @@
 // Without both checksums, or with two, the builds are compared as below.
 //
 // The rule: no case's instructions a request rise by more than +0.5% of base's, by the medians
-// the kit gives; no case's allocations rise, by the calls themselves; and no idle reading rises,
+// the kit gives; no case's exact allocation total rises, with a paced window for turnover.
+// No idle reading rises,
 // by `idleRise` (figures.mjs): the median of head's three growths of allocator live bytes
 // is not above base's by more than the larger of base's
 // three span and four pages, over at least as many connections as the page has bytes. The figures a
@@ -57,7 +58,8 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { COUNTED, FLOOR_WORD, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
+import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
+import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, unexpected } from "./requests.mjs";
 
@@ -108,9 +110,9 @@ function checksum(directory) {
 }
 
 /**
- * The runs the rule reads, in the order to take them: every case's instructions, the five at a
- * depth of 16, every case's allocations, and each idle reading `RUNS` times, a reading's runs
- * apart from each other. Each is one run of a kit's script for one case, so a run the kit
+ * The runs the rule reads, in the order to take them: kept instructions, the five at a depth
+ * of 16, kept allocations, each idle reading `RUNS` times, then turnover instructions and
+ * allocations. Each is one run of a kit's script for one case, so a run the kit
  * refuses costs that case's figure alone. `expect` is what the run's JSON must say it is of.
  * With `allocator`, only the separate observer-on idle runs, with no request-count work.
  * @param {{ allocator?: boolean }} [options]
@@ -120,13 +122,24 @@ export function readings({ allocator = false } = {}) {
   const idle = idleReadings(allocator).map(({ file, script, options, expect }) => ({ file, script, options, expect }));
   if (allocator) return idle;
   const names = Object.keys(cases);
-  const count = (/** @type {string} */ kind, /** @type {string} */ name, /** @type {number} */ depth) => ({ kind, case: name, depth, requests: sent(COUNTED, depth) });
-  /** @type {ReturnType<typeof readings>} */
-  const all = [];
-  for (const name of names) all.push({ file: `count-${name}.json`, script: "count.mjs", options: ["--json", "--cases", name], expect: count("instructions", name, 1) });
-  for (const name of DEEP) all.push({ file: `count-16-${name}.json`, script: "count.mjs", options: ["--json", "--depth", "16", "--cases", name], expect: count("instructions", name, 16) });
-  for (const name of names) all.push({ file: `allocations-${name}.json`, script: "count.mjs", options: ["--json", "--allocations", "--cases", name], expect: count("allocations", name, 1) });
-  return [...all, ...idle];
+  const kept = names.filter((name) => !cases[name]?.turnover);
+  const turnover = names.filter((name) => cases[name]?.turnover);
+  /** @param {string} name @param {"instructions" | "allocations"} kind @param {number} [depth]
+   * @returns {ReturnType<typeof readings>[number]} */
+  const count = (name, kind, depth = 1) => ({
+    file: `${kind === "allocations" ? "allocations" : depth === 1 ? "count" : `count-${depth}`}-${name}.json`,
+    script: "count.mjs",
+    options: ["--json", ...(kind === "allocations" ? ["--allocations"] : depth === 1 ? [] : ["--depth", String(depth)]), "--cases", name],
+    expect: { kind, case: name, depth, requests: sent(COUNTED, depth) },
+  });
+  return [
+    ...kept.map((name) => count(name, "instructions")),
+    ...DEEP.map((name) => count(name, "instructions", 16)),
+    ...kept.map((name) => count(name, "allocations")),
+    ...idle,
+    ...turnover.map((name) => count(name, "instructions")),
+    ...turnover.map((name) => count(name, "allocations")),
+  ];
 }
 
 /**
@@ -134,9 +147,10 @@ export function readings({ allocator = false } = {}) {
  * every field of `expect` as given, whole numbers where the kit measures whole numbers, and for
  * instructions `RUNS` counts that are their windows' own and whose median is the one stated.
  * Null for anything else, so a figure is never read out of part of a run's output.
- * @param {string} text @param {Record<string, string | number>} expect @returns {any}
+ * @param {string} text @param {Record<string, string | number>} expect
+ * @param {(why: string) => void} [refused] the reason for an explicit refusal @returns {any}
  */
-export function figure(text, expect) {
+export function figure(text, expect, refused) {
   let found;
   try {
     found = JSON.parse(text);
@@ -145,7 +159,35 @@ export function figure(text, expect) {
   }
   if (found === null || typeof found !== "object" || Object.hasOwn(found, "unsupported") || Object.entries(expect).some(([key, value]) => found[key] !== value)) return null;
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
-  if (expect.kind === "allocations") return whole(found.allocations) && whole(found.frees) && found.allocations >= found.requests ? found : null;
+  const turnover = cases[String(expect.case)]?.turnover;
+  const swept = (/** @type {any} */ reading) => {
+    const proof = watchSweep(reading.watchProfiles, found.requests);
+    return proof?.valid && reading.watchFrees?.warm === proof.warm.watch && reading.watchFrees?.counted === proof.counted.watch ? proof.counted : null;
+  };
+  if (expect.kind === "allocations") {
+    const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
+      whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
+    )));
+    if (!sound || found.allocations < found.requests) return null;
+    if (turnover) {
+      if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
+      const sweep = swept(found);
+      const serving = found.serving.calls;
+      if (!sweep || !isAllocatorCalls(found.calls) || !isAllocatorCalls(serving)) return null;
+      const total = allocatorTotals(found.calls);
+      const servingTotal = allocatorTotals(serving);
+      if (total.allocations !== found.allocations || total.frees !== found.frees ||
+          servingTotal.allocations !== found.serving.allocations || servingTotal.frees !== found.serving.frees ||
+          Object.entries(serving).some(([name, count]) => count > (found.calls[name] ?? 0)) ||
+          (found.calls.free ?? 0) - (serving.free ?? 0) !== sweep.free) return null;
+      const why = nonRequestCalls(serving, found.calls, found.requests);
+      if (why) {
+        refused?.(why);
+        return null;
+      }
+    }
+    return found;
+  }
   // An idle run's growth is its after less its before, stated as `grown` too, with the page size
   // it was read in: a run printed before they were has no figure, its growth not guessed from its
   // rounded `bytes`.
@@ -165,9 +207,13 @@ export function figure(text, expect) {
   }
   const { counts, windows } = found;
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
-  const sound = windows.every(
-    (window, at) => window && whole(window.instructions) && window.instructions >= found.requests && counts[at] === Math.round(window.instructions / found.requests) && Number.isFinite(window.seconds) && window.seconds >= 0 && whole(window.others) && whole(window.threads),
-  );
+  const sound = windows.every((window, at) => {
+    if (!window || !whole(window.instructions) || window.instructions < found.requests || counts[at] !== Math.round(window.instructions / found.requests) || !Number.isFinite(window.seconds) || window.seconds < 0 || !whole(window.others) || !whole(window.threads)) return false;
+    if (!turnover) return true;
+    const sweep = swept(window);
+    return whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others &&
+      sweep !== null && sweep.instructions === window.others && sweep.threads === window.threads;
+  });
   return sound ? found : null;
 }
 
@@ -241,7 +287,9 @@ function taken(directory, { file, expect }, digest) {
   } else {
     text = readFileSync(at, "utf8");
   }
-  const found = figure(text, expect);
+  let invalid;
+  const found = figure(text, expect, (why) => { invalid = why; });
+  if (invalid) return { figure: null, why: invalid, refused: [...refused, invalid] };
   const without = found === null ? unsupported(text, expect) : null;
   if (without !== null) return { figure: null, why: without, refused, unsupported: without };
   const why = expect.kind === "idle-allocator" && digest !== undefined ? "the run did not give a whole observer-on reading with all allocator counters and sweep times"
@@ -268,7 +316,7 @@ function captured(directory, name) {
   }
   try {
     if (bytes.length === 0) return { bytes, why: "no capture" };
-    if (new Answers().push(bytes)[0]?.length !== bytes.length) return { bytes, why: "not one whole answer and no more" };
+    if (cases[name]?.turnover !== "switch" && new Answers().push(bytes)[0]?.length !== bytes.length) return { bytes, why: "not one whole answer and no more" };
     return { bytes, why: unexpected(name, bytes) };
   } catch (error) {
     return { bytes, why: /** @type {Error} */ (error).message };
@@ -384,11 +432,15 @@ export function compare(base, head, { description = "", names = { base: "base", 
     const figures = new Map(runs.map((reading) => [reading.file, built ? taken(at[side], reading) : { figure: null, why: "", refused: [], unsupported: undefined }]));
     const answers = new Map(namesOfCases.map((name) => [name, built ? captured(at[side], name) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }]));
     const recorded = built && builtWithoutOwnHttp1(join(at[side], "own-http1"));
-    const without = recorded &&
-      runs.every(({ file, expect }) => !cases[expect.case]?.own || figures.get(file)?.unsupported === REFUSAL) &&
-      namesOfCases.every((name) => !cases[name]?.own || answers.get(name)?.unsupported === REFUSAL);
-    if (recorded && !without) against.push(`${side}'s build records own_http1 absent but did not refuse every switch-on reading and answer`);
-    return { figures, answers, without };
+    const refused = (/** @type {boolean} */ turnover) => {
+      const needs = (/** @type {string | number} */ name) => cases[name]?.own === true && Boolean(cases[name]?.turnover) === turnover;
+      return runs.every(({ file, expect }) => !needs(expect.case) || figures.get(file)?.unsupported === REFUSAL) &&
+        namesOfCases.every((name) => !needs(name) || answers.get(name)?.unsupported === REFUSAL);
+    };
+    const withoutKept = recorded && refused(false);
+    const withoutTurnover = withoutKept && refused(true);
+    if (recorded && !withoutTurnover) against.push(`${side}'s build records own_http1 absent but did not refuse every ${withoutKept ? "turnover " : ""}switch-on reading and answer`);
+    return { figures, answers, withoutKept, withoutTurnover };
   };
   const builds = { base: evidence("base"), head: evidence("head") };
   /** @type {string[]} */
@@ -400,7 +452,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
   };
   // A missing capability excuses base's evidence, never head's. Decide whether to waive the
   // comparison only after the whole row's head evidence has been checked.
-  const baseCannotRun = (/** @type {string | number} */ name) => builds.base.without && cases[name]?.own === true;
+  const baseCannotRun = (/** @type {string | number} */ name) => cases[name]?.own === true &&
+    (cases[name]?.turnover ? builds.base.withoutTurnover : builds.base.withoutKept);
   const uncompared = new Set();
   let missingHead = false;
   const waiveComparison = (/** @type {string} */ name, /** @type {boolean} */ headValid) => {
@@ -426,8 +479,10 @@ export function compare(base, head, { description = "", names = { base: "base", 
     // The counts, the longest window, and the most that threads other than the serving one ran in a window.
     const runs = (/** @type {any} */ side) => {
       if (!side) return "none";
+      const seconds = Math.max(...side.windows.map((/** @type {any} */ window) => window.seconds)).toFixed(1);
       const most = side.windows.reduce((/** @type {any} */ most, /** @type {any} */ window) => (window.others > most.others ? window : most));
-      return `${side.counts.join(" ")} (${Math.max(...side.windows.map((/** @type {any} */ window) => window.seconds)).toFixed(1)} s; others ${most.others} in ${most.threads})`;
+      const parts = cases[name]?.turnover ? `; serving + others per window; warm/count watch frees: ${side.windows.map((/** @type {any} */ w) => `${w.serving} + ${w.others}; ${w.watchFrees.warm}/${w.watchFrees.counted}`).join(", ")}` : "";
+      return `${side.counts.join(" ")} (${seconds} s; others ${most.others} in ${most.threads}${parts})`;
     };
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
     const high = over(b.median, h.median);
@@ -439,13 +494,20 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const allocations = namesOfCases.map((name) => {
     const [b, h] = figuresFor(`allocations-${name}.json`, `${code(name)}'s allocations`);
     const waived = waiveComparison(name, h !== null);
-    const each = (/** @type {any} */ side) => (side ? (side.allocations / side.requests).toFixed(2) : "none");
-    const calls = (/** @type {any} */ side) => (side ? `${whole(side.allocations)} and ${whole(side.frees)} frees` : "none");
+    const turnover = cases[name]?.turnover;
+    const each = (/** @type {any} */ side) => !side ? "none" : (side.allocations / side.requests).toFixed(2);
+    const calls = (/** @type {any} */ side) => {
+      if (!side) return "none";
+      const parts = turnover ? ` (allocations/frees: serving ${whole(side.serving.allocations)}/${whole(side.serving.frees)}, others ${whole(side.others.allocations)}/${whole(side.others.frees)}; warm/count watch frees ${side.watchFrees.warm}/${side.watchFrees.counted})` : "";
+      return `${whole(side.allocations)} and ${whole(side.frees)} frees${parts}`;
+    };
     if (!b || !h) return [code(name), each(b), each(h), "", "", calls(b), calls(h), waived ? "not compared" : "no figure"];
-    // By the calls themselves, over the same requests: a rise the two places of a rate hide is a rise.
-    const more = h.allocations - b.allocations;
-    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations in ${whole(h.requests)} requests (${whole(b.allocations)} to ${whole(h.allocations)})`);
-    return [code(name), each(b), each(h), `${signed(more)} in ${whole(h.requests)}`, percent(b.allocations, h.allocations), calls(b), calls(h), more > 0 ? "rose" : ""];
+    const before = b.allocations;
+    const after = h.allocations;
+    const more = after - before;
+    const difference = `in ${whole(h.requests)}`;
+    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} requests (${whole(before)} to ${whole(after)})`);
+    return [code(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
   });
 
   // An idle reading is decided by its growths in bytes, not by the figures a connection, which

@@ -19,7 +19,7 @@ import { captureValidation, localCompiler, localCompilerMissing } from "./cloud-
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
 import { checkQuarantineCensus, continuationIndexSha256, outside, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
-  recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate,
+  recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate, recheckRetainedRetryHistory,
   recheckExternalFailedHost, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -365,7 +365,12 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   const exitOneRetirements = continuation?.exitOneRetirements ?? [];
   const setupRetirements = continuation?.setupRetirements ?? [];
   const retainedDownload = continuation?.peers?.some((row) => row.kind === "retained-download");
-  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...posted.map(({ accountId, dropletId }) => ({ accountId, id: dropletId }))].map(({ accountId, id }) => {
+  const settledReplacement = continuation?.settledRetainedReplacement;
+  const indexedCatalog = continuation?.indexedCustody?.find((row) => row.catalogResult)?.catalogResult;
+  if (indexedCatalog) assert.ok(options.group === "catalog-page" && !manifest.single.offlineHandoff
+    && Number(options.round.slice(1)) > Number(indexedCatalog.round.slice(1)), "historical Catalog pin requires a higher monitored Catalog round");
+  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...[indexedCatalog, settledReplacement].filter(Boolean),
+    ...posted.map(({ accountId, dropletId }) => ({ accountId, id: dropletId }))].map(({ accountId, id }) => {
     assert.equal(accountId, manifest.provider.accountId, "historical custody requires the same provider account");
     return full(id, /[1-9]\d*/, "historical custody requires a bound host ID");
   }));
@@ -391,7 +396,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     if (beforeCreate && manifest.single) {
       assert.equal(historicalHostsAbsent, true, "unconfirmed historical host not proved absent from the account census");
       const root = dirname(current.fleetRoot), { indexSha256, indexedCustody, peers } = current.subject.continuation;
-      const currentPeers = recheckContinuationPeers(root, indexSha256, manifest.provider, options.group, peers, options.round);
+      const recheckIndexed = indexedCatalog && beforeCreate === "dispatch"
+        ? recheckIndexedLaunchCustody(root, indexSha256, indexedCustody) : undefined;
+      const recheckPeers = () => recheckContinuationPeers(root, indexSha256, manifest.provider, options.group, peers, options.round, settledReplacement);
+      const currentPeers = settledReplacement && beforeCreate === "dispatch" ? undefined : recheckPeers();
       if (manifest.single.offlineHandoff) assert.deepEqual(currentPeers, [], "offline handoff requires no live peer");
       if (beforeCreate === true) {
         recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
@@ -435,17 +443,22 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         }
         if (beforeCreate === "dispatch") {
           for (const row of quarantined) recheckCreateQuarantine(root, row, manifest);
+          recheckIndexed?.();
+          if (settledReplacement) {
+            const checkedPeers = recheckPeers();
+            recheckRetainedRetryHistory(root, indexSha256, manifest, settledReplacement, current.subject.continuation);
+            return checkedPeers;
+          }
         }
       }
       return currentPeers;
     }
   });
-  if (exitOneRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload) {
+  if (exitOneRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload || indexedCatalog) {
     checkHistoricalDispatch = () => {
       try { return checkFleetAdmission("dispatch"); } catch (error) {
-        // A quarantined successor must not strand another creating state on a
-        // local admission refusal before any request reaches the provider.
-        if ((quarantined.length || retainedDownload) && error instanceof Error) createDispatchRefusals.add(error);
+        // A local admission refusal here is positively before provider dispatch.
+        if ((quarantined.length || retainedDownload || indexedCatalog) && error instanceof Error) createDispatchRefusals.add(error);
         throw error;
       }
     };
@@ -500,6 +513,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   };
   const inspectPreCreateInventory = !historicalHostsAbsent ? (rows, complete) => {
     const listed = rows.some(({ id }) => historicalIds.has(String(id)));
+    assert.ok(!indexedCatalog || !rows.some(({ id }) => String(id) === indexedCatalog.id),
+      "the deleted historical Catalog host is listed; preserve reservation");
+    assert.ok(!settledReplacement || !rows.some(({ id }) => String(id) === settledReplacement.id),
+      "the retired named replacement host is listed; preserve reservation");
     const externalListed = rows.some(({ name, tags }) => externalFailures.some((row) =>
       typeof name === "string" && digest(name) === row.nameSha256
       || tags?.some((tag) => typeof tag === "string" && digest(tag) === row.tagSha256)));
@@ -510,9 +527,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       "an earlier historical host is listed; preserve reservation");
     historicalHostsAbsent = complete && !listed;
   } : undefined;
-  // The worker returns at most one compact witness. Keep quarantine targets
-  // ahead of external failures, which are all checked against the complete census.
-  const censusTargets = quarantined.length ? quarantined : externalFailures.slice(0, 1);
+  // Use the single-response census for the deleted Catalog ID too: an offset
+  // page or retake cannot prove absence. Keep existing witness targets first.
+  const censusTargets = quarantined.length ? quarantined : externalFailures.length ? externalFailures.slice(0, 1)
+    : [indexedCatalog, settledReplacement].filter(Boolean);
   stage = "controller-construction";
   const task = controller({ ...options, stateDir: plan.subject.stateRoot }, { run: authorizedRun, repo, inspect, captureReplay, sleep, interrupted,
     mergedHead: remoteHead, settle: () => providerRun.close(), authorizeAudit: authorizeLocked, approvedFleetSha256: plan.subject.fleetSha256, remainingAdmission,

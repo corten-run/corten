@@ -456,7 +456,10 @@ A number the user types is an `Entry` of its type: the text as sent and the numb
 Its allowed values are a `Bounds` constant of that type, which gives the input its `min`, `max`
 and `step` and the handler its check, so the rule is declared once. The browser uses the
 attributes for native validation, and `Bounds::read` gives the handler the number within
-the bounds, or `None` for the field's message, whatever the client sent:
+the bounds, or `None` for the field's message, whatever the client sent.
+For an integer range, the input's `max` is the last whole step from `min`: a range
+from 1 to 10 in steps of 4 writes `max="9"`. `Bounds::max()` still returns 10.
+Floating-point ranges keep their declared maximum.
 
 ```rust,ignore
 const COPIES: Bounds<u32> = Bounds::new(0, 3); // decimals: Bounds::new(0.0, 10_000.0).step(0.01)
@@ -1066,7 +1069,9 @@ with corten-ui's failed `Toast` in place of the form, the refusal's own text in 
 ([Toaster](ui.md)). A post that can be refused is a `data-patch` form: a plain post's refusal draws the
 whole page and leaves the address at the action's URL, whose GET may not exist. The one exception is
 a download, which must be a plain post ([below](#files)): its refusal redirects to the page that
-says why.
+says why. In [seller-desk](../../examples/seller-desk/src/app.rs), a refused price edit
+redraws just the cell for an action, or the inventory with the same entry and error in its row
+for a plain POST. Only a successful plain edit redirects.
 
 A 502 or a dropped connection can hide a write that committed, and the user, the browser or the
 runtime then sends it again. Add a `SubmitKey` field to the form struct and draw it with

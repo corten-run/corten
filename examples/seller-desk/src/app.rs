@@ -282,11 +282,18 @@ pub enum Sort {
 }
 
 async fn home(req: Req, State(desk): State<Desk>, Params(at): Params<url::Home>) -> HtmlResult {
+    inventory_page(&req, &desk, &at.view, None)
+}
+
+fn inventory_page(req: &Req, desk: &Desk, query: &GridQuery, refused: Option<PriceCell<'_>>) -> HtmlResult {
     let qty = desk.quantities();
     let items = desk.items.lock().expect("items").clone();
-    let lines = lines(&items, &qty, &at.view);
-    let view = views::desk(&lines, &at.view, req.t());
-    req.page(html! { <views::Layout req={&req} title="Inventory">{view}</views::Layout> })
+    let lines = lines(&items, &qty, query);
+    if refused.as_ref().is_some_and(|cell| !lines.iter().any(|line| line.item.id == cell.id)) {
+        return Err(corten::Error::not_found());
+    }
+    let view = views::desk(&lines, query, req.t(), refused.as_ref());
+    req.page(html! { <views::Layout req={req} title="Inventory">{view}</views::Layout> })
 }
 
 /// The items still listed, as the query shows them: the rows the filter does not match are drawn
@@ -333,8 +340,8 @@ async fn set_price(
     let Some(cents) = parse_price(req.t(), &input.price) else {
         let mut errors = Errors::new();
         errors.add(f.price, "Enter a price above zero, like 12.50.");
-        let cell = PriceCell { id: &id, cents: None, typed: &input.price, errors: &errors };
-        return req.invalid(&errors, cell, || async { req.redirect(&url::Home::default()) }).await;
+        let cell = || PriceCell { id: &id, cents: None, typed: &input.price, errors: &errors };
+        return req.invalid(&errors, cell(), || async { inventory_page(&req, &desk, &GridQuery::default(), Some(cell())) }).await;
     };
     {
         let mut items = desk.items.lock().expect("items");
@@ -601,6 +608,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_plain_refused_price_keeps_the_entry_in_its_grid_row() {
+        let desk = Desk::new(3);
+        let app = client(&desk);
+        let before = desk.items.lock().expect("items")[1].price_cents;
+        let res = app.post(&url::SetPrice { id: "i00001" }).field(PriceInput::FIELDS.price, "abc").await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let page = res.text();
+        assert!(page.contains("<h1>Inventory</h1>"));
+        let form = page.split_once(r#"id="price-i00001""#).unwrap().1.split_once("</form>").unwrap().0;
+        assert!(form.contains(r#"value="abc""#) && form.contains(r#"aria-invalid="true""#));
+        assert!(form.contains("Enter a price above zero, like 12.50."));
+        assert_eq!(page.matches(r#"aria-invalid="true""#).count(), 1);
+        assert_eq!(desk.items.lock().expect("items")[1].price_cents, before);
+
+        let saved = app.post(&url::SetPrice { id: "i00001" }).field(PriceInput::FIELDS.price, "12.50").await;
+        assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+        assert_eq!(desk.items.lock().expect("items")[1].price_cents, 1250);
+    }
+
+    #[tokio::test]
+    async fn a_plain_refusal_does_not_show_a_grid_with_its_price_form_missing() {
+        let desk = Desk::new(3);
+        desk.items.lock().expect("items")[1].archived = true;
+        let app = client(&desk);
+        for id in ["i00001", "missing"] {
+            let res = app.post(&url::SetPrice { id }).field(PriceInput::FIELDS.price, "abc").await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
     async fn archiving_hides_the_rows_and_says_how_many() {
         let app = client(&Desk::new(5));
         let (_, html) = archive(&app, &["i00001", "i00003"], &submit_key()).await;
@@ -696,8 +734,9 @@ mod tests {
     fn a_row_at_quantity_zero_is_marked_sold_out() {
         let desk = Desk::new(2);
         let items = desk.items.lock().unwrap().clone();
-        let html =
-            |qty| views::desk(&[Line { item: &items[0], qty, hidden: false }], &GridQuery::default(), Msg::default()).to_html();
+        let html = |qty| {
+            views::desk(&[Line { item: &items[0], qty, hidden: false }], &GridQuery::default(), Msg::default(), None).to_html()
+        };
         assert!(html(0).contains("data-sold-out"), "{}", html(0));
         assert!(!html(3).contains("data-sold-out"), "{}", html(3));
     }
@@ -712,11 +751,11 @@ mod tests {
             let items = desk.items.lock().unwrap().clone();
             let lines: Vec<Line> = items.iter().map(|item| Line { item, qty: qty[&item.id], hidden: false }).collect();
             let view = GridQuery::default();
-            let html = views::desk(&lines, &view, Msg::default()).to_html();
+            let html = views::desk(&lines, &view, Msg::default(), None).to_html();
             let rounds = 200;
             let start = std::time::Instant::now();
             for _ in 0..rounds {
-                std::hint::black_box(views::desk(std::hint::black_box(&lines), &view, Msg::default()).to_html());
+                std::hint::black_box(views::desk(std::hint::black_box(&lines), &view, Msg::default(), None).to_html());
             }
             let us = start.elapsed().as_secs_f64() * 1e6 / rounds as f64;
             let handlers: usize = html.matches(" data-on='").count();

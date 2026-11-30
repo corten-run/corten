@@ -38,6 +38,14 @@ holding the text the form sent, so a refused entry is shown back as typed, read 
 `t.parse_money(&input.price, USD)` in the page's locale into `Minor` units ([Views](views.md)).
 ui-gallery's listing has both.
 
+For an integer field, End goes to the last whole step from the minimum. On an integer
+grid whose step or either endpoint falls outside JavaScript's safe integer range,
+Home, End and the widget's step controls keep a whole value on its exact grid rather than rounding it through a JavaScript
+`Number`. A browser can reject even a correctly spelled step at that size. If it
+rejects the target, the widget leaves the value alone and sends no change event.
+The input's own arrow keys and native validation still belong to the browser;
+the handler checks the submitted text with the same typed `Bounds` with or without script.
+
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the
 platform when a control shadows a method. They do not recover a custom method that the browser's

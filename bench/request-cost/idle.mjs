@@ -56,7 +56,8 @@ const addresses = whole("addresses", values.addresses);
 const port = whole("port", values.port);
 if (addresses > 254) throw new Error("--addresses takes at most 254");
 const [name] = /** @type {[string]} */ (named(values.case));
-const { configuration, hosts, own } = /** @type {typeof cases[string]} */ (cases[name]);
+const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+if (turnover) throw new Error(`${name} closes after one request; it cannot measure an idle connection`);
 
 // Resident memory moves a page at a time, so a difference of one page is the least a reading shows.
 const pageSize = spawnSync("getconf", ["PAGESIZE"], { encoding: "utf8" });

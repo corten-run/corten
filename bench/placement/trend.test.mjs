@@ -1103,7 +1103,8 @@ s.listen(0, "127.0.0.1", () => fs.writeFileSync(at("port"), String(s.address().p
   const child = spawn(process.execPath, ["-e", script, dir], { stdio: "ignore" });
   const ended = new Promise((done) => child.on("exit", (code, signal) => done({ code, signal })));
   let port = null;
-  for (let i = 0; i < 200 && port === null; i++) { try { port = Number(readFileSync(join(dir, "port"), "utf8")); } catch { await new Promise((done) => setTimeout(done, 25)); } }
+  // The file is there, empty, for a moment before the port is written to it: that reads as 0.
+  for (let i = 0; i < 200 && !port; i++) { try { port = Number(readFileSync(join(dir, "port"), "utf8")); } catch {} if (!port) await new Promise((done) => setTimeout(done, 25)); }
   assert.ok(port, "the stand-in proxy never listened");
   const url = `http://127.0.0.1:${port}`, env = { http_proxy: url, HTTP_PROXY: url, ALL_PROXY: url, all_proxy: url, NO_PROXY: "", no_proxy: "" };
   const r = answers("answers-proxied", serve("aaaa"), serve("aaaa"), 60, { env });

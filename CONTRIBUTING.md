@@ -208,6 +208,11 @@ the code does not have. The folder name must be one Docker accepts in a volume n
 digits, `_`, `.` and `-`). The registry volume, `corten-cargo`, holds only downloaded crates and
 is shared. When you remove a checkout, remove its two volumes too.
 
+For a new contributor-tool test that runs on any checkout without extra setup, put a
+`*.test.mjs` file directly in `scripts/contributor/`. `npm run check` runs those files
+without a change to `package.json`. Keep tests that need a browser, Docker, a particular
+platform or a benchmark fixture in the suite that provides it.
+
 `npm run check` fails on a commit the Markdown cites that is not on the checkout's history or
 under `refs/tags/evidence/` (`scripts/design-refs.mjs`), so it needs the whole history and those
 tags, which keep cited commits no branch has. A plain `git clone` of corten-run/corten has both,
@@ -706,7 +711,15 @@ establish a general ranking.
       fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it), and the median of head's three growths of
       allocator live bytes (`idle.mjs --allocator`) is not above base's by more
       than the larger of base's three-run span and four pages (16,384 bytes with 4,096-byte
-      pages, under 3.3 bytes a connection over the default 5,000). Report resident growth from
+      pages, under 3.3 bytes a connection over the default 5,000). Turnover allocation rows compare
+      exact totals from paced windows, which make watch-list growth unlikely. A reading has no figure
+      if any allocator function's calls, on the serving thread or across all threads, are not a
+      whole multiple of the requests counted. The rule cannot tell uneven work that sums to a
+      multiple from even work: twice on half the requests can pass. After one retry, a row still
+      without a figure fails the hosted check for two distinct binaries with `Request path: counted`;
+      the check names the row. Run the job again first to fill the missing row, not to replace a
+      decided miss. A change that really allocates unevenly takes the measured way.
+      Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
       [design Choice 76](docs/design.md#choice-counted-or-measured) gives the readings it rests
@@ -717,7 +730,14 @@ establish a general ranking.
       fixed 5,000 connections a runner whose page has more bytes than that leaves the reading
       not decided, a case that cannot be counted. The description gives every figure of every run for both builds, each idle run's whole line as
       `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why the change is none of the kinds above, which the review
-      accepts. No run is taken again for its result. A run the kit refuses gave no figure, so
+      accepts. To get the original hosted table for the description, run
+      `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
+      It prints the table whether it passed or missed, without editing the PR, after checking
+      its bytes against the runner's local summary file before GitHub processes it for
+      display. For older jobs without a checksum or
+      when GitHub no longer links a run to its PR, copy the hosted job summary instead.
+      If there are multiple runs or attempts, report them individually rather than picking one.
+      No run is taken again for its result. A run the kit refuses gave no figure, so
       it may be taken again, and the description gives the refusal and the kit's reason for
       it; a case that still cannot be counted sends the change to measured. A cost inside the
       budget is weighed in review against what the change is for. A saving is claimed in
@@ -1198,6 +1218,8 @@ establish a general ranking.
    different positive integer suffix for each entry in the pull request. Before you have a PR
    number, use `branch-<unique-slug>-<entry>.md`. Pick a branch slug unique in this repository
    (lowercase letters, digits and hyphens; add the fork owner or another discriminator if needed).
+   Keep that filename when the PR opens. Release preparation collects both forms; no rename
+   or second push is needed just to add a PR number.
    Say what changed for an app author in one to three lines and link the issue or pull request.
    Put measurements, reasoning and edge cases in the guide, pull request description or design
    Choice, not in the entry.
@@ -1219,8 +1241,9 @@ establish a general ranking.
    one space. Count code-span contents after Markdown removes a matching pair of leading and
    trailing ASCII padding spaces from a span that is not all spaces.
 4. Commit messages say what changed and why, in plain sentences.
-5. The description says what changed and why, the checks run and their results, and the
-   measurements from 2. It merges after its [review](#review).
+5. The description says what changed and why, with the checks, results and measurements above.
+   For a new public API or default, explain [why it belongs](docs/architecture.md#what-belongs-in-the-framework):
+   say which standard applies, if any, why existing tools fall short, and what it replaces, if anything.
 
 ## Review
 
@@ -1254,6 +1277,9 @@ conflict, the order in the README decides. What to look for:
 - The other values: a dependency or concept a smaller change would avoid, a page that stops
    working without JavaScript, a default that is not production-ready, a guide or changelog
    that no longer matches.
+- Maintenance: link to a rule or procedure rather than copy it. Combine duplicate tests or CI
+   checks when the same failures are still caught at the same boundaries. For a benchmark, ask
+   what decision would lose evidence without it.
 
 Findings come first, the most severe first, each with its file and line and the value it
 breaks. The author fixes each one or answers on the pull request why it stands. The pull

@@ -3,14 +3,14 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import net from "node:net";
-import { Answers } from "../request-cost/requests.mjs";
+import { Answers, chunkedBody } from "../request-cost/requests.mjs";
 
 const MAX_BATCH = 256, MAX_REQUEST = 1024 * 1024, MAX_ANSWERS = 16 * 1024 * 1024;
 const FRAMING = /^(?:content-length|transfer-encoding|connection|upgrade|expect):/i;
 const getScript = new URL("./get.lua", import.meta.url);
 
-/** Explicit method, body or batch opts into the shared wire definition. */
-export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.batch !== undefined;
+/** Explicit method, body, chunk sizes or batch opts into the shared wire definition. */
+export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.chunked !== undefined || r.batch !== undefined;
 
 const finalWithBody = (status) => Number.isInteger(status) && status >= 200 && status <= 599 && ![204, 205, 304].includes(status);
 export const wireStatusProblem = (r, status) => declarative(r) && !finalWithBody(status)
@@ -25,7 +25,15 @@ export function requestProblems(r) {
   if (r.script !== undefined) why.push("request.script is opaque: declare method, body and batch in the plan instead");
   if (!declarative(r)) return why;
   if (r.method !== undefined && (typeof r.method !== "string" || !/^[A-Z]{1,32}$/.test(r.method) || /^(HEAD|CONNECT)$/.test(r.method))) why.push("request.method: uppercase method other than HEAD or CONNECT");
-  if (r.body !== undefined && (typeof r.body !== "string" || !r.body.isWellFormed())) why.push("request.body: UTF-8 text");
+  const text = typeof r.body === "string" && r.body.isWellFormed();
+  if (r.body !== undefined && !text) why.push("request.body: UTF-8 text");
+  if (r.chunked !== undefined) {
+    if (r.body === undefined) why.push("request.chunked requires request.body");
+    if (!Array.isArray(r.chunked) || !r.chunked.length || r.chunked.includes(undefined) || r.chunked.some((n) => !Number.isSafeInteger(n) || n < 1))
+      why.push("request.chunked: a nonempty list of positive integer byte sizes");
+    else if (text && r.chunked.reduce((bytes, n) => bytes + n, 0) !== Buffer.byteLength(r.body))
+      why.push("request.chunked sizes must add up to the UTF-8 byte length of request.body");
+  }
   if (r.batch !== undefined && (!Number.isInteger(r.batch) || r.batch < 1 || r.batch > MAX_BATCH)) why.push(`request.batch: an integer from 1 to ${MAX_BATCH}`);
   if (headers && (r.headers.some((h) => FRAMING.test(h)) || r.headers.filter((h) => /^host:/i.test(h)).length > 1)) why.push("request.headers: at most one Host, and no framing or connection headers in a declarative request");
   if (!why.length) {
@@ -35,14 +43,17 @@ export function requestProblems(r) {
   return why;
 }
 
-// If Host is not supplied, interpolate only the destination port. Build Content-Length
-// from the UTF-8 bytes, not the count of JS characters. No other bytes depend on the port.
+// If Host is not supplied, interpolate only the destination port. Use UTF-8 bytes
+// for framing, not the count of JS characters. No other bytes depend on the port.
 function template(r) {
   const body = Buffer.from(r.body ?? "", "utf8");
   const host = r.headers.some((h) => /^host:/i.test(h));
   const before = Buffer.from(`${r.method ?? "GET"} ${r.path} HTTP/1.1\r\n${host ? "" : "Host: 127.0.0.1:"}`);
-  const fields = [...r.headers, ...(r.body === undefined ? [] : [`Content-Length: ${body.length}`]), "", ""];
-  const after = Buffer.concat([Buffer.from((host ? "" : "\r\n") + fields.join("\r\n")), body]);
+  const fields = [...r.headers];
+  if (r.chunked !== undefined) fields.push("Transfer-Encoding: chunked");
+  else if (r.body !== undefined) fields.push(`Content-Length: ${body.length}`);
+  const head = Buffer.from([...(host ? [] : [""]), ...fields, "", ""].join("\r\n"));
+  const after = Buffer.concat([head, r.chunked === undefined ? body : chunkedBody(body, r.chunked)]);
   return { before, after, port: !host, count: r.batch ?? 1 };
 }
 

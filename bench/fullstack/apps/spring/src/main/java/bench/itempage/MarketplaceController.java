@@ -116,7 +116,7 @@ public class MarketplaceController {
     @ResponseBody
     public ResponseEntity<MarketplaceRecord> json(@PathVariable String id,
             @RequestHeader(value = "traceparent", required = false) String traceparent) {
-        var record = traceparent == null ? source.get(id) : source.get(id, traceparent);
+        var record = source.getJson(id, traceparent);
         if (record == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return ResponseEntity.ok(record);
     }
