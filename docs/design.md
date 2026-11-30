@@ -10457,7 +10457,8 @@ rules something out.
     When it is required. A placement run costs hours where a single build costs minutes, so it is
     asked only where one build cannot decide, but for the reading
     [Choice 78](#choice-own-http1) asks for before `App::own_http1` becomes the default, which
-    is read across placements whatever one build reads. A placement of 8 recorded pairs took 62 s of turns
+    is read across placements and decided by that run alone: no single-build reading, inside
+    or outside a spread, decides or binds it. A placement of 8 recorded pairs took 62 s of turns
     on the third run's API host and 101 s in the fourth, whose workload waits 2 s at each start. At
     those rates a setup with no eligible A/A reads a pilot of 100 placements in about 1.7 to 2.8
     hours, and then a change and its A/A in about 2.4 to 3.9 hours at the 69 placements the fourth
@@ -12196,14 +12197,15 @@ rules something out.
     opts in. The request-body run's three workloads took 13 hours 33 minutes of a dedicated
     host. In its three base-against-base pilots (K = 100, R = 8, under
     `evidence/own-http1-bodies-2277`), the standard deviation of placement medians was 1.27%,
-    1.23% and 1.73% (`GET`, `POST`, sixteen pipelined requests), and that of a pair's change
-    about its own placement's median 5.4%, 3.2% and 4.0%. Fitting the variance of placement
-    medians as P + W/R, by least squares with P held at or above 0, to the variance of the
-    medians of every subset of R of a placement's 8 pairs, gives P, the part more pairs do not
-    remove, as an estimated share of the fitted variance at R = 8: 0% for the bodyless `GET`
-    over R = 1 to 8 and over R = 4 to 8; 23% and 24% for the fixed-length `POST`; and for the
-    sixteen pipelined requests 10% and 68%, which does not decide. So for the first two most of
-    the spread is noise from turn to turn, which
+    1.23% and 1.73% (`GET`, `POST`, sixteen pipelined requests), and a pair's change about its
+    own placement's median spread by 5.4%, 3.2% and 4.0% (the square root of the summed
+    squared differences over K × (R − 1)). For each R, the variance across placements of the
+    median of a fixed subset of R pair positions, averaged over every such subset, was fitted
+    as P + W/R by least squares with P held at or above 0. P, the part more pairs do not
+    remove, as an estimated share of the fitted variance at R = 8 on these pilots: 0% for the
+    bodyless `GET` over R = 1 to 8 and over R = 4 to 8; 23% and 24% for the fixed-length
+    `POST`; and for the sixteen pipelined requests 10% and 68%, which does not decide. So, as
+    estimated, for the first two most of the spread is noise from turn to turn, which
     [a correction to the decision record](https://github.com/corten-run/corten/issues/2361#issuecomment-7279563639)
     states in place of its first reading. The trade-off is that a
     regression the counts do not show can go unnoticed until the tree that makes the connection
@@ -14595,9 +14597,10 @@ rules something out.
 
     The placement run reads the tree that makes the connection the default, with bodies read
     here, the switch on against off, under a plan declared before the run
-    ([Choice 72](#choice-placement-runs)), across placements whatever one build reads. The
-    plan declares its workloads before the run, each with the threshold the conditions above
-    give it, and says which request kinds counted under the rule in
+    ([Choice 72](#choice-placement-runs)), across placements, and only that run decides it: no
+    single-build reading decides or binds it. The plan declares its workloads before the run,
+    names which of them stand for the requests without a body and are read for the CPU-cost
+    win above, holds the others to +1%, and says which request kinds counted under the rule in
     [Choice 76](#choice-counted-or-measured) each stands for (for example a bodyless `GET`, a
     fixed-length or chunked `POST`, pipelined requests, a browser's header lines); the review
     of the plan accepts the choice. The placement kit cannot time a protocol switch today, so this

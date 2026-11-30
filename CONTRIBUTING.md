@@ -686,7 +686,9 @@ establish a general ranking.
          is held to all of item 2.1 as before. A pull request that changes both is measured
          when either part is: it says `Request path: measured`, gives every count the kit
          takes, names any case the kit leaves out or refuses, and measures each part that
-         needs it. Switch-on-only code that no `-own` case runs, a count over budget, a rise in allocations or idle memory, or a case the kit
+         needs it; a count that misses in a case that runs both parts sends that request,
+         with the switch as that case sets it, to the measured way, whichever part may have
+         caused it. Switch-on-only code that no `-own` case runs, a count over budget, a rise in allocations or idle memory, or a case the kit
          cannot count still sends the change to the measured way, and a pull request that
          has already declared a placement plan stays measured.
 
@@ -694,8 +696,8 @@ establish a general ranking.
          switch off does not run them, and names the `-own` cases that run them; switch-off
          counts that do not move support that but do not show it. The review checks it. The
          rule ends when the switch becomes the default. As a condition for making it the
-         default, the own connection's cycles are read once across placements, whatever one
-         build reads, with the switch on against off, on the tree that makes that change
+         default, the own connection's cycles are read once across placements, with the
+         switch on against off; no single-build reading decides or binds that reading, on the tree that makes that change
          ([design Choice 78](docs/design.md#choice-own-http1)). See the
          [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
@@ -879,7 +881,9 @@ establish a general ranking.
       it. This single-build reading and the CPU-win rule above do not decide a touched workload
       whose single-build bound's distance from its threshold is inside its recorded placement
       spread or, where none applies, the default band, or one read across placements (a
-      threshold one build read outside stays as that build read it); both are decided as
+      threshold one build read outside stays as that build read it, in a pull request's
+      comparison; the reading before `App::own_http1` becomes the default is decided by its
+      placement run alone); both are decided as
       described below.
 
       A negative control whose bound is at or above +1% but under the layout floor that applies
@@ -1165,7 +1169,9 @@ establish a general ranking.
       placements is under +1% and its A/A resolves. A placement that fails a check above, or has
       fewer than R valid pairs, leaves its comparison with no bound, which does not pass; no
       placement is rerun, replaced or dropped for its result. A layout floor never applies to a
-      workload read across placements. A single-build run stays valid, and binding for each
+      workload read across placements. In a pull request's comparison (not the reading before
+      `App::own_http1` becomes the default, which its placement run alone decides), a
+      single-build run stays valid, and binding for each
       workload its plan read that way whose distance from its threshold is outside the spread or
       the default band, by the test above, or that had no spread that applied under a plan
       declared before the Choice on `main` gave a default band, which the band does not test
