@@ -57,7 +57,7 @@ for case in "$@"; do
 done
 rm -rf "${out:?}"; mkdir -p "$out"
 export KIT START EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C PORT_A PORT_B
-export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK="$PL/mask.sed" MASK_JSON="$PL/mask.json" WARMUP=1 TURN=1 EXPECT=
+export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK_JSON="$PL/mask.json" WARMUP=1 TURN=1 EXPECT=
 first=$(echo "$PADS_P" | cut -d' ' -f1)
 run() { # <dir> <path> <status> <binary B> [<time limit>]
     PLACEMENT_PLAN=$PL/plan.json REQ_PATH=$2 STATUS=$3 timeout -k 30 "${5:-120}" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$1" "$W" 1 "$B/base-p$first" "$4" >"$1.log" 2>&1 </dev/null
