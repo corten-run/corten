@@ -679,20 +679,24 @@ establish a general ranking.
       4. A change of allocator, toolchain or build profile.
       5. A change whose changed code no case of the kit runs as the requests it is for do.
          While `App::own_http1` is off unless set, a change to code that runs only with the
-         switch on is counted where the kit's `-own` cases exercise it, even if it is of
-         another kind on this list. A count over budget, a rise in allocations or idle
-         memory, or a case the kit cannot count still sends the change to the measured way.
-         Code a server runs with the switch off is held to this item as before, even if the
-         same pull request changes code that runs only with the switch on. A pull request
-         that has already declared a placement plan stays measured.
+         switch on is counted, even if it is of another kind on this list, where a case of
+         the kit with the switch on (its name ends in `-own`) runs the changed code in the
+         requests it counts, not only at startup or before them. Code that a server with the
+         switch off also runs, shared code and the code that picks the connection included,
+         is held to all of item 2.1 as before. A pull request that changes both is measured
+         when either part is: it says `Request path: measured`, gives the counts of both
+         parts, and measures what its measured part asks for. Changed code no `-own` case
+         runs, a count over budget, a rise in allocations or idle memory, or a case the kit
+         cannot count still sends the change to the measured way, and a pull request that
+         has already declared a placement plan stays measured.
 
-         The description names the changed functions or modules, shows why the server
-         cannot reach them with the switch off, and names the `-own` cases that run them.
-         It shows the switch-off counts too, so the review can check that only the switch-on
-         code takes this rule. The rule ends when the switch becomes the default. As a
-         condition for making it the default, the own connection's cycles are read once
-         across placements, with the switch on against off, on the tree that makes that
-         change ([design Choice 78](docs/design.md#choice-own-http1)). See the
+         The description names the changed functions or modules, says why a server with the
+         switch off does not run them, and names the `-own` cases that run them; switch-off
+         counts that do not move support that but do not show it. The review checks it. The
+         rule ends when the switch becomes the default. As a condition for making it the
+         default, the own connection's cycles are read once across placements, whatever one
+         build reads, with the switch on against off, on the tree that makes that change
+         ([design Choice 78](docs/design.md#choice-own-http1)). See the
          [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).

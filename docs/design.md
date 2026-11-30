@@ -10455,7 +10455,9 @@ rules something out.
     ([design Choice 78](#choice-own-http1)). The way a touched workload is read is unchanged.
 
     When it is required. A placement run costs hours where a single build costs minutes, so it is
-    asked only where one build cannot decide. A placement of 8 recorded pairs took 62 s of turns
+    asked only where one build cannot decide, but for the reading
+    [Choice 78](#choice-own-http1) asks for before `App::own_http1` becomes the default, which
+    is read across placements whatever one build reads. A placement of 8 recorded pairs took 62 s of turns
     on the third run's API host and 101 s in the fourth, whose workload waits 2 s at each start. At
     those rates a setup with no eligible A/A reads a pilot of 100 placements in about 1.7 to 2.8
     hours, and then a change and its A/A in about 2.4 to 3.9 hours at the 69 placements the fourth
@@ -12190,11 +12192,16 @@ rules something out.
     While the switch is off unless set, the `-own` cases count those changes under
     [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests). No app runs that code unless it
     opts in. The request-body run's three workloads took 13 hours 33 minutes of a dedicated
-    host. In its base-against-base pilots (under `evidence/own-http1-bodies-2277`), the pairs
-    within a placement differed by 3 to 7%. A fit of how the spread of placement medians falls
-    as a placement records more pairs puts most of that spread in noise from turn to turn for a
-    bodyless `GET` and a fixed-length `POST`. For sixteen pipelined requests it does not decide:
-    by two fits, between 10% and 68% of the spread does not fall with more pairs. The trade-off is that a
+    host. In its three base-against-base pilots (K = 100, R = 8, under
+    `evidence/own-http1-bodies-2277`), the standard deviation of placement medians was 1.27%,
+    1.23% and 1.73% (`GET`, `POST`, sixteen pipelined requests), and that of a pair's change
+    about its own placement's median 5.4%, 3.2% and 4.0%. Fitting the variance of placement
+    medians as P + W/R over every subset of R = 1 to 8 of a placement's pairs, with whole
+    placements resampled for intervals, puts P, the part more pairs do not remove, near 0% of
+    the variance at R = 8 for the bodyless `GET` (at most about 20%) and at about 23% for the
+    fixed-length `POST`: mostly noise from turn to turn. For the sixteen pipelined requests it
+    does not decide: P is 10% by the fit over R = 1 to 8 and 68% (52% to 79%) by the fit over
+    R = 4 to 8. The trade-off is that a
     regression the counts do not show can go unnoticed until the tree that makes the connection
     the default is read across placements against the switch off ([Choice 78](#choice-own-http1)).
     The counts from each pull request help narrow down where the regression came from. The
@@ -12452,10 +12459,9 @@ rules something out.
     only with `App::own_http1` on help find the cause of a regression that first shows up in
     cycles before the default changes; the counts do not bound that cost); measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
-    base-against-base pilots, under `evidence/own-http1-bodies-2277`, pairs within a placement
-    differed by 3 to 7%, and a fit of the spread against the pairs recorded puts most of it in
-    turn-to-turn noise for a bodyless `GET` and a fixed-length `POST`, and leaves sixteen
-    pipelined requests undecided); measured (one hosted
+    base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians spread
+    by 1.23% to 1.73%, and the fit above puts most of that in turn-to-turn noise for a bodyless
+    `GET` and a fixed-length `POST`, and leaves sixteen pipelined requests undecided); measured (one hosted
     self-comparison on 2026-11-28: across six readings per case on one runner, live growth
     spanned 0, 0 and 2,048 bytes, all within 16,384 bytes; this does not bound variation on
     other runners; the kit's
@@ -12587,9 +12593,10 @@ rules something out.
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
     or `App::own_http1` becomes the default, ending the rule that counts changes to code only a
-    server with the switch on runs; the placement reading before the default finds a workload
-    costing more than +1% in cycles that the counts of the pull requests counted under that rule
-    did not show, so reopen the rule; the kit's cases with the switch on are taken out, so a
+    server with the switch on runs; the placement reading before the default does not meet the
+    +1% margin its plan declares on a workload, or leaves one unresolved, so the rule is
+    reopened before the default changes and the counts of the pull requests counted under it
+    are where the cause is looked for; the kit's cases with the switch on are taken out, so a
     change to that connection is of the fifth kind again; or a pull request counted
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
@@ -12691,7 +12698,7 @@ rules something out.
     that runs only with the switch on, linked above, read against the rule at `c9f3d7c90` and
     the record of the request-body plans at `1160f8d10` and `ace12e5c2` in
     [Choice 78](#choice-own-http1), whose per-pair counts under `evidence/own-http1-bodies-2277`
-    were read again for the spread above (no new run).
+    were read again for the spread and the fit above (no new run).
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -14584,12 +14591,15 @@ rules something out.
 
     The placement run reads the tree that makes the connection the default, with bodies read
     here, the switch on against off, under a plan declared before the run
-    ([Choice 72](#choice-placement-runs)). It covers the request kinds counted under the rule
-    in [Choice 76](#choice-counted-or-measured), at least a bodyless `GET`, a fixed-length
-    `POST`, a chunked `POST`, sixteen pipelined requests, and a request with a browser's header
-    lines. The placement kit cannot time a protocol switch, so a switch's own cycles are not
-    read. The request-cost kit's [`switch-own` case](../bench/request-cost/README.md#the-cases)
-    stands for it in the counts, not in cycles.
+    ([Choice 72](#choice-placement-runs)), across placements whatever one build reads. The
+    plan declares its workloads before the run; for the request kinds counted under the rule
+    in [Choice 76](#choice-counted-or-measured), they include at least a bodyless `GET`, a
+    fixed-length `POST`, a chunked `POST`, sixteen pipelined requests, and a request with a
+    browser's header lines. The placement kit cannot time a protocol switch today, so this
+    reading has no workload for a switch's own cycles; the request-cost kit's
+    [`switch-own` case](../bench/request-cost/README.md#the-cases) counts a switch's
+    instructions. Whether the default waits for a way to time a switch, or goes ahead with that
+    count, is part of the default decision and is not decided here.
 
     The maintainer first made a placement reading of a request with a browser's header lines
     a condition on 2026-11-27 ([Choice 76](#choice-counted-or-measured)). The plan posted on
@@ -14944,7 +14954,7 @@ rules something out.
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
     probes are not one program; a placement reading with the switch on against off, on the tree
     that makes the connection the default or on another CPU model, no longer meets the +1% margin
-    on one of the three workloads above;
+    on one of the three workloads above, or on one that reading's plan declares;
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
     list; a browser sends a name on most requests that the list lacks, or no longer sends one
     it has; a front end named above changes the case it writes a name in; or hyper is fixed
