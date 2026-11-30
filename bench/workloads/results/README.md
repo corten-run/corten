@@ -20,7 +20,7 @@ checking the reported numbers, not native replay or qualification.
 | Fullstack browser | | | No verified result yet |
 | Client-heavy | [8b4e863b1](https://github.com/corten-run/corten/commit/8b4e863b15020d720b22d5cf1665f9ae16b2473a) | 2026-11-26 | [Browser journey timings](r87/client-heavy/report.md). Six contenders passed; action-level ranges, not an overall ranking. |
 | Live delivery | [424ff420c](https://github.com/corten-run/corten/commit/424ff420cdfdbbd0dc201f1b1da363a799c0c566) | 2026-11-28 | [Browser delivery and fan-out latency](r123/live-delivery/report.md). Eight adapters passed; one repeat, not a ranking. |
-| Recoverable live | | | No verified result yet |
+| Recoverable live | [c62fc7b4d](https://github.com/corten-run/corten/commit/c62fc7b4d52fe0e558af66f7786aad887e4120b7) | 2026-11-30 | [Recovery journeys and fan-out latency, CPU and memory](r151/recoverable-live/report.md). All 42 journeys passed; 20 of 21 fan-out cells passed. |
 | Hardening | [6345df88c](https://github.com/corten-run/corten/commit/6345df88c530fe7fcca7f10bab934aa324179de5) | 2026-11-27 to 2026-11-28 | [Timeout, limit and recovery outcomes](r112/hardening/report.md). All 108 cells observed; eight adapters met the scoped production checks. |
 
 On the current lean catalog page at 64 users, Corten served **26,962 pages/s** from the
