@@ -13,6 +13,8 @@ const workloadFilesForCortenOnly = new Set(["README.md", "CLOUD.md", "cloud-prod
   "cloud-failed-native.test.mjs", "cloud-fleet.test.mjs", "cloud-grouped-failure.test.mjs", "cloud-preplan-archive.test.mjs",
   "cloud-production.test.mjs", "cloud-provider-worker.test.mjs", "cloud-public-errors.test.mjs", "cloud-recovery.test.mjs",
   "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
+const fullstackCounterFiles = new Set(["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
+  .map(name => "bench/fullstack/" + name));
 const catalogShared = [...tooling, ".github/workflows/catalog.yml", "bench/load-tool.mjs",
   // The classic TypeScript compiler native replay's binding parser loads, and its package.
   "bench/typescript.mjs", "bench/package.json", "bench/package-lock.json",
@@ -46,7 +48,7 @@ export function selectScope(allApps, paths) {
   for (const path of paths) {
     if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
-    } else if (workloadFilesForCortenOnly.has(path) || path === "bench/catalog/README.md"
+    } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || path === "bench/catalog/README.md"
       || path === "bench/live/apps/corten/Cargo.lock" || path === "bench/marketplace/corten/Cargo.lock") {
       // Only Corten builds from the root context. Keep the harness and both JSON jobs.
       // Neighbors of the guide or locks can be shared parity drivers.

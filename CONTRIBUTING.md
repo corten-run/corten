@@ -158,7 +158,9 @@ The Catalog guide (`bench/catalog/README.md`), the workload overview
 the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
 app builds. This includes the listed cloud controller tests, which still run in
-`check:workloads`. Unlisted workload files can be shared parity inputs. Other files
+`check:workloads`. The Fullstack guide and the paired-counter files listed in the
+[Catalog guide](bench/catalog/README.md) have the same scope; the counter tests run in
+`npm run check`. Unlisted workload files can be shared parity inputs. Other files
 beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
