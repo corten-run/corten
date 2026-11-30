@@ -2496,9 +2496,9 @@ pub(crate) type OwnAnswer =
     crate::watch::Answer<crate::client::WithPeer<crate::h1::Apart<<Router as tower_service::Service<Request>>::Future>>>;
 
 /// The same service for a request of a server with [`App::own_http1`]: one Corten's own
-/// connection read ([`crate::h1`]), which has no body, or one hyper read once the connection was
-/// its ([`crate::h1::Handed`]). Its future has a type of its own so the one hyper polls on a
-/// server without is compiled as it is without this one.
+/// connection read ([`crate::h1`]), whose body that connection reads as the app asks for it, or
+/// one hyper read once the connection was its ([`crate::h1::Handed`]). Its future has a type of
+/// its own so the one hyper polls on a server without is compiled as it is without this one.
 impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<T> {
     type Response = http::Response<crate::watch::Answered>;
     type Error = Infallible;

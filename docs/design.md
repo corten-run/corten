@@ -14692,9 +14692,10 @@ rules something out.
     to its origin does not meet it. A second cost is smaller and by design: a connection handed
     to hyper holds 10,082 bytes while it waits where hyper's own holds 8,470, the task it began in
     and hyper's connection in an allocation of its own, which keeps a connection that is never
-    handed over at 7,423 (measured at `568aa8d1a`, when a request with a body was handed over;
-    since bodies are read here it is the cost of a switch, a `CONNECT` and an HTTP/1.0 client
-    that keeps its connection alone). The harness's attacks that send a body, whose connections
+    handed over at 7,423 (measured at `568aa8d1a`, when a request with a body, a switch and a
+    `CONNECT` were handed over too; since bodies, switches and `CONNECT` are answered here it is
+    the cost of an HTTP/1.0 client that keeps its connection alone, not read again since). The
+    harness's attacks that send a body, whose connections
     were hyper's from their first request then, show what reading bodies here changed: at
     `f02d8511f` huge-chunk peaked at 977 to 997 MiB against 905 to 939 and large-upload at 1,393
     to 1,577 against 1,286 to 1,535 (nine runs each), and four more of the nine such attacks
