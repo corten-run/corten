@@ -13391,7 +13391,26 @@ rules something out.
     That the two connections answer those requests alike rests on the crate's tests and the
     differential gate, not those placement runs. The runs predate both the header-name change,
     which takes `Host` by its bytes too and whose cost those runs do not read, and the reading
-    of bodies here (A request's body, below). Cycles with request bodies read here are still owed.
+    of bodies here (A request's body, below).
+
+    Two placement plans read the change with the switch on in both builds. On a Xeon Platinum
+    8168, [`own-http1-bodies-chunked`](https://github.com/corten-run/corten/pull/2277#issuecomment-7264412878)
+    compared `1160f8d10`, which hands the request to hyper, with `00d419ec5`, which reads it
+    here. A staged `POST` with a body sent in 18 one-byte chunks read -29.84% at the median
+    in cycles a request, bound -29.53%, at K = 28. It meets +1% and establishes the declared
+    10% reduction. It reads per-chunk handling, not bulk transfer, chunk extensions, trailers
+    or `Expect: 100-continue` on a chunked request.
+
+    On a Xeon Platinum 8280, [`own-http1-bodies`](https://github.com/corten-run/corten/pull/2277#issuecomment-7269787866)
+    compared `ace12e5c2` with `659be93f1`. With a two-byte fixed-length body, `post` read
+    -12.73% at the median, bound -12.20%, at K = 44, establishing the declared 3% reduction.
+    The bodyless `get` read +0.47%, bound +0.70%, at K = 37, and `pipeline` read -0.23%,
+    bound +0.18%, at K = 67. All three meet +1%; the `get` median is above zero, and its user
+    cycles rose, even though the total meets the margin. Neither bodyless workload declared
+    a reduction. No non-test file under `crates/` differs between `659be93f1` and `00d419ec5`,
+    checked with `git diff --stat`. The records are under `evidence/own-http1-bodies-2277`.
+    The readings do not cover large bodies, browser headers, memory, latency, throughput, TLS,
+    other CPU models or the switch on against off.
 
     **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
     request's head, calls the connection's service with it, writes the answer into one buffer and
@@ -13445,6 +13464,18 @@ rules something out.
     took, not what the peer read. That distinction is why the count meets the handler bound
     but does not lower the flood's peak: on the sockets traced the kernel kept taking full
     batches from a connection whose peer read nothing (below).
+
+    The count was also read in cycles, on a Xeon Platinum 8168, at `dfc2ea497` against
+    `91d438cab`, with the switch on in both builds. In the
+    [first plan's reading](https://github.com/corten-run/corten/pull/2387#issuecomment-7263976871),
+    `deep`, sixteen requests written together, read -0.80% at the median, bound -0.47%, at
+    K = 69; `shallow`, four together, +0.25%, bound +0.58%, at K = 28; and `get`, one at a time,
+    +0.12%, bound +0.44%, at K = 30. The `page` pilot at K = 100 was not eligible. The
+    [second plan's reading](https://github.com/corten-run/corten/pull/2387#issuecomment-7268879331)
+    took `page` alone with pilot K = 150 and read -0.06%, bound +0.62%, at K = 28. All four
+    meet +1%; neither plan declared a reduction. The records are under
+    `evidence/own-http1-ahead-2387`. These are bodyless workloads, not a reading of bodies,
+    browser headers, memory, latency, throughput or another CPU model.
 
     A
     handler can run for a request whose answer is never sent, where hyper would not have begun
@@ -14639,7 +14670,7 @@ rules something out.
     `main`, `db425e336` against `cbca34579`, and `c9b910952` and `ffb331816` against
     `e8734f929`; the counts with one of a round's changes taken out are of builds made for the
     count from `db425e336`, `c9b910952` and `ffb331816`, with the switch on, and are committed
-    nowhere; with bodies read here, no cycles or times taken);
+    nowhere; the body counts in this entry do not measure cycles or time);
     measured (what the listed names cost and save in the earlier probe at `7fd1cd46a` against
     `2f8984ddc`, with the switch off and on, every reading `compare.mjs` then named; scratch cases
     of one line more and of whole heads added to the kit for the count and committed nowhere,
@@ -14722,6 +14753,15 @@ rules something out.
     measured (the names' cycles across placements on a Xeon Platinum 8280, `own-http1-head-names`
     at `371e7aea5` and `24af1bcbf`, with the switch on in both builds, one gated run of each
     workload; records under the same tag, figures above);
+    measured (cycles a request across placements, with the switch on in both builds, one gated
+    run of each read workload and eight recorded pairs a placement: `own-http1-bodies-chunked`
+    at `1160f8d10` and `00d419ec5` on a Xeon Platinum 8168, and `own-http1-bodies` at
+    `ace12e5c2` and `659be93f1` on a Xeon Platinum 8280; records under
+    `evidence/own-http1-bodies-2277`, figures above);
+    measured (cycles a request across placements on a Xeon Platinum 8168, `own-http1-ahead`
+    and `own-http1-ahead-2` at `dfc2ea497` and `91d438cab` with the switch on in both builds,
+    one gated run of each read workload, with eight recorded pairs a placement; records under
+    `evidence/own-http1-ahead-2387`, figures above);
     measured (the gate's long run, seed 20261124, at `7fd1cd46a`, with up to two of 41 browser
     lines each request, every listed name in both spellings and five in others: 252,454 streams,
     252,272 answered alike, the app answering in 178,556 of them, 182 in the one listed class,
@@ -14949,7 +14989,12 @@ rules something out.
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
     2026-11-29 and ended on 2026-11-30, records under the same tag; 2026-11-30, the header names placement
     plan `own-http1-head-names` at `371e7aea5` and `24af1bcbf`, begun on 2026-11-29 and ended
-    on 2026-11-30, records under the same tag.
+    on 2026-11-30, records under the same tag;
+    2026-11-30, the placement plans `own-http1-bodies-chunked` at `1160f8d10` and `00d419ec5`,
+    and `own-http1-bodies` at `ace12e5c2` and `659be93f1`, records under
+    `evidence/own-http1-bodies-2277`;
+    2026-11-30, the placement plans `own-http1-ahead` and `own-http1-ahead-2` at `dfc2ea497`
+    and `91d438cab`, records under `evidence/own-http1-ahead-2387`.
 
 ## Rules
 

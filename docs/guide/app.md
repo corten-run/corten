@@ -414,8 +414,9 @@ for a two-byte `POST`, against hyper's 22,839 and 19. The same body sent as one 
 26,427 to 22,973 instructions, and a body of 2,000 one-byte chunks from 5,361,141 to 2,897,164.
 A waiting connection held 7,423 bytes against hyper's 8,471, after a request with a body as
 well as one without. [Choice 78](../design.md#choice-own-http1) gives the readings for the
-merged code. The separate placement runs measured cycles before the revised handoff and before
-bodies were read here. Neither set of measurements measures latency.
+merged code. The first placement runs predate the revised handoff and the reading of bodies
+here. Later plans measured cycles for a small fixed-length body, a body in small chunks and
+bodyless requests, and separately for the 16-answer flush limit. None measures latency.
 
 Corten's own connection now takes common browser header names by their bytes, without changing
 which names it accepts or how an app reads them. With the switch on in both builds,
