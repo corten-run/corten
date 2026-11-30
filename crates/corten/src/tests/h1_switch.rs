@@ -1090,6 +1090,49 @@ async fn a_websocket_101_keeps_the_subprotocol_its_route_selected() {
     }
 }
 
+/// A subprotocol is a token compared byte for byte with one the client offered: a value with
+/// space before or after it is not the offered token, and is the empty 500 on both connections
+/// (RFC 6455 4.2.2 has the server send one of the client's values). Empty members of the
+/// client's list are not values: one of the others can be selected, and an empty value cannot.
+#[tokio::test]
+async fn a_subprotocol_is_one_offered_token_exactly_and_empty_members_offer_none() {
+    for (offered, selected, accepted) in [
+        ("chat, superchat", " chat", false),
+        ("chat, superchat", "chat ", false),
+        ("chat, superchat", " chat ", false),
+        (", chat,, superchat ,", "superchat", true),
+        (", chat,, superchat ,", "chat", true),
+        (", chat,, superchat ,", "", false),
+        (",", "", false),
+    ] {
+        for own in [false, true] {
+            let (started, mut runs) = mpsc::unbounded_channel();
+            let route = get(move |upgrade: Upgrade| {
+                let started = started.clone();
+                async move {
+                    let switch = upgrade.websocket(move |_, _| async move { started.send(()).unwrap() })?;
+                    Ok::<_, crate::Error>(switch.header(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(selected)))
+                }
+            });
+            let server = Server::start(routes(Table::new().route("/switch", route)), own, None);
+            let mut client = server.client();
+            let fields = format!("Sec-WebSocket-Protocol: {offered}\r\n{KEY}");
+            client.write_all(ask("/switch", "websocket", &fields).as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            let case = format!("own={own}, {offered:?} {selected:?}: {answer}");
+            if accepted {
+                assert!(switching_to(&answer, "websocket"), "{case}");
+                assert!(answer.contains(&format!("\r\nsec-websocket-protocol: {selected}\r\n")), "{case}");
+            } else {
+                assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "{case}");
+            }
+            assert!(tail(&mut client).await.is_empty(), "{case}");
+            server.stop().await;
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), accepted.then_some(()), "{case}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_bodiless_switch_needs_no_continue_on_either_connection() {
     for own in [false, true] {
@@ -2125,5 +2168,56 @@ async fn a_committed_101_goes_without_a_body_or_framing_alike_on_both_connection
             server.stop().await;
         }
         assert_eq!(seen[0], seen[1], "{name}");
+    }
+}
+
+/// A request layer that removes the request's `Connection`, and the `upgrade` option with it,
+/// before the helper is taken leaves no switch to take, on both connections: `Upgrade` refuses
+/// the request with 400 and `Option<Upgrade>` is `None`; nothing starts, and the connection goes
+/// on to the next request.
+#[tokio::test]
+async fn a_request_layer_that_removes_the_upgrade_option_leaves_no_switch_to_take() {
+    let mut seen = Vec::new();
+    for own in [false, true] {
+        let (started, mut runs) = mpsc::unbounded_channel();
+        let work = move || {
+            let started = started.clone();
+            move |_: Stream, _: crate::Signal| async move { started.send(()).unwrap() }
+        };
+        let (required, optional) = (work.clone(), work);
+        let table = Table::new()
+            .route("/required", get(move |upgrade: Upgrade| std::future::ready(upgrade.switch(HeaderMap::new(), required()))))
+            .route(
+                "/optional",
+                get(move |upgrade: Option<Upgrade>| {
+                    let answer = match upgrade {
+                        Some(upgrade) => upgrade.switch(HeaderMap::new(), optional()).into(),
+                        None => crate::upgrade::SwitchOr::Answer("not asked"),
+                    };
+                    std::future::ready(Ok::<_, crate::Error>(answer))
+                }),
+            );
+        let app = routes(table).layer(tower::util::MapRequestLayer::new(|mut req: Request<Body>| {
+            req.headers_mut().remove(header::CONNECTION);
+            req
+        }));
+        let server = Server::start(app, own, None);
+        for (path, status) in [("/required", 400), ("/optional", 200)] {
+            let mut client = server.client();
+            client.write_all((ask(path, "echo", "") + SENTINEL).as_bytes()).await.unwrap();
+            let received = super::h1::undated(&tail(&mut client).await);
+            let text = String::from_utf8_lossy(&received).into_owned();
+            let statuses: Vec<_> = super::h1_fuzz::answers(&received).iter().map(|answer| answer.status).collect();
+            assert_eq!(statuses, [status, 200], "own={own}, {path}: {text:?}");
+            assert_eq!(text.contains("\r\n\r\nnot asked"), path == "/optional", "own={own}, {path}: {text:?}");
+            assert!(text.ends_with("\r\n\r\nsentinel answer"), "own={own}, {path}: {text:?}");
+            if own {
+                assert_eq!(received, seen.remove(0), "{path}");
+            } else {
+                seen.push(received);
+            }
+        }
+        server.stop().await;
+        assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None, "own={own}");
     }
 }
