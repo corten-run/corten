@@ -9271,9 +9271,10 @@ rules something out.
     glibc's allocator. So what would have it read again is now an app found giving answers that
     old, with a count under its own load and allocator that shows the buffer saving what
     callgrind counts. A reading after that would take more placements than the 30 that did not
-    resolve that answer ([design Choice 72](#choice-placement-runs) says how many, and on what
-    assumption), and its plan puts to its reviewer first whether a pass can make the form
-    against the sentence that a placement run declared after a single-build miss does not
+    resolve that answer ([Pull requests, item 2](../CONTRIBUTING.md#pull-requests) gives the sizing
+    rule and [design Choice 72](#choice-placement-runs) its assumptions), and its plan puts to
+    its reviewer first whether a pass can make the form against the sentence that a placement
+    run declared after a single-build miss does not
     clear it.
 
     Last checked: 2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test

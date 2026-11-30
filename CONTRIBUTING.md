@@ -1170,7 +1170,8 @@ establish a general ranking.
 
       **Balanced-phase blocks.** A workload's new plan may declare `"balancedPhase": true` before
       its pilot's first turn, with a link to the earlier ordinary pilot and its diagnostic and the
-      pilot record's SHA-256 in `phaseFrom`. With `--phase-from`, the kit verifies the same setup,
+      pilot record's SHA-256 in `phaseFrom`. Supply `--phase-from <ordinary pilot results dir>`
+      when resolving every non-dry balanced part, pilot or gated. The kit verifies the same setup,
       workload and R, eligibility, no K through 254 and a positive descriptive line-phase screen.
       The screen holds out one placement at a time and predicts its median with the arithmetic
       mean of the other medians in its ordered pad-phase cell. Each of the 16 cells needs at
@@ -1178,8 +1179,9 @@ establish a general ranking.
       predicting from the mean of all other medians regardless of phase. Replay re-verifies admission only
       if given the ordinary pilot results with `report.mjs --phase-from`; otherwise it labels the
       admission as recorded at resolution. The author cites the maintainer's approval; reviewers
-      check approval, publication before the first turn and no earlier binding
-      miss. A prior gated reading or binding single-build miss stands. K is 5 to 254 **blocks** per
+      check approval, publication before the first turn and no earlier binding miss.
+      Never run the candidate to choose the protocol. A prior gated reading or binding
+      single-build miss stands. K is 5 to 254 **blocks** per
       comparison, each four placement pairs. The change and its same-run A/A use the same pad
       pairs in the same seeded order; run both comparisons at each placement before moving on.
       The base uses list p, and the head and the A/A's second side use list q.
