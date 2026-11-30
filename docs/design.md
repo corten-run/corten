@@ -15248,6 +15248,12 @@ rules something out.
     long release gates with the totals of `2a533ef91` class by class (14 and 738 listed, none
     failed), and the `bench/request-cost` comparison against `2a533ef91` and `main` as it was
     that day, above;
+    2026-11-30, at `675f71469`: both test defaults, the public `shutdown` test and the standard
+    gate with the totals of `2a533ef91` class by class (14 listed, none failed). The long
+    release gate, run with four CPUs, gave the same totals class by class at `6b161ae5e` and at
+    `675f71469` (701 listed: 229, 1 of them held by a replay, 8, 58, 290 and 116; none failed),
+    37 fewer than the canonical 738 in the class of a refusal behind an unused Upgrade, so the
+    canonical totals were not read again this round;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
