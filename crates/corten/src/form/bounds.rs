@@ -876,28 +876,35 @@ macro_rules! float {
 }
 float!(f32, f64);
 
+// A grid operand of at most six decimal digits. Scaling a binary32 by 1000
+// is exact in binary64. Pick the nearest integer, then prove it reads back as v.
+fn grid_thousandths(v: f32) -> Option<i32> {
+    if v.abs() >= 1000.0 {
+        return None;
+    }
+    let n = (f64::from(v) * 1000.0 + 0.5_f64.copysign(f64::from(v))) as i32;
+    (n.unsigned_abs() < 1_000_000 && (n as f32) / 1000.0 == v).then_some(n)
+}
+
 fn adjusted_f32_max(max: f32, min: f32, step: f32) -> Option<Buf> {
-    if !(min < max && step > 0.0) || (min.fract() == 0.0 && step == 1.0 && max.fract() == 0.0) {
+    if !(min < max && step > 0.0) || (step == 1.0 && min.fract() == 0.0 && max.fract() == 0.0) {
         return None;
     }
     // On an ordinary grid, prove the existing maximum usable before formatting
     // any decimals. Restrict the scaled operands to at most six decimal digits:
     // the integer and the divisor are exact f32s and the division must round back.
-    fn thousandths(v: f32) -> Option<i32> {
-        let n = (v * 1000.0).round() as i32;
-        (n.unsigned_abs() < 1_000_000 && (n as f32) / 1000.0 == v).then_some(n)
-    }
     if max.abs() < 16_777_216.0 {
-        if let (Some(lo), Some(gap)) = (thousandths(min), thousandths(step)) {
+        if let (Some(lo), Some(gap)) = (grid_thousandths(min), grid_thousandths(step)) {
             // Every such grid point below 1000 in magnitude is itself a shortest decimal.
             if max.abs() < 1000.0 {
                 return None;
             }
-            if max.fract() == 0.0 {
+            let integer = max as i32;
+            if integer as f32 == max {
                 // The shortest cap is the exact integer. If the lower point is
                 // inside its rounding interval, it is already admissible. Strict
                 // comparison leaves exact midpoint ties to the decimal reader.
-                let distance = (i64::from(max as i32) * 1000 - i64::from(lo)) % i64::from(gap);
+                let distance = (i64::from(integer) * 1000 - i64::from(lo)) % i64::from(gap);
                 let half = (f64::from(max) - f64::from(max.next_down())) * 500.0;
                 if (distance as f64) < half {
                     return None;
@@ -1304,6 +1311,19 @@ mod tests {
         let legal_tie = Bounds::new(0.03125_f32, even).step(0.25);
         assert_eq!(legal_tie.read(&Entry::typed("1000000.53125")), Some(even));
         assert_eq!(adjusted_f32_max(even, legal_tie.min, legal_tie.step).unwrap().as_ref(), "1000000.53125");
+    }
+
+    #[test]
+    fn grid_thousandths_recovers_every_short_operand_and_refuses_adjacent_floats() {
+        for n in -999_999..=999_999 {
+            let v = (n as f32) / 1000.0;
+            assert_eq!(grid_thousandths(v), Some(n));
+            assert_eq!(grid_thousandths(v.next_down()), None);
+            assert_eq!(grid_thousandths(v.next_up()), None);
+        }
+        for v in [-1000.0, 1000.0, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            assert_eq!(grid_thousandths(v), None);
+        }
     }
 
     #[test]
