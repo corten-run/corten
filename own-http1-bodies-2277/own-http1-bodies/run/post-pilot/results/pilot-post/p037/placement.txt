@@ -1,0 +1,8 @@
+comparison pilot-post placement 37 workload post
+A base-p32832 f7e0a1c0561bdfdf3da04c22aa06457c01dfe803eb008e31eaa2c54ccf42edac
+B base-p33296 eec3154a68c636c601cf4ddd8652f93bd404e652b503ee33703105377acca955
+run 02642973-23cd-4e6b-b1a9-f959f9093159
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 89
+started 2026-11-29T17:50:11Z
+ended 2026-11-29T17:51:27Z

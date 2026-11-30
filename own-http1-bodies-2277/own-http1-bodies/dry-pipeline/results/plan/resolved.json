@@ -1,0 +1,218 @@
+{
+ "name": "own-http1-bodies",
+ "part": "gated",
+ "workload": "pipeline",
+ "dry": {
+  "K": 6,
+  "R": 2,
+  "seconds": 1
+ },
+ "K": 6,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 2,
+ "seconds": 1,
+ "seed": 2026112923,
+ "rank": 6,
+ "lowerRank": 1,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    2,
+    2,
+    1,
+    1
+   ],
+   "pageQuarters": [
+    2,
+    1,
+    2,
+    1
+   ],
+   "pages": [
+    1,
+    0,
+    1,
+    1,
+    0,
+    1,
+    1,
+    0,
+    0,
+    1
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    4,
+    2,
+    0,
+    0
+   ],
+   "pageQuarters": [
+    1,
+    1,
+    2,
+    2
+   ],
+   "pages": [
+    1,
+    0,
+    1,
+    1,
+    0,
+    1,
+    1,
+    0,
+    0,
+    1
+   ],
+   "min": 2192,
+   "max": 38336
+  },
+  "linePairCombos": 6,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664
+  ],
+  "distinctDiffs": 6,
+  "diffQuarters": [
+   1,
+   2,
+   2,
+   1
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-pipeline",
+  "change-pipeline"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-pipeline",
+   "i": 5
+  },
+  {
+   "seq": 2,
+   "comparison": "change-pipeline",
+   "i": 5
+  },
+  {
+   "seq": 3,
+   "comparison": "change-pipeline",
+   "i": 4
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-pipeline",
+   "i": 4
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-pipeline",
+   "i": 1
+  },
+  {
+   "seq": 6,
+   "comparison": "change-pipeline",
+   "i": 1
+  },
+  {
+   "seq": 7,
+   "comparison": "change-pipeline",
+   "i": 3
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-pipeline",
+   "i": 3
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-pipeline",
+   "i": 2
+  },
+  {
+   "seq": 10,
+   "comparison": "change-pipeline",
+   "i": 2
+  },
+  {
+   "seq": 11,
+   "comparison": "change-pipeline",
+   "i": 6
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-pipeline",
+   "i": 6
+  }
+ ],
+ "base": "ace12e5c2efabbdc8033f9062724eb062ce9f025",
+ "head": "659be93f1d2110c2a646877c865fab4029051025",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "Kind 2: sixteen bodyless GETs pipelined in one write to the shortest unstaged route, stressing the shared connection's read/write batching. Read only for the +1% margin, no floor.",
+ "plan": "032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e",
+ "inputs": "997e709b468f8913d79a9781f78768e5df7e6d640e170fbcb4e7794d213617bb",
+ "sized": null,
+ "request": {
+  "path": "/pipeline",
+  "batch": 16,
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release --features own-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

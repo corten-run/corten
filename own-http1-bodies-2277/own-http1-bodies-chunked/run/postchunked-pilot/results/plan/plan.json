@@ -1,0 +1,36 @@
+{
+  "plan": 1,
+  "name": "own-http1-bodies-chunked",
+  "base": "1160f8d104cd359027235aad08c0200ad3c22958",
+  "head": "00d419ec57e274524560bfbfff5bde158cf106c8",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.0",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release --features own-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api"
+  },
+  "host": { "cpuModel": null, "cpus": { "server": 2, "load": [4, 5], "driver": 7 } },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 8,
+  "placementSeconds": 600,
+  "pilot": { "K": 100 },
+  "workloads": [
+    {
+      "name": "postchunked",
+      "declared": "Kind 5: post-chunked, one staged POST at a time per connection, with 18 one-byte chunks. Reads per-chunk handling, not bulk body transfer. Read the +1% margin, no floor, and a 10% smallest worthwhile reduction in cycles per request.",
+      "request": {
+        "path": "/baseline11?a=1&b=2",
+        "method": "POST",
+        "headers": ["Host: localhost:18081", "Content-Type: text/plain"],
+        "body": "123456789123456789",
+        "chunked": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        "batch": 1
+      },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112924,
+      "reads": ["margin", "reduction"], "reduction": 0.10, "recordsSpread": false
+    }
+  ]
+}

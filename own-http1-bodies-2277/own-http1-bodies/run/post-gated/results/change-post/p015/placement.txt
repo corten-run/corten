@@ -1,0 +1,8 @@
+comparison change-post placement 15 workload post
+A base-p10720 9ca0c60ff25c9371a24402c3e8200b36f991acd0711c4d4ce87b39790376e01e
+B head-p10720 b5bddd020940afd9bdd283eb0750fd0e809bbfd8cf051611111cca82efc8ba0a
+run 81712281-66de-426f-a64d-1badd3700247
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 19
+started 2026-11-29T18:36:49Z
+ended 2026-11-29T18:38:06Z

@@ -1,0 +1,25 @@
+writev(10, [{iov_base="HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-security-policy: default-src 'none'; frame-ancestors 'none'\r\nx-content-type-options: nosniff\r\nreferrer-policy: strict-origin-when-cross-origin\r\nx-frame-options: DENY\r\ncross-origin-opener-policy: same-origin\r\ncache-control: private, no-cache\r\nvary: accept-encoding\r\ncontent-length: 2\r\ndate: Sun, 29 Nov 2026 15:38:09 GMT\r\n\r\n", iov_len=389}, {iov_base="23", iov_len=2}], 2) = 391
+<tokio::net::tcp::stream::TcpStream>::poll_write_vectored_priv
+tokio.72b0cec7550aa504-cgu.0:?
+<hyper::proto::h1::io::Buffered<hyper_util::rt::tokio::TokioIo<corten::h1::handoff::Rewound<corten::watch::Watched<corten::h1::handoff::Apart<tokio::net::tcp::stream::TcpStream>>>>, hyper::proto::h1::encode::EncodedBuf<corten::h1::handoff::HandedData>>>::poll_flush
+probe.233b2bab866700a7-cgu.0:?
+<hyper::proto::h1::dispatch::Dispatcher<hyper::proto::h1::dispatch::Server<corten::h1::handoff::Handed<corten::app::Connection>, hyper::body::incoming::Incoming>, corten::h1::handoff::HandedBody, hyper_util::rt::tokio::TokioIo<corten::h1::handoff::Rewound<corten::watch::Watched<corten::h1::handoff::Apart<tokio::net::tcp::stream::TcpStream>>>>, hyper::proto::h1::role::Server>>::poll_flush
+probe.233b2bab866700a7-cgu.0:?
+<hyper::server::conn::http1::UpgradeableConnection<hyper_util::rt::tokio::TokioIo<corten::h1::handoff::Rewound<corten::watch::Watched<corten::h1::handoff::Apart<tokio::net::tcp::stream::TcpStream>>>>, corten::h1::handoff::Handed<corten::app::Connection>> as core::future::future::Future>::poll
+probe.233b2bab866700a7-cgu.0:?
+tokio::runtime::task::raw::poll::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<corten::app::serve_listener<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, ()>::{closure#0}::{closure#1}, tokio::net::tcp::stream::TcpStream, ()>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>
+probe.233b2bab866700a7-cgu.0:?
+<tokio::runtime::scheduler::current_thread::Context>::run_task
+??:?
+probe::main
+probe.233b2bab866700a7-cgu.0:?
+std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>, core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>>
+probe.233b2bab866700a7-cgu.0:?
+std::rt::lang_start::<core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>>::{closure#0}
+probe.233b2bab866700a7-cgu.0:?
+std::rt::lang_start_internal
+??:?
+main
+??:?
+_start
+??:?

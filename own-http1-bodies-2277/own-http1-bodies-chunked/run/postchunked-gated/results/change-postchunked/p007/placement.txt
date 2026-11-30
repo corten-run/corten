@@ -1,0 +1,8 @@
+comparison change-postchunked placement 7 workload postchunked
+A base-p35808 dd5fbc051e002ed15efde2ffc5943021393b6c41b887002ab7571675d081afb7
+B head-p35808 f794bc7ba4f06a3d52d9922cbeaf0e70ec46fe2e92a1b091d2ec11dae7089deb
+run b0420627-414d-4dfc-ba4a-5343db13228c
+plan 5507f698f884ac32382dcbd2acf5f284f7627b447e12b30e32855670f8b215c1
+seq 31
+started 2026-11-29T22:11:55Z
+ended 2026-11-29T22:13:13Z

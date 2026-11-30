@@ -1,0 +1,18 @@
+== run a71da3ea-c4b7-4235-997e-7e482e8e14f0: gated get, plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e; verify start 15:41:29
+verify: 18 placements answer as their unpadded binary
+== turns start 15:41:55; 12 placements to run
+1 aa-get p003 ok 15:42:09
+2 change-get p003 ok 15:42:23
+3 change-get p006 ok 15:42:37
+4 aa-get p006 ok 15:42:52
+5 aa-get p001 ok 15:43:06
+6 change-get p001 ok 15:43:20
+7 change-get p004 ok 15:43:35
+8 aa-get p004 ok 15:43:49
+9 aa-get p002 ok 15:44:03
+10 change-get p002 ok 15:44:18
+11 change-get p005 ok 15:44:32
+12 aa-get p005 ok 15:44:46
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

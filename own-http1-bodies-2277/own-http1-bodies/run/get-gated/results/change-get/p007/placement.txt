@@ -1,0 +1,8 @@
+comparison change-get placement 7 workload get
+A base-p35808 d40f0ad9f0fc9b9b97f5c1603118b71c17e825544067c63de94167a9e3aaadad
+B head-p35808 53e1d36d2861b264b774f663b5af2a77e5d97f5bc1150a8c4eeb070b1fe8806f
+run 49c171f7-d87c-46b3-9193-3204aa38d6ab
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 11
+started 2026-11-29T22:41:13Z
+ended 2026-11-29T22:42:30Z

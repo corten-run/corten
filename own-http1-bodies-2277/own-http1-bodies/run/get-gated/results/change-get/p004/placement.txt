@@ -1,0 +1,8 @@
+comparison change-get placement 4 workload get
+A base-p40624 9082756174a5285abfa0c993d4f4d6c10a7a0abc195f34e2018be2b357205df9
+B head-p40624 bfe0d3e4bf8a43a962d2d12507281337414fcdb4754a6eaad81fbee2a078f4f3
+run 49c171f7-d87c-46b3-9193-3204aa38d6ab
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 62
+started 2026-11-29T23:46:47Z
+ended 2026-11-29T23:48:05Z

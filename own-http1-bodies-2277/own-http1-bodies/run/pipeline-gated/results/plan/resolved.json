@@ -1,0 +1,1027 @@
+{
+ "name": "own-http1-bodies",
+ "part": "gated",
+ "workload": "pipeline",
+ "dry": null,
+ "K": 67,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026112923,
+ "rank": 41,
+ "lowerRank": 27,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944,
+  37648,
+  11488,
+  22192,
+  32832,
+  6672,
+  17376,
+  32176,
+  1856,
+  12560,
+  27360,
+  38064,
+  11840,
+  22544,
+  33248,
+  7088,
+  17728,
+  32528,
+  2272,
+  12976,
+  27712,
+  38416,
+  12256,
+  22960,
+  33600,
+  7440,
+  18144,
+  28848,
+  2624,
+  13328,
+  28128,
+  38832,
+  8512,
+  23312,
+  34016
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424,
+  27008,
+  14400,
+  832,
+  29200,
+  16656,
+  7248,
+  35664,
+  23072,
+  9504,
+  37920,
+  25440,
+  12848,
+  3376,
+  31856,
+  19312,
+  5696,
+  34240,
+  21632,
+  16256,
+  40592,
+  27984,
+  14480,
+  1936,
+  30304,
+  16736,
+  4192,
+  36768,
+  23152,
+  10608,
+  39088,
+  25520,
+  12928,
+  512,
+  28864
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    17,
+    17,
+    17,
+    16
+   ],
+   "pageQuarters": [
+    17,
+    17,
+    17,
+    16
+   ],
+   "pages": [
+    7,
+    6,
+    7,
+    7,
+    6,
+    7,
+    7,
+    6,
+    7,
+    7
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    19,
+    16,
+    16,
+    16
+   ],
+   "pageQuarters": [
+    19,
+    14,
+    18,
+    16
+   ],
+   "pages": [
+    7,
+    6,
+    6,
+    8,
+    6,
+    7,
+    7,
+    7,
+    6,
+    7
+   ],
+   "min": 512,
+   "max": 40592
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192,
+   1648,
+   2912,
+   3216,
+   464,
+   1792,
+   2160,
+   3488,
+   736,
+   1040,
+   2368,
+   3760,
+   1008,
+   1312,
+   2704,
+   4032,
+   256,
+   1712,
+   2976,
+   3280,
+   592,
+   1856,
+   2224,
+   3552,
+   800,
+   1104,
+   2432,
+   3824,
+   48,
+   1376,
+   2768,
+   3072,
+   320,
+   1776,
+   3040
+  ],
+  "distinctDiffs": 67,
+  "diffQuarters": [
+   17,
+   17,
+   17,
+   16
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-pipeline",
+  "change-pipeline"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-pipeline",
+   "i": 58
+  },
+  {
+   "seq": 2,
+   "comparison": "change-pipeline",
+   "i": 58
+  },
+  {
+   "seq": 3,
+   "comparison": "change-pipeline",
+   "i": 3
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-pipeline",
+   "i": 3
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-pipeline",
+   "i": 42
+  },
+  {
+   "seq": 6,
+   "comparison": "change-pipeline",
+   "i": 42
+  },
+  {
+   "seq": 7,
+   "comparison": "change-pipeline",
+   "i": 65
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-pipeline",
+   "i": 65
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-pipeline",
+   "i": 32
+  },
+  {
+   "seq": 10,
+   "comparison": "change-pipeline",
+   "i": 32
+  },
+  {
+   "seq": 11,
+   "comparison": "change-pipeline",
+   "i": 44
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-pipeline",
+   "i": 44
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-pipeline",
+   "i": 19
+  },
+  {
+   "seq": 14,
+   "comparison": "change-pipeline",
+   "i": 19
+  },
+  {
+   "seq": 15,
+   "comparison": "change-pipeline",
+   "i": 50
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-pipeline",
+   "i": 50
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-pipeline",
+   "i": 43
+  },
+  {
+   "seq": 18,
+   "comparison": "change-pipeline",
+   "i": 43
+  },
+  {
+   "seq": 19,
+   "comparison": "change-pipeline",
+   "i": 24
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-pipeline",
+   "i": 24
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-pipeline",
+   "i": 25
+  },
+  {
+   "seq": 22,
+   "comparison": "change-pipeline",
+   "i": 25
+  },
+  {
+   "seq": 23,
+   "comparison": "change-pipeline",
+   "i": 23
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-pipeline",
+   "i": 23
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-pipeline",
+   "i": 14
+  },
+  {
+   "seq": 26,
+   "comparison": "change-pipeline",
+   "i": 14
+  },
+  {
+   "seq": 27,
+   "comparison": "change-pipeline",
+   "i": 33
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-pipeline",
+   "i": 33
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-pipeline",
+   "i": 60
+  },
+  {
+   "seq": 30,
+   "comparison": "change-pipeline",
+   "i": 60
+  },
+  {
+   "seq": 31,
+   "comparison": "change-pipeline",
+   "i": 8
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-pipeline",
+   "i": 8
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-pipeline",
+   "i": 35
+  },
+  {
+   "seq": 34,
+   "comparison": "change-pipeline",
+   "i": 35
+  },
+  {
+   "seq": 35,
+   "comparison": "change-pipeline",
+   "i": 17
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-pipeline",
+   "i": 17
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-pipeline",
+   "i": 28
+  },
+  {
+   "seq": 38,
+   "comparison": "change-pipeline",
+   "i": 28
+  },
+  {
+   "seq": 39,
+   "comparison": "change-pipeline",
+   "i": 57
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-pipeline",
+   "i": 57
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-pipeline",
+   "i": 53
+  },
+  {
+   "seq": 42,
+   "comparison": "change-pipeline",
+   "i": 53
+  },
+  {
+   "seq": 43,
+   "comparison": "change-pipeline",
+   "i": 55
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-pipeline",
+   "i": 55
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-pipeline",
+   "i": 61
+  },
+  {
+   "seq": 46,
+   "comparison": "change-pipeline",
+   "i": 61
+  },
+  {
+   "seq": 47,
+   "comparison": "change-pipeline",
+   "i": 26
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-pipeline",
+   "i": 26
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-pipeline",
+   "i": 7
+  },
+  {
+   "seq": 50,
+   "comparison": "change-pipeline",
+   "i": 7
+  },
+  {
+   "seq": 51,
+   "comparison": "change-pipeline",
+   "i": 47
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-pipeline",
+   "i": 47
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-pipeline",
+   "i": 16
+  },
+  {
+   "seq": 54,
+   "comparison": "change-pipeline",
+   "i": 16
+  },
+  {
+   "seq": 55,
+   "comparison": "change-pipeline",
+   "i": 59
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-pipeline",
+   "i": 59
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-pipeline",
+   "i": 18
+  },
+  {
+   "seq": 58,
+   "comparison": "change-pipeline",
+   "i": 18
+  },
+  {
+   "seq": 59,
+   "comparison": "change-pipeline",
+   "i": 20
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-pipeline",
+   "i": 20
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-pipeline",
+   "i": 13
+  },
+  {
+   "seq": 62,
+   "comparison": "change-pipeline",
+   "i": 13
+  },
+  {
+   "seq": 63,
+   "comparison": "change-pipeline",
+   "i": 38
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-pipeline",
+   "i": 38
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-pipeline",
+   "i": 51
+  },
+  {
+   "seq": 66,
+   "comparison": "change-pipeline",
+   "i": 51
+  },
+  {
+   "seq": 67,
+   "comparison": "change-pipeline",
+   "i": 52
+  },
+  {
+   "seq": 68,
+   "comparison": "aa-pipeline",
+   "i": 52
+  },
+  {
+   "seq": 69,
+   "comparison": "aa-pipeline",
+   "i": 36
+  },
+  {
+   "seq": 70,
+   "comparison": "change-pipeline",
+   "i": 36
+  },
+  {
+   "seq": 71,
+   "comparison": "change-pipeline",
+   "i": 45
+  },
+  {
+   "seq": 72,
+   "comparison": "aa-pipeline",
+   "i": 45
+  },
+  {
+   "seq": 73,
+   "comparison": "aa-pipeline",
+   "i": 64
+  },
+  {
+   "seq": 74,
+   "comparison": "change-pipeline",
+   "i": 64
+  },
+  {
+   "seq": 75,
+   "comparison": "change-pipeline",
+   "i": 29
+  },
+  {
+   "seq": 76,
+   "comparison": "aa-pipeline",
+   "i": 29
+  },
+  {
+   "seq": 77,
+   "comparison": "aa-pipeline",
+   "i": 4
+  },
+  {
+   "seq": 78,
+   "comparison": "change-pipeline",
+   "i": 4
+  },
+  {
+   "seq": 79,
+   "comparison": "change-pipeline",
+   "i": 9
+  },
+  {
+   "seq": 80,
+   "comparison": "aa-pipeline",
+   "i": 9
+  },
+  {
+   "seq": 81,
+   "comparison": "aa-pipeline",
+   "i": 40
+  },
+  {
+   "seq": 82,
+   "comparison": "change-pipeline",
+   "i": 40
+  },
+  {
+   "seq": 83,
+   "comparison": "change-pipeline",
+   "i": 37
+  },
+  {
+   "seq": 84,
+   "comparison": "aa-pipeline",
+   "i": 37
+  },
+  {
+   "seq": 85,
+   "comparison": "aa-pipeline",
+   "i": 31
+  },
+  {
+   "seq": 86,
+   "comparison": "change-pipeline",
+   "i": 31
+  },
+  {
+   "seq": 87,
+   "comparison": "change-pipeline",
+   "i": 66
+  },
+  {
+   "seq": 88,
+   "comparison": "aa-pipeline",
+   "i": 66
+  },
+  {
+   "seq": 89,
+   "comparison": "aa-pipeline",
+   "i": 12
+  },
+  {
+   "seq": 90,
+   "comparison": "change-pipeline",
+   "i": 12
+  },
+  {
+   "seq": 91,
+   "comparison": "change-pipeline",
+   "i": 48
+  },
+  {
+   "seq": 92,
+   "comparison": "aa-pipeline",
+   "i": 48
+  },
+  {
+   "seq": 93,
+   "comparison": "aa-pipeline",
+   "i": 30
+  },
+  {
+   "seq": 94,
+   "comparison": "change-pipeline",
+   "i": 30
+  },
+  {
+   "seq": 95,
+   "comparison": "change-pipeline",
+   "i": 5
+  },
+  {
+   "seq": 96,
+   "comparison": "aa-pipeline",
+   "i": 5
+  },
+  {
+   "seq": 97,
+   "comparison": "aa-pipeline",
+   "i": 63
+  },
+  {
+   "seq": 98,
+   "comparison": "change-pipeline",
+   "i": 63
+  },
+  {
+   "seq": 99,
+   "comparison": "change-pipeline",
+   "i": 6
+  },
+  {
+   "seq": 100,
+   "comparison": "aa-pipeline",
+   "i": 6
+  },
+  {
+   "seq": 101,
+   "comparison": "aa-pipeline",
+   "i": 15
+  },
+  {
+   "seq": 102,
+   "comparison": "change-pipeline",
+   "i": 15
+  },
+  {
+   "seq": 103,
+   "comparison": "change-pipeline",
+   "i": 62
+  },
+  {
+   "seq": 104,
+   "comparison": "aa-pipeline",
+   "i": 62
+  },
+  {
+   "seq": 105,
+   "comparison": "aa-pipeline",
+   "i": 10
+  },
+  {
+   "seq": 106,
+   "comparison": "change-pipeline",
+   "i": 10
+  },
+  {
+   "seq": 107,
+   "comparison": "change-pipeline",
+   "i": 11
+  },
+  {
+   "seq": 108,
+   "comparison": "aa-pipeline",
+   "i": 11
+  },
+  {
+   "seq": 109,
+   "comparison": "aa-pipeline",
+   "i": 41
+  },
+  {
+   "seq": 110,
+   "comparison": "change-pipeline",
+   "i": 41
+  },
+  {
+   "seq": 111,
+   "comparison": "change-pipeline",
+   "i": 27
+  },
+  {
+   "seq": 112,
+   "comparison": "aa-pipeline",
+   "i": 27
+  },
+  {
+   "seq": 113,
+   "comparison": "aa-pipeline",
+   "i": 54
+  },
+  {
+   "seq": 114,
+   "comparison": "change-pipeline",
+   "i": 54
+  },
+  {
+   "seq": 115,
+   "comparison": "change-pipeline",
+   "i": 39
+  },
+  {
+   "seq": 116,
+   "comparison": "aa-pipeline",
+   "i": 39
+  },
+  {
+   "seq": 117,
+   "comparison": "aa-pipeline",
+   "i": 46
+  },
+  {
+   "seq": 118,
+   "comparison": "change-pipeline",
+   "i": 46
+  },
+  {
+   "seq": 119,
+   "comparison": "change-pipeline",
+   "i": 56
+  },
+  {
+   "seq": 120,
+   "comparison": "aa-pipeline",
+   "i": 56
+  },
+  {
+   "seq": 121,
+   "comparison": "aa-pipeline",
+   "i": 22
+  },
+  {
+   "seq": 122,
+   "comparison": "change-pipeline",
+   "i": 22
+  },
+  {
+   "seq": 123,
+   "comparison": "change-pipeline",
+   "i": 34
+  },
+  {
+   "seq": 124,
+   "comparison": "aa-pipeline",
+   "i": 34
+  },
+  {
+   "seq": 125,
+   "comparison": "aa-pipeline",
+   "i": 1
+  },
+  {
+   "seq": 126,
+   "comparison": "change-pipeline",
+   "i": 1
+  },
+  {
+   "seq": 127,
+   "comparison": "change-pipeline",
+   "i": 2
+  },
+  {
+   "seq": 128,
+   "comparison": "aa-pipeline",
+   "i": 2
+  },
+  {
+   "seq": 129,
+   "comparison": "aa-pipeline",
+   "i": 49
+  },
+  {
+   "seq": 130,
+   "comparison": "change-pipeline",
+   "i": 49
+  },
+  {
+   "seq": 131,
+   "comparison": "change-pipeline",
+   "i": 21
+  },
+  {
+   "seq": 132,
+   "comparison": "aa-pipeline",
+   "i": 21
+  },
+  {
+   "seq": 133,
+   "comparison": "aa-pipeline",
+   "i": 67
+  },
+  {
+   "seq": 134,
+   "comparison": "change-pipeline",
+   "i": 67
+  }
+ ],
+ "base": "ace12e5c2efabbdc8033f9062724eb062ce9f025",
+ "head": "659be93f1d2110c2a646877c865fab4029051025",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "Kind 2: sixteen bodyless GETs pipelined in one write to the shortest unstaged route, stressing the shared connection's read/write batching. Read only for the +1% margin, no floor.",
+ "plan": "032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e",
+ "inputs": "997e709b468f8913d79a9781f78768e5df7e6d640e170fbcb4e7794d213617bb",
+ "sized": {
+  "from": "6dd35514-d289-4246-b526-0510b074bd20",
+  "K": 67,
+  "models": [
+   "normal",
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "normal",
+    "failing": 8571,
+    "rank": 41
+   },
+   {
+    "model": "smoothed",
+    "failing": 9341,
+    "rank": 41
+   }
+  ],
+  "model": "Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz"
+ },
+ "request": {
+  "path": "/pipeline",
+  "batch": 16,
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release --features own-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

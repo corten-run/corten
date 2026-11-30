@@ -1,0 +1,8 @@
+comparison change-get placement 11 workload get
+A base-p736 0cad3482bbb132927ef97015efb053fbebe23b126ac0641747ba0ea907ba374b
+B head-p736 a453880675c73d8e9b7d568b07d8af8aaffebebb6ec612b3d7d7239fd488d31a
+run 49c171f7-d87c-46b3-9193-3204aa38d6ab
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 47
+started 2026-11-29T23:27:30Z
+ended 2026-11-29T23:28:47Z

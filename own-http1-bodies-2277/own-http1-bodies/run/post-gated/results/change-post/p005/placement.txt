@@ -1,0 +1,8 @@
+comparison change-post placement 5 workload post
+A base-p10304 22a9aa0d3acdeae6bca71621168832ab0514fd384b13ddc6f1e31b939ae12893
+B head-p10304 f2a48edccadd36a5f300acf09909b1f7e577b18d70c51c0ea68fc79378f1452d
+run 81712281-66de-426f-a64d-1badd3700247
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 2
+started 2026-11-29T18:15:10Z
+ended 2026-11-29T18:16:26Z

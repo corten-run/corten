@@ -1,0 +1,39 @@
+plan own-http1-bodies-chunked, sha256 5507f698f884ac32382dcbd2acf5f284f7627b447e12b30e32855670f8b215c1: base 1160f8d104cd359027235aad08c0200ad3c22958, head 00d419ec57e274524560bfbfff5bde158cf106c8
+sizing: K = 5: smoothed 173848 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: smoothed 182593 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: smoothed 188391 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: smoothed 134799 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: smoothed 149110 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: smoothed 160525 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: smoothed 102164 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: smoothed 116558 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: smoothed 64914 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 14: smoothed 77825 (the 11th) failing draws of 200000, against at most 10000
+sizing: K = 15: smoothed 90753 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 16: smoothed 49776 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 17: smoothed 59812 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 18: smoothed 31331 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 19: smoothed 38413 (the 14th) failing draws of 200000, against at most 10000
+sizing: K = 20: smoothed 46596 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 21: smoothed 24505 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 22: smoothed 30223 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 23: smoothed 15605 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 24: smoothed 19430 (the 17th) failing draws of 200000, against at most 10000
+sizing: K = 25: smoothed 23924 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 26: smoothed 12523 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 27: smoothed 15807 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 28: smoothed 8180 (the 19th) failing draws of 200000, against at most 10000
+sizing from pilot-postchunked of run bebc6694-52a0-4db9-a1c9-a6b7705f7763 (plan 5507f698f884ac32382dcbd2acf5f284f7627b447e12b30e32855670f8b215c1): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 0.134, p 0.133; Spearman's correlation with run order rho 0.035, p 0.734; zero inside -0.19% to +0.33%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 1.33%; Shapiro-Wilk p 6.1e-5, Anderson-Darling p 2.8e-4; models kept: smoothed
+K = 28, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): smoothed 8180 (the 19th); at the K's before it: 25: smoothed 23924 (the 18th); 26: smoothed 12523 (the 18th); 27: smoothed 15807 (the 19th)
+gated postchunked: K = 28 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-postchunked and change-postchunked
+thresholds: the margin (+1%, no floor): read by this run; a smallest worthwhile reduction of 10.00%: read by this run
+the A/A records no placement spread
+the bound is the 19th smallest of the 28 placement medians, the lower bound the 10th; the order is drawn from seed 2026112924
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088 15888 26592 37296 11072 21776 36576 6320
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096 11408 37584 26896 16224 1440 31712 16928
+56 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 7, 7, 7, 7, by quarter of a page: 7, 7, 8, 6; q: 8, 8, 8, 4 and 7, 7, 7, 7
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 28 distinct values, 7, 7, 7, 7 by quarter of a page (at least 3 asked in each)
+inputs: sha256 e0df9757ef513ef8eceeb0c58caa4bee0b9b8499e87aaf0dbd9acccc0afc905e over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/cycles-chunked/run/postchunked-gated/plan

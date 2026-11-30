@@ -1,0 +1,8 @@
+comparison change-post placement 10 workload post
+A base-p30992 f1c38848aa5934cb1640d3fe10cafca9c68470a6e63b785cfa64b5e2cfef17dd
+B head-p30992 4aaaa19d210e20aba347d7c328b4f1dc6f828797efb32b305a84b11fbc7ffc47
+run 81712281-66de-426f-a64d-1badd3700247
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 82
+started 2026-11-29T19:57:04Z
+ended 2026-11-29T19:58:20Z

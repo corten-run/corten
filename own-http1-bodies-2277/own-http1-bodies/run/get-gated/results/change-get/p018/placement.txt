@@ -1,0 +1,8 @@
+comparison change-get placement 18 workload get
+A base-p5904 cdd4dec083ee6a4d7a0ceebbcc81ce43b3f017f2a1825cde1ffa5b7cdb80f072
+B head-p5904 7963b433e5c261d4aa235aeb2d552ca3326099b14b209e596878615e20103e43
+run 49c171f7-d87c-46b3-9193-3204aa38d6ab
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 26
+started 2026-11-29T23:00:28Z
+ended 2026-11-29T23:01:45Z

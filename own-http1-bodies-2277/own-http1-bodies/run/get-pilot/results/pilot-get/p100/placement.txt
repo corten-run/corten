@@ -1,0 +1,8 @@
+comparison pilot-get placement 100 workload get
+A base-p30384 c8d8f5e45120d490d92a2ef4b6653b5f007ce90a9c7ed0ebe928db891a469b79
+B base-p33920 07f4857f2af409bf82f23edc99ed1288685d525379cab74a1d1bc5fef47e9c19
+run 40b8e8a2-4661-4f00-ad10-cb876b9c1e02
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 15
+started 2026-11-29T20:30:35Z
+ended 2026-11-29T20:31:51Z

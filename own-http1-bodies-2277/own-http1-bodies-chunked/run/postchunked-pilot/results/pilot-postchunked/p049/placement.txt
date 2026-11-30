@@ -1,0 +1,8 @@
+comparison pilot-postchunked placement 49 workload postchunked
+A base-p17728 3c5e7893995a2ff208590cfc5e77bb7d5214c3d2797f79342d24ba8d596e08f1
+B base-p5696 7bccd6b14dcb4628fa9c730aa04960eeeebe1ea4ee72aa37ec00f348af4162fb
+run bebc6694-52a0-4db9-a1c9-a6b7705f7763
+plan 5507f698f884ac32382dcbd2acf5f284f7627b447e12b30e32855670f8b215c1
+seq 77
+started 2026-11-29T20:57:14Z
+ended 2026-11-29T20:58:31Z

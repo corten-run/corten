@@ -1,0 +1,8 @@
+comparison change-get placement 14 workload get
+A base-p36880 54a5b93f99469b200ece0b79d0e58a1bd18a4198abf59b2069146ba2a9dd1a70
+B head-p36880 441d65184a831aa5a296ea28d862cc3bc7d97a5739c1ed71982d83e8ae1cde21
+run 49c171f7-d87c-46b3-9193-3204aa38d6ab
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 31
+started 2026-11-29T23:06:53Z
+ended 2026-11-29T23:08:11Z

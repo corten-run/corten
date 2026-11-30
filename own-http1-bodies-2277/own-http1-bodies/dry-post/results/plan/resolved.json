@@ -1,0 +1,223 @@
+{
+ "name": "own-http1-bodies",
+ "part": "gated",
+ "workload": "post",
+ "dry": {
+  "K": 6,
+  "R": 2,
+  "seconds": 1
+ },
+ "K": 6,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 2,
+ "seconds": 1,
+ "seed": 2026112921,
+ "rank": 6,
+ "lowerRank": 1,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    2,
+    2,
+    1,
+    1
+   ],
+   "pageQuarters": [
+    2,
+    1,
+    2,
+    1
+   ],
+   "pages": [
+    1,
+    0,
+    1,
+    1,
+    0,
+    1,
+    1,
+    0,
+    0,
+    1
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    4,
+    2,
+    0,
+    0
+   ],
+   "pageQuarters": [
+    1,
+    1,
+    2,
+    2
+   ],
+   "pages": [
+    1,
+    0,
+    1,
+    1,
+    0,
+    1,
+    1,
+    0,
+    0,
+    1
+   ],
+   "min": 2192,
+   "max": 38336
+  },
+  "linePairCombos": 6,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664
+  ],
+  "distinctDiffs": 6,
+  "diffQuarters": [
+   1,
+   2,
+   2,
+   1
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-post",
+  "change-post"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-post",
+   "i": 4
+  },
+  {
+   "seq": 2,
+   "comparison": "change-post",
+   "i": 4
+  },
+  {
+   "seq": 3,
+   "comparison": "change-post",
+   "i": 2
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-post",
+   "i": 2
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-post",
+   "i": 1
+  },
+  {
+   "seq": 6,
+   "comparison": "change-post",
+   "i": 1
+  },
+  {
+   "seq": 7,
+   "comparison": "change-post",
+   "i": 5
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-post",
+   "i": 5
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-post",
+   "i": 3
+  },
+  {
+   "seq": 10,
+   "comparison": "change-post",
+   "i": 3
+  },
+  {
+   "seq": 11,
+   "comparison": "change-post",
+   "i": 6
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-post",
+   "i": 6
+  }
+ ],
+ "base": "ace12e5c2efabbdc8033f9062724eb062ce9f025",
+ "head": "659be93f1d2110c2a646877c865fab4029051025",
+ "reduction": 0.03,
+ "reads": [
+  "margin",
+  "reduction"
+ ],
+ "recordsSpread": false,
+ "declared": "Kinds 1 and 2: staged POST with a two-byte Content-Length body, one request outstanding per connection. The body's locking and wake/read path change from hyper to Corten. Read for the +1% margin, no floor, and a 3% smallest worthwhile reduction in cycles per request.",
+ "plan": "032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e",
+ "inputs": "d5d5cfa5eca08821123fffb0820914cc7cab9181fea63728021b19bbe9eed063",
+ "sized": null,
+ "request": {
+  "path": "/baseline11?a=1&b=2",
+  "method": "POST",
+  "headers": [
+   "Content-Type: text/plain"
+  ],
+  "body": "20",
+  "batch": 1
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release --features own-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

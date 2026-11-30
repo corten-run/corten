@@ -1,0 +1,8 @@
+comparison change-post placement 16 workload post
+A base-p21424 f9baf7b2dc78102adfd4e0ee92c9dd8750bd2db218264bcb50c7c30ef13f2d65
+B head-p21424 663326c0c1467982d406aa551b60b1ed672014a7f8bd066fcfc3579bb644ec9d
+run 81712281-66de-426f-a64d-1badd3700247
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 18
+started 2026-11-29T18:35:33Z
+ended 2026-11-29T18:36:49Z

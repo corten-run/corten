@@ -1,0 +1,8 @@
+comparison change-post placement 1 workload post
+A base-p320 fb6fe1c685c5bbcc64ac42231d604c5eb11983dc9a6436a503402219368d17da
+B head-p320 e096abda7d84cd0e97dd43e89222e2bb1d2721fa4c96fc2fb27855818fea0960
+run 31769b74-b166-4383-92c0-8e42cfb6ccb6
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 6
+started 2026-11-29T15:39:47Z
+ended 2026-11-29T15:40:02Z

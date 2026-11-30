@@ -1,0 +1,8 @@
+comparison change-pipeline placement 58 workload pipeline
+A base-p7440 3ba09dc45ccc5ce3cb1a8857165b8a61f9aed42a8a9c6f796985c0540043bfce
+B head-p7440 e30445596cab05b4ac87c9ce4a045c7390f8b67d516b7464da8de8b1ee0f12ad
+run 08a1ba44-d990-4e52-9873-219487b16553
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 2
+started 2026-11-30T02:34:21Z
+ended 2026-11-30T02:35:38Z

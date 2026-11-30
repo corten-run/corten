@@ -1,0 +1,8 @@
+comparison aa-postchunked placement 25 workload postchunked
+A base-p11072 0404a0a5c5ad4cbaf9f4acb8ff09fe895f818499a0e0edd24cc0254de39abd8e
+B base-p16224 59655a10c1e83bea4441577f83e87397df6b0e6d990fbe9e815ce4cca5a6d94e
+run b0420627-414d-4dfc-ba4a-5343db13228c
+plan 5507f698f884ac32382dcbd2acf5f284f7627b447e12b30e32855670f8b215c1
+seq 9
+started 2026-11-29T21:43:34Z
+ended 2026-11-29T21:44:51Z

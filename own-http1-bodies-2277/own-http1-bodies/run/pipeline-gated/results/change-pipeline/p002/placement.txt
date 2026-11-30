@@ -1,0 +1,8 @@
+comparison change-pipeline placement 2 workload pipeline
+A base-p15120 e75bbcf8679fae0ee03d1f862cede23fa591df470875ef955f28be48ce0a13c7
+B head-p15120 e96ad75ecb1741c5d02bab34f6218b334160b118fea7d5eae02c10bc9a60ffba
+run 08a1ba44-d990-4e52-9873-219487b16553
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 127
+started 2026-11-30T05:13:52Z
+ended 2026-11-30T05:15:08Z

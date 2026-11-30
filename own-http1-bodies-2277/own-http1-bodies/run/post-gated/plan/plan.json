@@ -1,0 +1,43 @@
+{
+  "plan": 1,
+  "name": "own-http1-bodies",
+  "base": "ace12e5c2efabbdc8033f9062724eb062ce9f025",
+  "head": "659be93f1d2110c2a646877c865fab4029051025",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.0",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release --features own-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api"
+  },
+  "host": { "cpuModel": null, "cpus": { "server": 2, "load": [4, 5], "driver": 7 } },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 8,
+  "placementSeconds": 600,
+  "pilot": { "K": 100 },
+  "workloads": [
+    {
+      "name": "post",
+      "declared": "Kinds 1 and 2: staged POST with a two-byte Content-Length body, one request outstanding per connection. The body's locking and wake/read path change from hyper to Corten. Read for the +1% margin, no floor, and a 3% smallest worthwhile reduction in cycles per request.",
+      "request": { "path": "/baseline11?a=1&b=2", "method": "POST", "headers": ["Content-Type: text/plain"], "body": "20", "batch": 1 },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112921,
+      "reads": ["margin", "reduction"], "reduction": 0.03, "recordsSpread": false
+    },
+    {
+      "name": "get",
+      "declared": "Kind 2 control: bodyless staged GET on the same route, one request outstanding per connection. Both sides serve it on Corten's connection and exercise the changed shared loop. Read only for the +1% margin, no floor.",
+      "request": { "path": "/baseline11?a=1&b=2", "batch": 1, "headers": [] },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112922,
+      "reads": ["margin"], "reduction": null, "recordsSpread": false
+    },
+    {
+      "name": "pipeline",
+      "declared": "Kind 2: sixteen bodyless GETs pipelined in one write to the shortest unstaged route, stressing the shared connection's read/write batching. Read only for the +1% margin, no floor.",
+      "request": { "path": "/pipeline", "batch": 16, "headers": [] },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112923,
+      "reads": ["margin"], "reduction": null, "recordsSpread": false
+    }
+  ]
+}

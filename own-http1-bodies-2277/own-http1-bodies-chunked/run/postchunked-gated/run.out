@@ -1,0 +1,62 @@
+== run b0420627-414d-4dfc-ba4a-5343db13228c: gated postchunked, plan 5507f698f884ac32382dcbd2acf5f284f7627b447e12b30e32855670f8b215c1; verify start 21:31:15
+verify: 84 placements answer as their unpadded binary
+== turns start 21:33:15; 56 placements to run
+1 aa-postchunked p014 ok 21:34:32
+2 change-postchunked p014 ok 21:35:50
+3 change-postchunked p019 ok 21:37:07
+4 aa-postchunked p019 ok 21:38:24
+5 aa-postchunked p013 ok 21:39:42
+6 change-postchunked p013 ok 21:40:59
+7 change-postchunked p006 ok 21:42:16
+8 aa-postchunked p006 ok 21:43:34
+9 aa-postchunked p025 ok 21:44:51
+10 change-postchunked p025 ok 21:46:08
+11 change-postchunked p016 ok 21:47:26
+12 aa-postchunked p016 ok 21:48:43
+13 aa-postchunked p001 ok 21:50:01
+14 change-postchunked p001 ok 21:51:18
+15 change-postchunked p010 ok 21:52:35
+16 aa-postchunked p010 ok 21:53:53
+17 aa-postchunked p017 ok 21:55:10
+18 change-postchunked p017 ok 21:56:27
+19 change-postchunked p002 ok 21:57:45
+20 aa-postchunked p002 ok 21:59:02
+21 aa-postchunked p004 ok 22:00:19
+22 change-postchunked p004 ok 22:01:37
+23 change-postchunked p012 ok 22:02:54
+24 aa-postchunked p012 ok 22:04:11
+25 aa-postchunked p015 ok 22:05:28
+26 change-postchunked p015 ok 22:06:46
+27 change-postchunked p008 ok 22:08:03
+28 aa-postchunked p008 ok 22:09:20
+29 aa-postchunked p005 ok 22:10:38
+30 change-postchunked p005 ok 22:11:55
+31 change-postchunked p007 ok 22:13:13
+32 aa-postchunked p007 ok 22:14:30
+33 aa-postchunked p003 ok 22:15:47
+34 change-postchunked p003 ok 22:17:05
+35 change-postchunked p024 ok 22:18:22
+36 aa-postchunked p024 ok 22:19:39
+37 aa-postchunked p020 ok 22:20:57
+38 change-postchunked p020 ok 22:22:14
+39 change-postchunked p021 ok 22:23:31
+40 aa-postchunked p021 ok 22:24:49
+41 aa-postchunked p028 ok 22:26:06
+42 change-postchunked p028 ok 22:27:23
+43 change-postchunked p011 ok 22:28:41
+44 aa-postchunked p011 ok 22:29:58
+45 aa-postchunked p022 ok 22:31:15
+46 change-postchunked p022 ok 22:32:33
+47 change-postchunked p026 ok 22:33:50
+48 aa-postchunked p026 ok 22:35:08
+49 aa-postchunked p023 ok 22:36:25
+50 change-postchunked p023 ok 22:37:42
+51 change-postchunked p018 ok 22:39:00
+52 aa-postchunked p018 ok 22:40:17
+53 aa-postchunked p027 ok 22:41:35
+54 change-postchunked p027 ok 22:42:52
+55 change-postchunked p009 ok 22:44:09
+56 aa-postchunked p009 ok 22:45:27
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

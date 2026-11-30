@@ -1,0 +1,18 @@
+== run c34fcc66-f200-4c55-8fee-b466c16a535f: gated pipeline, plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e; verify start 15:44:48
+verify: 18 placements answer as their unpadded binary
+== turns start 15:45:13; 12 placements to run
+1 aa-pipeline p005 ok 15:45:27
+2 change-pipeline p005 ok 15:45:42
+3 change-pipeline p004 ok 15:45:56
+4 aa-pipeline p004 ok 15:46:11
+5 aa-pipeline p001 ok 15:46:25
+6 change-pipeline p001 ok 15:46:39
+7 change-pipeline p003 ok 15:46:54
+8 aa-pipeline p003 ok 15:47:08
+9 aa-pipeline p002 ok 15:47:22
+10 change-pipeline p002 ok 15:47:37
+11 change-pipeline p006 ok 15:47:51
+12 aa-pipeline p006 ok 15:48:06
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

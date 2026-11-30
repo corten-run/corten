@@ -1,0 +1,8 @@
+comparison change-post placement 33 workload post
+A base-p26944 d92cdbd15776de3e95f5119b5a54ba6e20d2fb61f00e54de93aa8394a48a2481
+B head-p26944 c5a3ce00d3eacb15d1ca6750e8f4e6ef6e1d0f833ff28bdcdb8f3c7f4d047a5d
+run 81712281-66de-426f-a64d-1badd3700247
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 71
+started 2026-11-29T19:43:03Z
+ended 2026-11-29T19:44:19Z

@@ -1,0 +1,8 @@
+comparison change-pipeline placement 1 workload pipeline
+A base-p320 446f7af3540d75466b3dc2c2fe00afe6bd83657695a213eca0de9e351f2afb16
+B head-p320 78c54514d4da4311e2b1408a900b810182d18e309f7ff30c4511d0964c03a4c7
+run c34fcc66-f200-4c55-8fee-b466c16a535f
+plan 032ddf6b794440ebba6208aa165a8acfad1d7059f4a3b39d1c9bb524aaa2be4e
+seq 6
+started 2026-11-29T15:46:25Z
+ended 2026-11-29T15:46:39Z
