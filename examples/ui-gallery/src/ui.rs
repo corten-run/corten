@@ -39,10 +39,10 @@ pub mod button;
 ///
 /// ```
 /// use corten::prelude::*;
-/// use ui_gallery::ui::card::{Card, CardPanel, CardSize};
+/// use ui_gallery::ui::card::{Card, CardPanel, CardSize, CardSurface};
 ///
-/// let _ = html! { <section class={Card { size: CardSize::Sm }}></section> };
-/// let _ = html! { <section class={CardPanel { size: CardSize::Md }}></section> };
+/// let _ = html! { <section class={Card { size: CardSize::Sm, surface: CardSurface::Raised }}></section> };
+/// let _ = html! { <section class={CardPanel { size: CardSize::Md, surface: CardSurface::Raised }}></section> };
 /// ```
 #[rustfmt::skip]
 #[path = "../../../crates/corten-cli/kit/card.rs"]
@@ -558,14 +558,33 @@ pub(crate) mod tests {
     /// A card's and a panel's size is a class of their own, `Md` none, so a dense card is one look.
     #[test]
     fn a_card_and_a_panel_carry_their_size() {
-        use super::card::{Card, CardPanel, CardSize};
+        use super::card::{Card, CardPanel, CardSize, CardSurface};
         use corten::view::Render;
-        let md = corten::html! { <section class={Card { size: CardSize::Md }}></section> }.to_html();
+        let md = corten::html! {
+            <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}></section>
+        }
+        .to_html();
         assert_eq!(md, r#"<section class="card__card"></section>"#);
-        let sm = corten::html! { <section class={Card { size: CardSize::Sm }}></section> }.to_html();
+        let sm = corten::html! {
+            <section class={Card { size: CardSize::Sm, surface: CardSurface::Raised }}></section>
+        }
+        .to_html();
         assert_eq!(sm, r#"<section class="card__card card__sm"></section>"#);
-        let panel = corten::html! { <section class={CardPanel { size: CardSize::Sm }}></section> }.to_html();
+        let panel = corten::html! {
+            <section class={CardPanel { size: CardSize::Sm, surface: CardSurface::Raised }}></section>
+        }
+        .to_html();
         assert_eq!(panel, r#"<section class="card__panel card__sm"></section>"#);
+        let muted = corten::html! {
+            <section class={CardPanel { size: CardSize::Sm, surface: CardSurface::Muted }}></section>
+        }
+        .to_html();
+        assert_eq!(muted, r#"<section class="card__panel card__sm card__muted"></section>"#);
+        let outline = corten::html! {
+            <section class={Card { size: CardSize::Md, surface: CardSurface::Outline }}></section>
+        }
+        .to_html();
+        assert_eq!(outline, r#"<section class="card__card card__outline"></section>"#);
     }
 
     /// `StackStart` is the stack itself with the class that keeps its children their own width, so it

@@ -15,7 +15,7 @@ use crate::ui::{
     badge::{Badge, BadgeEmphasis, BadgeTone},
     breadcrumb::{Breadcrumb, Crumb},
     button::{Button, ButtonSize, ButtonVariant},
-    card::{Card, CardAction, CardContent, CardFooter, CardHeader, CardPanel, CardSize},
+    card::{Card, CardAction, CardContent, CardFooter, CardHeader, CardPanel, CardSize, CardSurface},
     dropdown_menu::{DropdownMenu, MenuTrigger},
     field::Field,
     icon::{self, Icon},
@@ -336,7 +336,7 @@ pub fn Orders<'a>(t: Msg, page: usize, sort: Option<OrderSort>, payout: usize, p
                 <Stat label="Late" value={late} note="Past the ship-by date" tone={StatTone::Destructive} />
             </dl>
             <div class={Grid}>
-                <section class={Card { size: CardSize::Md }}>
+                <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                     <header class={CardHeader {}}>
                         <h2>"Recent orders"</h2>
                         <div class={CardAction {}}>
@@ -469,7 +469,7 @@ pub fn Orders<'a>(t: Msg, page: usize, sort: Option<OrderSort>, payout: usize, p
                     </footer>
                 </section>
                 <div class={Stack { gap: Gap::Md }}>
-                    <section class={Card { size: CardSize::Sm }}>
+                    <section class={Card { size: CardSize::Sm, surface: CardSurface::Raised }}>
                         <header class={CardHeader {}}><h2>"Selling limit"</h2></header>
                         <div class={CardContent {}}>
                             <Field
@@ -503,7 +503,7 @@ pub fn Orders<'a>(t: Msg, page: usize, sort: Option<OrderSort>, payout: usize, p
                             </div>
                         </div>
                     </section>
-                    <section class={Card { size: CardSize::Md }}>
+                    <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                         <header class={CardHeader {}}><h2>"Returns"</h2></header>
                         <div class={CardContent {}}>
                             // A summary inside a card: figures on the card's surface, not cards of their own.
@@ -521,7 +521,7 @@ pub fn Orders<'a>(t: Msg, page: usize, sort: Option<OrderSort>, payout: usize, p
                             </Alert>
                         </div>
                     </section>
-                    <section class={Card { size: CardSize::Md }}>
+                    <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                         <header class={CardHeader {}}><h2>"Payout of "{shown_payout.day}</h2></header>
                         <div class={CardContent {}}>
                             // What happened to the payout, in order: each step's time or reason
@@ -543,12 +543,12 @@ pub fn Orders<'a>(t: Msg, page: usize, sort: Option<OrderSort>, payout: usize, p
                             />
                         </footer>
                     </section>
-                    <section class={Card { size: CardSize::Md }}>
+                    <section class={Card { size: CardSize::Md, surface: CardSurface::Muted }}>
                         <header class={CardHeader {}}><h2>"Printing labels"</h2></header>
                         <div class={CardContent {}}>
                             // Progress: how far the run is, and, nested under it, a step whose size is not known yet;
                             // then a run that finished, in the success tone, its words saying so.
-                            <div class={Stack { gap: Gap::Md }}>
+                            <div class={(CardPanel { size: CardSize::Md, surface: CardSurface::Raised }, Stack { gap: Gap::Md })}>
                                 <Field id={LabelsId} label="Labels printed" hint="" error="">
                                     <progress
                                         class={Progress { size: ProgressSize::Md, tone: ProgressTone::Primary }}
@@ -582,7 +582,10 @@ pub fn Orders<'a>(t: Msg, page: usize, sort: Option<OrderSort>, payout: usize, p
                         </div>
                     </section>
                     // One block of content, so one element: a panel, which a Stack lays out.
-                    <section class={(CardPanel { size: CardSize::Md }, Stack { gap: Gap::Md })} aria-labelledby={PayoutTitle}>
+                    <section
+                        class={(CardPanel { size: CardSize::Md, surface: CardSurface::Outline }, Stack { gap: Gap::Md })}
+                        aria-labelledby={PayoutTitle}
+                    >
                         <h2 class={Title} id={PayoutTitle}>"Next payout"</h2>
                         // A dot in a status's own color beside plain text, where a badge's takes its text color.
                         <p class={Schedule}>
@@ -600,7 +603,7 @@ pub fn Orders<'a>(t: Msg, page: usize, sort: Option<OrderSort>, payout: usize, p
                             </div>
                         </div>
                     </section>
-                    <section class={Card { size: CardSize::Md }}>
+                    <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                         <header class={CardHeader {}}><h2>"Shipping"</h2></header>
                         <div class={CardContent {}}>
                             <form class={Stack { gap: Gap::Lg }} method="post" action={url::Settings}>
@@ -659,7 +662,7 @@ pub fn Orders<'a>(t: Msg, page: usize, sort: Option<OrderSort>, payout: usize, p
                             </form>
                         </div>
                     </section>
-                    <section class={Card { size: CardSize::Md }}>
+                    <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                         <header class={CardHeader {}}><h2>"Questions"</h2></header>
                         <div class={CardContent {}}>
                             <div>
