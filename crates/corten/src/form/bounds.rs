@@ -408,7 +408,8 @@ impl<T: Numeric> Spacing<T> for T {
         });
         // Compute the grid in the original decimal spellings first. Compact its HTML
         // representation, not the binary float: rounding a decimal again can change its step.
-        if long_fraction(out, &step) && compact_bounds(out, [min, max, step], [bounds.min, bounds.max, bounds.step]) {
+        if long_fraction(out, &step) && native_spacing([bounds.min, bounds.max, bounds.step]) {
+            compact_bounds(out, [min, max, step]);
             if let Some((_, value)) = &mut prefill {
                 compact_fraction(value, 0..value.len());
             }
@@ -466,19 +467,15 @@ fn long_fraction(out: &str, step: &std::ops::Range<usize>) -> bool {
 // a native step that may not move. Only called for long fractional steps.
 #[cold]
 #[inline(never)]
-fn compact_bounds<T: Numeric>(out: &mut String, [min, max, step]: [std::ops::Range<usize>; 3], [lo, hi, gap]: [T; 3]) -> bool {
-    let (Some(lo), Some(hi), Some(gap)) =
-        (lo.input_double(&out[min.clone()]), hi.input_double(&out[max.clone()]), gap.input_double(&out[step.clone()]))
-    else {
-        return false;
-    };
-    if !(gap >= lo.next_up() - lo && gap >= hi - hi.next_down()) {
-        return false;
-    }
+fn native_spacing<T: Numeric>([lo, hi, gap]: [T; 3]) -> bool {
+    let (lo, hi, gap) = (lo.ulp_probe(), hi.ulp_probe(), gap.ulp_probe());
+    gap >= lo.next_up() - lo && gap >= hi - hi.next_down()
+}
+
+fn compact_bounds(out: &mut String, [min, max, step]: [std::ops::Range<usize>; 3]) {
     for range in [step, max, min] {
         compact_fraction(out, range);
     }
-    true
 }
 
 /// HTML's `step="any"`: any float from `min` to `max`, off an exclusive end.
@@ -563,18 +560,40 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
 
 mod sealed {
     pub trait Sealed {
-        fn input_double(&self, drawn: &str) -> Option<f64> {
-            drawn.parse().ok()
+        fn ulp_probe(&self) -> f64 {
+            f64::NAN // No integer field writes a long fractional step.
         }
     }
 }
 
-impl sealed::Sealed for f32 {}
+impl sealed::Sealed for f32 {
+    fn ulp_probe(&self) -> f64 {
+        // ULP widths are powers of two. A decimal that reads as a non-power-of-two
+        // f32 lies strictly between the same two powers as that f32, so it gives
+        // the same ULP at a bound and the same comparison against a ULP as a step.
+        // At an exact power its spelling may put the browser on either side.
+        let bits = self.abs().to_bits();
+        let fraction = bits & 0x7f_ffff;
+        let boundary = if bits < f32::MIN_POSITIVE.to_bits() { bits.is_power_of_two() } else { fraction == 0 };
+        if !boundary {
+            return f64::from(*self);
+        }
+        // Below 2^-15 its exact coefficient has too many digits for a
+        // shortest-decimal tie (the same bound as render_f32_bound).
+        if self.abs() < 1.0 / 32768.0 {
+            return zmij::Buffer::new().format(*self).parse().expect("shortest binary32 decimal");
+        }
+        use std::fmt::Write;
+        let mut text = Buf { bytes: [0; 32], len: 0 };
+        write!(text, "{self:e}").unwrap();
+        text.as_ref().parse().expect("shortest binary32 decimal")
+    }
+}
 impl sealed::Sealed for f64 {
     // The shortest f64 spelling round-trips. A shortest f32 spelling only
     // round-trips to f32; its browser double is not necessarily f64::from(value).
-    fn input_double(&self, _: &str) -> Option<f64> {
-        Some(*self)
+    fn ulp_probe(&self) -> f64 {
+        *self
     }
 }
 
@@ -756,6 +775,10 @@ macro_rules! float {
                     if s >= 0.1 || (s * 1e17).round() / 1e17 == s
                         || (<$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && s >= 1e-9) { return; }
                 }
+                // Below 1e-17 even the shortest fixed step needs 18 fractional
+                // digits. If its native spacing fails, no endpoint hint applies.
+                let long = step > 0.0 && step < 1e-17;
+                if long && !native_spacing([min, self, step]) { return; }
                 let start = data.len();
                 data.push_str(name);
                 data.push_str("=\"");
@@ -768,7 +791,12 @@ macro_rules! float {
                 data.push(',');
                 step.write_widget_bound(data);
                 let spacing = b + 1..data.len();
-                if long_fraction(data, &spacing) && compact_bounds(data, [lo_start..a, a + 1..b, spacing], [min, self, step]) {
+                if long || long_fraction(data, &spacing) {
+                    if !long && !native_spacing([min, self, step]) {
+                        data.truncate(start);
+                        return;
+                    }
+                    compact_bounds(data, [lo_start..a, a + 1..b, spacing]);
                     // The browser may accept a near-grid cap, or overshoot the cap on a
                     // ten-step increase. Derive the endpoint from the handler's own grid.
                     let hint = (|| {
@@ -1614,6 +1642,32 @@ mod tests {
             assert_eq!(Decimal::fixed_hint(text, 15), None);
         }
         assert_eq!(Decimal::fixed_hint("9999999999999999999", usize::MAX), None);
+    }
+
+    #[test]
+    fn single_precision_ulp_probes_match_the_drawn_double_at_exponent_boundaries() {
+        use sealed::Sealed as _;
+        let check = |v: f32| {
+            let mut text = String::new();
+            v.write_widget_bound(&mut text);
+            let drawn: f64 = text.parse().unwrap();
+            let probe = v.ulp_probe();
+            assert_eq!(probe.next_up() - probe, drawn.next_up() - drawn, "{text}");
+            assert_eq!(probe - probe.next_down(), drawn - drawn.next_down(), "{text}");
+            if drawn > 0.0 {
+                let lower = f64::from_bits(drawn.to_bits() & (0x7ff_u64 << 52));
+                for width in [lower, 2.0 * lower] {
+                    assert_eq!(probe >= width, drawn >= width, "{text} vs {width}");
+                }
+            }
+        };
+        for bits in (0..=254)
+            .flat_map(|e| [0, 1, 0x12_3456, 0x7f_ffff].map(|f| (e << 23) | f))
+            .chain((0..23).flat_map(|i| [(1 << i) - 1, 1 << i, (1 << i) + 1]))
+        {
+            check(f32::from_bits(bits));
+            check(-f32::from_bits(bits));
+        }
     }
 
     #[test]
