@@ -324,7 +324,9 @@ node --test bench/catalog/check.test.mjs
 node bench/catalog/run.mjs c1 --build --check-only
 ```
 
-The hosted Catalog checks' runner steps use the exact Node in `.node-version`. The harness's and
+Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
+host for CI parity and diagnostics, not the host measured by a catalog round. Its job times
+are not benchmark results. Runner steps use the exact Node in `.node-version`. The harness's and
 the Gin, Drogon, Topcoat and Leptos cells' browser checks run in Playwright's image for the
 `@playwright/test` version in `package.json`, with the Node 26 that image installs by major
 version, which can differ in patch; their image step prints both versions in its log, or warns that
