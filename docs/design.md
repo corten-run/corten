@@ -1353,7 +1353,8 @@ rules something out.
    said a missed margin stops the change, Pull requests holds a touched workload to +1% with no
    floor and says a declaration is never added after a run to clear its result, and nothing
    there lets a later run under another protocol stand in for the one that missed
-   ([Choice 70](#choice-kept-pages) says of its own rerun that it is another protocol, not a
+   (the [fresh-start comparison](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9305-L9333) for
+   [Choice 70](#choice-kept-pages) says its rerun is another protocol, not a
    repeat, and does not clear the first run's misses, and took it as the merge gate "as a
    judgment, not a result of either run"). So no run here carries the limit by the rules.
    Whether the later runs are taken as the gate despite the first plan is such a judgment, and
@@ -9094,8 +9095,8 @@ rules something out.
     another URL takes, so that the rule fails toward an answer that is not kept and a store
     with more pages than marks forgets them; a mark that ages (an answer kept only when its
     URL was last asked for within the answer's lifetime), which spares the copy for a URL
-    asked for less often than its page lasts and gives up kept answers to do it (both
-    below); a count of asks with a threshold above two, for a gain no round has shown; a mark
+    asked for less often than its page lasts and gives up kept answers to do it
+    ([counts for both alternatives](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9355-L9361)); a count of asks with a threshold above two, for a gain no round has shown; a mark
     for each language, which costs a second run for each of a page's copies; a mark for a
     URL whatever its host, which shows one host's visitors, by an `Age`, what was asked of
     another; marks that are never cleared, which say nothing once most are set; a table of
@@ -9125,9 +9126,11 @@ rules something out.
     Stands on: measured (giving back the catalog page rather than running its handler saved
     14.5% of cycles without compression and 46.3% with compression, the medians within 12
     alternating pairs for each. Both were lower in every pair; the one-sided 95% bounds were
-    12.7% and 43.2% fewer. The answer bytes matched. This was `44323327e` against `60a77b231`,
+    12.7% and 43.2% fewer. Bodies matched; the headers differed in `Age` and, with compression,
+    the tag. This was `44323327e` against `60a77b231`,
     one server CPU, 64 connections, 500 unevenly requested URLs. It does not establish a gain
-    on private requests. Reading a browser's headers in one pass cost 44,221 rather than
+    on private requests. Reading the headers in one pass and reserving room in the copied
+    response head together cost 44,221 rather than
     45,170 instructions per hit in the catalog probe, `a383ca3d8` against `13b1252a9`
     under callgrind, 1,300 requests less 300);
     measured (admission changes when the store fills. On a dedicated Xeon 8280, four starts
@@ -9137,10 +9140,12 @@ rules something out.
     distribution for apps in use. In the simulation at `16f2f5480`, with 4,000 popular URLs
     and three requests in ten from a crawler visiting new URLs once, the rule copied 2.1%
     of answers instead of 38.7%; when every URL was requested twice together, it ran the
-    handler for 96.9% rather than 50.0%. With room, a compulsory miss still costs more than
-    bypassing the store: 108,731 against 68,006 cycles in the 30-pair new-URL comparison.
-    Counting faults suggests first touches of memory contribute; it does not isolate the cost);
-    measured (the byte bound limits what the store asks for, not process RSS. Three passes
+    handler for 96.9% rather than 50.0%. The size of the first-visit penalty with room is
+    not settled. At the keep-every-answer baseline, before the cuts to a miss, a new URL cost
+    108,731 cycles against 68,006 with the store off (30 pairs). Fault counts suggest first
+    touches of memory contribute; they do not isolate their cost);
+    measured (the byte bound covers the accounted bytes of kept entries and their coded
+    forms, not the index tables or process RSS. Three passes
     over 40,000 catalog URLs with a 32 MiB bound settled 57.8 MiB above baseline with glibc
     and 35.2 MiB with jemalloc. For a 6,124-byte page, keeping a compact head, entry and key
     held 7,112 bytes in ten allocations rather than 7,648 in eleven under jemalloc 5.3.0
@@ -9164,7 +9169,8 @@ rules something out.
     `69c8fb1bf` against `c26cbdb5a` (Xeon 8280, six starts of eight pairs); a generated
     sitemap saved 84.7% at `05ead69a7` against `73f38661f` on the same protocol. The body
     need not compress to benefit: reusing the tag of an in-memory PNG with four codings
-    offered saved 8.9% at 8,000 bytes and 47.7% at 1 MiB; at the floor it saved just 0.6%
+    offered saved 8.9% at 8,000 bytes and 47.7% at 1 MiB; at the floor the 0.6% difference
+    matched the same-build control, so no gain was resolved
     (`af70bde86` against `e133aae42`, six starts of eight pairs per case). With no coding,
     the 8,000-byte PNG cost 5.0% more; a CSV without the compression feature cost 3.8% more,
     both outside the declared 3% margin. After reducing the work per hit, the identity PNG
@@ -9365,7 +9371,8 @@ rules something out.
     and kept with room at `b573520d1` against `04c209fca` under glibc and under jemalloc, as
     above, the JSON in a build with the `json` and `compress` features; 2026-11-22, the same at
     `63ec8bd65` against `a0eeeacca`; 2026-11-22, the cycles of a page and a JSON body at `30ff52ca0`
-    against `e7e89add8` on the quiet host above, with Debian's libjemalloc2 5.3.0 preloaded; 2026-11-22,
+    against `e7e89add8` on the dedicated Xeon Platinum 8280 with jemalloc 5.3.0
+    ([host and protocol](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9273-L9286)); 2026-11-22,
     the cycles of the same at `4e87017b9` against `a0eeeacca` on a second such host (Xeon
     Platinum 8358, Linux 6.12.117, rustc 1.100.0), once with each build started once and once,
     for a kept page and a page not `Public`, with every turn on a newly started build; 2026-11-21, the
@@ -10726,7 +10733,8 @@ rules something out.
 
     Stands on: measured (the five pad builds of each side of that pull request above and main
     against main with the same pads, one run on two cloud machines, one start a placement, recorded
-    in [design Choice 70](#choice-kept-pages); the count of the base's image against itself
+    in the [pad-run measurements](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9772-L9807) for
+    [design Choice 70](#choice-kept-pages); the count of the base's image against itself
     and against the head's on the host of the pull request named in The count's own A/A, above,
     100 recorded pairs of each target each, as its kit's reports posted them; the first
     placement run above, tag
