@@ -403,6 +403,9 @@ impl http_body::Body for Coming {
     type Data = Bytes;
     type Error = Broken;
 
+    // Construct the frame in the boxed body's poll, rather than passing it through the deadline
+    // and error adapters as a separate return value for every piece.
+    #[inline(always)]
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Broken>>> {
         let mut shared = locked(&self.shared.app);
         if let Some(piece) = shared.piece.take() {
