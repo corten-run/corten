@@ -168,7 +168,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let at_min = stepless || number.is_some_and(|v| v <= f.bounds.min());
     let max = S::input_max(&f.bounds);
     let at_max = stepless || number.is_some_and(|v| v >= max);
-    let wide = f.bounds.min().wide_integer() || max.wide_integer();
+    let wide = S::wide_integer_grid(&f.bounds, max);
     let shown = f.bounds.input_value(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
@@ -246,6 +246,7 @@ mod tests {
         #[allow(dead_code)]
         struct Form {
             whole: Entry<u128>,
+            signed: Entry<i64>,
             measure: Entry<f64>,
         }
         #[derive(Id)]
@@ -254,6 +255,9 @@ mod tests {
             let f = Number::new(GridId, Form::FIELDS.whole, Bounds::new(0, max), "Less", "More");
             assert_eq!(NumberField { field: &f }.to_html().contains("data-wide-integer"), wide);
         }
+        let bounds = Bounds::new(-9_007_199_254_740_991, 2).step(9_007_199_254_740_993);
+        let signed = Number::new(GridId, Form::FIELDS.signed, bounds, "Less", "More");
+        assert!(NumberField { field: &signed }.to_html().contains("data-wide-integer"));
         let measure = Number::new(GridId, Form::FIELDS.measure, Bounds::new(0.0, 1e30).step(3.0), "Less", "More");
         assert!(!NumberField { field: &measure }.to_html().contains("data-wide-integer"));
     }

@@ -70,6 +70,30 @@ export async function integerSteps(browser) {
         });
         await serial.press("End");
         check("a wide End never strands the form on a native step mismatch", await serial.inputValue() === nativeEnd && await serial.evaluate(i => i.validity.valid));
+        await serial.evaluate(i => { i.required = false; });
+        await serial.fill("");
+        await serial.pressSequentially("1e");
+        const unfinished = await serial.evaluate(i => i.validity.badInput && !i.form.checkValidity());
+        await serial.press("End");
+        if (nativeEnd === "0") {
+          check("a refused End preserves an unfinished optional entry", unfinished && await serial.evaluate(i => i.validity.badInput && !i.form.checkValidity()));
+        }
+        const fromAbove = await serial.evaluate(i => {
+          Object.assign(i, { min: "10000000000000000", max: "10000000000000999", step: "3", value: "10000000000001001" });
+          const probe = i.cloneNode();
+          probe.value = "10000000000000972";
+          return probe.validity.valid ? probe.value : i.value;
+        });
+        await serial.press("PageDown");
+        check("Page Down from above the range counts ten grid points before clipping", await serial.inputValue() === fromAbove, await serial.inputValue());
+        const wideStep = await serial.evaluate(i => {
+          Object.assign(i, { min: "-9007199254740991", max: "2", step: "9007199254740993", value: "-9007199254740991" });
+          const probe = i.cloneNode();
+          probe.value = i.max;
+          return probe.validity.valid ? i.max : i.value;
+        });
+        await serial.press("PageUp");
+        check("a step wider than both endpoints does not select an off-grid integer", await serial.inputValue() === wideStep);
         for (const [min, max, action, first] of [
           ["9007199254740993", "9007199254740999", "Next serial", "9007199254740993"],
           ["-9007199254740999", "-9007199254740993", "Previous serial", "-9007199254740993"],

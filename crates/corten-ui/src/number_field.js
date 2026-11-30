@@ -119,8 +119,7 @@ function step(input, by) {
     const p = position(before || "0"), lo = whole(input.min), hi = whole(input.max), stride = whole(input.step);
     if (p && lo !== undefined && hi !== undefined && lo <= hi && stride !== undefined && stride > 0n) {
       const n = p.floor, current = before && !p.fraction ? n : undefined;
-      if (before && n < lo) return by > 0 && selectWhole(input, before, current, lo);
-      if (before && (n > hi || (n === hi && p.fraction))) return by < 0 && selectWhole(input, before, current, hi);
+      if (before && (by < 0 ? n < lo : n > hi || (n === hi && p.fraction))) return false;
       // Like stepUp/stepDown, count the next grid point in this direction as the first step.
       const offset = (n - lo) % stride;
       const remainder = offset < 0n ? offset + stride : offset;
@@ -186,14 +185,13 @@ function whole(text) {
 /** @param {HTMLInputElement} input @param {string} before @param {bigint | undefined} current @param {bigint} target */
 function selectWhole(input, before, current, target) {
   if (current === target) return false;
-  input.value = String(target);
-  // Some engines reject an exact grid point at this magnitude. Don't strand a form
-  // on that value or bypass the browser's check. App-supplied custom validity is separate.
-  const v = input.validity;
-  if (v.stepMismatch || v.rangeOverflow || v.rangeUnderflow) {
-    input.value = before;
-    return false;
-  }
+  // A number input can report an empty value while displaying an unfinished edit.
+  // Test the target before writing: restoring that empty string loses the user's edit.
+  const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
+  probe.value = String(target);
+  const v = probe.validity;
+  if (v.stepMismatch || v.rangeOverflow || v.rangeUnderflow) return false;
+  input.value = probe.value;
   return changed(input, before);
 }
 

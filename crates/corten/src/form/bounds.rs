@@ -312,6 +312,10 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for Bounds<T, S> 
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
 pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
+    fn wide_integer_grid(_bounds: &Bounds<T, Self>, _input_max: T) -> bool {
+        false
+    }
+    #[doc(hidden)]
     fn input_max(bounds: &Bounds<T, Self>) -> T {
         bounds.max
     }
@@ -327,6 +331,11 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
 
 impl<T: Numeric> Spacing<T> for T {
     const ANY_STEP: bool = false;
+
+    #[inline]
+    fn wide_integer_grid(bounds: &Bounds<T>, input_max: T) -> bool {
+        bounds.min.wide_integer() || input_max.wide_integer() || bounds.step.wide_integer()
+    }
 
     #[inline]
     fn input_max(bounds: &Bounds<T>) -> T {

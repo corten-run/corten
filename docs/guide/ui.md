@@ -39,8 +39,8 @@ holding the text the form sent, so a refused entry is shown back as typed, read 
 ui-gallery's listing has both.
 
 For an integer field, End goes to the last whole step from the minimum. On an integer
-range outside JavaScript's safe integer range, Home, End and the widget's step controls
-keep a whole value on its exact grid rather than rounding it through a JavaScript
+grid whose step or either endpoint falls outside JavaScript's safe integer range,
+Home, End and the widget's step controls keep a whole value on its exact grid rather than rounding it through a JavaScript
 `Number`. A browser can reject even a correctly spelled step at that size. If it
 rejects the target, the widget leaves the value alone and sends no change event.
 The input's own arrow keys and native validation still belong to the browser;
