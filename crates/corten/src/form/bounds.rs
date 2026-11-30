@@ -635,7 +635,7 @@ macro_rules! float {
                         text.clear();
                         write!(text, "{self:.finer$}").unwrap();
                         // Keep the ordinary fixed spelling when it is already on the grid.
-                        if let Some(point) = Decimal::fixed_hint(&text, 15) {
+                        if let Some(point) = Decimal::fixed_hint(&text, 18) {
                             if text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits())
                                 && base.or_else(|| Decimal::of(min))
                                     .zip(gap.or_else(|| Decimal::of(step)))
@@ -1303,6 +1303,22 @@ mod tests {
         let bounds = Bounds::new(0.0, 0.30000000000000004).step(0.1);
         assert_eq!(bounds.read(&Entry::typed("0.30000000000000004")), None);
         assert_eq!(bounds.read(&Entry::typed("0.3")), Some(0.3));
+    }
+
+    #[test]
+    fn large_exact_quarter_steps_render_as_the_value_the_handler_accepts() {
+        let bounds = Bounds::new(0.25_f64, 20_000_000_000_000.0);
+        for (value, expected) in [(9_999_999_999_999.25, "9999999999999.25"), (10_000_000_000_000.25, "10000000000000.25")] {
+            let entry = Entry::from(value);
+            assert_eq!(bounds.read(&Entry::typed(expected)), Some(value));
+            let mut widget = String::new();
+            bounds.number_field_attrs(&entry).render_attrs(&mut widget);
+            assert!(widget.starts_with(&format!(" value=\"{expected}\" ")), "{widget}");
+            let mut attr = String::new();
+            bounds.input_value(&entry).write_attr(" value", &mut attr);
+            assert_eq!(attr, format!(" value=\"{expected}\""));
+        }
+        assert_eq!(bounds.read(&Entry::typed("10000000000000")), None);
     }
 
     fn assert_f32_prefill(bounds: Bounds<f32>, value: f32, expected: &str) {
