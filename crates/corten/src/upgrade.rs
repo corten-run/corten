@@ -677,18 +677,14 @@ fn sha1(data: &[u8]) -> [u8; 20] {
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
         }
-        let [mut a, mut b, mut c, mut d, mut e] = h;
-        for (i, w) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..20 => ((b & c) | (!b & d), 0x5A827999),
-                20..40 => (b ^ c ^ d, 0x6ED9EBA1),
-                40..60 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
-                _ => (b ^ c ^ d, 0xCA62C1D6),
-            };
-            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*w);
-            (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
-        }
-        for (state, add) in h.iter_mut().zip([a, b, c, d, e]) {
+        let groups = w.as_chunks::<20>().0;
+        let mut state = h;
+        let parity = |b, c, d| b ^ c ^ d;
+        rounds(&mut state, &groups[0], 0x5A827999, |b, c, d| (b & c) | (!b & d));
+        rounds(&mut state, &groups[1], 0x6ED9EBA1, parity);
+        rounds(&mut state, &groups[2], 0x8F1BBCDC, |b, c, d| (b & c) | (b & d) | (c & d));
+        rounds(&mut state, &groups[3], 0xCA62C1D6, parity);
+        for (state, add) in h.iter_mut().zip(state) {
             *state = state.wrapping_add(add);
         }
     }
@@ -697,6 +693,17 @@ fn sha1(data: &[u8]) -> [u8; 20] {
         *bytes = word.to_be_bytes();
     }
     out
+}
+
+/// SHA-1 uses one mixing function and constant for each group of twenty rounds.
+#[inline]
+fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32, u32) -> u32) {
+    let [mut a, mut b, mut c, mut d, mut e] = *state;
+    for w in words {
+        let t = a.rotate_left(5).wrapping_add(mix(b, c, d)).wrapping_add(e).wrapping_add(k).wrapping_add(*w);
+        (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
+    }
+    *state = [a, b, c, d, e];
 }
 
 /// The answer that switches the connection: a 101, from [`Upgrade::websocket`] or
