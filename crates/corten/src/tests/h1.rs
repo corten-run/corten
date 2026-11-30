@@ -917,6 +917,83 @@ async fn a_pipeline_resumes_only_after_the_blocked_flush_completes() {
     assert!(writes.blocked.is_some(), "the second batch is still waiting to flush");
 }
 
+/// The sixteenth answer goes out while its request's body is still held. Only a completed
+/// flush clears its charge: an early flush leaves room for sixteen more answers, and a flush
+/// still pending when the body ends leaves no room even to parse the next head.
+#[tokio::test]
+async fn a_flush_while_the_sixteenth_requests_body_waits_controls_the_next_batch() {
+    use crate::h1::PARSED;
+    for flush_before_body_ends in [true, false] {
+        let (io, mut client) = PipelineIo::new(15, 0).await;
+        client.write_all(b"POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 1\r\n\r\n").await.unwrap();
+        let writes = io.writes.clone();
+        let allow_flush = || {
+            let wake = {
+                let mut writes = writes.lock().unwrap();
+                writes.flush_credit = 1;
+                writes.blocked.take().expect("the flush registered a wake")
+            };
+            wake.wake();
+        };
+        let written = || writes.lock().unwrap().writes.iter().sum::<usize>();
+        let ending = AtomicBool::new(false);
+        let ran = std::cell::Cell::new(0);
+        let held = std::cell::RefCell::new(None);
+        let service = tower::service_fn(|request: Request<Body>| {
+            let called = ran.get() + 1;
+            ran.set(called);
+            let held = &held;
+            let inner = Box::pin(async move {
+                // Break the fairness streak without completing a flush before the handler answers.
+                if called % 16 == 0 {
+                    tokio::task::yield_now().await;
+                }
+                if request.method() == ::http::Method::POST {
+                    held.replace(Some(request.into_body()));
+                }
+                Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+            });
+            crate::watch::Answer { inner, watch: None, connect: false }
+        });
+        PARSED.set(0);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        assert_eq!(written(), 15 * 75, "the first fifteen answers are written while handler sixteen yields");
+        if flush_before_body_ends {
+            allow_flush();
+        }
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        assert_eq!((PARSED.get(), ran.get()), (16, 16));
+        assert_eq!(written(), 16 * 75, "answer sixteen reaches the transport before its request body ends");
+        let flush_calls = {
+            let writes = writes.lock().unwrap();
+            assert_eq!(writes.flush_credit, 0);
+            assert_eq!(writes.blocked.is_none(), flush_before_body_ends);
+            writes.flush_calls
+        };
+
+        let body = held.take().expect("handler sixteen gave the body to its reader");
+        let mut reading = std::pin::pin!(crate::body::to_bytes(body, 1));
+        assert!(poll_once(reading.as_mut()).await.is_pending());
+        client.write_all(format!("x{}", GET.repeat(24)).as_bytes()).await.unwrap();
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        let std::task::Poll::Ready(Ok(body)) = poll_once(reading.as_mut()).await else { panic!("the body has ended") };
+        assert_eq!(body, "x");
+        if !flush_before_body_ends {
+            assert_eq!((PARSED.get(), ran.get()), (16, 16), "head seventeen waits for the pending flush, not for the body");
+            assert_eq!(written(), 16 * 75, "the first batch was already written");
+            assert!(writes.lock().unwrap().flush_calls > flush_calls, "the connection is waiting on the flush again");
+            allow_flush();
+            assert!(poll_once(serving.as_mut()).await.is_pending());
+        }
+        assert_eq!((PARSED.get(), ran.get()), (32, 32), "a completed flush allows sixteen new handlers");
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        assert_eq!((PARSED.get(), ran.get()), (32, 32), "head thirty-three waits for the next flush");
+        assert_eq!(written(), 32 * 75, "both batches reached the transport");
+        assert!(writes.lock().unwrap().blocked.is_some(), "the second batch is still waiting to flush");
+    }
+}
+
 #[tokio::test]
 async fn a_ready_pipeline_shorter_than_the_cap_shares_one_write_and_flush() {
     let (io, _client) = PipelineIo::new(15, usize::MAX).await;

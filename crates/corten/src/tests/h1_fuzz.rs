@@ -2603,6 +2603,7 @@ async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection
                     second == POST
                 );
                 let mut ahead = Vec::new();
+                let mut single_answers = Vec::new();
                 for own in [false, true] {
                     let ran = Arc::new(AtomicUsize::new(0));
                     let handler = {
@@ -2623,13 +2624,24 @@ async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection
                     };
                     let table = Table::new().route("/", crate::router::any(handler));
                     let connect = serve_app(App::new(Routes::from(table)), own, 32 * 1024);
-                    // How long one answer is, from a connection of its own.
+                    // The complete answer to one request, before the pipeline fills the pipe.
                     let (mut alone, server) = tokio::io::duplex(1 << 20);
                     connect.send(server).expect("the server is listening");
                     alone.write_all(first).await.unwrap();
                     tokio::time::sleep(QUIET).await;
-                    let mut answer = vec![0; 8 * 1024];
-                    let each = alone.read(&mut answer).await.unwrap();
+                    let mut answer = [0; 8 * 1024];
+                    let each = tokio::time::timeout(QUIET, alone.read(&mut answer)).await.unwrap().unwrap();
+                    let answer = &answer[..each];
+                    let mut headers = [httparse::EMPTY_HEADER; 100];
+                    let mut response = httparse::Response::new(&mut headers);
+                    let end = response_head(answer, &mut response).expect("a complete answer head");
+                    assert_eq!(response.code, Some(200), "{name}");
+                    assert_eq!(&answer[end..], b"hi", "{name}");
+                    let mut lengths = response.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("content-length"));
+                    assert_eq!(lengths.next().map(|field| field.value), Some(&b"2"[..]), "{name}");
+                    assert!(lengths.next().is_none(), "{name}: one content length");
+                    assert!(!response.headers.iter().any(|field| field.name.eq_ignore_ascii_case("transfer-encoding")), "{name}");
+                    let answer = Sent(undated(answer));
                     drop(alone);
                     ran.store(0, SeqCst);
                     let (client, server) = tokio::io::duplex(PIPE);
@@ -2655,15 +2667,18 @@ async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection
                             .await
                             .expect("the mixed pipeline resumes when the client reads")
                             .unwrap();
-                        assert_eq!(answers(&replies).len(), 17, "{name}");
+                        for (index, reply) in replies.chunks_exact(each).enumerate() {
+                            assert_eq!(Sent(undated(reply)), answer, "{name}: mixed pipeline reply {}", index + 1);
+                        }
                         assert!(ran.load(SeqCst) > 16, "{name}");
                     }
+                    single_answers.push(answer);
                     writer.abort();
                     assert!(writer.await.unwrap_err().is_cancelled());
                     drop(reads);
                 }
-                // The same answer from both, of a length that is the build's: its features say
-                // which headers an app sends.
+                assert_eq!(single_answers[0], single_answers[1], "{name}: one answer from each connection");
+                // The build's features say which headers the app sends, so the length can vary.
                 assert!(ahead[0].0 == ahead[1].0 && (600..=800).contains(&ahead[0].0), "{name}: {ahead:?}");
                 assert!(ahead[0].0 > PIPE && ahead[0].0 * 16 < crate::h1::FLUSH_AT, "{name}: {ahead:?}");
                 println!(
