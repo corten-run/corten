@@ -12189,10 +12189,12 @@ rules something out.
     [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
     While the switch is off unless set, the `-own` cases count those changes under
     [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests). No app runs that code unless it
-    opts in. The decision puts a placement run for each pull request at 13 to 19 hours of a
-    dedicated host. In the request-body run's base-against-base comparisons, pairs within a
-    placement differed by 3 to 7%, measured. The decision reads most of the spread that sizes
-    the run as noise from turn to turn, not a cost of the changed code. The trade-off is that a
+    opts in. The request-body run's three workloads took 13 hours 33 minutes of a dedicated
+    host. In its base-against-base pilots (under `evidence/own-http1-bodies-2277`), the pairs
+    within a placement differed by 3 to 7%. A fit of how the spread of placement medians falls
+    as a placement records more pairs puts most of that spread in noise from turn to turn for a
+    bodyless `GET` and a fixed-length `POST`. For sixteen pipelined requests it does not decide:
+    by two fits, between 10% and 68% of the spread does not fall with more pairs. The trade-off is that a
     regression the counts do not show can go unnoticed until the tree that makes the connection
     the default is read across placements against the switch off ([Choice 78](#choice-own-http1)).
     The counts from each pull request help narrow down where the regression came from. The
@@ -12204,8 +12206,9 @@ rules something out.
     both builds. The latter was run under the
     [maintainer's ruling of 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
     on that pull request, which says the comparison is not owed by the counted lane and gates
-    nothing. It is evidence beside one counted change, not a reading the counted way asks for.
-    A pull request that declares a plan to be decided by it is measured. The change that
+    nothing. It is evidence beside one counted change, not a reading the counted way asks for,
+    and it makes no general exception: a counted change still has no required cycles reading,
+    and a pull request that declares a plan to be decided by it is measured. The change that
     added the switch is measured, by the second kind among others, and these readings do not
     move it.
 
@@ -12447,11 +12450,12 @@ rules something out.
     live-byte rule keeps four pages as an initial tolerance, not as evidence that a live
     allocation is only placement); bet (the counts of individual changes to code that runs
     only with `App::own_http1` on help find the cause of a regression that first shows up in
-    cycles before the default changes; the counts do not bound that cost); measured (by the
-    2026-11-30 decision's reading of the request-body placement run, pairs within a placement
-    in its base-against-base comparisons differed by 3 to 7%, and turn-to-turn noise accounted
-    for most of the spread that sizes the run, with a per-pull-request run put at 13 to 19 hours
-    of a dedicated host); measured (one hosted
+    cycles before the default changes; the counts do not bound that cost); measured (the
+    request-body placement run took 13 hours 33 minutes of a dedicated host; in its
+    base-against-base pilots, under `evidence/own-http1-bodies-2277`, pairs within a placement
+    differed by 3 to 7%, and a fit of the spread against the pairs recorded puts most of it in
+    turn-to-turn noise for a bodyless `GET` and a fixed-length `POST`, and leaves sixteen
+    pipelined requests undecided); measured (one hosted
     self-comparison on 2026-11-28: across six readings per case on one runner, live growth
     spanned 0, 0 and 2,048 bytes, all within 16,384 bytes; this does not bound variation on
     other runners; the kit's
@@ -12686,7 +12690,8 @@ rules something out.
     allocator live growth on the two sides; 2026-11-30, the maintainer's decision for code
     that runs only with the switch on, linked above, read against the rule at `c9f3d7c90` and
     the record of the request-body plans at `1160f8d10` and `ace12e5c2` in
-    [Choice 78](#choice-own-http1) (the pairs were not measured again).
+    [Choice 78](#choice-own-http1), whose per-pair counts under `evidence/own-http1-bodies-2277`
+    were read again for the spread above (no new run).
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
