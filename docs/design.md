@@ -13760,8 +13760,10 @@ rules something out.
     connections sent the same bytes.
 
     Where a chunked body ends is found by hyper's states (`body::Decoder::step`, hyper's
-    `ChunkedState`). Digits of a size and a CRLF already in the buffer are read together; a
-    partial line resumes at the same state on the next read. A chunk's size is hexadecimal digits and
+    `ChunkedState`). A size's digits with the CRLF behind them, and the CRLF behind a chunk,
+    are read in one step where the bytes held have them whole, and byte by byte through the
+    same states where they do not, so a line that came in two reads is taken as one that came
+    in one. A chunk's size is hexadecimal digits and
     begins with one: a sign, a space before it, `0x`, a letter that is no digit and an empty
     line are refused, and so is a size that does not fit 64 bits. Behind the size come spaces
     and tabs, then the line's end or `;` and an extension; a second number behind a space is
