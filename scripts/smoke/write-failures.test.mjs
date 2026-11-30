@@ -26,7 +26,20 @@ function exercise(acquisition, open) {
   return { closed, run: withSmokeBrowser(browser, writeFailures) };
 }
 
-for (const [name, acquisition] of [["first write-failure case", 1], ["read-again case", 17]]) {
+for (const { name, acquisition, caseName, routeStage } of [
+  {
+    name: "first write-failure case",
+    acquisition: 1,
+    caseName: "a write that fails after a navigation drew the same page over its form says so on the form in its place",
+    routeStage: "install the held page read route",
+  },
+  {
+    name: "read-again case",
+    acquisition: 17,
+    caseName: "a write that fails after the page's read of itself again, at the address a script put in, drew over its form says so on the form in its place",
+    routeStage: "install the read-again route",
+  },
+]) {
   test(`${name}: stalled close does not replace a rejected Trusted Types init`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     t.mock.method(console, "log", () => {});
@@ -52,7 +65,7 @@ for (const [name, acquisition] of [["first write-failure case", 1], ["read-again
       assert.equal(pages, 0);
       assert.equal(closes, 1);
       assert.equal(closed.at(-1), "browser");
-      assert.match(String(logs.mock.calls[0]?.arguments[1]), /close context timed out after 10000 ms/);
+      assert.equal(logs.mock.calls[0]?.arguments[1]?.message, `${caseName}: close context timed out after 10000 ms`);
     } finally {
       releaseClose.resolve();
       await nextTurn();
@@ -69,7 +82,7 @@ for (const [name, acquisition] of [["first write-failure case", 1], ["read-again
     await nextTurn();
     t.mock.timers.tick(10_000);
     await nextTurn();
-    assert.match(String(await failure), /browser context.*10 s/);
+    assert.equal((await failure).message, `${caseName}: open browser context did not finish within the 10 s setup budget`);
     assert.deepEqual(closed, [...Array.from({ length: acquisition - 1 }, (_, i) => i + 1), "browser"]);
     opening.resolve({
       on() {},
@@ -109,10 +122,46 @@ for (const [name, acquisition] of [["first write-failure case", 1], ["read-again
     assert.deepEqual(report(), []);
     t.mock.timers.tick(5000);
     await nextTurn();
-    assert.match(String(await failure), /remove routes timed out after 5000 ms/);
+    assert.equal((await failure).message, `${caseName}: remove routes timed out after 5000 ms`);
     assert.deepEqual(cleanup, [["unroute", { behavior: "ignoreErrors" }], ["close"]]);
     assert.equal(closed.at(-1), "browser");
     assert.equal(report().length, 1);
-    assert.match(report()[0], /route registration rejected.*install the .* route.*remove routes timed out/);
+    assert.ok(report()[0].startsWith(`FAIL [] ${caseName} (`));
+    assert.ok(report()[0].includes(`"stopped":"route registration rejected","stage":"${routeStage}"`));
+    assert.ok(report()[0].includes("remove routes timed out after 5000 ms"));
+  });
+
+  test(`${name}: an 8 s acquisition leaves only 2 s for Trusted Types init`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+    t.mock.method(performance, "now", () => Date.now());
+    t.mock.method(console, "log", () => {});
+    const opening = Promise.withResolvers();
+    const initializing = Promise.withResolvers();
+    const calls = [];
+    const { closed, run } = exercise(acquisition, () => opening.promise);
+    let stopped;
+    const handled = run.catch((error) => { stopped = error; });
+    await nextTurn();
+    t.mock.timers.tick(8000);
+    opening.resolve({
+      on() {},
+      async addInitScript() { calls.push(["init", Date.now()]); await initializing.promise; },
+      async newPage() { calls.push(["page", Date.now()]); },
+      async close() { calls.push(["close", Date.now()]); },
+    });
+    await nextTurn();
+    assert.deepEqual(calls, [["init", 8000]]);
+    t.mock.timers.tick(1999);
+    await nextTurn();
+    assert.equal(stopped, undefined);
+    assert.deepEqual(calls, [["init", 8000]]);
+    t.mock.timers.tick(1);
+    await nextTurn();
+    assert.deepEqual(calls, [["init", 8000], ["close", 10_000]]);
+    assert.equal(stopped?.message, `${caseName}: install Trusted Types init script did not finish within the 10 s setup budget`);
+    await handled;
+    assert.equal(closed.at(-1), "browser");
+    initializing.reject(new Error("late init rejection"));
+    await nextTurn();
   });
 }

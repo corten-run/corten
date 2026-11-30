@@ -1,4 +1,4 @@
-import { base, skip, check, steps, cleanUp, driverStep, openOwnedContext, reportChecksAfter, withCleanup } from "./helpers.mjs";
+import { base, skip, check, steps, cleanUp, driverStep, openOwnedContext, reportChecksAfter, withCleanup, within } from "./helpers.mjs";
 
 /** A section stylesheet the abandoned navigation links, held until the case ends. */
 const HELD_SHEET = "/smoke/write-failure-held.css";
@@ -18,12 +18,24 @@ const plainly = (route) => ({ ...route.request().headers(), "accept-encoding": "
  * @param {(context: import("@playwright/test").BrowserContext, run: ReturnType<typeof steps>, openPage: () => Promise<import("@playwright/test").Page>, record: typeof check) => Promise<void>} observe
  */
 async function withWriteFailurePage(browser, name, release, observe) {
-  const setup = steps(10_000, `${name}: browser context setup did not finish within 10 s`);
-  const { context, init, close } = await openOwnedContext(browser, name, { step: setup.step, closeMs: 10_000 });
+  const until = performance.now() + 10_000;
+  /** @template T @param {string} phase @param {() => Promise<T>} start */
+  const setup = async (phase, start) => {
+    const timeout = `${name}: ${phase} did not finish within the 10 s setup budget`;
+    const remaining = until - performance.now();
+    if (remaining <= 0) throw new Error(timeout);
+    const result = await within(remaining, timeout, start());
+    if (performance.now() >= until) throw new Error(timeout);
+    return result;
+  };
+  const { context, init, close } = await openOwnedContext(browser, name, {
+    step: (start) => setup("open browser context", start),
+    closeMs: 10_000,
+  });
   /** @type {import("@playwright/test").Page | undefined} */
   let page;
   return reportChecksAfter((record) => withCleanup(async () => {
-    await setup.step(init);
+    await setup("install Trusted Types init script", init);
     const run = steps(20_000, "the case did not finish within 20 s");
     await observe(context, run, async () => (page = await run.step(() => context.newPage())), record);
   }, () => withCleanup(
