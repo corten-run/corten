@@ -104,7 +104,7 @@ case "$MODE" in
     wait "$!"
     exit 92
     ;;
-  settles-after-check|unconfirmed)
+  settles-after-check|unconfirmed|zombie-thread)
     /bin/ps -o sid= -p "$$" > "$MODE.session"
     exit 0
     ;;
@@ -123,6 +123,13 @@ exit 100
   writeFileSync(join(cwd, "ps"), String.raw`#!/bin/bash
 set -eu
 case "$MODE" in
+  zombie-thread)
+    echo check >> "$MODE.checked"
+    read -r sid < "$MODE.session"
+    printf '%s Zl\n' "$sid"
+    if [[ "$1" = -eL ]]; then printf '%s Sl\n' "$sid"; fi
+    exit 0
+    ;;
   settles-after-check|unconfirmed)
     if [[ "$MODE" = unconfirmed || ! -e "$MODE.checked" ]]; then
       echo check >> "$MODE.checked"
@@ -145,6 +152,7 @@ exec /bin/ps "$@"
     ["orphan-twice", 124, ["started", "timeout", "started", "timeout"]],
     ["settles-after-check", 0, ["started", "ok"]],
     ["unconfirmed", 125, ["started", "unconfirmed"]],
+    ["zombie-thread", 125, ["started", "unconfirmed"]],
     ["held-lock", 0, ["started", "ok"]],
   ]) {
     const install = mode === "held-lock" ? '/usr/bin/flock --exclusive --nonblock "$MODE.lock" /bin/true\n' : "";
@@ -157,9 +165,10 @@ exec /bin/ps "$@"
     assert.deepEqual(`${r.stdout}${r.stderr}`.split("\n").filter((line) => line.startsWith("bootstrap:")),
       outcomes.map((outcome, i) => `bootstrap: step=apt-index-update attempt=${1 + (i >> 1)} outcome=${outcome}`));
     assert.equal(r.stdout.includes("install-reached"), status === 0);
+    assert.doesNotMatch(r.stderr, /setsid:/);
     assert.equal(r.stderr.includes("https://example.invalid/private-index-canary"), mode === "transient" || mode === "partial");
-    if (mode === "settles-after-check" || mode === "unconfirmed")
-      assert.equal(readFileSync(join(cwd, mode + ".checked"), "utf8"), "check\n".repeat(mode === "unconfirmed" ? 5 : 2));
+    if (["settles-after-check", "unconfirmed", "zombie-thread"].includes(mode))
+      assert.equal(readFileSync(join(cwd, mode + ".checked"), "utf8"), "check\n".repeat(mode === "settles-after-check" ? 2 : 5));
     if (mode.startsWith("orphan-")) {
       for (const attempt of mode === "orphan-twice" ? [1, 2] : [1]) {
         const original = readFileSync(join(cwd, `${mode}.orphan.${attempt}`), "utf8");

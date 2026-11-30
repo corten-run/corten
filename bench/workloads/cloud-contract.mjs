@@ -898,6 +898,7 @@ const boundedIndexUpdate = String.raw`run_index_update_attempt() {
   # Keep the timeout and any APT helpers in a new group. The leader records
   # the status and kills its own group even if apt-get has already exited.
   { setsid --fork --wait /bin/bash -c '
+    exec 2>&3 3>&-
     if timeout --foreground -k 5 60 apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0 update -qq --error-on=any; then
       status=0
     else
@@ -905,14 +906,14 @@ const boundedIndexUpdate = String.raw`run_index_update_attempt() {
     fi
     printf "%s %s\n" "$$" "$status" >"$1" || :
     kill -KILL 0
-  ' apt-index-update "$result" 2>&3 3>&-; } 3>&2 2>/dev/null || :
+  ' apt-index-update "$result"; } 3>&2 2>/dev/null || :
   read -r session status extra <"$result" || status=
   rm -f -- "$result" || return 125
   [[ "$session" =~ ^[1-9][0-9]*$ && "$status" =~ ^[0-9]{1,3}$ && -z "$extra" ]] || return 125
   # Waiting for the leader alone does not prove its helpers released resources.
-  # Observe the session without sending any signals to a reused numeric ID.
+  # Observe every thread in the session: a zombie leader can have live threads.
   for check in 1 2 3 4 5; do
-    snapshot=$(LC_ALL=C /usr/bin/timeout -k 0.1 0.25 ps -e -o sid=,stat=) || return 125
+    snapshot=$(LC_ALL=C /usr/bin/timeout -k 0.1 0.25 ps -eL -o sid=,stat=) || return 125
     pending=
     while read -r sid state; do
       if [[ "$sid" == "$session" && "$state" != [ZX]* ]]; then
