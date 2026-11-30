@@ -1358,7 +1358,8 @@ mod tests {
     #[test]
     fn shortest_fixed_f32_matches_lowerexp_including_ties_and_exponent_boundaries() {
         let check = |v| assert_eq!(Decimal::shortest_f32(v), Decimal::of(v), "{v:?}");
-        for v in [0.0_f32, -0.0, 312985.125, -312985.125, 1000000.125, f32::MIN_POSITIVE, f32::MAX, f32::INFINITY, f32::NAN] {
+        let tie = 312_985.0_f32 + 0.125;
+        for v in [0.0_f32, -0.0, tie, -tie, 1_000_000.0 + 0.125, f32::MIN_POSITIVE, f32::MAX, f32::INFINITY, f32::NAN] {
             check(v);
             check(v.next_up());
             check(v.next_down());
@@ -1372,14 +1373,15 @@ mod tests {
 
     #[test]
     fn a_fixed_point_shortcut_only_accepts_the_exact_formatted_coefficient() {
-        for value in [1_000_000.125_f32, -0.25, -0.0, 2_147_483_520.0, -2_147_483_648.0] {
+        let eighth = 1_000_000.0_f32 + 0.125;
+        for value in [eighth, -0.25, -0.0, 2_147_483_520.0, -2_147_483_648.0] {
             for places in 0..=12 {
                 if let Some(point) = exact_f32_point(value, places) {
                     assert_eq!(Some(point), Decimal::fixed_hint(&format!("{value:.places$}"), 18));
                 }
             }
         }
-        assert_eq!(exact_f32_point(1_000_000.125, 3), Some(Decimal { digits: 1_000_000_125, exponent: -3 }));
+        assert_eq!(exact_f32_point(eighth, 3), Some(Decimal { digits: 1_000_000_125, exponent: -3 }));
         assert_eq!(exact_f32_point(0.1, 1), None);
         assert_eq!(exact_f32_point(2_147_483_648.0, 0), None);
         assert_eq!(exact_f32_point(-0.125, 13), None);
