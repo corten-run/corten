@@ -727,8 +727,8 @@ A PID check does not establish process-tree closure. The other group's normal
 preview and launch approval bind this receipt. Its complete provider census must
 still contain the exact original host with unchanged ownership and placement,
 and the host still counts toward capacity. A change to the receipt or local
-custody refuses at the create dispatch fence. Offline handoff, retry of the old group, collection, cleanup
-and publication are not authorized by this receipt.
+custody refuses at the create dispatch fence. This receipt alone does not
+authorize offline handoff, a retry of the old group, collection, cleanup or publication.
 
 If the original download cannot be recovered, a separate independent review can
 abandon that attempt for this campaign and name one higher replacement round for
@@ -742,10 +742,27 @@ successorRound, operatorProofSha256 }`. The proof hash must differ from the firs
 review's. Prepare and approve only the named round, monitored, in the same
 continuation and account. Its approval and dispatch recheck bind both receipts;
 the full census must still see the old allocation and count it toward capacity.
-The old attempt remains `retained-download`, not retired or a result. This does
-not authorize touching it again, running offline, or reserving a second
-replacement. Only the new round's own collected and verified evidence can
-qualify the group.
+The old attempt remains `retained-download`, not retired or a result. Nothing
+here authorizes collecting, repacking or deleting it, or running offline. Only
+the new round's own collected and verified evidence can qualify the group.
+
+If the exact named replacement consumed that unchanged proof and was
+subsequently retired with verified native-failure evidence and confirmed
+destruction, a still-unqualified group can prepare a normal higher monitored
+retry. The named replacement must hold no operation, launch or recovery lock.
+The controller replays its retirement at admission and binds its state and
+launch digests in the new exact approval. Before dispatching create, the
+private fleet worker rechecks that proof, the original peer and the approved
+intervening attempts. A higher reservation left with only its manifest (for
+example, after placement was withdrawn before launch intent) can be superseded
+only by a higher round on a different commit. Keep that manifest unchanged:
+preparation rechecks it, and the next approval binds its digest. Dispatch
+refuses if the slot no longer contains only that exact manifest. A consumed
+no-create attempt must still satisfy its no-create custody check. The worker's
+complete same-account census must not list the retired replacement ID, even if
+renamed or untagged. It still requires the
+exact original allocation and counts it toward capacity. These checks are not
+atomic with the provider POST.
 
 A monitored attempt that reached native setup but then failed can remain locked
 after audited external deletion. Do not clear its locks or mark it collected.
@@ -2844,6 +2861,23 @@ manager with no main PID before cloud-init and again before native entry.
 New jobs also count UID 0 logind sessions at the early gate: a held login
 is refused even if it never started a manager. The service logs the count,
 monotonic sample time and presence of root's linger file, not session identities.
+For a newly allocated monitored single Catalog attempt, the controller saves
+`rootSessionDiagnostic: true` with `quietBootstrap: "prelogin"`. There is no flag
+or change to existing attempts: states without the field regenerate their
+original job, unit and packer. The early gate still refuses any root row in the
+original `ListSessions` reply. Only on that refusal, the marked job reads fixed
+`loginctl show-session` properties for up to 16 rows, with at most one additional
+second and never beyond the existing quiet window. It verifies the UID, logind
+ID, scope and creation clock before counting state or looking for the canonical
+scope in same-boot bootstrap guardian registrations sampled between the
+session's creation and the observation. Registration reads are capped at 256 directory entries and 32
+records of 64 KiB each. These are nearby observations, not an atomic session
+snapshot: a scope match does not establish process identity, ownership, drainage
+or cause. The probe does not parse, use, or retain leader IDs. It does not stop
+sessions or allow another wait.
+The existing packer archives only the resulting counts and fixed unavailable
+classes in `run.log`. Raw output and identities are never logged or added to
+guardian custody. Missing, stale or unreadable observations remain unknown.
 The final gate permits the registered monitor's session; all existing ownership
 and process checks still apply. A linger file alone does not explain an active manager.
 A late early proof fails rather than admitting a sample from after polling

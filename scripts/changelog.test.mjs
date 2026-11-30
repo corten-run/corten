@@ -104,7 +104,7 @@ test("release renders Breaking first in filename order within each group, then u
 
 test("release supports fragment-only and legacy-only notes", (t) => {
   const tree = checkout(t);
-  tree.write("pr-12-1.md", "-  A fragment.\n");
+  tree.write("branch-release-note-1.md", "-  A fragment.\n");
   const release = tree.run("release", "0.3.0", "2026-11-19");
   assert.equal(release.status, 0, release.stderr);
   assert.equal(tree.read(), prefix + "## 0.3.0 (2026-11-19)\n\n-  A fragment.\n\n" + archiveIndex("0.2.0"));

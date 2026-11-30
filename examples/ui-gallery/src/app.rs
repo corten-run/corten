@@ -94,6 +94,9 @@ pub mod url {
 
     #[route("/dialog-draw-live", get = crate::dialog_draw::live)]
     pub struct DialogDrawLive;
+
+    #[route("/integer-steps", get = crate::integer_steps::page, post = crate::integer_steps::submit)]
+    pub struct IntegerSteps;
 }
 
 /// The app's components: the kit's (`ui::COMPONENTS`) are listed before them, corten-ui's after.

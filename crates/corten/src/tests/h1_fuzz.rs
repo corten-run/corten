@@ -2584,93 +2584,94 @@ async fn the_answers_before_one_given_up_wait_for_their_client_on_both_connectio
 /// How many handlers each connection runs for a client that sends requests and reads nothing,
 /// which is where the two differ most in what an app is asked to do: hyper's flushes each
 /// answer before it reads the next request, so it runs one handler beyond what the socket
-/// takes; Corten's runs handlers until 16 KiB of answers are written and not taken
-/// ([`crate::h1::FLUSH_AT`]). Over a pipe that holds 64 bytes, with 400 requests sent, that is
-/// one handler against as many as 16 KiB and the pipe's 64 bytes hold of an app's `hi` with
-/// the headers an app sends unless it says otherwise, whether the handler waits or not and
-/// whether the requests come together or one every 10 ms: 24 for the answer of 697 bytes a
-/// build with the crate's default features writes, and 23 for the 720 bytes of a build with
-/// every feature. (`tests::h1` holds the bound for answers with no header of the app's, where
-/// the same 16 KiB is 213 handlers, and 219 for an answer with no body.) A request with a body
-/// is no different: Corten's connection reads its body and runs its handler as it does for
-/// one without, so as many `POST`s are handled for such a client as `GET`s.
+/// takes. Over a pipe that holds 64 bytes, not enough for a single answer, Corten's stops
+/// after 16 handlers whether the handler waits or not and whether the requests come together
+/// or one every 10 ms. The app's answer is small enough for the count to bind before the
+/// buffer's byte limit. Requests with bodies count too, including in a mixed pipeline, which
+/// resumes when the client reads.
 #[tokio::test(start_paused = true)]
 async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection_and_not_on_hypers() {
     const PIPE: usize = 64;
     const GET: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     const POST: &[u8] = b"POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\n\r\nhello";
-    for (waits, sent) in [(false, GET), (true, GET), (false, POST), (true, POST)] {
-        for together in [true, false] {
-            let mut ahead = Vec::new();
-            for own in [false, true] {
-                let ran = Arc::new(AtomicUsize::new(0));
-                let handler = {
-                    let ran = ran.clone();
-                    move |body: Bytes| {
-                        let ran = ran.clone();
-                        async move {
-                            assert_eq!(body.is_empty(), sent == GET, "the handler has its request's body");
-                            ran.fetch_add(1, SeqCst);
-                            if waits {
-                                tokio::time::sleep(Duration::from_millis(1)).await;
-                            }
-                            "hi"
-                        }
-                    }
-                };
-                let table = Table::new().route("/", crate::router::any(handler));
-                let connect = serve_app(App::new(Routes::from(table)), own, 32 * 1024);
-                // How long one answer is, from a connection of its own.
-                let (mut alone, server) = tokio::io::duplex(1 << 20);
-                connect.send(server).expect("the server is listening");
-                alone.write_all(sent).await.unwrap();
-                tokio::time::sleep(QUIET).await;
-                let mut answer = vec![0; 8 * 1024];
-                let each = alone.read(&mut answer).await.unwrap();
-                drop(alone);
-                ran.store(0, SeqCst);
-                let (client, server) = tokio::io::duplex(PIPE);
-                connect.send(server).expect("the server is listening");
-                let (reads, mut writes) = tokio::io::split(client);
-                let writer = tokio::spawn(async move {
-                    for _ in 0..400 {
-                        if writes.write_all(sent).await.is_err() {
-                            break;
-                        }
-                        if !together {
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
-                    }
-                    // The client stays: it has not closed its side.
-                    std::future::pending::<()>().await;
-                });
-                tokio::time::sleep(Duration::from_secs(8)).await;
-                let ran = ran.load(SeqCst);
+    for (first, second) in [(GET, GET), (POST, POST), (POST, GET)] {
+        for waits in [false, true] {
+            for together in [true, false] {
                 let name = format!(
-                    "own: {own}, a body: {}, the handler waits: {waits}, requests together: {together}, an answer of {each} bytes",
-                    sent == POST
+                    "bodies on first: {}, second: {}, the handler waits: {waits}, requests together: {together}",
+                    first == POST,
+                    second == POST
                 );
-                if own {
-                    // Every handler but the last began with less than 16 KiB of answers unsent
-                    // beyond what the pipe took.
-                    let bound = (crate::h1::FLUSH_AT + PIPE).div_ceil(each);
-                    assert_eq!(ran, bound, "{name}");
-                } else {
-                    assert_eq!(ran, 1, "{name}");
+                let mut ahead = Vec::new();
+                for own in [false, true] {
+                    let ran = Arc::new(AtomicUsize::new(0));
+                    let handler = {
+                        let ran = ran.clone();
+                        move |body: Bytes| {
+                            let ran = ran.clone();
+                            async move {
+                                let index = ran.fetch_add(1, SeqCst);
+                                let request = [first, second][index % 2];
+                                let expected: &[u8] = if request == POST { b"hello" } else { b"" };
+                                assert_eq!(body.as_ref(), expected, "the handler has its request's body");
+                                if waits {
+                                    tokio::time::sleep(Duration::from_millis(1)).await;
+                                }
+                                "hi"
+                            }
+                        }
+                    };
+                    let table = Table::new().route("/", crate::router::any(handler));
+                    let connect = serve_app(App::new(Routes::from(table)), own, 32 * 1024);
+                    // How long one answer is, from a connection of its own.
+                    let (mut alone, server) = tokio::io::duplex(1 << 20);
+                    connect.send(server).expect("the server is listening");
+                    alone.write_all(first).await.unwrap();
+                    tokio::time::sleep(QUIET).await;
+                    let mut answer = vec![0; 8 * 1024];
+                    let each = alone.read(&mut answer).await.unwrap();
+                    drop(alone);
+                    ran.store(0, SeqCst);
+                    let (client, server) = tokio::io::duplex(PIPE);
+                    connect.send(server).expect("the server is listening");
+                    let (mut reads, mut writes) = tokio::io::split(client);
+                    let writer = tokio::spawn(async move {
+                        for request in [first, second].into_iter().cycle().take(400) {
+                            if writes.write_all(request).await.is_err() {
+                                break;
+                            }
+                            if !together {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                        }
+                        // The client stays: it has not closed its side.
+                        std::future::pending::<()>().await;
+                    });
+                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    ahead.push((each, ran.load(SeqCst)));
+                    if own && first != second {
+                        let mut replies = vec![0; 17 * each];
+                        tokio::time::timeout(Duration::from_secs(2), reads.read_exact(&mut replies))
+                            .await
+                            .expect("the mixed pipeline resumes when the client reads")
+                            .unwrap();
+                        assert_eq!(answers(&replies).len(), 17, "{name}");
+                        assert!(ran.load(SeqCst) > 16, "{name}");
+                    }
+                    writer.abort();
+                    assert!(writer.await.unwrap_err().is_cancelled());
+                    drop(reads);
                 }
-                ahead.push((each, ran));
-                writer.abort();
-                drop(reads);
+                // The same answer from both, of a length that is the build's: its features say
+                // which headers an app sends.
+                assert!(ahead[0].0 == ahead[1].0 && (600..=800).contains(&ahead[0].0), "{name}: {ahead:?}");
+                assert!(ahead[0].0 > PIPE && ahead[0].0 * 16 < crate::h1::FLUSH_AT, "{name}: {ahead:?}");
+                println!(
+                    "{name}: an answer of {} bytes, {} handler on hyper's connection, {} on Corten's",
+                    ahead[0].0, ahead[0].1, ahead[1].1
+                );
+                assert_eq!((ahead[0].1, ahead[1].1), (1, 16), "{name}");
             }
-            // The same answer from both, of a length that is the build's: its features say which
-            // headers an app sends.
-            let name = format!("a body: {}, the handler waits: {waits}, requests together: {together}", sent == POST);
-            assert!(ahead[0].0 == ahead[1].0 && (600..=800).contains(&ahead[0].0), "{name}: {ahead:?}");
-            assert!((21..=28).contains(&ahead[1].1), "{name}: {ahead:?}");
-            println!(
-                "{name}: an answer of {} bytes, {} handler on hyper's connection, {} on Corten's",
-                ahead[0].0, ahead[0].1, ahead[1].1
-            );
         }
     }
 }

@@ -13,6 +13,10 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { allocatorReport, compare, readings } from "./compare.mjs";
+import { cases } from "./requests.mjs";
+
+const kept = Object.keys(cases).filter((name) => !cases[name]?.turnover).join(",");
+const turnover = Object.keys(cases).filter((name) => cases[name]?.turnover).join(",");
 
 const kit = dirname(fileURLToPath(import.meta.url));
 const linux = process.platform === "linux" && spawnSync("bash", ["-c", "git --version"]).status === 0;
@@ -56,7 +60,8 @@ const standIns = {
     'const does = JSON.parse(process.env.STAND_IN_DOES ?? "{}")[call]?.[before];',
     'if (options[0] === "--answers") {',
     "  mkdirSync(options[1], { recursive: true });",
-    '  writeFileSync(join(options[1], "get.http"), "an answer");',
+    '  for (const name of (options[3] ?? "get").split(",")) writeFileSync(join(options[1], `${name}.http`), "an answer");',
+    '  if (process.env.STAND_IN_CUTOFF && (!options[3] || options[3].includes("switch"))) writeFileSync(process.env.STAND_IN_CUTOFF, "spent");',
     '} else if (does === "refuses") {',
     '  console.error("valgrind: a line that is not the reason\\nError: not a count: the stand-in refuses\\n    at a line of a stack");',
     "  process.exit(1);",
@@ -84,9 +89,9 @@ const standIns = {
  * A copy of the kit that is job.sh and the stand-ins, and a checkout to run it in: a commit, a
  * change that left it, what the base gained since and, unless `merged` is false, their merge, as
  * a pull request's checkout is. `job(asked, ...args)` runs job.sh there.
- * @param {import("node:test").TestContext} t @param {{ merged?: boolean, escapedPath?: boolean }} [given]
+ * @param {import("node:test").TestContext} t @param {{ merged?: boolean, escapedPath?: boolean, realPlan?: boolean }} [given]
  */
-function fixture(t, { merged = true, escapedPath = false } = {}) {
+function fixture(t, { merged = true, escapedPath = false, realPlan = false } = {}) {
   const at = mkdtempSync(join(tmpdir(), "request-cost-job-"));
   t.after(() => rmSync(at, { recursive: true, force: true }));
   const [copy, checkout, builds, calls] = ["kit", "checkout", escapedPath ? "builds\\with a backslash" : "builds", "calls"].map((name) => join(at, name));
@@ -95,6 +100,17 @@ function fixture(t, { merged = true, escapedPath = false } = {}) {
   for (const file of ["job.sh", "requests.mjs"]) copyFileSync(join(kit, file), join(copy, file));
   for (const [name, lines] of Object.entries(standIns)) writeFileSync(join(copy, name), `${name.endsWith(".sh") ? "#!/bin/sh\n" : ""}${lines.join("\n")}\n`);
   copyFileSync(join(copy, "count.mjs"), join(copy, "idle.mjs"));
+  if (realPlan) {
+    writeFileSync(join(copy, "compare.mjs"), `import { execFileSync } from "node:child_process";
+      process.stdout.write(execFileSync(process.execPath, [${JSON.stringify(join(kit, "compare.mjs"))}, ...process.argv.slice(2)]));\n`);
+    writeFileSync(join(copy, "date"), `#!/bin/sh
+if [ "$1" = +%s ]; then
+  if [ -f "$STAND_IN_CUTOFF" ]; then echo 101; else echo 100; fi
+else
+  exec /bin/date "$@"
+fi
+`, { mode: 0o755 });
+  }
   // The caller's GIT_DIR and the like would choose another repository.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
   const git = (/** @type {string[]} */ ...args) => {
@@ -114,7 +130,7 @@ function fixture(t, { merged = true, escapedPath = false } = {}) {
     git("merge", "-q", "--no-ff", "--no-edit", "change");
   }
   const job = (/** @type {Record<string, string>} */ asked, /** @type {string[]} */ ...args) =>
-    spawnSync("bash", ["-c", 'export STAND_IN_JOB_PID=$$; exec bash "$@"', "job fixture", join(copy, "job.sh"), ...args], { cwd: checkout, env: { ...env, STAND_IN_CALLS: calls, ...asked }, encoding: "utf8" });
+    spawnSync("bash", ["-c", 'export STAND_IN_JOB_PID=$$; exec bash "$@"', "job fixture", join(copy, "job.sh"), ...args], { cwd: checkout, env: { ...env, STAND_IN_CALLS: calls, ...(realPlan && { PATH: `${copy}:${env.PATH}`, STAND_IN_CUTOFF: `${calls}.cutoff` }), ...asked }, encoding: "utf8" });
   /** The calls of the stand-in for count.mjs and idle.mjs, in order. */
   const called = () => (existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : []);
   const left = (/** @type {string} */ file) => (existsSync(join(builds, file)) ? readFileSync(join(builds, file), "utf8") : null);
@@ -152,7 +168,7 @@ for (const failing of /** @type {const} */ (["base", "head"])) {
     chmodSync(join(builds, "bin", made[failing]), 0o755);
     const read = job({ STOP_AT: later() }, "read", builds, "3");
     assert.equal(read.status, 0, read.stderr);
-    assert.deepEqual(called(), [`${made[other]} --answers ${join(builds, other, "answers")}`, `${made[other]} --json --cases get`, `${made[other]} --json --silent`]);
+    assert.deepEqual(called(), [`${made[other]} --answers ${join(builds, other, "answers")} --cases ${kept}`, `${made[other]} --json --cases get`, `${made[other]} --json --silent`]);
     assert.deepEqual([left(`${other}/count-get.json`), left(`${failing}/count-get.json`), left(`${failing}/count-get.json.refused`)], [`${JSON.stringify({ call: `${made[other]} --json --cases get` })}\n`, null, null]);
     const { markdown, status } = compared("Request path: measured");
     assert.equal(status, failing === "head" ? 1 : 0);
@@ -197,6 +213,31 @@ for (const [side, end, code, minimum, said] of /** @type {const} */ ([
   });
 }
 
+test("a turnover capture that spends the shared cutoff leaves all prior hosted evidence on both sides", { skip }, (t) => {
+  const { builds, base, head, job, called, left } = fixture(t, { realPlan: true });
+  assert.equal(job({}, "build", builds).status, 0);
+  const read = job({ STOP_AT: "101" }, "read", builds, "3");
+  assert.equal(read.status, 0, read.stderr);
+  const old = readings().filter(({ expect }) => !cases[expect.case]?.turnover);
+  const answer = (/** @type {string} */ commit, /** @type {string} */ side, /** @type {string} */ group) => `${commit} --answers ${join(builds, side, "answers")} --cases ${group}`;
+  assert.deepEqual(called(), [
+    answer(base, "base", kept), answer(head, "head", kept),
+    ...old.flatMap(({ options }) => [base, head].map((commit) => [commit, ...options].join(" "))),
+    answer(base, "base", turnover),
+  ]);
+  for (const side of ["base", "head"]) {
+    for (const name of kept.split(",")) assert.equal(left(`${side}/answers/${name}.http`), "an answer");
+    for (const { file } of old) assert.ok(left(`${side}/${file}`), `${side}/${file}`);
+    for (const name of turnover.split(",")) {
+      for (const kind of ["count", "allocations"]) {
+        const file = `${side}/${kind}-${name}.json`;
+        assert.equal(left(file), null);
+        assert.equal(left(`${file}.refused`), "not attempted, the job's time for readings was spent\n");
+      }
+    }
+  }
+});
+
 test("a run the kit refuses is taken again, once, with why kept, and a run that gave its output is not taken again", { skip }, (t) => {
   const { builds, base, head, job, called, left, compared } = fixture(t);
   const built = job({ STAND_IN_WITHOUT: base }, "build", builds);
@@ -209,8 +250,8 @@ test("a run the kit refuses is taken again, once, with why kept, and a run that 
   const read = job({ STOP_AT: later(), STAND_IN_DOES: JSON.stringify({ [refused]: ["refuses"] }) }, "read", builds, "3");
   assert.equal(read.status, 0, read.stderr);
   assert.deepEqual(called(), [
-    `${base} --answers ${join(builds, "base", "answers")}`,
-    `${head} --answers ${join(builds, "head", "answers")}`,
+    `${base} --answers ${join(builds, "base", "answers")} --cases ${kept}`,
+    `${head} --answers ${join(builds, "head", "answers")} --cases ${kept}`,
     `${base} --json --cases get`,
     refused,
     refused,
@@ -253,7 +294,7 @@ for (const skipHead of ["without an executable", "with unbuilt", "past the cutof
     const second = job({ STOP_AT: later(cutoff ? -1 : 3600) }, "read", builds, "3");
     assert.equal(second.status, 0, second.stderr);
     assert.doesNotMatch(second.stdout + second.stderr, /the two builds answer the same|control\.(?:http|unsupported)/);
-    assert.deepEqual(called().slice(before), cutoff ? [] : [`${base} --answers ${join(builds, "base", "answers")}`, `${base} --json --cases get`, `${base} --json --silent`]);
+    assert.deepEqual(called().slice(before), cutoff ? [] : [`${base} --answers ${join(builds, "base", "answers")} --cases ${kept}`, `${base} --json --cases get`, `${base} --json --silent`]);
     for (const file of ["answers/get.http", "answers/get-own.unsupported", "count-get.json", "idle-silent-1.json", "idle-silent-1.json.said"]) assert.equal(left(`head/${file}`), null, file);
     assert.equal(left("head/count-get.json.refused"), cutoff && !noExecutable ? "not attempted, the job's time for readings was spent\n" : null);
     assert.equal(left("head/own-http1"), cutoff && !noExecutable ? "with\n" : null);

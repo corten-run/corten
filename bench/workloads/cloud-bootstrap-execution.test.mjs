@@ -299,7 +299,7 @@ def sleep(seconds):
     open("elapsed", "x").close()
     if os.environ["MODE"] not in ("busy", "reactivated"): open("drained", "x").close()
 time.sleep = sleep
-time.monotonic_ns = lambda: (201 if not os.path.exists("elapsed") else 335 if os.environ["MODE"] == "late-window" else 320) * 10**9
+time.monotonic_ns = lambda: (201 if not os.path.exists("elapsed") else 335 if os.environ["MODE"] in ("late-window", "diagnostic-late") else 320) * 10**9
 exec(source)
 `, { mode: 0o700 });
   else symlinkSync("/usr/bin/python3", join(bin, "python3"));
@@ -308,8 +308,22 @@ set -eu
 if test "$*" = "--json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSessions"; then
   echo ListSessions >> trace
   if test "$MODE" = unknown-sessions; then exit 1; fi
-  if test "$MODE" = held-session; then echo '{"type":"a(susso)","data":[[["7",0,"root","","/session/7"]]]}'
-  else echo '{"type":"a(susso)","data":[[]]}'; fi
+  case "$MODE" in
+    held-session) echo '{"type":"a(susso)","data":[[["7",0,"root","","/session/7"]]]}' ;;
+    diagnostic-bad-list) echo 'PRIVATE_LIST_CANARY' >&2; echo '"PRIVATE_LIST_CANARY"' ;;
+    diagnostic-many)
+      printf '{"type":"a(susso)","data":[['
+      i=1
+      while test "$i" -le 17; do
+        if test "$i" -gt 1; then printf ','; fi
+        printf '["c%s",0,"root","","/org/freedesktop/login1/session/c%s"]' "$i" "$i"
+        i=$((i+1))
+      done
+      printf ']]}'
+      ;;
+    diagnostic-*) echo '{"type":"a(susso)","data":[[["73421",0,"root","","/org/freedesktop/login1/session/_373421"],["c91237",0,"root","","/org/freedesktop/login1/session/c91237"],["c1",1000,"user","","/org/freedesktop/login1/session/c1"]]]}' ;;
+    *) echo '{"type":"a(susso)","data":[[]]}' ;;
+  esac
   exit
 fi
 test "$*" = "--json=short get-property org.freedesktop.systemd1 /org/freedesktop/systemd1/unit/user_400_2eservice org.freedesktop.systemd1.Unit Conditions"
@@ -317,6 +331,38 @@ echo Conditions >> trace
 if test "$MODE" = shadowed; then trigger=true; else trigger=false; fi
 printf '{"type":"a(sbbsi)","data":[["ConditionPathExists",%s,true,"%s",0]]}\\n' "$trigger" "$BINDING"
 `, { mode: 0o700 });
+  if (quiet?.rootSessionDiagnostic) {
+    const bootId = "01234567-89ab-cdef-0123-456789abcdef";
+    const proc = join(root, "proc/sys/kernel/random");
+    mkdirSync(proc, { recursive: true });
+    writeFileSync(join(proc, "boot_id"), bootId + "\n");
+    chmodSync(join(root, dirname(binding.slice(1))), 0o700);
+    const id = "e".repeat(32), scope = "/user.slice/user-0.slice/session-73421.scope";
+    const registration = join(root, dirname(binding.slice(1)), "registration-" + id + ".json");
+    if (mode === "diagnostic-registration-link") symlinkSync("unreadable", registration);
+    else writeFileSync(registration, JSON.stringify({ invocation: { schema: "benchmark-control-invocation/v1", round: quiet.round, commit: quiet.commit,
+        token: quiet.token, id, purpose: "bootstrap" }, host: { bootId },
+        session: { scope }, first: { bootId: mode === "diagnostic-registration" ? "foreign" : bootId,
+          monoNs: mode === "diagnostic-old-scope" ? "299000000000" : "310000000000",
+          scope: { path: scope, exists: true } } }), { mode: 0o600 });
+    writeFileSync(join(bin, "loginctl"), `#!/bin/sh
+set -eu
+test "$#" = 9
+test "$1 $2 $3 $4 $5 $6 $7 $8" = "--no-pager --all --property=Id --property=User --property=Scope --property=State --property=TimestampMonotonic show-session"
+echo session-properties >> trace
+case "$9" in
+  73421) state=closing ;;
+  c91237) state=active ;;
+  *) exit 2 ;;
+esac
+if test "$MODE" = diagnostic-stalled; then exec /bin/sleep 10; fi
+if test "$MODE" = diagnostic-oversized; then printf '%1025s' PRIVATE_DIAGNOSTIC_CANARY; exit 0; fi
+if test "$MODE" = diagnostic-malformed; then state=PRIVATE_DIAGNOSTIC_CANARY; fi
+printf 'Id=%s\nUser=0\nScope=session-%s.scope\nState=%s\nTimestampMonotonic=300000000\n' "$9" "$9" "$state"
+echo PRIVATE_DIAGNOSTIC_CANARY >&2
+if test "$MODE" = diagnostic-unreadable; then exit 1; fi
+`, { mode: 0o700 });
+  }
   writeFileSync(join(bin, "systemctl"), `#!/bin/sh
 set -eu
 printf '%s\\n' "$*" >> trace
@@ -378,6 +424,8 @@ exec "$@"
   assert.doesNotMatch(shell, /\/(?:usr\/)?(?:s?bin|etc)\//);
   const result = spawnSync("/bin/bash", ["-c", "set -Eeuo pipefail\n" +
     shell.replace(/(?<!!)\/run\//g, "./run/").replaceAll("/var/lib/systemd/linger/root", "./linger-root")
+      .replaceAll("/proc/sys/kernel/random/boot_id", "./proc/sys/kernel/random/boot_id")
+      .replaceAll("info.st_uid == 0", "info.st_uid == " + process.getuid())
       .replace("= 0:0:600:1", `= ${process.getuid()}:${process.getgid()}:600:1`) + "printf 'NATIVE_ENTRY_REACHED\\n'\n"], {
     cwd: root, env: { PATH: bin, LANG: "C", MODE: mode, DROPIN: "." + dropin, BINDING: binding },
     encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024,
@@ -389,7 +437,7 @@ exec "$@"
   const handoffQueries = afterStart ? [`show ${quiet.unit} --property=ExecMainStartTimestampMonotonic --value`,
     "show user@0.service --all --property=ActiveState,MainPID,ActiveEnterTimestampMonotonic"] : [];
   assert.ok(calls.every((call) => handoffQueries.includes(call)
-    || /^(daemon-reload|timeout (120|15)|Conditions|ListSessions|sleep 1|show user@0\.service --property=(ActiveState|MainPID) --value)$/.test(call)), calls.join("\n"));
+    || /^(daemon-reload|timeout (120|15)|Conditions|ListSessions|session-properties|sleep 1|show user@0\.service --property=(ActiveState|MainPID) --value)$/.test(call)), calls.join("\n"));
   return { ...result, calls, contents: existsSync(path) ? readFileSync(path, "utf8") : null };
 }
 
@@ -494,16 +542,93 @@ test("prelogin condition precedes guardian custody; both idle gates survive the 
   assert.equal(unbound.contents, "[Unit]\nConditionPathExists=!" + dropin + "\n");
 });
 
-function offlineInstallState() {
+function singlePreloginState({ selected = group, offline = false } = {}) {
   const plan = fleetPlan({ round: state.round, commit: state.commit, token: "f".repeat(16),
-    tokens: { [group]: dedicated.token }, provider: fleet.provider, sshKey: fleet.sshKey }, fleet.createdAt, fleet.host.region,
-  { stagedPlacement: true, single: { group, indexSha256: "a".repeat(64), checkout: "/synthetic-measured", offlineHandoff: true } });
-  const saved = { ...reservation({ round: state.round, commit: state.commit, token: dedicated.token, group, fleet: plan }),
-    quietBootstrap: "prelogin", control: structuredClone(ledger) };
+    tokens: { [selected]: tokens[selected] }, provider: fleet.provider, sshKey: fleet.sshKey }, fleet.createdAt, fleet.host.region,
+  { stagedPlacement: true, single: { group: selected, indexSha256: "a".repeat(64), checkout: "/synthetic-measured",
+    ...(offline ? { offlineHandoff: true } : {}) } });
+  const saved = { ...reservation({ round: state.round, commit: state.commit, token: tokens[selected], group: selected, fleet: plan }),
+    quietBootstrap: "prelogin", control: structuredClone(offline ? ledger : control) };
   for (const [script, ms] of [["true", 30000], [bootstrapWorkspaceScript(saved, { launch: true }), 60000]])
     saved.control.ledger.push({ request: controlRequest(saved, "ssh", [script], ms, "bootstrap"), localTerminal: true, code: 0 });
   return saved;
 }
+const offlineInstallState = () => singlePreloginState({ offline: true });
+
+test("only monitored single Catalog prelogin accepts the true-only diagnostic marker", () => {
+  const prelogin = singlePreloginState(), enabled = { ...prelogin, rootSessionDiagnostic: true };
+  for (const generate of [remoteFiles, productionFiles]) {
+    const plain = generate(prelogin), marked = generate(enabled);
+    assert.equal(marked["pack.sh"], plain["pack.sh"]);
+    assert.equal(marked[prelogin.unit], plain[prelogin.unit]);
+    assert.notEqual(marked["job.sh"], plain["job.sh"]);
+    const stripEarly = (job) => {
+      const [{ offset, shell }] = rootManagerStages(job, true);
+      return job.slice(0, offset) + job.slice(offset + shell.length);
+    };
+    assert.equal(stripEarly(marked["job.sh"]), stripEarly(plain["job.sh"]));
+    for (const rootSessionDiagnostic of [false, null, undefined, "true", 1])
+      assert.throws(() => generate({ ...prelogin, rootSessionDiagnostic }), /root session diagnostic/);
+    for (const ineligible of [state, { ...prelogin, quietBootstrap: "after-start" },
+      { ...ingressState(), quietBootstrap: "prelogin" }, offlineInstallState(), singlePreloginState({ selected: "recoverable-live" })])
+      assert.throws(() => generate({ ...ineligible, rootSessionDiagnostic: true }), /root session diagnostic/);
+  }
+});
+
+test("the historical prelogin job, pack and unit regenerate exactly", () => {
+  const quiet = { ...ingressState(), quietBootstrap: "prelogin" };
+  // Recorded from fa914642 before adding the marker.
+  assert.deepEqual(Object.values(productionFiles(quiet)).map(digest), [
+    "8e9b661cbed7a2ef0824929d9c964e9958c8e446bcfc13362177d03afee58d2f",
+    "cb3d79e0c49dec95256acf39ac2b2a3484edbadcd325dc2c808ae965cf04c30a",
+    "a711ea9c145f36721052581abb489ca389a54c55f601e902aa7351d821d0fc8a",
+  ]);
+});
+
+test("early root-session diagnostic compares scope only, never admits or leaks identities", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const plain = singlePreloginState(), quiet = { ...plain, rootSessionDiagnostic: true };
+  const job = productionFiles(quiet)["job.sh"];
+  const zero = executeRootManager(t, job, { quiet });
+  assert.equal(zero.status, 0, zero.stderr);
+  assert.match(zero.stdout, /NATIVE_ENTRY_REACHED\n$/);
+  assert.equal(zero.calls.filter(call => call === "ListSessions").length, 2);
+  assert.ok(!zero.calls.includes("session-properties"));
+  assert.doesNotMatch(zero.stderr, /session diagnostic/);
+
+  const unmarked = executeRootManager(t, productionFiles(plain)["job.sh"], { quiet: plain, mode: "diagnostic-match" });
+  assert.equal(unmarked.status, 1, unmarked.stderr);
+  assert.match(unmarked.stderr, /root session before provisioning/);
+  assert.ok(!unmarked.calls.includes("session-properties"));
+  assert.doesNotMatch(unmarked.stderr, /session diagnostic/);
+
+  for (const [mode, expected, calls] of [
+    ["diagnostic-match", /registrations=read scope-match=1 scope-no-record=1 row-unavailable=0 opening=0 online=0 active=1 closing=1/, 2],
+    ["diagnostic-old-scope", /registrations=read scope-match=0 scope-no-record=2 row-unavailable=0/, 2],
+    ["diagnostic-registration", /registrations=unavailable scope-match=0 scope-no-record=0 row-unavailable=0.*active=1 closing=1/, 2],
+    ["diagnostic-registration-link", /registrations=unavailable scope-match=0 scope-no-record=0 row-unavailable=0.*active=1 closing=1/, 2],
+    ["diagnostic-unreadable", /scope-match=0 scope-no-record=0 row-unavailable=2.*active=0 closing=0/, 2],
+    ["diagnostic-malformed", /scope-match=0 scope-no-record=0 row-unavailable=2.*active=0 closing=0/, 2],
+    ["diagnostic-oversized", /scope-match=0 scope-no-record=0 row-unavailable=2.*active=0 closing=0/, 2],
+    ["diagnostic-stalled", /unavailable=deadline/, 1],
+    ["diagnostic-late", /unavailable=deadline/, 0],
+    ["diagnostic-bad-list", /unavailable=list-sessions/, 0],
+    ["diagnostic-many", /unavailable=row-limit/, 0],
+  ]) {
+    const refused = executeRootManager(t, job, { quiet, mode });
+    assert.equal(refused.status, 1, mode + ": " + refused.stderr);
+    assert.doesNotMatch(refused.stdout, /NATIVE_ENTRY_REACHED/);
+    assert.match(refused.stderr, expected, mode);
+    if (mode !== "diagnostic-bad-list") {
+      assert.ok(refused.stderr.includes(mode === "diagnostic-many" ? "root-sessions=17" : "root-sessions=2"));
+      assert.match(refused.stderr, /root session before provisioning/);
+    }
+    assert.doesNotMatch(refused.stderr, /PRIVATE_|73421|c91237|01234567-89ab|\/user\.slice|Traceback/);
+    assert.equal(refused.calls.filter(call => call === "session-properties").length, calls);
+    assert.equal(refused.calls.filter(call => call === "ListSessions").length, 1);
+  }
+});
 
 test("generated offline installer requires the exact guardian binding, not a monitor", () => {
   const install = installBenchmarkUnit(offlineInstallState());

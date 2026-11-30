@@ -266,21 +266,13 @@ does with hyper: the header and send timeouts, the size of a head and its 100 he
 connections, the deadline, and shutdown's grace. The host check answers these requests as it
 answers any other ([below](#host-names)). What differs:
 
-1. The answers to requests that arrived together (a pipeline) leave in one write, where hyper
-   writes each as it is made. No answer waits for a request that has not come: what is written is
-   sent before the connection waits for anything. For a handler this means it may run sooner
-   than hyper would run it. hyper begins a request only when the answers before it have been
-   taken by the socket, so for a client that sends requests and reads no answer it runs one
-   handler beyond what the socket takes. Here handlers run for the requests a client has sent
-   until 16 KiB of their answers are written and not taken, whatever the client reads. That
-   bound is in bytes of answers, not in requests. The connection does stop after 16 requests
-   to let other tasks run, but that holds the handlers to 16 only where all of them had been
-   read already and none of their handlers waited: a handler that waits, as any that does work
-   does, begins the count again. So how many run on one connection is 16 KiB over the length
-   of an answer. Measured for a client that reads nothing: 24 handlers for an answer of 697
-   bytes (two bytes of text with the headers an app sends unless it says otherwise; 23 where
-   every feature of the crate is on, which makes that answer 720 bytes) where hyper ran 1, and
-   213 and 219 for answers of 77 and 75 bytes, the shortest there are.
+1. Small answers to requests that arrived together (a pipeline) can share one write, where hyper
+   writes each as it is made. No answer waits for a request that has not come: the connection
+   tries to send what is written before it waits. Here, up to 16 answers can finish before the
+   connection must drain and flush them to the transport before it begins another request. The
+   count holds when handlers wait or writes are partial. The 16 KiB buffer threshold can make
+   the connection flush sooner, and the separate yield still lets other tasks run after 16 ready
+   requests. A successful flush means the transport took the bytes, not that the client read them.
    So a handler can run for a request whose answer is never sent, where hyper would not have
    begun it: the client left or stopped reading, or the connection closed on an answer before
    its own. A handler that changes something has changed it then, and a request with a body
@@ -323,13 +315,16 @@ answers any other ([below](#host-names)). What differs:
    example, earlier requests can push the body's end beyond hyper's first read, so hyper
    answers before it sees the end while Corten sees it and does not answer.
 6. A client that pipelines requests and reads no answer holds a little more of the server's
-   memory than with hyper: the same flood of such clients took a 4 GiB container to 2,178 to
-   2,323 MiB with the switch on and 2,101 to 2,137 MiB with it off (measured at `568aa8d1a`,
-   nine runs each). Most of either is socket buffers, and so is the difference: the server's
-   own memory was lower with the switch on, and the kernel held more, the answers the
-   connection had written, about twice as many by then, for clients that took none.
-   `max_connections` bounds how many connections hold one, and `send_timeout` how long a
-   connection that takes nothing is kept. This is why the switch is off unless set; behind a
+   memory than with hyper: the same flood of such clients took a 4 GiB container to 2,390 MiB
+   with the switch on and 2,276 MiB with it off once both had stopped growing (medians of nine
+   runs each on a host with nothing else running, measured at `11c2397fa`), about 5% more. Most
+   of either is socket buffers, and so is the difference: the server's own memory was 30 to
+   41 MiB lower with the switch on, and the kernel held more, about 4 KB a connection in that
+   flood at the median, nearly all of it answers written while the client took none. Either
+   connection leaves such answers in the kernel, usually up to one segment of them (32,768
+   bytes there) and on a few sockets more, with hyper too; this one comes back to each
+   connection sooner and writes more of them. `max_connections` bounds how many connections hold
+   one, and `send_timeout` how long a connection that takes nothing is kept. Behind a
    proxy that does not pipeline to the app it does not arise. And a connection that has been
    handed to hyper holds about 1.6 KiB more while it waits than one hyper served from the start
    (10,082 bytes against 8,470, measured at `568aa8d1a`, when requests with a body were handed
