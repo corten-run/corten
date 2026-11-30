@@ -737,6 +737,25 @@ async fn refuse_websocket_accept(values: &'static [&'static str]) {
 }
 
 #[tokio::test]
+async fn both_connections_check_the_wire_key_even_if_a_layer_changes_the_helpers_key() {
+    for own in [false, true] {
+        let route = get(|upgrade: Upgrade| async move { upgrade.websocket(|_, _| async {}) });
+        let app =
+            routes(Table::new().route("/switch", route)).layer(tower::util::MapRequestLayer::new(|mut req: Request<Body>| {
+                req.headers_mut().insert(header::SEC_WEBSOCKET_KEY, HeaderValue::from_static("AAAAAAAAAAAAAAAAAAAAAA=="));
+                req
+            }));
+        let server = Server::start(app, own, None);
+        let mut client = server.client();
+        client.write_all(ask("/switch", "websocket", KEY).as_bytes()).await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 500 "), "own={own}: {answer}");
+        assert!(tail(&mut client).await.is_empty());
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn both_connections_reject_a_wrong_websocket_accept() {
     refuse_websocket_accept(&["wrong"]).await;
 }

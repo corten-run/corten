@@ -5,7 +5,7 @@ use std::{
     future::Future,
     io,
     pin::{pin, Pin},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
 };
 
@@ -219,15 +219,25 @@ impl Upgrade {
                 .with_status(StatusCode::BAD_REQUEST));
         }
         let key = match &self.websocket_key {
-            Ok(key) => key.as_bytes(),
+            Ok(key) => key,
             Err(BadHandshake::Version) => return Err(Error::corten(WrongVersion).with_status(StatusCode::UPGRADE_REQUIRED)),
             Err(BadHandshake::Key) => {
                 return Err(Error::corten("a WebSocket handshake needs one Sec-WebSocket-Key, the base64 of 16 bytes")
                     .with_status(StatusCode::BAD_REQUEST))
             }
         };
+        let offered = match &self.on {
+            On::Hyper(request, _) => &request.0.websocket_key,
+            On::Native(native) => &native.0.websocket_key,
+        };
+        // A layer may have changed the request's key. The helper answers the key it was given;
+        // the connection always checks the one that came over the wire.
+        let accepted = match offered {
+            Some(original) if original.key == *key => original.accept().clone(),
+            _ => accept_value(key),
+        };
         let mut headers = HeaderMap::with_capacity(3);
-        headers.insert(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::try_from(accept(key)).expect("base64 is a header value"));
+        headers.insert(header::SEC_WEBSOCKET_ACCEPT, accepted);
         // In the order the 101 has always had its lines: accept, connection, upgrade.
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
@@ -327,8 +337,19 @@ struct Selection(Vec<HeaderValue>);
 
 struct Offer<W> {
     protocols: Vec<HeaderValue>,
-    websocket_key: Option<HeaderValue>,
+    websocket_key: Option<WebSocketKey>,
     pending: Mutex<Pending<W>>,
+}
+
+struct WebSocketKey {
+    key: HeaderValue,
+    accepted: OnceLock<HeaderValue>,
+}
+
+impl WebSocketKey {
+    fn accept(&self) -> &HeaderValue {
+        self.accepted.get_or_init(|| accept_value(&self.key))
+    }
 }
 
 type Start = Box<dyn FnOnce(Stream) + Send>;
@@ -463,7 +484,7 @@ impl<W> Offer<W> {
     fn new(headers: &HeaderMap) -> Self {
         Self {
             protocols: headers.get_all(header::UPGRADE).iter().cloned().collect(),
-            websocket_key: websocket_key(headers).ok().cloned(),
+            websocket_key: websocket_key(headers).ok().map(|key| WebSocketKey { key: key.clone(), accepted: OnceLock::new() }),
             pending: Mutex::new(Pending::Open),
         }
     }
@@ -520,10 +541,9 @@ impl<W> Offer<W> {
     }
 
     fn accepts_websocket(&self, headers: &HeaderMap) -> bool {
-        self.websocket_key.as_ref().is_some_and(|key| {
-            single_header(headers, header::SEC_WEBSOCKET_ACCEPT)
-                .is_some_and(|value| value.as_bytes() == accept(key.as_bytes()).as_bytes())
-        })
+        self.websocket_key
+            .as_ref()
+            .is_some_and(|key| single_header(headers, header::SEC_WEBSOCKET_ACCEPT).is_some_and(|value| value == key.accept()))
     }
 }
 
@@ -571,6 +591,10 @@ fn protocol(value: &str) -> Option<(&str, Option<&str>)> {
     }
     let (name, version) = value.split_once('/').map_or((value, None), |(name, version)| (name, Some(version)));
     (token(name) && version.is_none_or(token)).then_some((name, version))
+}
+
+fn accept_value(key: &HeaderValue) -> HeaderValue {
+    HeaderValue::try_from(accept(key.as_bytes())).expect("base64 is a header value")
 }
 
 /// `Sec-WebSocket-Accept` for a key: SHA-1 of the key and the protocol's GUID, base64.
