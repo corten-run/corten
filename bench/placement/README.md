@@ -42,7 +42,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `pilot` | Optional: `K` of the pilot A/A, and `why` when it is not 100. |
 | `workloads[].name` | Lowercase letters. A work directory runs one workload. |
 | `workloads[].declared` | What the plan says of the workload; the report prints it. |
-| `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
+| `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
 | `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
@@ -55,14 +55,17 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].phaseFrom` | The qualifying ordinary pilot record's SHA-256, lowercase hex. Required for a non-dry balanced-phase part; not used by ordinary workloads. |
 | `workloads[].expect` | Optional: the exact contents of `answers/diff.txt` when base and head differ by design. This is the system `diff` of the masked headers (empty when identical), then one line: `bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>` or `bodies same: <N> bytes, sha256 <its>`, with each SHA-256 in full. The check compares these files byte for byte, binding the header changes and both bodies. A `bodies same` line requires a header difference. Without `expect` the answers must match and `diff.txt` is empty. The kit creates that file once, refusing anything already at its path, and preserves header bytes that are not UTF-8. |
 
-With no method, body or batch specified the original single GET is unchanged: timed turns
-use [`get.lua`](get.lua), and the answer check uses curl. To read a POST, for example, declare
-`{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
-To read 16 requests written together, use `"batch":16`. With any of these options set,
+With no method, body, chunk sizes or batch specified the original single GET is unchanged:
+timed turns use [`get.lua`](get.lua), and the answer check uses curl. To read a POST, for
+example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
+To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
+The list must be nonempty and add up to the UTF-8 byte length of `body`. The kit prefixes each
+chunk with its hexadecimal size and ends the body with a zero chunk, with no extensions or
+trailers. To read 16 requests written together, use `"batch":16`. With any of these options set,
 [`request.mjs`](request.mjs) builds the HTTP/1.1 bytes both the generated `request.lua` and
 the answer check send. The plan can provide one `Host`; otherwise it is `127.0.0.1:<port>`.
-The kit supplies the body length in bytes. This mode takes no plan-supplied framing or
-connection headers and does not support HEAD or CONNECT. A batch is at most 1 MiB on send.
+This mode takes no plan-supplied framing or connection headers and does not support HEAD or
+CONNECT. A batch is at most 1 MiB on send, including framing.
 
 For each capture, the checker makes one loopback connection, writes the complete batch at once
 and reads all its replies in order. It uses the request-cost kit's length-framed reader: each
@@ -150,6 +153,11 @@ Budget host time before the pilot and decline a sized run that will not fit rath
 Use `pilot.mjs` and `--sized-from` for blocks: the older `size.mjs <comparison>` reader takes
 individual placements and cannot size a balanced-phase run. A balanced gated run requires
 `--sized-from` even when the plan gives a number for K.
+
+The [first predeclared balanced-phase pilot](https://github.com/corten-run/corten/tree/evidence/placement-balanced-phase-2337-pilot/placement-balanced-phase-evidence#the-predeclared-balanced-phase-pilot)
+read 100 complete blocks of `gzbr` on a Xeon Platinum 8168 at R = 8 and sized K = 16 blocks
+for that setup. It was an A/A, not a gated run. [Choice 72](../../docs/design.md#choice-placement-runs)
+records what the pilot showed and what remains untested.
 
 ## The commands, in order
 
@@ -525,6 +533,20 @@ side's aligned sections, its list and the second pads' lines.
     that case after one build read its margin outside names the margin in `reads`; the report's
     pass or miss for it then says only whether the target comes under the case, and the single
     build's reading stands.
+15. It cannot verify a protocol switch or prove one connection per request. At plan validation,
+    the legacy GET form accepts `Connection: upgrade` with `Upgrade: websocket`, or
+    `Connection: close`, and can name status 101. `turns.sh` passes those headers to `wrk`.
+    The declarative request form refuses these connection headers and requires a final status
+    that allows HTTP content, so it rejects 101. The legacy curl capture can record status 101
+    and the bytes that follow, but does not check what follows the switch. It does not prove
+    one connection per request under load. `wrk` supplies no count of
+    requests per actual connection. In the measured trial with `wrk` 4.1.0 and the
+    request-cost kit at `db10054bd` built against `304b5841d`, the WebSocket handshake to
+    `/socket` reconnected under load but registered one read error for each request (83,935 of
+    each in a configured five-second turn on four connections, with `own_http1` on). `wrk`
+    checked neither the 101 nor the close frame, and the placement kit refuses a turn with a
+    socket error. With `Connection: close` and a length-framed `ok`, `wrk` reported 87,837
+    requests and no socket errors, which does not verify connection turnover.
 
 ## What is this host's alone
 
@@ -556,8 +578,8 @@ tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-
 `answers.test.mjs` runs `answers.mjs` on servers of its own. Its declarative batch tests
 hold all replies until a single connection has sent all requests. The Linux comparisons check
 that a reversed pair or changed final reply fails, including status, body and mask range.
-Set `PLACEMENT_TEST_WRK` to a local wrk binary to check that it sends the exact same batch
-to a loopback stand-in. The curl captures and system-diff comparisons need
+Set `PLACEMENT_TEST_WRK` to a local wrk binary to check that it sends the exact same
+length-framed and chunked POST batches to a loopback stand-in. The curl captures and system-diff comparisons need
 Linux, `curl`, `diff` and `timeout` and are skipped elsewhere: the one request sends the `Host` line and the
 plan's header lines alone, to the path as written (one request for `/{a,b}` or `/p[1-2]`), and
 reaches no proxy of the environment's; an answer of another status is refused by the comparison and

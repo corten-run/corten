@@ -38,8 +38,10 @@ decimal is on the grid and reads back as the same number. For a stored `f32`, tw
 spellings can denote the same float; on an ordinary fixed-decimal grid the server can draw
 the nearby step instead of an off-step rounded value. Submitted text is not reformatted.
 At large magnitudes, a browser can still refuse an exact server value: for example,
-Firefox reports a step mismatch for 100000000000000.0625 with a minimum of 0.0625
-and a step of 1. Corten keeps the fraction rather than drawing a different number.
+Firefox reports a step mismatch for `100000000000000.0625` with a minimum of `0.0625`,
+a maximum of `200000000000000` and a step of `1`. Corten keeps the fraction in this
+example rather than drawing a different number. When a stored `f32` equals the maximum,
+the formatter still will not substitute a spelling above the drawn cap.
 On these finer-minimum grids, the buttons and Page Up and Down keep the browser's valid
 native step and pad without rounding. Home selects the minimum. When the server can identify
 the last step on an ordinary fixed-decimal grid whose minimum or maximum is finer than the
@@ -49,8 +51,8 @@ If neither fits, End leaves the edit alone. Increase disables at the last drawn 
 when the maximum lies between steps. Changing the native bounds invalidates the hint.
 A script that changes `min`, `max`, or `step` should dispatch a bubbling `input` event
 afterward to refresh the buttons: assigning those properties does not fire an event.
-Without a server hint, End uses the native
-maximum and the widget's prior step-based formatting; it does not search for a lower step.
+On a fractional field without a server hint, End uses the native maximum and the widget's
+prior step-based formatting; it does not search for a lower step.
 
 `NumberField` is for counts and measures, not money: a number input takes only the browser's
 own decimal syntax (`$1,299.99` and a French `1 299,99` never reach the server), and the
@@ -58,6 +60,14 @@ field reads a binary number of its type. A price is `<input inputmode="decimal">
 holding the text the form sent, so a refused entry is shown back as typed, read with
 `t.parse_money(&input.price, USD)` in the page's locale into `Minor` units ([Views](views.md)).
 ui-gallery's listing has both.
+
+For an integer field, End goes to the last whole step from the minimum. On an integer
+grid whose step or either endpoint falls outside JavaScript's safe integer range,
+Home, End and the widget's step controls keep a whole value on its exact grid rather than rounding it through a JavaScript
+`Number`. A browser can reject even a correctly spelled step at that size. If it
+rejects the target, the widget leaves the value alone and sends no change event.
+The input's own arrow keys and native validation still belong to the browser;
+the handler checks the submitted text with the same typed `Bounds` with or without script.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the

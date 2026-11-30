@@ -342,6 +342,14 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldAt
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
 pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
+    fn wide_integer_grid(_bounds: &Bounds<T, Self>, _input_max: T) -> bool {
+        false
+    }
+    #[doc(hidden)]
+    fn input_max(bounds: &Bounds<T, Self>) -> T {
+        bounds.max
+    }
+    #[doc(hidden)]
     const ANY_STEP: bool;
     #[doc(hidden)]
     fn holds(bounds: &Bounds<T, Self>, value: T) -> bool;
@@ -366,6 +374,16 @@ impl<T: Numeric> Spacing<T> for T {
     const ANY_STEP: bool = false;
 
     #[inline]
+    fn wide_integer_grid(bounds: &Bounds<T>, input_max: T) -> bool {
+        bounds.min.wide_integer() || input_max.wide_integer() || bounds.step.wide_integer()
+    }
+
+    #[inline]
+    fn input_max(bounds: &Bounds<T>) -> T {
+        bounds.max.native_max(bounds.min, bounds.step)
+    }
+
+    #[inline]
     fn holds(bounds: &Bounds<T>, value: T) -> bool {
         let Bounds { min, max, step, .. } = *bounds;
         min <= value && value <= max && T::ZERO < step && value.on_step(min, step)
@@ -373,7 +391,7 @@ impl<T: Numeric> Spacing<T> for T {
 
     fn render_attrs(bounds: &Bounds<T>, out: &mut String) {
         quoted(" min", &bounds.min, out);
-        quoted(" max", &bounds.max, out);
+        quoted(" max", &Self::input_max(bounds), out);
         quoted(" step", &bounds.step, out);
     }
 
@@ -401,7 +419,7 @@ impl<T: Numeric> Spacing<T> for T {
             })
         };
         let min = hint(" min", bounds.min, out);
-        hint(" max", bounds.max, out);
+        hint(" max", Self::input_max(bounds), out);
         let step = hint(" step", bounds.step, out);
         let prefill =
             prefill.map(|(slot, v)| (slot, v.shown_from(bounds.min, bounds.max, bounds.step, Some([&out[min], &out[step]]))));
@@ -484,6 +502,17 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
     /// Whether `self`, at least `from`, is a whole number of `step`s (above zero) from it.
     #[doc(hidden)]
     fn on_step(self, from: Self, step: Self) -> bool;
+    /// The last native input hint. Floats retain their bound: a rounded grid point can
+    /// read as the maximum even when the printed decimals have a remainder.
+    #[doc(hidden)]
+    fn native_max(self, _from: Self, _step: Self) -> Self {
+        self
+    }
+    /// Whether this integer is outside JavaScript Number's safe integer range.
+    #[doc(hidden)]
+    fn wide_integer(self) -> bool {
+        false
+    }
     /// `self` as an input's value, with the decimals of `step`: `12.5` in steps of `0.01` is
     /// `12.50`. A whole number as it is.
     #[doc(hidden)]
@@ -535,6 +564,18 @@ macro_rules! whole {
                 // `self >= from`, so the difference fits the unsigned type even when the signed
                 // one would overflow.
                 (self as $u).wrapping_sub(from as $u) % (step as $u) == 0
+            }
+            #[inline]
+            fn native_max(self, from: Self, step: Self) -> Self {
+                if step <= 1 || self <= from {
+                    return self;
+                }
+                let remainder = (self as $u).wrapping_sub(from as $u) % (step as $u);
+                self - remainder as Self
+            }
+            #[inline]
+            fn wide_integer(self) -> bool {
+                size_of::<Self>() > 4 && (self as f64).abs() >= 9_007_199_254_740_992.0
             }
             fn shown(self, _: Self) -> String {
                 self.to_string()
@@ -873,7 +914,11 @@ impl Decimal {
             // A formatted prefill can have more digits than its bounds. Accumulate negatively
             // so that i128::MIN itself fits, and refuse a coefficient outside the representation.
             let n = bytes.try_fold(0i128, |n, &b| n.checked_mul(10)?.checked_sub(i128::from(b - b'0')))?;
-            if w.negative { n } else { n.checked_neg()? }
+            if w.negative {
+                n
+            } else {
+                n.checked_neg()?
+            }
         };
         Some(Self { digits, exponent: -(w.fraction.len() as i32) })
     }
@@ -1043,6 +1088,35 @@ impl<const N: usize> std::fmt::Write for Buf<N> {
 mod tests {
     use super::*;
     use crate::form::Entry;
+
+    #[test]
+    fn integer_input_hints_end_on_the_typed_grid_without_clipping_a_float() {
+        let integer = Bounds::new(0_i32, 33_554_432).step(3);
+        let float = Bounds::new(0_f32, 33_554_432.0).step(3.0);
+        let mut a = String::new();
+        let mut b = String::new();
+        integer.render_attrs(&mut a);
+        float.render_attrs(&mut b);
+        assert_eq!(a, r#" min="0" max="33554430" step="3""#);
+        assert_eq!(b, r#" min="0" max="33554432" step="3""#);
+        let mut widget = String::new();
+        integer.number_field_attrs(&Entry::default()).render_attrs(&mut widget);
+        assert_eq!(widget, a);
+        widget.clear();
+        float.number_field_attrs(&Entry::default()).render_attrs(&mut widget);
+        assert_eq!(widget, b);
+        assert_eq!(integer.max(), 33_554_432);
+        assert_eq!(integer.read(&Entry::typed("33554432")), None);
+        assert_eq!(integer.read(&Entry::typed("33554430")), Some(33_554_430));
+        assert_eq!(float.read(&Entry::typed("33554432")), Some(33_554_432.0));
+        assert_eq!(i128::MAX.native_max(i128::MIN, 2), i128::MAX - 1);
+        assert_eq!(u128::MAX.native_max(0, u128::MAX), u128::MAX);
+        assert_eq!((-1_i32).native_max(-10, 4), -2);
+        assert_eq!(5_i32.native_max(3, 9), 3);
+        assert_eq!(5_i32.native_max(3, 0), 5);
+        assert_eq!(5_i32.native_max(3, -1), 5);
+        assert_eq!(3_i32.native_max(4, 3), 3);
+    }
 
     #[test]
     fn whole_numbers_hold_from_min_to_max_on_a_step() {

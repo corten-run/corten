@@ -23,6 +23,25 @@ const post = (path, type, body, absolute = false) => (port) => {
   return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
 };
 
+/** Frame a body whose validated positive chunk sizes add up to its byte length.
+ * @param {Buffer} body @param {number[]} sizes */
+export function chunkedBody(body, sizes) {
+  const wire = Buffer.alloc(body.length + sizes.reduce((total, size) => total + size.toString(16).length + 4, 5));
+  let at = 0, from = 0;
+  for (const size of sizes) {
+    at += wire.write(`${size.toString(16)}\r\n`, at, "ascii");
+    at += body.copy(wire, at, from, from + size);
+    at += wire.write("\r\n", at, "ascii");
+    from += size;
+  }
+  wire.write("0\r\n\r\n", at, "ascii");
+  return wire;
+}
+
+// This counts per-chunk handling: 18 size lines and their line ends, with one nonzero digit
+// per chunk so losing any chunk changes the parsed value. Bulk bytes belong in a placement workload.
+const chunkedPost = chunkedBody(Buffer.from("123456789123456789"), Array(18).fill(1));
+
 /**
  * A name of 40 bytes, as a site's host on a CDN is, one of 4,096 that ends in `_`, one of
  * 4,096 that ends in a percent-encoded byte, and one of 6, shorter than the eight bytes a name
@@ -50,7 +69,8 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
  * the probe answers to its own, `localhost` and IP addresses. `own` starts the probe with
  * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); without it the switch is off, as an app has it.
  * `before` names a request sent once and checked on the same connection before the case's requests.
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen", hosts?: "*", own?: true, before?: "post", split?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
+ * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch", hosts?: "*", own?: true, before?: "post", split?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -90,17 +110,29 @@ const off = {
   // `.localhost`, `seller-desk`, is read as a name, where `localhost` itself is matched alone.
   "unstaged-subdomain": { configuration: "api", request: hosted("/unstaged11?a=1&b=2", SUBDOMAIN), body: "3" },
   "screen-json": { configuration: "screen", request: get("/listing", ["Accept: application/json"]), type: "application/json", body: '{"title":"Listing","data":{"name":"Ashen"}}' },
+  "post-chunked": {
+    configuration: "api", body: "123456789123456792",
+    request: (port) => Buffer.concat([
+      Buffer.from(`POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n`),
+      chunkedPost,
+    ]),
+  },
 };
 
 off["unstaged-any-long-split"] = { .../** @type {Case} */ (off["unstaged-any-long"]), split: true };
+off.close = { configuration: "switch", turnover: "close", request: get("/socket", ["Connection: close"]), body: "ok" };
+off.switch = {
+  configuration: "switch", turnover: "switch", body: "\x88\x00",
+  request: get("/socket", ["Connection: upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]),
+};
 
 /**
  * The cases also sent with `App::own_http1` on, each as `<case>-own`, with the same request and
  * answer: those Corten's own connection changes most, the bare `get`, `unstaged` and `pipeline`
  * and the two with a browser's lines, the head longer than its first read of 2,560 bytes, and
- * `post`, whose body sends its connection to hyper.
+ * both body framings, `post` and `post-chunked`, and the connection-turnover pair.
  */
-export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split"];
+export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "close", "switch"];
 
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
 export const cases = {
@@ -109,12 +141,15 @@ export const cases = {
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
 };
 
-/** At pipeline depth, keep the ordinary defaults but reject an explicitly named split case before counting anything.
+/** At pipeline depth, omit incompatible defaults but refuse an explicitly named incompatible case.
  * @param {string | undefined} list @param {number} depth */
 export function countCases(list, depth) {
-  const names = list === undefined ? Object.keys(cases).filter((name) => depth === 1 || !cases[name]?.split) : named(list);
-  const incompatible = depth !== 1 && names.find((name) => cases[name]?.split);
-  if (incompatible) throw new Error(`${incompatible} sends one split head at a time`);
+  const names = list === undefined ? Object.keys(cases) : named(list);
+  if (depth === 1) return names;
+  const fits = (/** @type {string} */ name) => !cases[name]?.split && !cases[name]?.turnover;
+  if (list === undefined) return names.filter(fits);
+  const incompatible = names.find((name) => !fits(name));
+  if (incompatible) throw new Error(`${incompatible} sends ${cases[incompatible]?.split ? "one split head at a time" : "one request per connection"}`);
   return names;
 }
 
@@ -127,7 +162,7 @@ export function named(list) {
 
 /**
  * What is wrong with an answer to a case, or null when it is the answer the case must get: a
- * 200, the case's encoding and no other, and the case's body.
+ * 200 or a WebSocket 101, the case's headers and encoding, and exactly the expected bytes.
  * @param {string} name @param {Buffer} answer @returns {string | null}
  */
 export function unexpected(name, answer) {
@@ -147,11 +182,28 @@ function fieldValues(head, field) {
     .map((line) => line.slice(field.length).replace(/^[ \t]+|[ \t]+$/g, ""));
 }
 
-/** @param {string} name @param {{body: string | RegExp, encoding?: string, type?: string}} expected @param {Buffer} answer */
-function checkAnswer(name, { body, encoding, type }, answer) {
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "turnover">} expected @param {Buffer} answer */
+function checkAnswer(name, { body, encoding, type, turnover }, answer) {
   const end = answer.indexOf("\r\n\r\n");
+  if (turnover && end === -1) return "not a whole answer head";
   const head = answer.latin1Slice(0, end);
-  if (!head.startsWith("HTTP/1.1 200 ")) return `not a 200: ${head.split("\r\n")[0]}`;
+  const status = turnover === "switch" ? 101 : 200;
+  if (!head.startsWith(`HTTP/1.1 ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
+  const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
+    const values = fieldValues(head, field);
+    return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
+  };
+  if (turnover === "switch") {
+    if (!one("connection:", "upgrade", true)) return "expected a single Connection: upgrade";
+    if (!one("upgrade:", "websocket", true)) return "expected a single Upgrade: websocket";
+    if (!one("sec-websocket-accept:", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")) return "wrong or duplicate Sec-WebSocket-Accept";
+    if (fieldValues(head, "sec-websocket-protocol:").length) return "unsolicited Sec-WebSocket-Protocol";
+    if (fieldValues(head, "sec-websocket-extensions:").length) return "unsolicited Sec-WebSocket-Extensions";
+    if (fieldValues(head, "content-length:").length || fieldValues(head, "transfer-encoding:").length) return "a 101 cannot frame HTTP content";
+  } else if (turnover === "close") {
+    if (!one("connection:", "close", true)) return "expected a single Connection: close";
+    if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
+  }
   if (type !== undefined) {
     const types = fieldValues(head, "content-type:");
     if (types.length !== 1 || types[0] !== type) return `expected a single Content-Type of ${type}`;

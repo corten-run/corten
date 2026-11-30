@@ -961,6 +961,25 @@ try {
           names.every((n, i) => i === 0 || (names[i - 1] ?? "") <= n) && (await plain.getAttribute("thead th:nth-child(2)", "aria-sort")) === "ascending",
         `${plain.url()}; ${names.slice(0, 3).join(", ")}`,
       );
+      const form = plain.locator("tbody tr:not([hidden]) form[data-patch]").first();
+      const action = await form.evaluate((f) => /** @type {HTMLFormElement} */ (f).action);
+      const id = await form.getAttribute("id");
+      const price = form.getByRole("textbox", { name: "Price" });
+      await price.fill("abc");
+      const [refusal] = await Promise.all([
+        plain.waitForResponse((r) => r.url() === action && r.request().method() === "POST" && r.request().isNavigationRequest()),
+        plain.waitForURL(action, { waitUntil: "domcontentloaded" }),
+        price.press("Enter"),
+      ]);
+      const refused = plain.locator(`form[id="${id}"]`);
+      const entry = refused.getByRole("textbox", { name: "Price" });
+      check(
+        `${name} without JavaScript: a refused price stays in its grid row with its error`,
+        refusal.status() === 422 && await plain.getByRole("heading", { name: "Inventory" }).isVisible() &&
+          await entry.inputValue() === "abc" && await entry.getAttribute("aria-invalid") === "true" &&
+          await refused.getByText("Enter a price above zero, like 12.50.", { exact: true }).isVisible(),
+        `POST ${action}: ${refusal.status()}, form ${id}`,
+      );
     } finally {
       await filterStep("close the no-script filter context", plainContext.close());
     }

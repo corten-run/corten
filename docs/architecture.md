@@ -298,12 +298,13 @@ sort rule in the item page).
 
 ## What belongs in the framework
 
-The test for each candidate feature: the framework takes it only when the framework creates the
-problem (client navigation, generated files, its own transports) or is the only layer that can
-see it. Anything that depends on the app's domain, data or vendors stays out, even if every app
-needs one, because a framework version would be either partial or a wrapper that hides the real
-library. A row that is not built says what would reopen it, as a design Choice says when to
-revisit it ([design](design.md#choices)). Measured against a production marketplace app:
+Start with the applicable standard and what the platform already provides. What is still missing?
+Corten owns a gap it creates or that only it can see. Otherwise, the case for a shared feature is
+that many apps need the same behavior and would normally implement it the same way. That alone
+does not make it a core default (see the [values](../README.md#values)). Decisions that depend on
+the app's domain, data or vendors stay with the app, even when every app needs to make them.
+A row that is not built says what would [reopen it](design.md#choices). Measured against a
+production marketplace app:
 
 | Need | Owner | Why |
 |---|---|---|

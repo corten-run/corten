@@ -1,13 +1,12 @@
 use serde::Serialize;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-/// How long a connection to the upstream may sit idle in the pool before a request opens a new
-/// one instead. The catalog fixture (`bench/catalog/upstream.mjs`, on Node 26) answers with
+/// How long a connection to the upstream may sit idle in the page pool before a request opens
+/// a new one instead. The catalog fixture (`bench/catalog/upstream.mjs`, on Node 26) answers with
 /// `Keep-Alive: timeout=5` and closes a connection idle for its 5 s keep-alive timeout plus
 /// Node's 1 s buffer. A request written to a pooled connection as the fixture closes it fails in
 /// the send (reqwest keeps an idle connection for 90 s unless told otherwise), so the pool drops a
-/// connection a second before the shortest time the fixture advertises. It is not a retry: each
-/// record is still one upstream GET.
+/// connection a second before the shortest time the fixture advertises.
 pub const UPSTREAM_IDLE: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Serialize, corten::FromJson, corten::ToJson)]
@@ -37,7 +36,11 @@ pub struct Record {
 pub enum Source {
     Fixture(Arc<HashMap<String, Arc<Record>>>),
     /// `base` is parsed once, at startup: a request clones it and adds the record's path.
-    Api { client: reqwest::Client, base: Arc<reqwest::Url> },
+    Api {
+        client: reqwest::Client,
+        native_json: reqwest::Client,
+        base: Arc<reqwest::Url>,
+    },
 }
 
 impl Source {
@@ -61,17 +64,29 @@ impl Source {
         if base.cannot_be_a_base() {
             return Err(NOT_A_BASE.into());
         }
-        let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10));
+        let builder = || reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10));
+        let mut client = builder();
         if let Some(idle) = idle {
             client = client.pool_idle_timeout(idle);
         }
-        Ok(Self::Api { client: client.build()?, base: Arc::new(base) })
+        // Reqwest's retry policy does not control Hyper's retry on canceled pooled requests.
+        let native_json = builder().pool_max_idle_per_host(0).retry(reqwest::retry::never()).build()?;
+        Ok(Self::Api { client: client.build()?, native_json, base: Arc::new(base) })
     }
 
     pub async fn record(&self, id: &str) -> corten::Result<Option<Arc<Record>>> {
+        self.fetch(id, false).await
+    }
+
+    pub async fn native_record(&self, id: &str) -> corten::Result<Option<Arc<Record>>> {
+        self.fetch(id, true).await
+    }
+
+    async fn fetch(&self, id: &str, native_json: bool) -> corten::Result<Option<Arc<Record>>> {
         match self {
             Self::Fixture(records) => Ok(records.get(id).cloned()),
-            Self::Api { client, base } => {
+            Self::Api { client, native_json: single, base } => {
+                let client = if native_json { single } else { client };
                 let response = client.get(record_url(base, id)?).send().await?;
                 if response.status() == reqwest::StatusCode::NOT_FOUND {
                     return Ok(None);

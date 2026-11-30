@@ -633,9 +633,26 @@ report replays each original attempt, checks the successful archives, the
 extracted trees against the pinned archive bytes and confirmed deletion, and
 verifies each group against its original contract and roster. It does not use a
 cached report as evidence. A changed current contract does not invalidate the
-original result or make it eligible to rerun in this root. The report shows the
-measured contract and roster, with `matchesCurrentContract: false` when they
-differ from today's matchup. The measured
+original result. A contract hash change or app reorder alone does not permit
+another host. Only Catalog can launch a higher monitored round for a different
+current app membership beside one indexed result. The original must be
+verified, with confirmed deletion, and its exact indexed archive and extracted
+tree must pass strict replay at its measured commit. Admission replays this
+archive only when selecting Catalog. Approval binds the original host ID,
+state, archive and tree. Before handing off the create, dispatch rechecks
+their hashes, then checks the archive and tree identities, indexed locks and
+intent bytes again without rereading payloads. The complete same-account
+census must fit one response and must not list that ID even if its name or tags
+have changed. Other peer and census checks are unchanged, including those for
+a retained download.
+Do not change the index or the original files. The report keeps the original
+and replacement attempts separate and shows the original result until the
+replacement is verified. The replacement's saved launch approval must bind
+the exact indexed result. A later roster change marks the replacement stale;
+it does not invalidate the pair, block unrelated admission, or permit a
+third launch beside it.
+Each report attempt shows its measured contract and roster, with
+`matchesCurrentContract: false` when they differ from today's matchup. The measured
 commits must be ancestors of the report checkout, but groups need not have the
 same commit, date, framework versions or host. Preserve target failures (including
 comparison-ineligibility) in verified group results; a failed or incomplete
@@ -710,8 +727,8 @@ A PID check does not establish process-tree closure. The other group's normal
 preview and launch approval bind this receipt. Its complete provider census must
 still contain the exact original host with unchanged ownership and placement,
 and the host still counts toward capacity. A change to the receipt or local
-custody refuses at the create dispatch fence. Offline handoff, retry of the old group, collection, cleanup
-and publication are not authorized by this receipt.
+custody refuses at the create dispatch fence. This receipt alone does not
+authorize offline handoff, a retry of the old group, collection, cleanup or publication.
 
 If the original download cannot be recovered, a separate independent review can
 abandon that attempt for this campaign and name one higher replacement round for
@@ -725,10 +742,22 @@ successorRound, operatorProofSha256 }`. The proof hash must differ from the firs
 review's. Prepare and approve only the named round, monitored, in the same
 continuation and account. Its approval and dispatch recheck bind both receipts;
 the full census must still see the old allocation and count it toward capacity.
-The old attempt remains `retained-download`, not retired or a result. This does
-not authorize touching it again, running offline, or reserving a second
-replacement. Only the new round's own collected and verified evidence can
-qualify the group.
+The old attempt remains `retained-download`, not retired or a result. Nothing
+here authorizes collecting, repacking or deleting it, or running offline. Only
+the new round's own collected and verified evidence can qualify the group.
+
+If the exact named replacement consumed that unchanged proof and was
+subsequently retired with verified native-failure evidence and confirmed
+destruction, a still-unqualified group can prepare a normal higher monitored
+retry. The named replacement must hold no operation, launch or recovery lock.
+The controller replays its retirement at admission and binds its state and
+launch digests in the new exact approval. Before dispatching create, the
+private fleet worker rechecks that proof, the original peer and the approved
+intervening attempts. A no-create attempt must still satisfy its no-create
+custody check. The worker's complete same-account census must not list the
+retired replacement ID, even if renamed or untagged. It still requires the
+exact original allocation and counts it toward capacity. These checks are not
+atomic with the provider POST.
 
 A monitored attempt that reached native setup but then failed can remain locked
 after audited external deletion. Do not clear its locks or mark it collected.
@@ -819,6 +848,11 @@ includes its prepare and timing phases and the independently reviewed audit
 between them. There is no extra setup host and no `--admit-remaining` action.
 The continuation does not grant approval; the existing exact merged-source,
 native readiness, independent review and operator approval requirements apply.
+
+After publishing terminal, the campaign has up to 30 seconds to verify the
+monitored SSH drain, with the same one-second bound on each probe. A terminal
+result or a closed local monitor is not that proof. An expired wait still
+refuses collection as a qualified result.
 
 If prepare or detach refuses before writing intent, `fleet-operation-failed`
 can name the failing stage: `continuation-admission`, `prepare-reservation`,
@@ -2822,6 +2856,23 @@ manager with no main PID before cloud-init and again before native entry.
 New jobs also count UID 0 logind sessions at the early gate: a held login
 is refused even if it never started a manager. The service logs the count,
 monotonic sample time and presence of root's linger file, not session identities.
+For a newly allocated monitored single Catalog attempt, the controller saves
+`rootSessionDiagnostic: true` with `quietBootstrap: "prelogin"`. There is no flag
+or change to existing attempts: states without the field regenerate their
+original job, unit and packer. The early gate still refuses any root row in the
+original `ListSessions` reply. Only on that refusal, the marked job reads fixed
+`loginctl show-session` properties for up to 16 rows, with at most one additional
+second and never beyond the existing quiet window. It verifies the UID, logind
+ID, scope and creation clock before counting state or looking for the canonical
+scope in same-boot bootstrap guardian registrations sampled between the
+session's creation and the observation. Registration reads are capped at 256 directory entries and 32
+records of 64 KiB each. These are nearby observations, not an atomic session
+snapshot: a scope match does not establish process identity, ownership, drainage
+or cause. The probe does not parse, use, or retain leader IDs. It does not stop
+sessions or allow another wait.
+The existing packer archives only the resulting counts and fixed unavailable
+classes in `run.log`. Raw output and identities are never logged or added to
+guardian custody. Missing, stale or unreadable observations remain unknown.
 The final gate permits the registered monitor's session; all existing ownership
 and process checks still apply. A linger file alone does not explain an active manager.
 A late early proof fails rather than admitting a sample from after polling

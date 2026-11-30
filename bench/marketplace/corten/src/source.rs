@@ -1,19 +1,18 @@
 use crate::model::Record;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-/// How long a connection to the upstream may sit idle in the pool before a request opens a new
-/// one instead. The marketplace fixture (`bench/marketplace/upstream.mjs`, on Node 26) answers
-/// with `Keep-Alive: timeout=5` and closes a connection idle for its 5 s keep-alive timeout plus
+/// How long a connection to the upstream may sit idle in the page and alert pool before a
+/// request opens a new one instead. The marketplace fixture (`bench/marketplace/upstream.mjs`,
+/// on Node 26) answers with `Keep-Alive: timeout=5` and closes a connection idle for its 5 s keep-alive timeout plus
 /// Node's 1 s buffer. A request written to a pooled connection as the fixture closes it fails in
 /// the send (reqwest keeps an idle connection for 90 s unless told otherwise), so the pool drops a
-/// connection a second before the shortest time the fixture advertises. It is not a retry: each
-/// record is still one upstream GET.
+/// connection a second before the shortest time the fixture advertises.
 pub const UPSTREAM_IDLE: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
 pub enum Source {
     Fixture(Arc<HashMap<String, Arc<Record>>>),
-    Api { client: reqwest::Client, base: reqwest::Url },
+    Api { client: reqwest::Client, native_json: reqwest::Client, base: reqwest::Url },
 }
 impl Source {
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
@@ -33,16 +32,27 @@ impl Source {
     /// [`Source::api`] with `idle` as the pool's idle bound. `None` leaves reqwest's default of 90 s,
     /// the policy before #1893, which a test keeps as the control that fails.
     pub(crate) fn api_pooled(base: &str, idle: Option<Duration>) -> Result<Self, Box<dyn std::error::Error>> {
-        let mut client = reqwest::Client::builder().timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none());
+        let builder = || reqwest::Client::builder().timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none());
+        let mut client = builder();
         if let Some(idle) = idle {
             client = client.pool_idle_timeout(idle);
         }
-        Ok(Self::Api { client: client.build()?, base: base.parse()? })
+        // Reqwest's retry policy does not control Hyper's retry on canceled pooled requests.
+        let native_json = builder().pool_max_idle_per_host(0).retry(reqwest::retry::never()).build()?;
+        Ok(Self::Api { client: client.build()?, native_json, base: base.parse()? })
     }
     pub async fn record(&self, id: &str, traceparent: Option<&str>) -> corten::Result<Option<Arc<Record>>> {
+        self.fetch(id, traceparent, false).await
+    }
+
+    pub async fn native_record(&self, id: &str, traceparent: Option<&str>) -> corten::Result<Option<Arc<Record>>> {
+        self.fetch(id, traceparent, true).await
+    }
+
+    async fn fetch(&self, id: &str, traceparent: Option<&str>, native_json: bool) -> corten::Result<Option<Arc<Record>>> {
         let (client, base) = match self {
             Self::Fixture(records) => return Ok(records.get(id).cloned()),
-            Self::Api { client, base } => (client, base),
+            Self::Api { client, native_json: single, base } => (if native_json { single } else { client }, base),
         };
         let mut url = base.clone();
         url.path_segments_mut().map_err(|_| corten::Error::new("API_BASE must be hierarchical"))?.pop_if_empty().extend([
@@ -105,10 +115,9 @@ mod tests {
                 let mut byte = [0];
                 assert_eq!(socket.read(&mut byte).unwrap(), 0, "timed-out upstream was not closed");
             });
-            let source = Source::Api {
-                client: reqwest::Client::builder().timeout(Duration::from_millis(200)).build().unwrap(),
-                base: format!("http://{addr}").parse().unwrap(),
-            };
+            let client = reqwest::Client::builder().timeout(Duration::from_millis(200)).build().unwrap();
+            let source =
+                Source::Api { client: client.clone(), native_json: client, base: format!("http://{addr}").parse().unwrap() };
             let error = source.record("item_1", None).await.unwrap_err();
             assert_eq!(error.status_code(), corten::http::StatusCode::GATEWAY_TIMEOUT);
             tokio::task::spawn_blocking(move || thread.join().unwrap()).await.unwrap();
@@ -159,7 +168,7 @@ mod tests {
             }
             paths
         });
-        let source = Source::Api { client: reqwest::Client::new(), base: format!("http://{addr}/root/").parse().unwrap() };
+        let source = Source::api(&format!("http://{addr}/root/")).unwrap();
         // The first future is not polled until another request's distinct context completes.
         let delayed = source.record("id /?", Some("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-aaaaaaaaaaaaaaaa-00"));
         let current = source.record("id /?", Some("00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-bbbbbbbbbbbbbbbb-00"));

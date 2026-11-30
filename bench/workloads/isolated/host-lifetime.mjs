@@ -904,7 +904,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     const previous = lastSampleAt;
     let scope;
     const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes) => { scope = processes; })
-      : timing || terminalGateDeadline !== undefined ? () => collectSample(timing, terminalGateDeadline) : collectSample;
+      : timing !== undefined || terminalGateDeadline !== undefined ? () => collectSample(timing, terminalGateDeadline) : collectSample;
     const observed = pending ? pending.transaction(capture) : capture();
     // Admission and capture commit precede notification: startup cancellation
     // may dispose the observer, but must not close an active transaction.
@@ -939,8 +939,10 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       const now = performance.now();
       const wallElapsed = lastSampleAt === null ? 0 : Math.max(0, Date.now() - lastSampleAt);
       gateDeadline = terminalGateDeadline ?? Math.min(lastSampleMono ?? now, now - wallElapsed) + maximumSampleGapMs;
-      return lockBrowserDocker(captureGate, false, gateDeadline,
-        terminalGateDeadline === undefined ? browserDockerCaptureReserveMs + browserStorageYieldMs : 0);
+      // Only interval calls supply timing (including null). Browser intervals
+      // can spend the reserve here, but the full capture still has this deadline.
+      const reserve = terminalGateDeadline === undefined && !(browser && timing !== undefined);
+      return lockBrowserDocker(captureGate, false, gateDeadline, reserve ? browserDockerCaptureReserveMs + browserStorageYieldMs : 0);
     });
     try {
       observed = snapshot(path, executables, pending, lastSampleAt, timing, previousCensusProcesses, inline, gateDeadline);
