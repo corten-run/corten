@@ -9,6 +9,7 @@ import { durable, digest, fileHash, physical, regular, syncDirectory } from "./c
 import { streamLimits, verifyApparatus } from "./isolated/control-stream.mjs";
 import { auditDelivery, replayAuditDelivery } from "./cloud-audit.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
+import { jsonPreparationRound } from "./registry.mjs";
 
 function monitorRegistration(local, state) {
   const value = JSON.parse(regular(join(local, "monitor-registration.json"))), monitor = state.control.monitor;
@@ -238,8 +239,12 @@ export function requireStoppedJsonAuditWait(local, state) {
   const { campaign, group, subjectSha256 } = ready;
   required(isDeepStrictEqual(ready, { campaign, group, subjectSha256 }));
   physical(join(local, "monitor-audit-json-api"));
-  try { auditSubject(local, ready, state.commit); }
+  let subject;
+  try { subject = auditSubject(local, ready, state.commit); }
   catch { throw new Error("stopped JSON audit wait subject differs"); }
+  const { campaignSha256 } = subject;
+  assert.ok(subject.round === jsonPreparationRound(state.round) && typeof campaignSha256 === "string"
+    && /^[a-f0-9]{64}$/.test(campaignSha256), "stopped JSON audit wait subject differs");
   let step = 0, sequence = Infinity, leaseAt = closed.closedAtMs, sawLease = false;
   for (const frame of journalFrames(join(local, "monitor-journal.jsonl"), true, streamLimits.frameBytes)) {
     if (step === 0) {
@@ -266,7 +271,7 @@ export function requireStoppedJsonAuditWait(local, state) {
       required(kind === "audit-begin");
       required(isDeepStrictEqual(payload, ready));
     } else if (step === 3) required(kind === "progress" && payload.state === "active"
-      && payload.round === state.round && payload.campaign === campaign);
+      && payload.round === state.round && payload.campaign === campaign && payload.campaignSha256 === campaignSha256);
     else required(kind === "registered" && sequence === 1 && digest(JSON.stringify(payload)) === state.control.monitor.registrationSha256);
     step++;
   }

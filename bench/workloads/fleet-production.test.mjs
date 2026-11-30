@@ -23,7 +23,7 @@ import { unitQuery } from "./cloud-options.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { createErroredReceipt, createErroredRecord, offlineNeverStarted, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript } from "./cloud-retirement.mjs";
 import { continuationAdmission, continuationLock, inspectContinuation } from "./group-continuation.mjs";
-import { groupNames } from "./registry.mjs";
+import { groupNames, jsonPreparationRound } from "./registry.mjs";
 import { syntheticDependencies } from "./fleet-production-fixture.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
@@ -1042,11 +1042,13 @@ function externalFailureFixture(p) {
         const identities = audit.bundle.receipts.map((r) => r.identity);
         const prefix = group === "json-api" ? "json" : "mixed";
         const subject = { schema: `benchmark-${prefix}-audit-subject/v1`, commit: source, campaignSha256: "f".repeat(64),
+          ...(stoppedAuditWait ? { round: jsonPreparationRound(round) } : {}),
           ...(group === "json-api" ? { identities } : { requests: identities.map((identity) => ({ identity })) }) };
         const ready = { campaign: `${round}-0123456789abcdef`, group, subjectSha256: deploymentSha256(subject) };
         audit.subjectSha256 = audit.review.subjectSha256 = ready.subjectSha256;
         const queued = JSON.stringify(audit);
-        const frames = [frame("progress", 4, { round, state: "active", ...(stoppedAuditWait ? { campaign: ready.campaign } : {}) }),
+        const frames = [frame("progress", 4, { round, state: "active",
+          ...(stoppedAuditWait ? { campaign: ready.campaign, campaignSha256: subject.campaignSha256 } : {}) }),
           frame("audit-begin", 8, ready),
           frame("audit-end", 9, { group, subjectSha256: ready.subjectSha256 }),
           ...(orphaned ? [frame("delivery-sealed", 10, { ...ready, bytes: Buffer.byteLength(queued), sha256: digest(queued) })] : []),
@@ -1264,7 +1266,8 @@ test("external stopped JSON audit wait refuses approval of an already-prepared o
   assert.equal(treeHash(old), oldHash);
 });
 
-for (const scenario of ["sibling", "replacement", "offline at dispatch", "renamed old ID", "incomplete census", "receipt after preview", "receipt at dispatch"]) {
+for (const scenario of ["sibling", "replacement", "offline at dispatch", "wrong campaign plan", "wrong preparation round", "renamed old ID",
+  "incomplete census", "receipt after preview", "receipt at dispatch"]) {
   test(`external stopped JSON audit wait before create: ${scenario}`, { timeout: 60000 }, async (t) => {
     const group = "json-api", round = "r20", next = "r21", replacement = scenario === "replacement";
     const sameGroup = replacement || scenario === "offline at dispatch";
@@ -1295,6 +1298,39 @@ for (const scenario of ["sibling", "replacement", "offline at dispatch", "rename
     assert.equal(await prepare(next, target), 3);
     const slot = sameGroup ? `${target}--${next}` : target;
     const successor = () => JSON.parse(fs.readFileSync(path.join(root, slot, target, `groups-${next}`, "state.json")));
+    if (scenario === "wrong campaign plan" || scenario === "wrong preparation round") {
+      const journal = path.join(local, "monitor-journal.jsonl"), bytes = fs.readFileSync(journal);
+      const frames = bytes.toString().trimEnd().split("\n").map((line) => JSON.parse(line));
+      const rebound = JSON.parse(receipt);
+      const changed = new Map();
+      const write = (file, content) => { changed.set(file, fs.readFileSync(file)); fs.writeFileSync(file, content); };
+      if (scenario === "wrong campaign plan")
+        frames.find(({ kind }) => kind === "progress").payload.campaignSha256 = "1".repeat(64);
+      else {
+        const subjectFile = path.join(local, "monitor-audit-json-api", "json-audit-subject.json");
+        const readyFile = path.join(local, "monitor-audit-json-api-ready.json");
+        const { subjectSha256: originalDigest, ...subject } = JSON.parse(fs.readFileSync(subjectFile));
+        const ready = JSON.parse(fs.readFileSync(readyFile));
+        assert.equal(ready.subjectSha256, originalDigest);
+        subject.round = jsonPreparationRound(next);
+        const subjectSha256 = deploymentSha256(subject);
+        for (const frame of frames)
+          if (frame.kind === "audit-begin" || frame.kind === "audit-end") frame.payload.subjectSha256 = subjectSha256;
+        const newReady = JSON.stringify({ ...ready, subjectSha256 }), newSubject = JSON.stringify({ ...subject, subjectSha256 });
+        write(subjectFile, newSubject); write(readyFile, newReady);
+        [rebound.binding.monitorFiles[2], rebound.binding.monitorFiles[3]] = [digest(newReady), digest(newSubject)];
+      }
+      const mismatched = frames.map((frame) => JSON.stringify(frame)).join("\n") + "\n";
+      rebound.binding.monitorFiles[rebound.binding.monitorFiles.length - 1] = digest(mismatched);
+      write(journal, mismatched); write(receiptFile, JSON.stringify(rebound));
+      try { await assert.rejects(approve(next, target), scenario === "wrong campaign plan"
+        ? /stopped JSON audit wait journal differs/ : /stopped JSON audit wait subject differs/); }
+      finally { for (const [file, original] of changed) fs.writeFileSync(file, original); }
+      assert.ok(!fs.existsSync(path.join(root, slot, "launch-intent.json")));
+      assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
+      assert.equal(treeHash(old), original);
+      return;
+    }
     const approved = await approve(next, target);
     if (scenario === "renamed old ID") fs.writeFileSync(p.hosts, JSON.stringify([{ id: Number(state.id), name: "renamed", tags: [] }]));
     if (scenario === "incomplete census") fs.writeFileSync(p.hosts + ".census-first", JSON.stringify({ droplets: [], meta: { total: 1 } }));

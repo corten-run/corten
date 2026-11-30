@@ -806,8 +806,9 @@ data or recoverable results. Keep the archive and operator proof outside the
 attempt and outside Git. Use the v2 receipt fields, with
 `binding` from `externalFailedHostBinding(fleet, { stoppedAuditWait: true })`.
 The reader requires a revoked, locally closed stream with the matching ready
-record, exported subject, active progress for that campaign and audit begin/end
-frames, but no published or accepted delivery or terminal frame. The acknowledged
+record, exported JSON preparation subject, active progress with the same campaign
+ID and plan digest, and audit begin/end frames, but no published or accepted
+delivery or terminal frame. The acknowledged
 unit start and sealed bootstrap may be followed only by the unacknowledged SSH
 unit-status query.
 The original three locks and the distinct stopped recovery lock must all remain
