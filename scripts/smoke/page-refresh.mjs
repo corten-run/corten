@@ -1,4 +1,4 @@
-import { base, shadowing, skip, check, within, steps, pollFor, cleanUp } from "./helpers.mjs";
+import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, reportChecksAfter } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 /** Capture the document's slot before allowing the read. A new message element means the
@@ -257,7 +257,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       const body = asWhole(await res.text());
       await route.fulfill({ status: res.status(), headers, body });
     };
-    await page.route("**/alerts?saved=*", wholeOnly);
+    await driverStep("whole alerts read: install route **/alerts?saved=*", page.route("**/alerts?saved=*", wholeOnly));
     page.on("request", onSaved);
     await page.goto(await pending());
     const waiting = await saved();
@@ -400,7 +400,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       page.on("requestfinished", onFinished);
       try {
         // Armed inside the guard: the read the route holds is let go however the steps end.
-        try {
+        await reportChecksAfter((record) => withCleanup(async () => {
           const got = await capture();
           const body = got?.status === 200 ? asSaving(got.body) : null;
           if (!got || !body) stopped = `the fixture drew no page for its write: ${got ? `${got.status}` : "no receipt"}`;
@@ -412,7 +412,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
             served = { status: got.status, headers: Object.fromEntries(got.headers.filter(([header]) => !/^content-(encoding|length)$/i.test(header))), body };
             await page.goto("about:blank");
             recording = true;
-            await page.route(alerts, slow);
+            await driverStep("slow alerts read: install route", page.route(alerts, slow));
             await page.goto(address);
             await page.evaluate(() => ((/** @type {any} */ (window)).__replayed = 7));
             waiting = (await saved()) ?? "";
@@ -453,11 +453,16 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
               else if (failedShut !== "after") stopped = "the held read failed before the script replaced the address";
             }
           }
-        } finally {
+        }, async () => {
           shut = false;
           release();
-          await page.unroute(alerts, slow);
-        }
+          try {
+            await driverStep("slow alerts read: remove route", page.unroute(alerts, slow));
+          } catch (error) {
+            if (stopped) record(name, false, stopped);
+            throw error;
+          }
+        }));
         if (!stopped) {
           const drawn = await pollFor(6000, () =>
             page.evaluate(() => document.getElementById("alert-status")?.textContent === "Saved." && (/** @type {any} */ (window)).__replayed === 7),
@@ -525,7 +530,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       for (const name of ["a page reached by the runtime's navigation reads itself again in place", "each read replaces the history entry", "navigating away stops the reads"]) skip(name, noSwaps);
     }
     page.off("request", onSaved);
-    await page.unroute("**/alerts?saved=*", wholeOnly);
+    await driverStep("whole alerts read: remove route **/alerts?saved=*", page.unroute("**/alerts?saved=*", wholeOnly));
 
     // A data-patch write answered in place while its read catches up (ReadAgain::from): the
     // status line is patched, then read again from its route (`corten: action`) until the write
@@ -652,7 +657,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
     const errorsBefore = errors.length;
     const failRead = (/** @type {import("@playwright/test").Route} */ route) =>
       route.request().headers()["corten"] === "action" ? route.fulfill({ status: 502, contentType: "text/html", body: "<p>Bad gateway</p>" }) : route.fallback();
-    await page.route("**/alerts?saved=*", failRead);
+    await driverStep("failed alerts read: install route **/alerts?saved=*", page.route("**/alerts?saved=*", failRead));
     await page.goto(`${base}/alerts`);
     const readsBefore = again.length;
     await submit();
@@ -667,7 +672,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       `${failedAt - readsBefore} then ${again.length - failedAt} reads, ${logged.join(" | ")}`,
     );
     errors.splice(errorsBefore);
-    await page.unroute("**/alerts?saved=*", failRead);
+    await driverStep("failed alerts read: remove route **/alerts?saved=*", page.unroute("**/alerts?saved=*", failRead));
     page.off("request", onAgain);
   }
 
