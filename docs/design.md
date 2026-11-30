@@ -1353,7 +1353,8 @@ rules something out.
    said a missed margin stops the change, Pull requests holds a touched workload to +1% with no
    floor and says a declaration is never added after a run to clear its result, and nothing
    there lets a later run under another protocol stand in for the one that missed
-   ([Choice 70](#choice-kept-pages) says of its own rerun that it is another protocol, not a
+   (the [fresh-start comparison](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9305-L9333) for
+   [Choice 70](#choice-kept-pages) says its rerun is another protocol, not a
    repeat, and does not clear the first run's misses, and took it as the merge gate "as a
    judgment, not a result of either run"). So no run here carries the limit by the rules.
    Whether the later runs are taken as the gate despite the first plan is such a judgment, and
@@ -9094,8 +9095,8 @@ rules something out.
     another URL takes, so that the rule fails toward an answer that is not kept and a store
     with more pages than marks forgets them; a mark that ages (an answer kept only when its
     URL was last asked for within the answer's lifetime), which spares the copy for a URL
-    asked for less often than its page lasts and gives up kept answers to do it (both
-    below); a count of asks with a threshold above two, for a gain no round has shown; a mark
+    asked for less often than its page lasts and gives up kept answers to do it
+    ([counts for both alternatives](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9355-L9361)); a count of asks with a threshold above two, for a gain no round has shown; a mark
     for each language, which costs a second run for each of a page's copies; a mark for a
     URL whatever its host, which shows one host's visitors, by an `Age`, what was asked of
     another; marks that are never cleared, which say nothing once most are set; a table of
@@ -9122,781 +9123,75 @@ rules something out.
     while it is made again, one render for requests that miss together, and one copy for each
     locale rather than for each `Accept-Language` sent.
 
-    Stands on: measured (the catalog benchmark's app with its page marked `Public` for a minute,
-    `44323327e` on this change's `f7e53a594` against `60a77b231` on main's `6045710b0`, each
-    answer's bytes compared first: a kept page took 104,129 cycles a request against 123,879 where
-    nothing is compressed and 110,889 against 202,439 where each answer is, at the medians of 12
-    alternated rounds; within a round that is 14.5% fewer at the median uncompressed, from 3.3% to
-    21.0%, and 46.3% fewer compressed, from 30.9% to 61.3%, lower in all 12 rounds of each, with
-    12.7% and 43.2% the one-sided 95% bounds on the median; user-mode instructions fell 35.5% and
-    81.0%. The same rounds at `88e9d012b`, before a kept page's bytes were copied to their own size,
-    had 4.0% fewer cycles uncompressed, bound 2.0%, and 41.7% fewer compressed, bound 38.8%. A page
-    for one visitor, which asks the store nothing, was not told from main's: its cycles changed by
-    0.0% and -0.6% at the median with bounds of +4.4% and +2.1%, its instructions by +0.4% and +0.1%
-    with bounds of +1.5% and +0.3%. A `Public` page asked for with a session cookie, which is never
-    kept, took 2.1% more instructions at the median of 8 rounds, bound 3.4%, and its cycles were not
-    told from main's, -2.6% with a bound of +7.2%. Reading the rest of such a request's headers in
-    one pass, where each had been looked up by its name, and copying the kept page's head with room
-    for what the stages add (`a383ca3d8` against `13b1252a9`, the change and main with the
-    catalog benchmark's page marked `Public`, by callgrind's count for 1,300 requests less its
-    count for 300): a kept page asked for with the fifteen headers a browser sends ran 44,221
-    instructions against 45,170 and missed the simulated first-level instruction cache 1,878 times
-    against 1,925, one asked for with curl's three ran 28,221 against 28,943, a page made and kept
-    95,178 against 95,791, a page asked for with a session cookie 81,011 against 81,006, a
-    navigation inside the app 79,970 against 79,976 and a data client's request 82,173 against
-    82,324; under load a kept page's cycles changed by -0.6% at the median of 140 pairs of turns,
-    with a one-sided 95% bound of +0.4%, and its user cycles by -1.2% with a bound of -0.3%. 3,000
-    kept pages of 4,488 bytes with their zstd
-    form took 7,260 bytes each of resident memory with glibc's allocator and 8,107 with jemalloc;
-    under a 32 MiB bound and three passes over 40,000 URLs the process settled 57.8 MiB above where
-    it began with glibc's and 35.2 MiB above with jemalloc, so what an allocator holds beyond the
-    bytes asked of it is beside the bound; `tests/kept_memory.rs` holds the bytes asked to the
-    bound, 4,178,878 of 4,194,304 for its page in every coding and 4,050,606 with no compression.
-    The rule for a full store, with the page marked `Public` as above and the bound at 256 KiB
-    so that the requests counted fill it (`89ca521ca` with this change's code against
-    `ab2082b3b` on main's `53a28d65e`), counted under callgrind with a browser's request
-    headers: in a full store a request for a URL not asked for before took 83,109
-    instructions against 92,179, where the same page took 80,663 with nothing kept
-    (`kept_answers(0)`, `39d99b051`) and 77,353 not marked `Public`; the second request for
-    that URL, which keeps its answer, took 92,049, against 92,606 for a URL whose page the
-    store had dropped; and a kept page 44,206 against 44,208. With room a new URL took
-    95,304 to 95,520 in three runs against 95,193 to 95,488, the change's own part of it 12
-    instructions. The 83,109 is an average with the new URLs that were taken for known and
-    kept, about 6 in 100 at that bound's 8,192 marks. So a URL asked for once in a full store
-    costs 9,070 instructions fewer, and one asked for twice 38,767 more where main still had
-    its page for the second, and 9,627 fewer where main had dropped it.
-    In cycles, on a cloud host with eight dedicated CPUs that ran nothing else of its own
-    (idle but for the test, with no stolen time, though an eighth of the turns, half of
-    them in one start, cost up to 45% more than their build's median, both builds alike,
-    which the pairs carry), the same two builds were each started four times on one CPU
-    and loaded in turn for three seconds by `wrk` with 64 connections on two others, ten
-    alternated pairs a start: a stream of new URLs, which fills the store at once, took
-    72,301 cycles a request against 87,109 at the medians, 17.1% fewer within a pair at the
-    median, fewer in 39 of 40 and 16.6% to 17.5% fewer by start; against the store off
-    (`kept_answers(0)`) it took 5.2% more, more in 37 of 40 and 3.8% to 7.3% more by
-    start; and each new URL asked for twice, the spread where the rule loses, took 11.2%
-    more, more in all 40 and 8.6% to 13.1% more by start. A kept page took 0.9% more at
-    the median of the 40, with its instructions the same at the median, and by start 2.5%
-    and 1.5% more, 0.8% and 0.1% fewer. In three starts of ten pairs each, an earlier build
-    of each side (`95816e954` with the rule, `39d99b051` without) put the rule at 1.4% and
-    1.6% more, more in 17 and 23 of 30; the two builds without the rule, whose kept-page
-    code is the same, differed by 0.6% over the three and by 1.2% to 1.8% either way
-    within one, the two with it by 0.4% and by 1.1% to 5.2%; and with room, where the rule
-    adds a load and a compare to a new URL, its build took 1.2% fewer than main's over ten
-    starts of three pairs, from 4.4% fewer to 3.8% more by start. So two builds that run
-    the same instructions differ by one to five hundredths from one start to the next, the
-    same way through a start's pairs, and a kept page's difference is inside that. The
-    rule's builds took more in 7 of their 10 starts and two builds of the same code in 2
-    of 6, which does not tell them apart: no cost of the rule to a kept page is shown, and
-    one of a hundredth or two is not ruled out. While the store still has room (a bound
-    of 6 GiB, so that no turn fills it), a new URL took 108,731 cycles on main against
-    68,006 with the store off, 59.7% more, more in all of 30 pairs and 57.1% to 78.1% more
-    by start: 50,977 against 29,559 in the kernel and 58,099 against 38,421 in user mode.
-    The kernel's part goes with memory the store touches for the first time: 1.6 page
-    faults a request for a page of 4,944 bytes, where the store off takes none and a full
-    store 0.03 at most (counted by `perf stat` on a machine that ran other work, which a
-    count of faults does not depend on), and a full store spends 31,863 cycles in the
-    kernel.
-    What a page made and kept with room asks of the process was then cut, under callgrind
-    (valgrind 3.24.0, rustc 1.100.0, a probe app serving a `Public` page of 5,208 bytes over one
-    keep-alive connection with a browser's fifteen headers, `Accept-Language` among them, a new
-    URL each request and a bound of 1 GiB that no run fills, the count for 1,300 requests less
-    that for 300 over 1,000, three rounds alternating the builds, given as the median of the
-    three and their range), under glibc 2.41 and under the template's allocator, Debian's
-    libjemalloc2 5.3.0 put in with `LD_PRELOAD`. The table's key is the hash of the path and
-    query, taken once by keys of the store's own for the lookup and the keeping (`1f248f657`;
-    the count of writes and a full store's mark hash it on their own), and a kept copy's URL,
-    `Host` and, for an answer that varies on it, `Accept-Language` are held in one allocation
-    made from the request's bytes when the answer is kept (`eb20c55bb`). A miss that is not kept
-    never builds that key: until then it holds the request's URL and header values by handles
-    that copy none of their bytes, though the first clone of a header a middleware made for
-    itself may allocate the count of its holders. A kept body is found and keyed the same way,
-    with the way it was asked for compared beside its key. The bound counts a copy's URL once,
-    where it counted it twice (by the entry and by the table's key), so under the same bound an
-    answer with a long URL near its share is kept where it was not, and the store reaches the
-    point where it is full a little later; which answers may be kept is otherwise the same. On
-    main's `a0eeeacca` (which counts a write by path only once an answer may be kept, and keeps
-    files) a page made and kept ran 104,989 instructions under glibc (104,986 to 104,991) and
-    98,549 under jemalloc (98,548 to 98,552), against 91,762 and 85,994 with the store off; with
-    this change merged with it (`63ec8bd65`) 103,343 (103,340 to 103,348) and 97,520 (97,518 to
-    97,525), 1.6% and 1.0% fewer, and fewer in each pair by 1,643 to 1,649 and 1,027 to 1,031.
-    For a page of 7,635 bytes it ran 116,629 against 118,258 and 113,131 against 114,257, fewer
-    by 1,625 to 1,632 and 1,119 to 1,175; for a JSON body made and kept (the page's words as one
-    string, in a build with `compress`, sent to the browser's codings in 2,191 bytes) 204,581
-    against 206,254 and 198,357 against 199,543, fewer by 1,668 to 1,676 and 1,185 to 1,191.
-    Counted the round before the merge (`b573520d1` against `04c209fca`), the allocator was
-    called 49 times a request against 52 under both, `memcpy` 86 times against 88, and the minor
-    page faults fell from 1.641 to 1.618 a request under glibc and from 1.884 to 1.877 under
-    jemalloc. A kept page took 60,650 instructions (60,649 to 60,653) against 60,646 (60,645 to
-    60,647) under glibc, 2 to 8 more in each pair, and under jemalloc 54,681 (54,679 to 54,688)
-    against 54,643 (54,641 to 54,644), 38 to 44 more. In the round before (`b573520d1` against
-    `04c209fca`) main's runs differed by more than the two builds under both allocators, and
-    that cost was not resolved there. For the larger page it took 61,020 (61,017 to 61,021)
-    against 61,033 (61,028 to 61,039) under glibc, 11 to 19 fewer in each pair, and under
-    jemalloc 54,874 in each round against 54,836 (54,836 to 54,838), 36 to 39 more; in an
-    earlier round (`eb20c55bb` against `92a745a63`) that page's runs under jemalloc ranged from
-    54,809 to 54,861, more than the 40 between the builds, and its cost was not resolved there.
-    A kept JSON body took 59,198 (59,193 to 59,198) against 59,077 (59,076 to 59,085) under
-    glibc, 113 to 120 more in each pair, of which the store's own lookup (`Asked::of` and
-    `Asked::find`) was 36 by function at `b573520d1` and the rest glibc's `_int_malloc` and the
-    chunks it unlinks under `Extensions::insert`, with the heap laid out otherwise; and 53,679
-    against 53,639 under jemalloc, 37 to 44 more. The store off, a page not `Public` and a write
-    differed by 7 or less at the medians under both.
-    The steps between, under jemalloc at 5,208 bytes and on main's `92a745a63`:
-    hashing once took 809 off; the key in one allocation made for the miss (`3278beb10`) 553
-    more off, but it held and counted an `Accept-Language` the page did not vary on, so a page
-    near its share of the bound was not kept for a client that sent a long one; making it only
-    when the page is kept (`09170f7ec`) put 336 of those back, in moving the request's URL and
-    header values, whose bytes it shares until then, with the answer's future; and copying the
-    page again, where those steps had shrunk its buffer, put back 190 more (below). At `df1856704` such a request ran 10,601
-    instructions more than with the store off under glibc, of which, by function, about 4,500
-    are the allocator's
-    (ten more allocations and a `realloc`, among them the entry, its key, the URL's list in the
-    table, a copy of the head for the answer sent and the mark on it, in a heap the store
-    grows, `_int_malloc` alone 1,592), about 2,300 the store reading the request and the answer
-    (the headers it is asked with, `Vary`, what an answer must not carry, the head's size), 900
-    putting the entry in its place under the lock, 500 `memcpy` and the rest the URL's hashes.
-    Holding the handler's whole buffer and counting its capacity was tried first (on
-    `6c8c27b55`): a page's buffer is sized for the last page rendered and an eighth more, so a
-    uniform page holds an eighth it does not use, and its faults rose from 1.65 to 1.81 a
-    request. Asking the allocator to shrink the buffer to the page's length instead of copying
-    the page (at `bfb957ebb`) saved 220 to 648 instructions under glibc, which shrinks a chunk
-    where it is, for pages of 5,208 to 7,979 bytes; under jemalloc it saved 162 and 223 where
-    the page and its buffer are in one size class (5,208 and 6,247 bytes), where jemalloc leaves
-    the buffer as it is, and cost 497 to 665 more for the seven other lengths tried, from 5,555
-    to 7,979 bytes, where jemalloc moves the page to an allocation of the smaller class: the
-    copy again, with the lookups of a `realloc` around it. With jemalloc's classes a seventh to
-    a quarter apart, a buffer an eighth larger than its page is in the next class for more than
-    half of all lengths, so the page is copied, as before. Hashing a path for its count of
-    writes by the table's keyed hash too, so that a lookup and a write share one hash, cost a
-    kept page 125 to 156 instructions more, and was left out.
-    In cycles, on a quiet cloud host (a dedicated 8-CPU DigitalOcean c-8 in sfo3, Xeon Platinum
-    8280, one thread a core, Debian 13 with Linux 6.12.117, rustc 1.100.0), `30ff52ca0` (this
-    change before it merged main's [#1883 Count a write by path only once an answer may be kept](https://github.com/corten-run/corten/pull/1883),
-    its code outside tests that of `11824d580`) against main's `e7e89add8`, in a probe app on
-    jemalloc as the template then ran it (a 64 KiB thread cache), with the `json` feature: a record page of 6,124 bytes and a
-    JSON body of 1,999 bytes, asked for with no coding. Both builds were pinned to the same CPU, one whose core had no
-    other work, each started once (afresh for each turn where every request is for a new URL, so each turn begins with
-    an empty store that keeps room) and loaded in turn for 3 s by `wrk` with 64 connections on
-    two other CPUs, the order turned about each pair, 100 pairs a case after one not recorded,
-    the app's user and kernel cycles and user instructions counted by `perf stat` and divided by
-    the requests answered. The margin set before the run was the one-sided 95% upper bound on
-    the median change within a pair in cycles a request under +1%, in every case. A new URL
-    each request took 76,458 cycles against 77,205 at the medians, 1.28% fewer at the median of
-    the pairs with a bound of 0.59% fewer (user 2.27% fewer, kernel 0.13% fewer with a bound of
-    0.31% more), on 2.02% fewer user instructions (51,687 against 52,755); a new URL for the
-    JSON body 68,424 against 69,324, 1.37% fewer with a bound of 0.92% fewer (user 2.48% fewer,
-    kernel 0.07% more), on 1.83% fewer instructions (57,081 against 58,146). Kernel cycles, where
-    the faults of memory the store touches first are counted, were about flat; this run did not
-    count the faults themselves again. A kept page took
-    0.51% fewer (bound 0.39% fewer) on 0.19% more instructions (24,244 against 24,198), a kept
-    JSON body 0.01% fewer (bound 0.08% more) on 0.18% more, and the store off 0.58% fewer (bound
-    0.45% fewer) on the same instructions. A page not `Public`, whose code this change does not
-    touch, took 1.07% more, with a bound of 1.18% more, so the margin was not met there, on the
-    same instructions (39,454 against 39,449; user cycles 2.68% more, kernel 0.45% fewer). In
-    the same run on the same host a page not `Public` that another change leaves as it is
-    ([#1865 Send a Public answer's Cache-Control without reading it again or making it per answer](https://github.com/corten-run/corten/pull/1865))
-    took 1.27% more on 0.03% more instructions. So two builds that run the same instructions
-    differed on this host by up to about a hundredth of their cycles, from 0.6% fewer to 1.3%
-    more: the 1.07% is not shown to be a cost of this change, whose instructions there are flat,
-    and is not ruled out as one. The new URLs' 1.3% and 1.4% fewer are about that size, and are
-    claimed only as cycles that went the way of the instructions saved, as their user cycles
-    did. Both builds' answers were compared before each case and were the same once a kept
-    copy's `Age` was masked, and no turn failed. The merge with main after the run (`63ec8bd65`)
-    was counted again by callgrind (above) and, on 2026-11-22, in cycles by the same method on a
-    second quiet host of the same size (Xeon Platinum 8358), `4e87017b9`, whose code is the
-    merge's, against main's `a0eeeacca`, 100 pairs a case, with perf counting every turn for all
-    of it: a new URL took 1.51% fewer cycles at the median of the pairs (bound 1.05% fewer) on
-    1.97% fewer user instructions (51,687 against 52,724), a new URL for the JSON body 2.64% fewer
-    (bound 2.11% fewer) on 1.80% fewer (57,087 against 58,131), a kept JSON body 0.59% fewer (bound
-    0.36% fewer) on 0.18% more, and the store off 0.27% more (bound 0.51% more) on 0.01% more,
-    each within the margin; a kept page, each build started once, took 1.80% more with a bound of
-    2.02% more (from 5.37% fewer to 5.25% more; user 2.56% more, kernel 0.92% more) on 0.19% more
-    instructions (24,247 against 24,202), and the page not `Public` 1.51% more with a bound of
-    1.67% more on 0.02% more, which missed it. So the first run met the margin on four of the six
-    cases; the two new URLs already started a build afresh each turn, and of the four started
-    once a build, two met it and two missed it. Those two were run again on that host with every turn on a newly
-    started build, 100 pairs each, and met it: a kept page took 0.31% more with a bound of 0.90%
-    more (from 8.08% fewer to 10.63% more; user 1.06% more, kernel 0.47% fewer) on 0.19% more
-    instructions (24,235 against 24,190), and the page not `Public` 0.54% more with a bound of
-    0.86% more (from 10.13% fewer to 6.34% more) on 0.01% more. The rerun is another protocol, not
-    a repeat, and does not clear the first run's misses. As a judgment, not a result of either
-    run, the fresh-start run is taken as the merge gate for these two: one start is one
-    process of each build, while a hundred starts sample a hundred under the same probe, so the
-    result leans less on one pair of starts (that the code's placement in memory differs from
-    start to start is a plausible reason for the one-start differences, not one these runs show); and the page not
-    `Public`, whose code this change does not touch, missed by a like amount. Whether a long-lived
-    process of this build is slower on a kept page neither run resolves, and neither shows a gain
-    there, where 0.19% more instructions stand. With the change a new URL took 30,522 user and
-    30,180 kernel cycles at the medians, against 21,165 and 24,579 for the store off in its own
-    turns (main: 31,198 and 30,383, against 20,801 and 24,795), so what a page asked for once still
-    costs over the store off is in user cycles as well as the kernel's. The faults counted earlier
-    (1.6 a request where the store off takes none, above) make first touches of memory a likely
-    part of it, not a measured one: these runs counted neither page faults nor first-level
-    instruction-cache misses, so that no turn's counters were multiplexed.
-    By simulation from these counts (`bench/catalog/sim-kept-store.mjs` at `16f2f5480`: the
-    store's clock with and without the rule, 5,461 pages of 6 KiB in 32 MiB, four million
-    requests of which the second two million are counted, drawn from a Zipf law over the
-    app's URLs): over 4,000 URLs, which fit, with three requests in ten from a crawler
-    asking for each of its URLs once, the handler ran for 30.3% of requests against 38.7%
-    and an answer was copied for 2.1% against 38.7%, 10.7% fewer instructions a request;
-    over a million URLs with no crawler the handler ran for 59.3% against 64.5%, 8.3% fewer
-    instructions; over 50,000 URLs with no crawler both ran it for 38.3%. In the 54 mixes
-    tried (4,000, 50,000 and a million URLs; exponents of 0.6, 0.9 and 1.1; no crawler, one
-    that never repeats and one that walks 100,000 URLs again and again; pages that last for
-    good and for 200,000 requests) the rule ran the handler more often in none, as often in
-    18 and for up to 11.0 fewer requests in 100 in the rest, for instructions from the same
-    to 12.5% fewer. A crawler's repeated walk beside 4,000 URLs came out as without the
-    rule. The rule loses where each new URL is asked for a few times together and never
-    again: with every URL asked for twice the handler ran for 96.9% of requests against
-    50.0% and a request took 26% more instructions, with every URL three times for 64.5%
-    against 33.3%, and with three requests in ten such pairs beside 50,000 URLs for 58.5%
-    against 46.9%.
-    Two rules were built and counted before this one, with the bound unset. Asking the marks
-    whether or not there is room (`dd9bfebee`, a mark of half a hash) took 82,163 for a new
-    URL and 95,743 for the second request for it, which on main is given the kept page for
-    44,212. Keeping an answer only when its URL was last asked for within the answer's
-    lifetime (`d323669cd`) took 86,414 for a URL asked for again too late against 92,194,
-    and by arithmetic on these counts, for requests that come at random once a lifetime, ran
-    a page's handler for 61 requests in 100 where keeping every answer runs it for 50.
-    What a write pays for its count, under callgrind (valgrind 3.24.0, rustc 1.99.1, release with
-    debuginfo) on an app with one route whose `GET` and `POST` each answer text, sent
-    `POST /items/7/edit` in process with `oneshot`, as (instructions at 1,200 writes less those at
-    200) over 1,000, the same totals in each of 4 rounds that alternated the two builds: at
-    `fc86d8eff` (main) 16,870.7 a write against 15,790.0 with `kept_answers(0)`, so 1,080.7
-    (6.4%) went to a count no page could use; at `6984b2ac4`, where an app with no route that
-    keeps a page makes no store, 15,787.4 with or without `kept_answers(0)`, 1,083.3 (6.4%)
-    fewer. With a `Public` page at another path a write still pays for its count, 16,872.0 at
-    `6984b2ac4` against 16,875.0 at `fc86d8eff`, and 15,790.7 against 15,797.0 with
-    `kept_answers(0)`. Under load on a quiet host, the same write to the app with no `Public` page in 140 pairs of
-    turns ran 21,265.5 user instructions a request against 22,424.4 (-5.0% at the median of the
-    pairs, one-sided 95% bound -4.7%), and its user and kernel cycles a request fell by 2.8% at
-    the median with a bound of -2.6% (user cycles -6.5%, bound -5.8%; kernel -0.6%, bound
-    +0.2%): the margin set before the run, a bound under +1%, was met. A first run on a shared
-    workstation, with other builds running, gave +1.5% (bound +2.8%) and is set aside as noise. Historical, a parent and child from
-    before main changed the reading of a request's mode that a write runs: 16,292.0 a write at
-    `30b39d455` against 15,210.8 at `45489ced9`, and with a `Public` page 16,308.7 against 16,310.7.
-    What a write pays before the counts by path are made, under callgrind (valgrind 3.19.0,
-    rustc 1.99.1, release with line tables, every feature) with the request-cost harness's
-    write cases (`crates/corten/tests/router_cost.rs`: a `POST` sent in process as a form of
-    the same origin sends one, as (instructions at 1,200 requests less those at 200) over
-    1,000, the median of three rounds that agree to within 2.3), `aa34d8d78` (this change)
-    against `1091ae766` (main's `e7e89add8` with the harness's cases): in an app whose one
-    `Public` route answers text too small to keep, 15,446.1 a write against 16,425.1, 979.0
-    fewer (6.0%), and 15,221.1 against 16,205.0 once that text had been asked for; with a
-    `Public` page not yet asked for, 15,221.9 against 16,201.1; with no `Public` route,
-    15,357.1 against 15,357.0. Of the 979, the hash of the path (`count_of`, with what it
-    calls) is 486, by callgrind's count for the function in `1091ae766` at that path of 13
-    bytes. Where the counts are there the change costs a little: a write
-    with a page kept took 16,734.1 against 16,714.1, 20.0 more (0.12%) to find the counts
-    made, and a kept page given again 17,971.5 against 17,966.5, 5.0 more (0.03%) for the
-    second count it reads. What the store still costs a write that finds no counts is not
-    resolved: with the store turned off in the same app (`kept_answers(0)`) a write took
-    15,357.0 in the app with the text route and 15,359.1 in the one with the page, against
-    the 15,446.1 and 15,221.9 above, 89 more and 137 fewer.
-    The counts differ between apps and between warm-ups by more than what is compared within
-    one, which this does not explain: a write is about 220 cheaper once the text route had been
-    asked for, in both builds, and the app with no `Public` route costs more than the one with
-    a page not yet asked for. Each figure above is a pair in one app. Under load on a quiet
-    cloud host (Xeon Platinum 8280, Linux 6.12.117), with the catalog benchmark app given a
-    `POST` route and a `Public` text route too small to keep (`48ef77477`, this change's first
-    commit `3f86d3992` with those routes, against `3d23cf64f`, main's `e7e89add8` with them;
-    the commits after `3f86d3992` change tests and text), `wrk` 4.1.0 sending the write on 64
-    connections from two threads on two cores of their own, the app on one, `perf stat` on the
-    app's process, six starts of both builds and eight pairs of 3 s turns in each with the
-    order turned about: 42,961 cycles a write against 43,832, 1.7% fewer at the median of the
-    48 pairs (-6.8% to +5.3% by pair, +0.6% to -3.1% by start, fewer in 34): user cycles
-    18,249 against 18,920 and kernel cycles 24,756 against 24,886, with 22,694 user
-    instructions a write against 23,345. That is 651 instructions fewer where the harness
-    counts 979, at a path of 5 bytes (`/save`) where the harness's has 13; the hash reads the
-    path a byte at a time, and whether its length is all of that difference is not checked.
-    Both builds' answers were checked before the run and no request failed in its 96 turns.
-    The same build against itself gave +0.2% (-1.8% to +2.0% by start), and
-    the two trees built without compression, where neither has a store and a write does the
-    same work in both, +0.2% (-5.8% to +4.8% by start, 20,687 user instructions against
-    20,704). Two builds differ from one start to the next by more than this saves, no
-    smallest worthwhile reduction was declared before the run, and perf's running percentage
-    and the user instruction-cache misses were not recorded, so this claims no fewer cycles: the cycles went the way of the
-    instructions saved, and do not show the saving on their own. What a
-    write with a page kept and a kept page given again pay in cycles for their 20.0 and 5.0
-    instructions is not measured, being far under what that run can tell apart.
-    A kept body, with the catalog benchmark's JSON route marked `Public` for a minute and two
-    routes beside it that make nothing, of 2 bytes and of 2,000 (`69c8fb1bf` with this
-    change's code against `c26cbdb5a` on main's `564034b86`), counted under callgrind with a
-    browser's request headers and its four codings: the JSON of twenty records asked for in
-    turn took 41,063 instructions a request against 137,464, and 39,392 against 51,152 asked
-    for with no coding; the 2,000 bytes 40,589 against 54,870, and with no coding 38,964
-    against 37,746, more, a kept answer's own part costing more there than a handler that
-    makes nothing and a body that is not compressed; the 2 bytes, which are not kept, 38,388
-    against 38,376 at the medians of five runs (38,264 to 38,842 and 38,319 to 38,812). A new
-    URL for every request took 170,490 against 154,551 with room and 157,703 against 154,535
-    in a full store. In a build that does not compress, which kept no body then, the JSON took
-    48,925 against 48,877 and the 2 bytes 35,518 against 35,481 at the medians of five
-    (48,911 to 49,891 and 48,860 to 49,882, 35,481 to 35,888 and 35,471 to 35,491), the 2
-    bytes' difference in two functions whose code the change does not touch, by their own
-    counts. The change as merged counts a run in a function of its own (`5112aa392`), and
-    came within 884 instructions either way of `69c8fb1bf` in eight of these cases, as two
-    runs of one build do.
-    The first form of this change kept every `Public` body, whatever its size and its build
-    (`8ef8ee2ad`, the benchmark's route marked as above, against main with nothing
-    compressed, in cycles on a cloud host as above): a kept JSON answer took 3.9% fewer at
-    the median of the pairs, with a one-sided 95% bound of 2.3%, under the 5% set before the
-    run, and a constant from a handler that makes nothing 13.8% more.
-    In cycles on such a host, the two builds each started six times and loaded in
-    turn for eight pairs of three seconds a start: the JSON of 500 URLs asked for unevenly
-    with a browser's codings took 48,290 cycles a request against 92,786 at the medians,
-    48.1% fewer within a pair at the median, fewer in all 48 and 47.2% to 48.7% fewer by
-    start, where the margin set before the run was 20%; with no coding 49,898 against
-    55,709, 10.3% fewer, fewer in all 48 and 8.3% to 12.2% by start; the 2,000 bytes 17.7%
-    fewer, fewer in all 48 and 16.7% to 20.4% by start, and with no coding 1.6% more, more
-    in 37 of 48 and from 2.5% fewer to 3.0% more by start. The 2 bytes took 1.0% fewer, 0.1%
-    to 3.3% fewer by start, where one build started twice differed by 0.3% at the median and
-    from 4.8% fewer to 2.3% more by start (and on the JSON by 1.1%, from 2.4% fewer to 1.9%
-    more), so no cost to a body that is not kept is shown. In the build that does not
-    compress the JSON took 1.7% fewer, 1.1% to 3.5% fewer by start, on the same user
-    instructions (35,462 against 35,414), which is not claimed as a gain, and the 2 bytes
-    0.1% fewer, from 2.7% fewer to 4.0% more by start. A new URL for every request in a
-    full store took 100,248 cycles against 95,372, 5.7% more, more in all 48 and 3.6% to
-    6.4% more by start: the ask and the mark for a URL the store then leaves to its
-    handler, as a page pays against the store off (5.2%, above). A route that counted these
-    toward its run would leave and be spared them, and would give up its kept bodies while
-    a crawler walks it, where a handler that waits loses more than the ask costs. With room
-    (a bound of 6 GiB, four pairs of two seconds a start) a new URL took 140,357 against
-    95,090, 47.3% more, more in all 24 and 41.2% to 60.5% more by start, 48,853 against
-    28,128 of it in the kernel: the first touch of the store's memory, as for a page above.
-    A body took about 5.3 KB of resident memory there (185 MB more at the end of each turn
-    of about 35,000 requests), so the default bound has room for about six thousand such
-    before it is full and the rule for a full store applies.
-    A kept file, with three file routes added to the catalog benchmark (`05ead69a7`, this
-    change's `8db0885c7` with them, against `73f38661f`, main's `e7e89add8` with them): a
-    sitemap of 500 URLs (44,497 bytes) its handler writes for each request, a CSV of 6,820
-    bytes the app holds and its handler hands over, and a PNG of 8,000 bytes it holds, which was
-    not kept then. Under callgrind (valgrind 3.19.0, rustc 1.99.1, release with line tables) with a
-    browser's request headers, as (instructions at 1,300 requests less those at 300) over
-    1,000: the sitemap took 46,438 instructions a request against 897,238 with a browser's four
-    codings, 45,834 against 1,436,298 with `gzip` alone and 41,732 against 577,195 with no
-    coding; the CSV 45,158 against 324,632, 44,684 against 905,697 and, with no coding, 40,348
-    against 39,349, more, as a kept body the handler made nothing for is above; the PNG 61,497
-    against 61,566, 60,910 against 61,024 and 37,493 against 37,712, the same within what two
-    builds differ by; each is one run at each count, with every answer's status, size and type
-    read. Under load on a quiet cloud host (Xeon Platinum 8280, Linux 6.12.117,
-    `wrk` 4.1.0 with 64 connections from two threads on two cores of their own, the app on one,
-    `perf stat` on the app's process; six starts of both builds, eight pairs of 3 s turns in
-    each with the order turned about), cycles a request, each build's at its median turn and
-    the change at the median of the 48 changes within a pair: the sitemap with four codings
-    53,074 against 346,018, 84.7% fewer (84.1% to 86.2% by pair, 84.5% to 84.8% by start; user
-    cycles 26,440 against 314,057, kernel 26,620 against 31,836), and with no coding 74,374
-    against 247,734, 70.0% fewer (67.8% to 73.0% by pair, 69.4% to 70.9% by start; user 23,470
-    against 194,555, kernel 51,114 against 53,081); the CSV with four codings 53,896 against
-    151,793, 64.5% fewer (60.5% to 68.7% by pair, 64.1% to 65.1% by start; user 26,059 against
-    121,217, kernel 27,708 against 30,545), each fewer in all 48 pairs; the CSV with no coding
-    52,600 against 51,332, 2.9% more (3.5% fewer to 18.2% more by pair, 0.0% to 4.3% by start,
-    more in 38 of 48; user 22,619 against 21,491, kernel 29,912 against 29,994), the price of a
-    kept answer where its handler makes nothing and nothing is compressed; the PNG 60,928
-    against 61,011 with four codings (+0.2%; -15.6% to +4.0% by pair, -2.1% to +1.2% by start)
-    and 49,172 against 48,783 with none (+0.5%; -8.3% to +11.8% by pair, -3.4% to +3.4% by
-    start), where the same build against itself gave +0.5% (-1.5% to +2.2% by start), so no
-    cost to a file that is not kept is shown. No request failed in the 672 turns. No smallest
-    worthwhile reduction was declared for a file before this run: the 20% set before the body's
-    run above is what a kept answer the app compresses was held to, and the least of the 144
-    changes within a pair in the three cases that gained is 60.5%. Perf's running percentage
-    and the user instruction-cache misses were not recorded, and `gzip` alone was counted and
-    not run under load. The app's
-    resident memory, about 10 MB, differed by at most 124 kB either way. A kept file is held as a copy
-    of its own, so bytes the app holds are held twice while the copy is kept, with each coded
-    form made of them.
-    A body kept whatever its type and its build, with five file routes added to the catalog
-    benchmark (`af70bde86`, this change's `86be6a024` with them, against `e133aae42`, main's
-    `090b3048e` with them): the CSV above and a PNG of 8,000 bytes, of 1,024 bytes and of
-    1 MiB, each held by the app and handed over by a handler that makes nothing, so what
-    keeping one saves here is the hash of its tag and nothing of a handler. Under callgrind
-    as above, three runs of each: the PNG of 8,000 bytes took 42,370 to 42,384 instructions a
-    request against 61,508 to 61,596 with a browser's four codings, and 38,473 to 38,690
-    against 37,576 to 37,598 with no coding; the 1,024 bytes 42,347 to 42,384 against 44,044
-    to 44,053, and with no coding 38,675 to 38,726 against 37,586 to 38,006; the 1 MiB, one
-    run, 42,591 against 2,663,170; the CSV, kept before and after, 45,231 to 45,260 against
-    45,186 to 45,228. In a build without `compress`: the PNG of 8,000 bytes 41,041 to 41,082
-    against 60,338 to 60,982, and with no coding 38,032 to 38,063 against 37,057 to 37,075;
-    the CSV 41,172 to 41,194 against 57,414 to 57,443, and with no coding 38,039 to 38,059
-    against 37,080 to 37,589. The hash is 2.5 instructions a byte between the two smaller
-    sizes and asking the store about 1,000 a request, so by these counts a body asked for
-    with a coding named gains from about 350 bytes. Under load as above, on two such hosts,
-    one for each build (six starts of both builds, eight pairs of 3 s turns in each with the
-    order turned about), cycles a request, each build's at its median turn and the change at
-    the median of the 48 changes within a pair. In a build that compresses: the PNG of 8,000
-    bytes with four codings 55,035 against 60,560, 8.9% fewer (23.0% fewer to 1.9% more by
-    pair, fewer in 47 of 48; 7.3% to 10.3% by start; user cycles 23,986 against 29,761,
-    kernel 31,042 against 30,773), and with no coding 51,289 against 48,653, 5.0% more (17.9%
-    fewer to 27.8% more by pair, more in 41 of 48; 3.4% to 9.2% by start; user 20,898 against
-    19,410, kernel 30,356 against 29,215); the 1,024 bytes with four codings 49,623 against
-    49,751, 0.6% fewer (16.7% fewer to 6.9% more by pair, fewer in 28 of 48; 1.8% fewer to
-    1.0% more by start), and with no coding 46,162 against 45,217, 1.5% more (9.9% fewer to
-    43.7% more by pair, more in 37 of 48; 0.0% to 3.6% by start); the 1 MiB with four codings
-    968,510 against 1,847,203, 47.7% fewer (46.6% to 49.5% by pair, 47.2% to 47.9% by start;
-    user 59,870 against 921,370, kernel 908,066 against 920,835, the copy to the socket);
-    the CSV, kept before and after, 53,475 against 53,919, 0.8% fewer (3.0% fewer to 1.6%
-    more by start); and the same build against itself 0.6% fewer (2.1% fewer to 1.8% more by
-    start). In a build without `compress`: the PNG of 8,000 bytes with four codings 53,830
-    against 59,461, 9.7% fewer (32.1% fewer to 17.7% more by pair, fewer in 47 of 48; 8.3% to
-    11.7% by start; user 22,796 against 28,467, kernel 30,930 against 30,892), and with no
-    coding 48,971 against 47,670, 2.6% more (9.3% fewer to 22.4% more by pair, more in 35 of
-    48; 0.1% to 5.5% by start); the CSV with four codings 53,100 against 57,908, 8.1% fewer
-    (17.5% fewer to 13.1% more by pair, fewer in 45 of 48; 6.2% to 9.4% by start; user 22,643
-    against 27,740, kernel 30,460 against 30,251), and with no coding 50,292 against 48,797,
-    3.8% more (5.7% fewer to 47.0% more by pair, more in 41 of 48; 1.4% to 4.8% by start;
-    user 20,252 against 19,185, kernel 30,125 against 29,626); and the same build against
-    itself 0.3% more (1.8% fewer to 2.9% more by start). No request failed in the 1,152
-    turns, and perf counted all of every turn. Set before any count or run of this build,
-    from one run of the rule's one line on `0b52cb4e2` (the PNG of 8,000 bytes 11.1% fewer
-    with four codings, 9.0% to 12.7% by start, and 2.3% more with none, 1.1% fewer to 7.1%
-    more by start): where a body newly kept is asked for with codings, at least 5% fewer
-    with every start fewer (20% for the 1 MiB); at 1,024 bytes not more than 1% more; the CSV
-    kept before within 2%; and with no coding not more than 3% more. Eight of the ten were
-    met. Two were not: the PNG of 8,000 bytes with no coding, 5.0% more, and the CSV with no
-    coding in a build without `compress`, 3.8% more. So the price of a kept body to a
-    request that names no coding, where its handler makes nothing, is not shown to be under
-    3%: it was 1.5% to 5.0% in these four cases and 2.3% in the run before. Not resolved: with
-    no coding a kept body took 927 to 1,095 more user instructions a request under load
-    whatever its size (24,667 against 23,725 for the PNG of 8,000 bytes and 24,670 against
-    23,743 for the 1,024; 24,033 against 22,980 and 24,037 against 22,942 without `compress`)
-    and 98 to 226 more user instruction-cache misses (2,529 against 2,303, 2,539 against
-    2,354, 2,403 against 2,305, 2,473 against 2,374), but 945 more cycles at 1,024 bytes
-    (user 20,466 against 19,684, kernel 25,619 against 25,471) and 2,637 more at 8,000, of
-    which 1,141 are the kernel's on 229 more of its instructions. A second
-    look at the kernel's part, on one host of the same kind (the same two builds, the PNG of
-    8,000 bytes and the one of 1,024, no coding; six pairs of turns for each count, two
-    sampled turns of each build; `strace` on one answer), found no other path through
-    the kernel: 2.02 system calls a request in both builds, one `writev` of the head and the
-    body in both (the kept answer's head is the 8 bytes of its `Age` longer), 1.001 packets
-    sent and received a request in both, kernel instructions 17,173 against 17,058 at 8,000
-    bytes and 15,764 against 15,744 at 1,024, and no kernel symbol whose cycles differ by
-    more than its own spread between two turns of one build (the copy to the socket, 979 and
-    1,376 cycles a request in the kept build's two turns, 1,057 and 1,238 in the other's).
-    The kernel's cycles were again more where kept, 31,367 against 30,518 at 8,000 bytes and
-    26,657 against 26,431 at 1,024. What differed: the data-cache misses, the user's 797
-    against 751 a request and the kernel's 1,123 against 1,102 at 8,000 bytes (793 against
-    754 and 730 against 727 at 1,024); and how often an answer woke a thread of the load
-    that slept, 0.92 against 0.89 and 0.92 against 0.86 of the requests in two starts at
-    8,000 bytes (0.92 against 0.95 at 1,024), where a turn with more of them took more
-    kernel cycles in either build. With the wake-ups held equal by least squares over each
-    start's twelve turns, 377 to 585 kernel cycles a request were left where kept. So the
-    kernel's part is the same work done slower, after an ask that touches more of the app's
-    own memory and, on this load, with more threads to wake; how much is each was not
-    separated, and why it showed more at 8,000 bytes than at 1,024 in the six starts above
-    was not found. It was taken to follow the ask, so that what cut the ask would cut it; the
-    cuts below took about 500 user instructions a request from a kept answer under load, and
-    the kernel's cycles did not follow them (below). The other splits: the 1,024 bytes
-    with four codings, user 23,550 against 23,655 and kernel 26,159 against 26,084; the CSV
-    kept before, user 25,785 against 26,090 and kernel 27,711 against 27,847; the PNG of
-    8,000 bytes with no coding without `compress`, user 19,694 against 18,665 and kernel
-    29,367 against 28,797. The rule stands
-    at that price, on the bet below that clients naming a coding are most of what asks for
-    an app's `Public` bodies. The app's resident memory, about 10 MB, was at most 352 kB more
-    with a body kept, and 1,270 kB more with the 1 MiB file kept, its second copy.
-    Two cuts to what a kept answer given again costs followed (`a0267d8a6`). The first: its
-    `Age` was made from the number, two allocations for every answer; it is a slice of a table of the
-    numbers under 10,000 in decimal, 38,890 bytes of the binary, and an older answer's is made
-    as before. Four digits, 2 hours 46 minutes, take in a lifetime of an hour, which is what
-    `seo` writes. The table's size was counted afterwards against three other forms
-    ([#1964 A kept answer's `Age` is read from a 38,890-byte table of four-digit numbers, chosen without measuring a 2,890-byte table or a form with no table and one allocation](https://github.com/corten-run/corten/issues/1964)),
-    each on `0a2dc9b32` with the benchmark's PNG of 8,000 bytes kept for four hours, so that
-    an answer could be counted at an age of one digit, of four and of five, each age reached
-    by waiting: the table of four digits itself (`48df6c67c`), a table of three
-    (`c25d263a9`), no table and the value made from the number (`77dde53d6`), and no table
-    and the digits written to a buffer and copied into a value (`09cddd7f1`). Callgrind
-    (valgrind 3.19.0) on one connection with a browser's twelve header lines and no coding
-    named, rustc 1.99.1, glibc's allocator, the catalog benchmark's app with its default
-    features, one build and one count of each form, where two counts of one build have
-    differed by 256 on this request, 178 of them the allocator's. Instructions a request
-    under ten seconds old, at 1,005 seconds and at 10,005, the allocations at each, and the
-    app's `.rodata`: the table of four digits 37,397, 37,491 and 38,435, with 25, 25 and 27
-    allocations, 1,132,672 bytes; the table of three, an older answer's made from the
-    number, 37,409 and 38,547 (not counted at 10,005), 25 and 27, 1,096,640 bytes; no table
-    and the number 38,512 and 38,450 (not counted at 10,005), 27 and 27, 1,093,760 bytes; no
-    table and the buffer 37,829, 37,892 and 38,022 (the last over 1,001 requests), 26 at
-    each, 1,093,824 bytes. The rule the issue set was that the smallest form within about
-    100 instructions of the table replaces it, and none is: the buffer is 432 over it under
-    ten seconds and 401 at 1,005, and the table of three, 12 from it under ten seconds,
-    which one count cannot tell from nothing, is 1,056 instructions and two allocations over
-    it at 1,005, for 36,032 fewer bytes of `.rodata` (the tables differ by 36,000). So the
-    table of four stays. An age of 1,000 to 9,999 seconds is one a lifetime of an hour
-    reaches, which `seo` writes and card-market's category page does, where its other
-    shared pages write a minute; how many answers an app in use gives at those ages is a
-    bet and not a count. Past the table the
-    number made into a value costs what it did before the cut, and an answer kept for a day
-    is past the table for 88% of its life. Writing an older answer's digits to a buffer, with
-    the writer a JSON number and a `Cache-Control` lifetime have, and copying them into a
-    value was counted and not made (`b0bc7ae32` against `9b0f2e6aa`, main's `fef1f83de` with
-    the file routes and the four-hour lifetime). Under callgrind as above the kept PNG at
-    10,005 seconds took 37,894 instructions where it took 38,364 and made 26 allocations
-    where it made 27, the allocator's count 5,755 where 6,289 and the rest 32,140 where
-    32,075, each rounded; under ten seconds it took 37,414 against 37,398, the PNG of 1,024
-    bytes 37,332 against 37,331 and a kept page 41,082 against 41,078, which is no change.
-    Under load the gain in user instructions was 27 to 51 a request where that count is 470,
-    and the cycles missed both margins set on the issue before any of them was read. On a
-    cloud host with a Xeon Platinum 8280 and Linux 6.12.117, the server on one CPU, `wrk`
-    4.1.0 with `-t2 -c64` and its three header lines on two others and `perf stat` on the
-    server's process, twelve starts of eight alternated pairs of three-second turns for each
-    comparison, every start's servers left running so that their answers aged, no request
-    failing and every counter running the whole of every turn: the answer past 10,000
-    seconds (10,005 to 11,702) took 0.21% fewer user instructions at the median of the
-    pairs, with a bound of -0.00% (the builds' own medians, 24,470 a request against
-    24,497.5, are 0.11% apart; an answer under half an hour old takes 24,208), and its
-    cycles, user and kernel together, held to a median at or under zero and a one-sided 95%
-    bound under 1% (the sign test's order statistic over the 96 pairs), read +1.56% and
-    +2.45% (user +2.44%, kernel +1.19%; 2,530 user instruction-cache misses a request against
-    2,405.5). The answer under half an hour old (0 to 1,696 seconds), which that build does
-    not alter (-0.04% in instructions) and which was held to a bound under 1%, read +1.60%
-    and +2.16% (2,467 misses against 2,400.5). In the same run the base against a second
-    copy of its own file read -0.85% with a bound of +0.29% and -1.18% with a bound of
-    +0.02%, and its twelve starts' medians ran from -7.43% to +6.79% and from -7.30% to
-    +6.38%, where the build's ran from -2.73% to +5.52% and from -1.57% to +6.68%. The build
-    read the same 1.6% on the answer whose code it changed and on the one whose code it left
-    alone, and identical bytes moved further from one start to the next than the two builds
-    differ: the run does not tell where the build's code sat from what its digits cost, and
-    the readings stand as measured. A touched request is held to 1% with no allowance for
-    placement ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2;
-    [#1965 The cycle gate reads one build, and one build's placement moves a touched request's cycles by up to 4% either way, so a change of a few hundred instructions passes or misses +1% by where its code landed](https://github.com/corten-run/corten/issues/1965)
-    is about what such a reading can decide), so the form is not made; what it was counted
-    to save is one allocation and 0.1% to 0.2% of the user instructions of an answer more
-    than 2 hours 46 minutes old.
-    It was read again once [design Choice 72](#choice-placement-runs) gave a reading that tells
-    a build's placement from what a change costs
-    ([#1983 An older kept answer's Age written to a buffer missed the cycle margins on single builds; read it across placements](https://github.com/corten-run/corten/issues/1983)):
-    the form was written again on main `14126d2a8` (`8d02090bf`) and read in a run whose plan
-    was posted on the issue before it (tag `evidence/ca2af2ab`; the results are tag
-    `evidence/0c0c599c`), and it is still not made. The misses above stand as they were read: a
-    placement run declared after a single-build miss does not clear it
-    ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2). The plan read this run as a
-    change of its own, on a later main, which this Choice's Revisit entry and the issue asked
-    for, and left it to a reviewer to hold otherwise; since the run did not pass, whether a pass
-    could have made the form against that sentence was not decided, and a plan for another
-    reading puts it to its reviewer first. Under callgrind as above (one build and one count of
-    each, where two counts of one build have differed by 256 on this request), on that main
-    with the file routes and the four-hour lifetime (`a03547c3c`) and with the buffer on it
-    (`149e0f5b4`), the kept PNG at 10,005 seconds took 37,908 instructions where it took 38,396
-    and made 26 allocations where it made 27, the allocator's count 5,765 where 6,322 and the
-    rest 32,143 where 32,075, each rounded; under ten seconds it took 37,371 against 37,379,
-    the PNG of 1,024 bytes 37,293 against 37,316 and a kept page 41,050 against 41,050. Across
-    placements, on a c-8 with a Xeon Platinum 8280 and Linux 6.12.117, the first placement
-    run's probe program with a route for that PNG, jemalloc as there, 30 placements of 8
-    recorded pairs for each comparison and every turn on a freshly started build: a start keeps
-    the answer with its first request, and for the answer past the table a preloaded library
-    then moves the start's monotonic clock on by 10,005 seconds, so that each of the 1,080
-    starts of those two comparisons sent an `Age` of 10005 before its turn and 10010 after it,
-    its handler run once, where each of the 1,080 starts of the other two sent 0 before and 3
-    after. No placement failed, every counter ran the whole of every turn and no request
-    failed. On the answer past the table the base against itself read -0.44% in cycles with a
-    bound of +0.79%, and +0.45% with a bound of +1.03% with its lists' labels swapped, so the
-    run does not resolve +1% there, and the buffer read +0.40% with a bound of +1.10% (user
-    +0.74%, kernel +0.39%; 2,213.1 user instruction-cache misses a request against 2,196.5,
-    each build's median over its 240 recorded turns), which does not pass, and would have
-    missed had the base's reading resolved. Its user instructions read +0.04%, with both
-    one-sided bounds at +0.04% and 22,591 a request against 22,582 at those medians, where the
-    base against itself read +0.00%: with jemalloc and 64 connections the buffer ran no fewer
-    instructions. Callgrind's 488 fewer are 557 fewer in glibc's allocator, with one `malloc`
-    fewer, and 68 more outside it (each rounded, so the parts come to one more), on one
-    connection; the single-build run above, of the benchmark's program with glibc's allocator
-    and 64 connections, read 27 to 51 fewer. So neither count under load found what callgrind
-    counts, with either allocator, and what the load, the allocator, the program and the
-    compiler (rustc 1.99.1 under callgrind, 1.100.0 across placements) each take from it was
-    not separated. On the answer in the table, which takes 22,381 instructions at
-    those medians and whose `Age` the buffer does not make, the base against itself read +0.46%
-    with a bound of +0.85%, and -0.45% with a bound of +0.14% swapped, which resolves, and the
-    buffer read +0.03% with a bound of +0.65%, which meets +1%. The plan made the form only if
-    both answers met +1%, each with its base's reading resolved, and callgrind counted at least
-    100 instructions and one allocation fewer at 10,005 seconds with the answer under ten
-    seconds within 16; the last held and the first did not, so it is not made. The base's
-    placement medians spread 1.97% past the table where they spread 1.17% on the answer in the
-    table, with pairs spreading the same; at 1.97% an A/A of 30 placements fails one of its two
-    readings more often than not, by the model [design Choice 72](#choice-placement-runs) works
-    out, and why they spread further there was not separated (that Choice lists what could do
-    it). The run's limits: a clock
-    moved on is not an answer that has sat in memory for 2 hours
-    46 minutes; every reading of the clock by either build went through the library; Corten's
-    connection watch, whose own coarse clock a step leaves behind until its next tick, closed
-    connections opened in the first second after a step in the kit's container test, so a turn
-    began 2 s after it; and the host was logged into for a line of status about once a minute
-    for the run's first 70 minutes and every five after, which the kit asks a run to do without.
-    The second cut: the answer carried the cache's mark as an extension of its own beside the
-    one for what was kept, an allocation and a place in the map; the mark is read from what
-    was kept, which is a second lookup among the extensions for an answer that has some and
-    carries neither mark (the one answer counted that carries neither, a page that is not
-    `Public`, took 62,514 instructions where it took 62,582, the allocator's part with it, so
-    that lookup has no number of its own). A kept PNG given again makes 25 allocations
-    where it made 28 (its handler's answer makes 31). Under callgrind on one connection, with a browser's twelve header lines
-    and no coding named, a kept PNG of 8,000 bytes took 37,412 instructions a request where it
-    took 38,736, one of 1,024 bytes 37,412 where 38,766 and a kept page 41,235 where 42,542;
-    the PNG's URL with a session's cookie, which its handler answers, 38,881 where 38,873. A
-    page asked for with the runtime's header, which the store does not answer either, counted
-    67,787 where 67,050, all of it the allocator's (58,515 against 58,509 outside it), whose
-    own count moves by that much between builds that allocate alike, with the state its bins
-    are left in. With the three headers the load sends, the kept PNG of 8,000 bytes took
-    25,603 where main's took 26,148 and its handler 25,633. A third cut was counted and not
-    made: finding `Authorization`, the cookie and the runtime's header in the one pass over
-    the headers, where each is a lookup by its name before the pass. For `Authorization` it
-    spared every other request 41 to 157 instructions in the cases counted (89 and 112 for
-    the kept PNGs, 83 for the kept page) and cost a request that carries one
-    after a browser's headers 611 (its asking 926 where 315), since that request no longer
-    leaves before the pass, and the same holds for the other two; the three lookups stay.
-    In cycles the cuts are not shown to be a gain, and of the eight margins set before their
-    first run two were missed at the median and five at the one-sided 95% bound (below), two
-    of those five against main, on requests the cuts touch, which the rule for a pull
-    request holds to 1% with no allowance for where the code sits
-    ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2); the second run below
-    explains them and does not clear them. That run was of three builds (main's `7a275ef15`, the cuts, and
-    the cuts with no body kept, so its handler answers), six starts of eight pairs of turns,
-    those with `compress` on a c-8 with a Xeon Platinum 8358 and those without on one with a
-    Xeon Platinum 8280. Against its handler, held to 3% more: a kept PNG of 8,000 bytes 39,690
-    cycles a request against 38,694, 2.7% more (2.1% to 3.1% by start), and one of 1,024 bytes
-    38,686 against 35,911, 6.0% more (0.9% to 11.5%), which missed; without `compress` the PNG
-    of 8,000 bytes 48,559 against 48,012, 0.0% (0.7% fewer to 2.6% more), and the CSV 49,745
-    against 48,990, 2.5% more (0.4% to 4.9%). Against main, held to 1% more: the kept PNG of
-    8,000 bytes 39,757 against 39,721, 0.3% more (0.8% fewer to 2.6% more), and a kept page
-    43,903 against 42,792, 3.2% more (1.2% to 4.1%, more in 39 of 48 pairs), which missed;
-    without `compress` 48,260 against 48,864, 1.3% fewer (3.5% fewer to 1.4% more), and
-    49,877 against 51,556, 2.9% fewer (9.5% to 1.1% fewer). The same build against itself,
-    five of its six starts having finished: 0.1% more (1.7% fewer to 1.7% more by start) and
-    1.6% fewer (2.3% fewer to 2.1% more). The margins were set at the median. By the one-sided
-    95% bound on the median of the 48 pairs, the 31st of them sorted, the four against the
-    handler were 3.38%, 7.43%, 0.95% and 3.56%, three over the 3%, and the four against main
-    1.07%, 3.74%, 0.26% fewer and 1.97% fewer, two over the 1%: the kept page, and the kept
-    PNG of 8,000 bytes by 0.07 of a point. The
-    cuts ran 496 to 968 fewer user instructions a request than main in all four. The binaries
-    with `compress`, on another c-8 with the 8280 (three starts of eight pairs): the kept page
-    0.4% more than main (bound 1.65%) and the PNG of 1,024 bytes 2.1% more than its handler
-    (2.82%), both of which missed on the first host; the kept PNG of 8,000 bytes 2.9% more
-    than main (more in 22 of 24 pairs, bound 3.83%), which the first host had at 0.3%; and
-    the kept PNG of 1,024 bytes 0.2% fewer than main (0.69%). No request failed in
-    the 1,231 turns, and perf counted all of every turn. The table is read-only data, which
-    the linker puts before the code: the code of the cuts' binary starts 38,336 bytes after
-    main's, and every function in it moved. So the three were each built again with a block of
-    bytes no request runs in the crate's code, of 40, 1,000, 3,100, 12,000 and 40,000 bytes,
-    and run on one host of each CPU, one start of eight pairs for each comparison, with how it
-    would be read set out after the first run and before any of this one: the cuts dearer than
-    main at nine of a case's ten with a mean over 1% would be the cuts' cost, a sign that
-    changes across the ten or a mean within the spread of main against main would be where the
-    code sits; and the price against the handler would be the mean of a case's ten, held to
-    the same 3% (this last added when two placements of the cuts against main had been read,
-    before any of its own was run). Each of a case's ten is one start, so where the code sits
-    and how the process started are not told apart in it: in the first run six starts of one
-    pair of binaries ran from 0.9% to 11.5%. The cuts against main, the
-    mean of the ten: a kept page 1.3% fewer cycles (5.1% fewer to 3.3% more, more in 2 of the
-    10), the PNG of 1,024 bytes 0.9% fewer (3.7% fewer to 0.8% more, more in 3) and the one of
-    8,000 bytes 0.3% fewer (6.8% fewer to 3.8% more, more in 5), on 477, 524 and 522 fewer
-    user instructions and 31, 75 and 69 fewer user instruction-cache misses a request, and
-    with the kernel's cycles 4 fewer, 107 fewer and 124 more. Main with a block of each other
-    size against main with the 40, eight
-    for each case: 0.1% more (1.6% fewer to 2.2% more), 0.4% more (2.7% fewer to 4.0% more)
-    and 1.3% fewer (4.5% fewer to 0.6% more), on user instructions within 65 of each other at
-    the mean. So a pair of builds differs by where its code sits and how it started by as much
-    as these cuts are worth. The misses above are not shown to be the cuts', and stand as
-    measured; neither is a gain in cycles shown: what is shown is the instructions. A kept
-    body against its handler, in a build with `compress`,
-    the mean of the ten: the PNG of 8,000 bytes 1.3% more (1.2% fewer to 4.0% more, more in 9
-    of the 10; user cycles 237 more and kernel 301 more, on 334 more user instructions and 20
-    more of the kernel's, with 49 fewer user instruction-cache misses), which met the 3%; the
-    one of 1,024 bytes 3.0% more (0.3%
-    fewer to 7.8% more, more in 9; 3.6% on the 8358 and 2.5% on the 8280; user cycles 809 more
-    and kernel 355 more, on 424 and 55 more instructions, with 49 more misses), over the 3% by
-    0.02 of a point, which ten such values do not resolve, and so missed by the rule set. That
-    is the price of a kept body to a request that names no coding as it stands. The 1.5% to
-    5.0% above were each one build of each and its starts, as were the 0.0% to 6.0% of this
-    change's first run. The kernel's part goes with the placement and the start as the
-    user's does, from 261 fewer cycles a request to 1,447 more at 1,024 bytes (316 fewer to
-    848 more at 8,000); where it was most, 1,447 and 1,397 more on the 8358, it ran 170 and
-    229 more of its instructions. No request failed in the 1,184 turns, and perf
-    counted all of every turn. A profile of cycles by symbol on the 8280 (the PNG of 1,024
-    bytes, three sampled turns of each build) put about 1,300 cycles a request in the ask and
-    what it adds (402 finding the answer and making its head, 212 reading the request, 155
-    reading `Accept`, 131 the URL's hash) against about as many in what the handler and its
-    answer would have taken, and the rest in no one place.
-    What a kept answer holds beside its body was cut next (`23a98a7e9` against main's
-    `a02c81e86`), after
-    [#1824 A `Public` page asked for once costs 44% more cycles than the same page not kept](https://github.com/corten-run/corten/issues/1824)
-    found a page kept with room paying about 0.95 kernel cycles a byte of new memory under
-    jemalloc. Counted by an allocator that records what each request leaves allocated, under
-    jemalloc 5.3.0 with each size as `malloc_usable_size` gives it, a page of 6,124 bytes kept
-    with room held 7,648 bytes in 11 allocations: the body 6,144, its entry 640 (520 asked), a
-    copy of the header map 576 (its slots 448 and its index 128), a 96-byte buffer behind
-    `Cache-Control`, the key 48, the URL's list of copies 32, the header values' shared counts
-    96 and the shell's key 16. Its head is now kept as a slice of its lines (320 for four), the
-    entry fits jemalloc's class of 448 (a test holds it there on 64-bit targets),
-    `Cache-Control` is written at its own length (32) and a URL's list starts with room for one
-    copy (8): 7,112 bytes in 10, 536 fewer, and 2,824 against 3,232 for a JSON body of 1,999
-    bytes, 408 fewer. A request that keeps a page makes 39 calls to the allocator against 40,
-    and one given a kept page 22 in both. Over 40,000 such pages in one process its resident
-    memory grew 7,267 to 7,269 bytes a page against 7,812 to 7,814, with 1.791 minor faults a
-    page against 1.925, and 2,971 to 2,972 bytes a JSON body against 3,384. Under callgrind as
-    above (rustc 1.100.0, jemalloc preloaded, three rounds of each, the order alternated; the
-    median, the rounds within 75 of it but one of the JSON body's on the change, 145 under), at
-    `4e53ff290` against main's `04530f7e0` (whose runtime is `a02c81e86`'s), a page made and
-    kept with room ran 48,028 instructions a request against 48,515, the JSON body 53,016
-    against 53,452, a kept page given again 17,843 against 17,875, a page not `Public` 33,876
-    against 33,876, and the store off 37,264 against 37,326. A kept answer given again copies its head out of the slice into a map with
-    room for its names (counted once each when it was kept) and those the stages add, as it
-    copied it out of the map, and sends the same lines in the same order. A head of more than
-    1,024 names is not kept, so that map with the stages' names stays far below the 24,576
-    `http` 1.5 holds, past which making or filling one panics, and an answer given again has the
-    room its handler's had. At 0.95 kernel cycles a byte the bytes saved would be worth about 509
-    kernel cycles a page kept with room and 388 a JSON body, an estimate from that rate, not a
-    saving the run below verified. Their cycles were measured on
-    2026-11-23 (run b21, kept under the tag `evidence/611749e1`): `d3bb2e0e4` against main's
-    `04530f7e0`, rustc 1.100.0 with jemalloc 5.3.0 preloaded, on a cloud host with eight
-    dedicated CPUs (Xeon Platinum 8280, Debian 13, Linux 6.12.117) that ran nothing else, 100
-    alternated pairs of 3-second `wrk` turns for each of four workloads, each turn on a fresh
-    start, held to a margin set before the run: the one-sided 95% bound on the median per-pair
-    change in user and kernel cycles a request strictly under 1% more. All four met it, the
-    median and the bound: a page kept with room 1.98% fewer (1.30% fewer), a kept page given
-    again 2.71% fewer (1.96%), a page not `Public` 1.94% fewer (1.59%) and the JSON body kept
-    with room 1.45% fewer (0.99%), on 0.51%, 0.13%, 0.00% and 0.36% fewer user instructions.
-    The kernel ran 478 fewer cycles a page kept with room (bound 309) against the 509 expected,
-    and 201 fewer a JSON body (bound 12) against 388, with resident memory 543 and 420 bytes
-    fewer a request. Those are differences between these two binaries on that host, not a
-    saving in cycles shown to be the cut's: the page not `Public` keeps nothing and ran the
-    same instructions, yet 1.94% fewer cycles, as much as the kept pages moved, so one build of
-    each side differs by about what is measured (as where the code sits did above), though the
-    run does not show that placement caused it either. What it shows is that on that host,
-    for these two binaries, all four one-sided bounds met the +1% margin set before the run.
-    How much more a `Public` page's first ask costs than the
-    same page not kept, which the issue asks, stays open: the cut takes 536 of the bytes it
-    holds, not that cost.
-    Not measured: a file kept for a handler that reads it from a disk, a database or a store
-    of objects, where the read is what a kept file saves; a body between 1,024 and 8,000
-    bytes in cycles against its handler (the 1,999-byte JSON body above was measured in cycles
-    only against main, for the cut of what it holds), under 1,024 or over 1 MiB; a head of many names or many values of one name (a page
-    with dozens of `Link`s), whose map a kept answer given again makes with room for its names,
-    beside the four lines measured; a store that kept pictures or downloads fill, where
-    pages are turned out for them; a picture asked for with `gzip` alone; a request with a
-    cookie for a body route in a build without `compress`, which now passes the stage that
-    asks; the kernel's part of the price with no coding on a load whose threads do not sleep;
-    the cuts of `a0267d8a6` in cycles apart from where a build's code sits, a pair of builds
-    having differed by more than they are worth, and at more than one placement without
-    `compress`; a kept answer older than 9,999 seconds other than the PNG of 8,000 bytes; the
-    smaller forms of `Age` under load or in cycles, each counted once under callgrind on one
-    connection, where the one form taken to load showed about a tenth of its count with glibc's
-    allocator and none of it with jemalloc; the
-    table of three digits and no table with the number at 10,005 seconds, and any form at
-    an age of two or three digits;
-    a browser's twelve header lines under load, which sends three; a new URL for every request for a
-    file, which takes the path a body's does above; a body kept for a handler that waits on a database or another service,
-    where the wait and not the compression is what a kept body saves (the benchmark's handler
-    reads memory, and the rule for bodies is drawn from it); a route of a few large bodies
-    among many small, in cycles (how often it leaves the store out is reasoned from the run's
-    length); how the URLs of an app in use are spread,
-    so how often one first asked for in a full store is asked for again (the simulation's
-    spreads are a law, not a log); whether any of the 0.9% to 1.6% more cycles for a
-    kept page in those rounds is the rule, two builds of the same code having differed by
-    more from one start to the next; a miss kept with room in memory the store has used
-    before (room made by a write or by a page's lifetime ending), in cycles; the cuts of
-    `1f248f657` and `eb20c55bb` in cycles under glibc;
-    pages of more than 8 KiB, whose copy callgrind counts a byte at a time (glibc's `memcpy` uses
-    `rep movsb` there), and from 16 KiB, where
-    jemalloc's classes are whole pages and a shrink need not move the page; a store read
-    from more
-    than one core; and the
-    tables that index the pages, which do not shrink when pages go, 8 bytes a slot and a map entry a
-    URL, about 3 MB at most beside a 32 MiB bound by their sizes); platform (a shared cache may keep
+    Stands on: measured (giving back the catalog page rather than running its handler saved
+    14.5% of cycles without compression and 46.3% with compression, the medians within 12
+    alternating pairs for each. Both were lower in every pair; the one-sided 95% bounds were
+    12.7% and 43.2% fewer. Bodies matched; the headers differed in `Age` and, with compression,
+    the tag. This was `44323327e` against `60a77b231`,
+    one server CPU, 64 connections, 500 unevenly requested URLs. It does not establish a gain
+    on private requests. Reading the headers in one pass and reserving room in the copied
+    response head together cost 44,221 rather than
+    45,170 instructions per hit in the catalog probe, `a383ca3d8` against `13b1252a9`
+    under callgrind, 1,300 requests less 300);
+    measured (admission changes when the store fills. On a dedicated Xeon 8280, four starts
+    of ten alternating pairs, checking for a second request to a new URL cost 17.1% fewer
+    cycles than keeping every answer when each URL was requested once, but 11.2% more when
+    each was requested twice, `89ca521ca` against `ab2082b3b`. There is no measured
+    distribution for apps in use. In the simulation at `16f2f5480`, with 4,000 popular URLs
+    and three requests in ten from a crawler visiting new URLs once, the rule copied 2.1%
+    of answers instead of 38.7%; when every URL was requested twice together, it ran the
+    handler for 96.9% rather than 50.0%. The size of the first-visit penalty with room is
+    not settled. At the keep-every-answer baseline, before the cuts to a miss, a new URL cost
+    108,731 cycles against 68,006 with the store off (30 pairs). Fault counts suggest first
+    touches of memory contribute; they do not isolate their cost);
+    measured (the byte bound covers the accounted bytes of kept entries and their coded
+    forms, not the index tables or process RSS. Three passes
+    over 40,000 catalog URLs with a 32 MiB bound settled 57.8 MiB above baseline with glibc
+    and 35.2 MiB with jemalloc. For a 6,124-byte page, keeping a compact head, entry and key
+    held 7,112 bytes in ten allocations rather than 7,648 in eleven under jemalloc 5.3.0
+    at `23a98a7e9` against `a02c81e86`. All four +1% cycle bounds passed on the dedicated
+    Xeon 8280, 100 fresh-start pairs each, `d3bb2e0e4` against `04530f7e0`; even a private
+    control with unchanged instructions ran 1.94% fewer cycles, so the cut earns no claim
+    of a cycle saving. Copying the page to length remains preferable to shrinking its buffer:
+    jemalloc at `bfb957ebb` spent 497 to 665 extra instructions at seven of nine lengths,
+    where shrinking moved the allocation. Larger pages and multi-core contention remain unmeasured);
+    measured (without a route that can keep a page, no write needs a count: 15,787.4
+    instructions with the store on or off in four paired in-process callgrind rounds at
+    `6984b2ac4`; on the Xeon 8358, 140 pairs against `fc86d8eff` ran 2.8% fewer cycles.
+    Even with a public route, delaying per-path counts until an answer can be kept saved
+    979 instructions on a write to the 13-byte path when the only public body was too small,
+    at `aa34d8d78` against `1091ae766` (three callgrind rounds). Once a page was kept a
+    write cost 20 more instructions and a hit five more; no cycle difference is established);
+    measured (for bodies, the 1,024-byte floor avoids storing cheap constants; it is not a
+    measured crossover for every handler. Keeping all bodies with compression off saved
+    3.9% of cycles for generated JSON but cost 13.8% for a constant at `8ef8ee2ad`.
+    With a browser's codings, keeping the catalog JSON saved 48.1% versus its handler at
+    `69c8fb1bf` against `c26cbdb5a` (Xeon 8280, six starts of eight pairs); a generated
+    sitemap saved 84.7% at `05ead69a7` against `73f38661f` on the same protocol. The body
+    need not compress to benefit: reusing the tag of an in-memory PNG with four codings
+    offered saved 8.9% at 8,000 bytes and 47.7% at 1 MiB; at the floor the 0.6% difference
+    matched the same-build control, so no gain was resolved
+    (`af70bde86` against `e133aae42`, six starts of eight pairs per case). With no coding,
+    the 8,000-byte PNG cost 5.0% more; a CSV without the compression feature cost 3.8% more,
+    both outside the declared 3% margin. After reducing the work per hit, the identity PNG
+    against its handler still cost 1.3% more at 8,000 bytes and missed the 3% margin by
+    0.02 points at 1,024 (five placements on each of the Xeon 8358 and 8280,
+    `evidence/cheaper-ask-1925`). Shorter bodies, handlers waiting for storage, cookie
+    traffic, and files competing with pages for space could change the tradeoff);
+    measured (on a hit, reusing the cache mark and writing a small `Age` without allocating
+    took the 8,000-byte PNG from 28 allocations to 25 and from 38,736 instructions to 37,412
+    on one connection with browser headers, `0a2dc9b32` against `7794749ad`. Placement and
+    process starts varied by as much as the cycle differences. The four-digit decimal table
+    is 38,890 bytes. At age 1,005 it saved 1,056 instructions and two allocations over a
+    three-digit table for 36,032 extra bytes of read-only data (`48df6c67c` and `c25d263a9`,
+    glibc, one callgrind count per age and form). The smaller forms did not meet the target
+    of about 100 instructions from the table. Past its end, a proposed buffer saved an
+    allocation but did not pass its cycle gate: on the Xeon 8280 with jemalloc, 30 placements
+    of eight pairs, the upper bound at 10,005 seconds was +1.10% and the control itself did
+    not resolve +1% (`8d02090bf` against `14126d2a8`). The buffer did not ship.
+    The [full measurements and their limits](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9125-L9928)
+    record the controls, code placements and allocator results; the evidence tags and
+    dated protocols are under Last checked); platform (a shared cache may keep
     an answer for `s-maxage` and else `max-age`, sends its `Age`, and invalidates the target and the
     `Location` of a write that did not fail: RFC 9111 sections 4.2.1, 5.1 and 4.4; a recipient
     counts an answer's lifetime less its `Age`, section 4.2.3; for HTTP/1.1 an absolute-form target
@@ -10070,13 +9365,15 @@ rules something out.
     connections on two other CPUs, the order of the two turned about from each pair to the next,
     the app's cycles counted by `perf stat` over each turn and divided by the requests answered; 2026-11-21, a
     page made and kept with room at `df1856704` under glibc, and at `92a745a63`, `bfb957ebb`, `1f248f657`, `3278beb10`, `09170f7ec` and `eb20c55bb` under
-    glibc and under jemalloc, for pages of 5,208 to 7,979 bytes, under callgrind as above in
+    glibc and under jemalloc, for pages of 5,208 to 7,979 bytes, with the
+    [kept-with-room callgrind protocol](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9200-L9206) in
     `rust:1-trixie`, with the faults counted from `/proc/self/stat` over 5,000 requests and the
     calls to the allocator from callgrind's call counts; 2026-11-21, a page and a JSON body made
-    and kept with room at `b573520d1` against `04c209fca` under glibc and under jemalloc, as
-    above, the JSON in a build with the `json` and `compress` features; 2026-11-22, the same at
+    and kept with room at `b573520d1` against `04c209fca` under glibc and under jemalloc with
+    that kept-with-room protocol, the JSON in a build with the `json` and `compress` features; 2026-11-22, the same at
     `63ec8bd65` against `a0eeeacca`; 2026-11-22, the cycles of a page and a JSON body at `30ff52ca0`
-    against `e7e89add8` on the quiet host above, with Debian's libjemalloc2 5.3.0 preloaded; 2026-11-22,
+    against `e7e89add8` on the dedicated Xeon Platinum 8280 with jemalloc 5.3.0
+    ([host and protocol](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9273-L9286)); 2026-11-22,
     the cycles of the same at `4e87017b9` against `a0eeeacca` on a second such host (Xeon
     Platinum 8358, Linux 6.12.117, rustc 1.100.0), once with each build started once and once,
     for a kept page and a page not `Public`, with every turn on a newly started build; 2026-11-21, the
@@ -11437,7 +10734,8 @@ rules something out.
 
     Stands on: measured (the five pad builds of each side of that pull request above and main
     against main with the same pads, one run on two cloud machines, one start a placement, recorded
-    in [design Choice 70](#choice-kept-pages); the count of the base's image against itself
+    in the [pad-run measurements](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9772-L9807) for
+    [design Choice 70](#choice-kept-pages); the count of the base's image against itself
     and against the head's on the host of the pull request named in The count's own A/A, above,
     100 recorded pairs of each target each, as its kit's reports posted them; the first
     placement run above, tag
