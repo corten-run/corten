@@ -155,7 +155,7 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 ///
 /// let qty = Number { value: 1.into(), ..Number::new(QtyId, Order::FIELDS.qty, Bounds::new(1, 99), "Fewer", "More") };
 /// let html = NumberField { field: &qty }.to_html();
-/// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,=input,@increase,$c,$s)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
+/// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,=input,@increase,$s)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
 /// assert!(html.contains(r#"<input data-ref="input" data-ref-value='false' type="number" inputmode="decimal" id="ui-qty" name="qty" value="1" min="1" max="99" step="1""#));
 /// ```
 #[component(js)]
@@ -171,7 +171,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let wide = S::wide_integer_grid(&f.bounds, max);
     let attrs = f.bounds.number_field_attrs(&f.value);
     html! {
-        <div data-step-end={&attrs} on:connect={js::connect(decrease, input, increase, scope, signal)}>
+        <div on:connect={js::connect(decrease, input, increase, signal)}>
             <button
                 ref={decrease}
                 type="button"
@@ -193,13 +193,14 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 {..attrs}
                 required={f.required}
                 disabled={f.disabled}
-                on:keydown={js::key(event, input, scope)}
-                on:input={js::sync(decrease, input, increase, scope)}
-                on:change={js::sync(decrease, input, increase, scope)}
+                on:keydown={js::key(event, input, increase)}
+                on:input={js::sync(decrease, input, increase)}
+                on:change={js::sync(decrease, input, increase)}
                 {..f.attrs}
             >
             <button
                 ref={increase}
+                data-step-end={&attrs}
                 type="button"
                 aria-controls={&f.id}
                 aria-label={f.increase.label}
@@ -220,6 +221,9 @@ mod tests {
 
     #[test]
     fn guarded_end_uses_the_handlers_type_without_changing_native_hints() {
+        fn increase_tag(html: &str) -> &str {
+            html.split_once(r#"data-ref="increase""#).unwrap().1.split_once('>').unwrap().0
+        }
         #[derive(Fields)]
         #[allow(dead_code)]
         struct Form {
@@ -237,18 +241,18 @@ mod tests {
         let field = Number::new(EndId, f.single, single, "Less", "More");
         let html = NumberField { field: &field }.to_html();
         assert!(html.contains(r#"min="0.01" max="2000000" step="1000000""#));
-        assert!(html.split_once('>').unwrap().0.contains(r#" data-step-end="0.01,2000000,1000000,1000000.01,max""#));
+        assert!(increase_tag(&html).contains(r#" data-step-end="0.01,2000000,1000000,1000000.01,max""#));
         let field = Number::new(EndId, f.double, double, "Less", "More");
         let html = NumberField { field: &field }.to_html();
         assert!(html.contains(r#"min="0.01" max="2000000" step="1000000""#));
-        assert!(html.split_once('>').unwrap().0.contains(r#" data-step-end="0.01,2000000,1000000,1000000.01""#));
+        assert!(increase_tag(&html).contains(r#" data-step-end="0.01,2000000,1000000,1000000.01""#));
         // Two shortest decimals read as this cap. Use the native input's
-        // spelling on the root too: 312985.12 would select a different last step.
+        // spelling on the increase button too: 312985.12 would select a different last step.
         let tied = Bounds::new(0.025_f32, 312_985.0 + 0.125).step(0.02);
         let field = Number::new(EndId, f.single, tied, "Less", "More");
         let html = NumberField { field: &field }.to_html();
         assert!(html.contains(r#"min="0.025" max="312985.13" step="0.02""#));
-        assert!(html.split_once('>').unwrap().0.contains(r#" data-step-end="0.025,312985.13,0.02,312985.125,max""#));
+        assert!(increase_tag(&html).contains(r#" data-step-end="0.025,312985.13,0.02,312985.125,max""#));
     }
 
     #[test]

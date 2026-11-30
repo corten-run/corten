@@ -17,18 +17,18 @@ const held = () => keep(() => ({ timer: 0, pressed: /** @type {Map<number, HTMLB
  * When the field joins the page: the buttons match the value, after a form reset too (which
  * sends no `input`), and a hold ends wherever the pointer is released.
  * @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase
- * @param {HTMLElement} root @param {AbortSignal} signal
+ * @param {AbortSignal} signal
  */
-export function connect(decrease, inputs, increase, root, signal) {
+export function connect(decrease, inputs, increase, signal) {
   const pair = inputs.entries().next().value;
   if (!pair) return;
   const [input] = pair;
-  sync(decrease, inputs, increase, root);
+  sync(decrease, inputs, increase);
   // `reset` comes before the form puts its values back.
   const form = input.form;
   if (form) {
     const add = form.addEventListener;
-    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(() => sync(decrease, inputs, increase, root)), { signal });
+    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(() => sync(decrease, inputs, increase)), { signal });
   }
   const s = held();
   /** @param {Event} event */
@@ -82,8 +82,8 @@ export function click(event, button, inputs, by) {
   else pressed.delete(pointer);
 }
 
-/** @param {KeyboardEvent} event @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLElement} root */
-export function key(event, inputs, root) {
+/** @param {KeyboardEvent} event @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase */
+export function key(event, inputs, increase) {
   const pair = inputs.entries().next().value;
   if (!pair) return;
   const [input, wide] = pair;
@@ -93,7 +93,7 @@ export function key(event, inputs, root) {
   if (input.step === "any") return;
   if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10, wide);
   else if (event.key === "Home" && input.min !== "") step(input, "min", wide);
-  else if (event.key === "End" && input.max !== "") step(input, "max", wide, root.dataset.stepEnd);
+  else if (event.key === "End" && input.max !== "") step(input, "max", wide, increase.dataset.stepEnd);
   else return;
   event.preventDefault();
 }
@@ -101,9 +101,8 @@ export function key(event, inputs, root) {
 /**
  * Disables each button at its bound, and both when there is no step to add.
  * @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase
- * @param {HTMLElement} root
  */
-export function sync(decrease, inputs, increase, root) {
+export function sync(decrease, inputs, increase) {
   const pair = inputs.entries().next().value;
   if (!pair) return;
   const [input, wide] = pair;
@@ -120,7 +119,7 @@ export function sync(decrease, inputs, increase, root) {
   }
   decrease.disabled = off || (known && input.min !== "" && value <= Number(input.min));
   increase.disabled = off || (known && input.max !== "" && value >= Number(input.max));
-  const drawn = !wide && !increase.disabled && known && root.dataset.stepEnd;
+  const drawn = !wide && !increase.disabled && known && increase.dataset.stepEnd;
   if (drawn) {
     const last = endpoint(input, drawn)?.last;
     if (last && sameEnd(input.value, last)) increase.disabled = true;

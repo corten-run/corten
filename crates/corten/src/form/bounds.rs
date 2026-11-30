@@ -326,7 +326,7 @@ impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldAttrs<'_, T, S> {
     }
 }
 
-// Only the widget's root consumes this value. App-owned attributes on the input
+// Only the widget's increase button consumes this value. App-owned attributes on the input
 // can neither override a checked endpoint nor supply one on an unhinted grid.
 impl<T: Numeric, S: Spacing<T>> AttrValue for NumberFieldAttrs<'_, T, S> {
     fn write_attr(&self, name: &str, out: &mut String) {
