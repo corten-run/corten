@@ -150,6 +150,8 @@ export function readFleet(root, round, { priorSelection = false } = {}) {
   assert.ok(readdirSync(root).every((name) => allowed.has(name)), "fleet-root-members");
   return { root, path, bytes, manifest, manifestSha256: digest(bytes), priorSelection };
 }
+export const manifestOnly = (fleet, entries = readdirSync(fleet.root)) =>
+  entries.length === 1 && entries[0] === `fleet-${fleet.manifest.round}.json`;
 export const continuationIndex = (root) => regular(join(root, "index.json"), 64 * 1024);
 export const continuationIndexSha256 = (root) => digest(continuationIndex(root));
 export function fleetChildOptions(fleet, group, mode) {
@@ -644,13 +646,20 @@ export function recheckRetainedRetryHistory(root, indexSha256, manifest, replace
     physical(slot);
     const prior = remaining.get(round);
     if (!prior && !readdirSync(slot).length) continue; // No reservation was saved after placement refusal.
-    const fleet = readFleet(slot, round, { priorSelection: true }), saved = readGroup(fleet, group);
+    const fleet = readFleet(slot, round, { priorSelection: true });
     assert.ok(prior && fleet.manifest.single?.group === group && fleet.manifest.single.indexSha256 === indexSha256
       && fleet.manifest.provider.accountId === replacement.accountId && fleet.manifest.commit === prior.commit
-      && fleet.manifestSha256 === prior.manifestSha256 && readLaunchIntent(fleet).sha256 === prior.launch
-      && saved.stateSha256 === prior.stateSha256, "prior higher retained retry changed");
-    if (!saved.state || saved.state.status === "reserved")
-      assert.ok(notCreated(fleet, saved, fleetBatchLock(fleet.root)), "prior higher retained retry no-create custody changed");
+      && fleet.manifestSha256 === prior.manifestSha256, "prior higher retained retry changed");
+    if (prior.launch === undefined) {
+      // A consumed no-create attempt may have no state, but always has an intent.
+      assert.ok(prior.stateSha256 === undefined && manifestOnly(fleet), "prior higher retained retry is no longer manifest-only");
+    } else {
+      const saved = readGroup(fleet, group);
+      assert.ok(readLaunchIntent(fleet).sha256 === prior.launch && saved.stateSha256 === prior.stateSha256,
+        "prior higher retained retry changed");
+      if (!saved.state || saved.state.status === "reserved")
+        assert.ok(notCreated(fleet, saved, fleetBatchLock(fleet.root)), "prior higher retained retry no-create custody changed");
+    }
     remaining.delete(round);
   }
   assert.equal(remaining.size, 0, "approved higher retained retry slot is missing");

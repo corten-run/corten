@@ -373,12 +373,13 @@ export async function fleetMain(args, deps = {}, preIntentFailures) {
     }
     if (options.prepare) {
       if (options["offline-handoff"]) assert.ok(!continuation.subject.peers?.length, "offline handoff requires no live peer");
-      const superseding = continuation.unlaunched.has(slot?.root) && options.commit !== slot.manifest.commit;
+      const unlaunched = continuation.unlaunched.has(slot?.root);
+      const superseding = unlaunched && options.commit !== slot.manifest.commit;
       const quarantined = continuation.subject.quarantinedCreates ?? [];
       const replacement = replacementQuarantine(quarantined, options.group, options.replacesQuarantineSha256);
       const replacesLatest = replacement && slot?.root === replacement.root && row.outcome === "quarantined-create";
       const retained = row.attempts.some(({ outcome }) => outcome === "retained-download");
-      assert.ok(retained ? row.replacementRound === options.round || row.retryable
+      assert.ok(retained ? row.replacementRound === options.round || row.retryable && (!unlaunched || superseding)
         : row.outcome === "missing" || row.retryable || superseding || replacesLatest, "group already reserved; never allocate again");
       assert.ok(replacement || quarantined.every((earlier) => earlier.group !== options.group), "the group's create quarantine must be pinned");
       requireSetupRetryCommit(row.attempts, options.commit);

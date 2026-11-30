@@ -753,9 +753,14 @@ retry. The named replacement must hold no operation, launch or recovery lock.
 The controller replays its retirement at admission and binds its state and
 launch digests in the new exact approval. Before dispatching create, the
 private fleet worker rechecks that proof, the original peer and the approved
-intervening attempts. A no-create attempt must still satisfy its no-create
-custody check. The worker's complete same-account census must not list the
-retired replacement ID, even if renamed or untagged. It still requires the
+intervening attempts. A higher reservation left with only its manifest (for
+example, after placement was withdrawn before launch intent) can be superseded
+only by a higher round on a different commit. Keep that manifest unchanged:
+preparation rechecks it, and the next approval binds its digest. Dispatch
+refuses if the slot no longer contains only that exact manifest. A consumed
+no-create attempt must still satisfy its no-create custody check. The worker's
+complete same-account census must not list the retired replacement ID, even if
+renamed or untagged. It still requires the
 exact original allocation and counts it toward capacity. These checks are not
 atomic with the provider POST.
 
