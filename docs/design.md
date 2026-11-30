@@ -14216,8 +14216,12 @@ rules something out.
     connection, which sends a valid switch's 101 to a client still waiting for its 100. The 101
     carries no content or framing headers, including ones supplied by middleware, on either
     connection: a committed helper 101 handed to hyper loses a body, `Content-Length` and
-    `Transfer-Encoding` a layer gave it, as the own connection drops them, and goes out byte for
-    byte as the own connection's does; a raw hyper upgrade's 101 is left as the app made it.
+    `Transfer-Encoding` a layer gave it, as the own connection drops them; a raw hyper upgrade's
+    101 is left as the app made it. In the cases the paired test compares (a layer's body with
+    `Content-Length`, or `Transfer-Encoding`, on a 101 to a request with no body), the two 101s
+    are the same bytes once `Date` is masked. That is not said of every 101: to
+    `Connection: upgrade, close` the heads differ (above), and behind a body hyper could not drain
+    hyper may send no 101 at all ([Limit 13](#limit-protocol-switch)).
     After the previous answers and the switch head
     are flushed, the same watched socket and the bytes beyond the proved frame end go to the work
     behind `Stream`. It drains those bytes once before reading the socket, with no HTTP parse.

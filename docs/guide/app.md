@@ -2861,9 +2861,11 @@ empty 500 and the connection closes (RFC 9110, 7.8; RFC 9112, 9.6). A WebSocket 
 select only unversioned `websocket`, with a valid request handshake and exactly one matching
 `Sec-WebSocket-Accept` (RFC 6455, 4.1, 4.2.2 and 11.3.3). Its `Sec-WebSocket-Protocol`, if it
 has one, must be a single line holding exactly one of the values the client sent, compared in
-its case: a subprotocol the client did not offer, two of them, one with space around it, or
-one a layer added to the request is the same 500, since the client would end the connection
-(RFC 6455, 4.1). It must also be the one the route selected (with `Switch::header`, or among a
+its case: a subprotocol the client did not offer, two of them, or one a layer added to the
+request is the same 500, since the client would end the connection (RFC 6455, 4.1). One with
+space around it is the same 500 by Corten's rule that the value the app set is exactly one
+offered value, not because a client must reject it (HTTP allows optional whitespace around a
+field value, RFC 9110, 5.5). It must also be the one the route selected (with `Switch::header`, or among a
 relay's headers), or none where the route selected none: a 101 whose subprotocol a layer
 replaced, removed or added is the same 500, so the work never runs for a subprotocol its route
 did not choose. `Sec-WebSocket-Extensions` is not checked. Nothing is started when the handler

@@ -254,8 +254,9 @@ impl Upgrade {
     /// or list the protocol layers the upstream actually switched to. A relayed WebSocket 101
     /// (`Upgrade: websocket`) is held to what [`Self::websocket`]'s is: its
     /// `Sec-WebSocket-Accept` and any `Sec-WebSocket-Protocol` are checked against the request as
-    /// it came over the wire, and the final 101 must carry the `Sec-WebSocket-Protocol` given here
-    /// (or none, if none is).
+    /// it came over the wire, and the final 101 must carry the `Sec-WebSocket-Protocol` the
+    /// [`Switch`] has when it is converted to a response (or none, if it has none): the one in
+    /// `headers`, or one [`Switch::header`] set after it.
     pub fn switch<F, Fut>(self, mut headers: HeaderMap, run: F) -> Switch
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -344,7 +345,9 @@ enum Registered {
 /// since every line the rule names is compared on the final answer against the selection and
 /// against the request as it came over the wire ([`Offer::accepts`]); one that changes any of
 /// them starts nothing. A 101 with either connection's marker that does not commit its own
-/// request's switch is an empty 500 that closes, on both connections ([`has_commit`]).
+/// request's switch is an empty 500 that closes, on both connections ([`has_commit`]). One that
+/// carries its own connection's valid marker and also a marker of the other connection's kind
+/// commits by its own; the foreign marker authorizes nothing and starts nothing.
 #[derive(Clone)]
 struct Commit(Native, Selection, Subprotocol);
 
