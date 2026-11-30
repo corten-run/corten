@@ -12044,13 +12044,14 @@ rules something out.
     bound under -1.98% or over +4.33% where no spread is recorded, and a smaller change was read
     across placements, which that Choice estimates at about 4.1 to 8.4 hours of turns for one
     workload on a setup with no eligible A/A. A count is the other way about.
-    [`bench/request-cost`](../bench/request-cost/README.md) counts the instructions the serving
-    thread runs for a request. On the 16-CPU host it was read on, where `get` counts 18,987, 30
-    counts of one binary spanned at most 1 instruction in each of its 13 rows, and 30 of four
-    cases with two busy loops on the probe's CPU spanned at most 1 and read at most 1 more; on a
-    slower, loaded machine one binary's counts were up to 4 apart. So a count of one binary
-    repeats to a few instructions, which one build's cycles do not, and it does not see what
-    cycles see: the kernel, another thread, a lock, a wait, a cache miss.
+    [`bench/request-cost`](../bench/request-cost/README.md) counts the serving thread's
+    instructions for a kept connection and all probe threads' instructions for a turnover case.
+    On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
+    at most 1 instruction in each of its 13 rows, and 30 of four cases with two busy loops on the
+    probe's CPU spanned at most 1 and read at most 1 more; on a slower, loaded machine one binary's
+    counts were up to 4 apart. Those kept-connection counts repeated to a few instructions,
+    which one build's cycles do not. A count does not see the kernel's work, lock contention,
+    time spent waiting, cache misses, or other threads' work for a kept connection.
 
     So [Pull requests](../CONTRIBUTING.md#pull-requests) (item 2) names three ways a change is
     decided and which one a change takes, counted, measured and the trend. They are not said
@@ -12078,8 +12079,15 @@ rules something out.
     is a judgment about an acceptable cost, not a new performance threshold.
 
     The budget is +0.5% of base's instructions in a case, about 95 on `get`. It is a proposal,
-    not a measured threshold. It is well over what repeats of one binary differ by, 4 at most,
-    0.02% of `get`'s count. It is not well over what two builds can differ by. The kit's page
+    not a measured threshold. It is well over the 4-instruction spread measured for
+    kept-connection cases, 0.02% of `get`'s count. Turnover single windows spanned more than a
+    quarter of that budget (Stands on). A turnover row keeps the same budget, read on the
+    median of its three windows as every row is. The same-binary and separate-build readings
+    under Stands on are observations, not bounds. What is given up
+    is a single turnover window resolving the budget, which
+    [#2430 Single windows of the request-cost kit's turnover cases repeat to about 0.13%, wider than a quarter of the budget](https://github.com/corten-run/corten/issues/2430)
+    is for. The budget is not well over
+    what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
     the build directory (`get` 19,019 against 18,987, 0.17%), which building both sides in one
     directory keeps out, and says of two commits that a difference of a few tens of
@@ -12445,12 +12453,45 @@ rules something out.
     12,288, given by two descriptions of another host and not read from a log; the
     default band and the estimate of a reading across placements, which are
     [design Choice 72](#choice-placement-runs)'s; and the trend's first run, one run under the
-    tag `evidence/trend-2026-11-26`, every workload read and both A/As resolved); reasoned (a bound inside the default band does
+    tag `evidence/trend-2026-11-26`, every workload read and both A/As resolved); measured
+    ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
+    two earlier local runs of the four turnover rows of the hosted plan, three instruction windows a row
+    on each side and one checksum per run. On `fa9146420`, the two sides' medians differed by
+    8, 6, 2 and 10 instructions a request for `switch`, `switch-own`, `close` and `close-own`,
+    respectively, at most 0.039%. The head's three `close` windows spanned 0.1377% of their
+    median, more than a quarter of the +0.5% budget (0.125%); a single window did not resolve it.
+    Five replacement `close-own` windows on that binary spanned 0.052%. On
+    [the fetched main revision](https://github.com/corten-run/corten/commit/04cfdc13cd1787eb9329651e4327233420f9a86f),
+    the median differences were 6, 1, 5 and 12 instructions a request in the same order, at most
+    0.047%. On the same main revision with the final kit, the local hosted subset measured
+    head less base medians of -8, -16, -3 and +17 instructions a request, at most 0.067% of
+    the base count. Forty earlier paced allocation readings on main and the historical
+    switches revision matched exactly within each case and binary. Eight further paced
+    readings, one per case and binary, matched those totals with every serving-thread
+    allocator function at a whole number of calls per request. Eight unpaced controls
+    instead added one or two `realloc` calls and were refused; the final kit's hosted subset
+    also measured equal allocation totals on both sides. Hosted runs
+    [46338915163](https://github.com/corten-run/corten/actions/runs/46338915163) on `c21cbd8d4`
+    and [46344582159](https://github.com/corten-run/corten/actions/runs/46344582159) on `1d1feff61`,
+    the latter with the serving-thread refusal rule, each measured eight paced allocation
+    windows of one binary: `close` 26,000, `switch` 40,000, `close-own` 23,000 and `switch-own`
+    46,000 calls in 1,000 requests each, on both sides. Every aggregate function count was a
+    whole multiple. No turnover reading was refused or retried. Sixteen measured windows of
+    one binary with no refusals do not rule out refusal rates below that order or describe a
+    distribution. The earlier two separate builds of `304b5841d`, three windows a row in each run,
+    differed by up to 17 instructions in `switch-own` (0.04% in that row), within the
+    build-directory differences observed above. The separate builds were not shown to be one
+    binary. Historically, `switch` on both revisions and `close-own` on the switches build
+    spanned 0.053% to 0.066% over three windows a case. The historical follow-up reported
+    about 0.13% over five `close-own` windows on the switches build and attributed the spread
+    to serving-thread I/O readiness and timer polling with all watches freed. Its raw windows
+    and checksum were not recorded. These are observed repeats on those setups, not bounds);
+    reasoned (a bound inside the default band does
     not decide, so for a change this small the only cycles reading was across placements; a
-    count of one binary repeats within 4 in 18,987, so a rise of 0.5% is not the count's own
-    noise, which says nothing of two commits (the bet above); callgrind counts the serving
-    thread's user-space instructions, so the kernel, another thread, a lock, a wait and the
-    cache are not in a count, which is what the list is made from; one idle figure a run
+    kept-connection count of one binary repeated within 4 in 18,987, so a rise of 0.5% is not
+    that repeat spread, which says nothing of two commits (the bet above); callgrind counts
+    user-space instructions, so the kernel, lock contention, waits and caches are not in the
+    count, nor are other threads for kept connections; one idle figure a run
     cannot be told from another of the same binary, so a rise is read against base's own
     runs; 8 bytes more a connection is 40,000 bytes over the gate's 5,000 connections, over
     twice the four pages, so the floor still sees a field a connection keeps, which is
@@ -12495,14 +12536,20 @@ rules something out.
     made with no trend reading against the
     one before it and no such count, so the guard this Choice leans on is not there; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
-    by more than a quarter of the budget in a case, so a count no longer resolves it; a placement
+    by more than a quarter of the budget in a kept-connection case, or the medians of three
+    windows do in a turnover case (single turnover windows already do, under Stands on), so a
+    count no longer resolves it; a placement
     run read on the kit's probe shows what a few tens of instructions between two commits are
     worth (the three read on it under [Choice 78](#choice-own-http1) declared no recorded
     spread, and none was planned to answer that); the hosted job counts one binary more than
-    a quarter of the budget apart in a case, which fails no job and means its count no longer
-    resolves the budget there (two binaries of the same crates that differ so are where the
-    code was placed, which a count cannot tell from a change); the hosted job reads a rise in
-    idle allocator live growth between two builds of the same crates, which since the first of
+    a quarter of the budget apart in a case, comparing medians of three windows for a turnover
+    case, which fails no job and means its count no longer resolves the budget there (two binaries
+    of the same crates that differ so are where the
+    code was placed, which a count cannot tell from a change); after its retry, the hosted job
+    refuses a turnover allocation reading because an allocator function's calls on the serving
+    thread or across all threads are not a whole multiple of the requests counted on a change
+    that did not touch allocation; two accepted readings of one turnover case on one binary differ in an
+    allocation total; the hosted job reads a rise in idle allocator live growth between two builds of the same crates, which since the first of
     the required check's rulings fails no job where they are one binary, the verdict saying what
     the rule would have read, and so shows the runner reading more than the floor allows, which
     a change of two binaries is held to (under the earlier resident-memory rule, the first run of
@@ -12525,8 +12572,15 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-11-28, the measured-way rules at `d3630d9d9` compared with the affected
-    refusal and ordinary control evidence reported in
+    Last checked: 2026-11-29, the allocation receipts, tables and verdicts of hosted runs
+    [46338915163](https://github.com/corten-run/corten/actions/runs/46338915163) on `c21cbd8d4`
+    and [46344582159](https://github.com/corten-run/corten/actions/runs/46344582159) on `1d1feff61`,
+    the final local run of the hosted subset and the paced and unpaced turnover allocation
+    windows with the kit at `945f8d14f`, the earlier turnover
+    repeatability and clock-call evidence with the kit at `ee60c2d2a` in the local Linux runs
+    above, the first local repeats with the kit at
+    `0be36e6a8`, and the separate-build evidence with the earlier kit at `11b3ad5d0`; 2026-11-28, the measured-way rules at `d3630d9d9` compared with
+    the affected refusal and ordinary control evidence reported in
     [#2358 Drop a refused error page's ETag when the request observed a submit key](https://github.com/corten-run/corten/pull/2358)
     (not a cycle measurement); 2026-11-25, the kit's page read at `3eb752d8e` for its repeats and its builds
     in five directories (taken on `c9666dc96`, not taken again), and
