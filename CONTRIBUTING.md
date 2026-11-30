@@ -736,7 +736,9 @@ establish a general ranking.
       `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
       It prints the table whether it passed or missed, without editing the PR, after checking
       its bytes against the runner's local summary file before GitHub processes it for
-      display. For older jobs without a checksum or
+      display. It reads the merge base from the parents of the PR merge that the job
+      actually checked out, not from the potentially older base on the run's PR link.
+      For older jobs without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
       If there are multiple runs or attempts, report them individually rather than picking one.
       No run is taken again for its result. A run the kit refuses gave no figure, so
