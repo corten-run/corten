@@ -255,10 +255,11 @@ impl AsyncWrite for Shut {
     }
 }
 
-/// An event's level, target and message.
+/// An event's level, target and message (for `corten::access`, with its fields but `duration`).
 type Line = (tracing::Level, String, String);
 
-/// What this thread logs at `warn` and `error`, and at any level from `corten::watch`.
+/// What this thread logs at `warn` and `error`, and at any level from `corten::watch` and
+/// `corten::access`.
 #[derive(Clone, Default)]
 struct Logged(Arc<Mutex<Vec<Line>>>);
 
@@ -268,7 +269,8 @@ impl tracing::Subscriber for Logged {
     }
 
     fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
-        matches!(*meta.level(), tracing::Level::ERROR | tracing::Level::WARN) || meta.target() == "corten::watch"
+        matches!(*meta.level(), tracing::Level::ERROR | tracing::Level::WARN)
+            || matches!(meta.target(), "corten::watch" | "corten::access")
     }
 
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
@@ -280,19 +282,26 @@ impl tracing::Subscriber for Logged {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
+        /// The message, and the other fields but `duration`, which differs between runs.
         #[derive(Default)]
-        struct Message(String);
+        struct Message(String, String);
         impl tracing::field::Visit for Message {
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
+                match field.name() {
+                    "message" => self.0 = format!("{value:?}"),
+                    "duration" => {}
+                    name => self.1 += &format!(" {name}={value:?}"),
                 }
             }
         }
         let mut message = Message::default();
         event.record(&mut message);
         let meta = event.metadata();
-        self.0.lock().unwrap().push((*meta.level(), meta.target().to_owned(), message.0));
+        let Message(mut line, fields) = message;
+        if meta.target() == "corten::access" {
+            line += &fields;
+        }
+        self.0.lock().unwrap().push((*meta.level(), meta.target().to_owned(), line));
     }
 
     fn enter(&self, _: &tracing::span::Id) {}
@@ -305,8 +314,9 @@ impl tracing::Subscriber for Logged {
 /// HTTP/1.1, as hyper writes one marked HTTP/2 (as HTTP/1.0 to an HTTP/1.0 request): the same
 /// bytes as the answer marked HTTP/1.1, on both connections, with the answers before it whole,
 /// the connection kept or closed (its transport shut down or not) as for that answer, and a `101`
-/// or a `2xx` to `CONNECT` so marked switching, the route's upgrade future given the socket. Only
-/// a `debug!` says so.
+/// or a `2xx` to `CONNECT` so marked switching, the route's upgrade future given the socket, and
+/// the same `corten::access` events. Only a `debug!` says so: the answer marked HTTP/1.1 logs no
+/// warning or error.
 #[tokio::test(start_paused = true)]
 async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     count_panics();
@@ -326,10 +336,11 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
         Switched,
     }
     /// What a connection did with an answer: the bytes it sent, how often it shut its transport
-    /// down, and the warnings and errors logged.
+    /// down, the access events and the warnings and errors logged.
     struct Seen {
         wire: Sent,
         shut: usize,
+        access: Vec<Line>,
         others: Vec<Line>,
     }
     let cases: [(&str, &str, &str, u8, u16, Then); 6] = [
@@ -390,7 +401,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     .route("/before", tagged_route("before"))
                     .route("/case", case)
                     .route("/after", tagged_route("after"));
-                let app = App::new(Routes::from(table)).own_http1(own).max_request_head(HEAD_LIMIT);
+                let app = App::new(Routes::from(table)).own_http1(own).max_request_head(HEAD_LIMIT).access_log(true);
                 let shut = Arc::new(AtomicUsize::new(0));
                 let wrap = {
                     let shut = shut.clone();
@@ -447,11 +458,22 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
 
                 let logs = logged.0.lock().unwrap().clone();
                 let (coerced, others): (Vec<_>, Vec<_>) = logs.into_iter().partition(|(_, target, _)| target == "corten::watch");
+                let (access, others): (Vec<_>, Vec<_>) =
+                    others.into_iter().partition(|(_, target, _)| target == "corten::access");
                 let coerced = coerced.iter().map(|(level, _, message)| (*level, message.as_str())).collect::<Vec<_>>();
                 let shut = shut.load(Relaxed);
-                let seen = Seen { wire: Sent(undated(&wire)), shut, others };
+                let seen = Seen { wire: Sent(undated(&wire)), shut, access, others };
                 if version == http::Version::HTTP_11 {
                     assert!(coerced.is_empty(), "{scenario:?}: {coerced:?}");
+                    assert!(seen.others.is_empty(), "{scenario:?}; no warning or error: {:?}", seen.others);
+                    let case = format!(" status={status}");
+                    assert!(
+                        seen.access.iter().any(|(level, _, line)| *level == tracing::Level::INFO
+                            && line.contains("path=\"/case\"")
+                            && line.contains(&case)),
+                        "{scenario:?}; the answer's access event: {:?}",
+                        seen.access
+                    );
                     marked_http11[usize::from(own)] = Some(seen);
                     continue;
                 }
@@ -459,6 +481,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 let http11 = marked_http11[usize::from(own)].as_ref().unwrap();
                 assert_eq!(seen.wire, http11.wire, "{scenario:?}; the bytes of the answer marked HTTP/1.1");
                 assert_eq!(seen.shut, http11.shut, "{scenario:?}; the transport shut down as for the answer marked HTTP/1.1");
+                assert_eq!(seen.access, http11.access, "{scenario:?}; the access events of the answer marked HTTP/1.1");
                 assert_eq!(
                     seen.others, http11.others,
                     "{scenario:?}; no warning or error but those of the answer marked HTTP/1.1"

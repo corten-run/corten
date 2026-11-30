@@ -13501,17 +13501,24 @@ rules something out.
     is marked HTTP/1.1 in one place both connections take every answer through, the future it
     comes back by (`watch::Answer`), with a `debug!` as hyper's for HTTP/2: an answer's version
     is a marker, and hyper's encoder writes one marked HTTP/2 as HTTP/1.1 and panics at any
-    version but HTTP/1.0 and HTTP/1.1. So such an answer is written as one marked HTTP/1.1 is,
-    as HTTP/1.1, or as HTTP/1.0 to an HTTP/1.0 request, and a `101` or a `2xx` to `CONNECT` so
-    marked switches as any other. Until then it panicked the task of a connection hyper served
-    (the switch off, or a connection handed to it), and this connection's head writer refused
-    it, closing the connection, only to do as hyper did; an answer to an HTTP/1.0 request hyper
-    wrote as HTTP/1.0 whatever it was marked, but without the `connection: keep-alive` it adds
-    for one marked HTTP/1.1 to a client that keeps its connection, which it now has. Refusing
-    it was tried and dropped: an error from the service makes hyper leave its write loop before
-    it flushes the answers before it and without shutting the transport down (no TLS
-    `close_notify`), and an empty `500` in its place still hands the route its socket after a
-    `101` or a `2xx` to `CONNECT`, since hyper's pending upgrade is not cleared
+    version but HTTP/1.0 and HTTP/1.1. This only normalizes the marker before the answer is
+    encoded; the encoding that follows is the one an answer marked HTTP/1.1 gets on either
+    connection, which is not always HTTP/1.1: an answer to an HTTP/1.0 request is rewritten to
+    HTTP/1.0, and an informational status other than `101` is replaced with an empty HTTP/1.1
+    `500`, even to an HTTP/1.0 request, as both writers do for any answer. A `101` or a `2xx`
+    to `CONNECT` so marked switches as any other. Until then, to a request other than HTTP/1.0,
+    it panicked the task of a connection hyper served (the switch off, or a connection handed
+    to it); to an HTTP/1.0 request it did not, since hyper rewrites the version to HTTP/1.0
+    before the check that panics, but the answer lacked the `connection: keep-alive` hyper adds
+    for one marked HTTP/1.1 to a client that keeps its connection, which it now has. This
+    connection's head writer refused it to any request, closing the connection, only to do as
+    hyper did. Refusing it was tried and dropped: an error from the service makes hyper leave
+    its loop before that pass's flush and without shutting the transport down (no TLS
+    `close_notify`), where the answer marked HTTP/1.1 ends in a flush and an orderly shutdown
+    (the answers before it are already flushed in the bodyless pipeline the test sends); and an
+    empty `500` in its place leaves hyper's pending upgrade in place, so after a `101` or a
+    `2xx` to `CONNECT` the route can still be handed the socket when the connection ends, and
+    the `500` need not end a kept connection at once
     ([#2391 A handler's answer marked with a version HTTP/1.1 cannot carry (HTTP/3, HTTP/0.9) panics hyper's connection task on the default connection, where Corten's own connection refuses it](https://github.com/corten-run/corten/issues/2391)).
     `a_response_version_http1_cannot_say_is_written_as_http11` sends each case on both
     connections, against the same answer marked HTTP/1.1. It costs every answer one comparison
@@ -15099,8 +15106,10 @@ rules something out.
     limit read at `c9f3d7c90` against the decision in
     [Choice 76](#choice-counted-or-measured) (no new cycle reading); 2026-11-30, an answer
     marked HTTP/0.9 or HTTP/3 by `a_response_version_http1_cannot_say_is_written_as_http11` on
-    both connections, failing with hyper's panic on `main` at `85fbfbac5` and passing with the
-    change on `582b6a793`, against hyper 1.12.0's `role.rs` and `conn.rs`.
+    both connections, failing with hyper's panic on `main` at `85fbfbac5` in its first case (a
+    lone HTTP/1.1 request; the test stops there, so the other cases were not run on `main`) and
+    passing in every case with the change at `2314d8da1`, against hyper 1.12.0's `role.rs`,
+    `conn.rs` and `dispatch.rs`.
 
 ## Rules
 
