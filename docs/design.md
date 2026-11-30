@@ -10134,9 +10134,9 @@ rules something out.
     instructions, since a change to the data a request reads, its allocation, the kernel's work or
     its waiting can cost cycles on the same instructions; so does a workload not named before the
     run, and the affected-route, memory and waiting measurements are required as before. All of
-    this is said of a change Pull requests (item 2) has measured, the only kind the gate reads
-    since [design Choice 76](#choice-counted-or-measured): a counted change has no workload
-    held to +1% in cycles, and that Choice says what is given up by it. This
+    this is said of a change Pull requests (item 2) has measured: a counted pull request has
+    no workload held to +1% in cycles on its own, and
+    [design Choice 76](#choice-counted-or-measured) says what is given up by it. This
     answers
     [#1923 Control workloads with flat instructions miss the +1% cycle margin by up to 2.8% of user cycles, so the gate blocks changes it cannot attribute](https://github.com/corten-run/corten/issues/1923),
     whose pull requests missed by bounds of +1.13% to +1.67% on controls whose reported user
@@ -10448,15 +10448,17 @@ rules something out.
     decline it rather than take a smaller K. The cap is unchanged.
 
     Which changes it reads. This Choice was written when every change around the handler was
-    asked for cycles a request. Pull requests (item 2) now asks them only of a change it has
-    measured: one of a kind a count cannot judge, one whose count is over its budget, or one
-    whose reason is a win in cycles, time or requests a second
-    ([design Choice 76](#choice-counted-or-measured)). A counted change has no cycles reading,
-    on one build or across placements, and nothing here is asked of it. What this Choice says
-    of a touched workload, it says of a measured change's, with no word of the reading changed.
+    asked for cycles a request. Pull requests (item 2) now asks them of changes it holds to
+    the measured way ([design Choice 76](#choice-counted-or-measured)). A counted pull request
+    has no cycles reading of its own, on one build or across placements. The own connection is
+    read across placements on the tree that makes it the default
+    ([design Choice 78](#choice-own-http1)). The way a touched workload is read is unchanged.
 
     When it is required. A placement run costs hours where a single build costs minutes, so it is
-    asked only where one build cannot decide. A placement of 8 recorded pairs took 62 s of turns
+    asked only where one build cannot decide, but for the reading
+    [Choice 78](#choice-own-http1) asks for before `App::own_http1` becomes the default, which
+    is read across placements and decided by that run alone: no single-build reading, inside
+    or outside a spread, decides or binds it. A placement of 8 recorded pairs took 62 s of turns
     on the third run's API host and 101 s in the fourth, whose workload waits 2 s at each start. At
     those rates a setup with no eligible A/A reads a pilot of 100 placements in about 1.7 to 2.8
     hours, and then a change and its A/A in about 2.4 to 3.9 hours at the 69 placements the fourth
@@ -10474,8 +10476,9 @@ rules something out.
     at or above its lowest and at or below its highest. Inside does not decide the workload, a pass
     as much as a miss and a win no more than a loss, since the build's own placement could account
     for the whole distance either way; the pull request reads that workload across placements,
-    under a plan written before that run. Outside, the single-build bound is the reading, and a
-    placement run declared after it does not clear its miss. With no recorded spread for the
+    under a plan written before that run. Outside, in a pull request's comparison, the
+    single-build bound is the reading, and a placement run declared after it does not clear its
+    miss; the reading before the default takes none of this test (above). With no recorded spread for the
     run's setup, the same test is made against the default band (below).
     Item 2's other requirements, user L1 instruction-cache misses when a change adds or moves code
     among them, apply to a run read across placements as to any other. So a change whose
@@ -10539,7 +10542,9 @@ rules something out.
     choosing one (but for the catalog's two targets, below). The test gives what it gives with a
     spread of the setup's own. A negative
     control keeps [design Choice 71](#choice-layout-floor)'s rule. Each threshold a plan
-    declared for a workload, its margin and a reduction, is tested on its own distance: one
+    declared for a workload, its margin and a reduction, is tested on its own distance (but for
+    the reading before `App::own_http1` becomes the default, read across placements whatever
+    one build reads, [Choice 78](#choice-own-http1)): one
     outside stays as one build read it, whatever a placement run then reads, and one inside is
     not decided and is read
     across placements with the dead ends that reading already has: an A/A that does not resolve
@@ -11503,8 +11508,9 @@ rules something out.
     one build of each side of the catalog's image inside the default band is a reading
     placement has been seen to account for, as any single build's is, so it says where the
     image's code landed, while the change read across placements on the probe workload its
-    plan names for the target is the reading this Choice takes for a change's cost; a workload
-    read across placements for that case after one build read it outside the band clears
+    plan names for the target is the reading this Choice takes for a change's cost; in a pull
+    request's comparison, a workload read across placements for that case after one build read
+    it outside the band clears
     nothing, that build's reading still binding; and a count declared before the
     plan's first turn and before it is taken, and taken once for a pull request, is not chosen
     by its result, nor is a workload named for a target before the run and not replaced after
@@ -11759,7 +11765,12 @@ rules something out.
     2026-11-29, reopened after reading the first predeclared balanced-phase pilot. Replayed its
     eligibility, 0.75% block-median SD and K = 16 from `evidence/placement-balanced-phase-2337-pilot`
     with the kit at `ac9317bcf3cca735e83aeb8eb9e206ed31b20a46`, re-verifying admission against the
-    qualifying ordinary pilot. The rule stands.
+    qualifying ordinary pilot. The rule stands;
+    2026-11-30, reopened by the change to [Choice 76](#choice-counted-or-measured) for code only
+    a server with `App::own_http1` on runs, and read against item 2 and 2.1 at `29060651c`:
+    each single-build test and binding here is a pull request's comparison's, and the reading
+    before that switch becomes the default is decided by its placement run alone. No run was
+    made for that reopening, and the measurements above keep their dates.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -12060,8 +12071,9 @@ rules something out.
     measured way is the reading in cycles that
     [design Choice 71](#choice-layout-floor) and
     [design Choice 72](#choice-placement-runs) give, unchanged in how it is made, and its list
-    is the kinds of change that can cost cycles on the same instructions, with a count over the
-    budget and any win claimed in cycles, time or requests a second. The trend, `main` across
+    names the kinds of change that can cost cycles on the same instructions, with a count over
+    the budget and any win claimed in cycles, time or requests a second. Code that runs only
+    with `App::own_http1` on has a temporary rule, below. The trend, `main` across
     placements against the last release, is the run
     [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)
     asks for: [`bench/placement`](../bench/placement/README.md#the-trend) has its plan, its
@@ -12149,16 +12161,16 @@ rules something out.
     [#2116 Name three ways a change around the handler is decided: counted, measured and the trend](https://github.com/corten-run/corten/pull/2116)
     records the decision.
 
-    What is given up: the counted way requires no cycles reading. The gate keeps +1% on a
-    workload the change touches however flat its instructions, "since a change to the data a
-    request reads, its allocation, the kernel's work or its waiting can cost cycles on the same
-    instructions" ([design Choice 71](#choice-layout-floor), which turned down an exception
-    for flat instructions for that reason), and still holds every workload it reads so. A
-    counted change is not read by it: a cost in cycles that leaves its count inside the budget
-    is seen by no required reading of its pull request, the catalog's `page` and `json` included,
-    which only the measured way counts. Two things guard that. The list sends to the measured way
-    the changes that sentence names, and the author says why a change is of none of its kinds,
-    which the review accepts, as a negative control's declaration is accepted. The trend reads
+    What is given up: the counted way requires no cycles reading of the pull request. The gate
+    keeps +1% on a workload the change touches however flat its instructions, "since a change
+    to the data a request reads, its allocation, the kernel's work or its waiting can cost cycles
+    on the same instructions" ([design Choice 71](#choice-layout-floor), which turned down an
+    exception for flat instructions for that reason), and still holds every workload it reads
+    so. A counted change is not read by it: a cost in cycles that leaves its count inside the
+    budget is seen by no required reading of its pull request, the catalog's `page` and `json`
+    included, which only the measured way counts. Two things guard that. The list sends changes
+    to the measured way, and the author says why the counted way applies, which the review
+    accepts, as a negative control's declaration is accepted. The trend reads
     what is left as it adds up (twenty costs at the budget are about 10% more instructions),
     one row a run, the first of 2026-11-26. A release takes the kit's counts of its candidate
     against
@@ -12180,17 +12192,43 @@ rules something out.
 
     A change to Corten's own HTTP/1.1 connection ([design Choice 78](#choice-own-http1)) was of
     the list's fifth kind whatever it changed, since no case of the kit turned `App::own_http1`
-    on. Asked whether such changes should be counted by cases that do, take cycles each, or
-    merge on counts as code an app opts into, the maintainer chose the first on 2026-11-27, with
-    the condition [Choice 78](#choice-own-http1) records for the switch's default. So the kit has cases with the
-    switch on (its page, The cases), and such a change is counted where they run its code and a
-    count can see what it changes. It is measured where they do not run it, by the fifth kind,
-    and where it is of another kind on the list: one that changes when the connection writes to
-    its socket, or what the kernel does or a request waits for. A count does not show a win in
-    cycles, so a saving from a count is claimed in instructions. The placement runs in
-    [Choice 78](#choice-own-http1) read a browser's request in cycles both with the switch on
-    against off and across the header-name change with the switch on in both builds. The latter
-    was run under the [maintainer's ruling of 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
+    on. On 2026-11-27 the maintainer chose to add switch-on cases and hold such changes to
+    the same list as other changes. Under that ruling a change was still measured where the
+    cases did not run its code or it was of another listed kind, such as a change to when the
+    connection writes to its socket.
+
+    The maintainer replaced that ruling for code only a server with the switch on runs, in the
+    [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
+    While the switch is off unless set, the `-own` cases count those changes under
+    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests). No app runs that code unless it
+    opts in. The request-body run's three workloads took 13 hours 33 minutes of a dedicated
+    host. In its three base-against-base pilots (K = 100, R = 8, under
+    `evidence/own-http1-bodies-2277`), the standard deviation of placement medians was 1.27%,
+    1.23% and 1.73% (`GET`, `POST`, sixteen pipelined requests), and a pair's change about its
+    own placement's median spread by 5.4%, 3.2% and 4.0% (the square root of the summed
+    squared differences over K × (R − 1)). For each R, the variance across placements of the
+    median of a fixed subset of R pair positions, averaged over every such subset, was fitted
+    as P + W/R by least squares with P held at or above 0. P, the part more pairs do not
+    remove, as an estimated share of the fitted variance at R = 8 on these pilots: 0% for the
+    bodyless `GET` over R = 1 to 8 and over R = 4 to 8; 23% and 24% for the fixed-length
+    `POST`; and for the sixteen pipelined requests 10% and 68%, which does not decide. These
+    are point estimates. The correction linked below also gave approximate 95% intervals from
+    a bootstrap whose seed was not kept; a reviewer's 2,500 resamples of whole placements put
+    the upper end for the `GET` over R = 1 to 8 near 24%, not about 20%, so no interval is
+    stated here and nothing rests on one. So, as
+    estimated, for the first two most of the spread is noise from turn to turn, which
+    [a correction to the decision record](https://github.com/corten-run/corten/issues/2361#issuecomment-7279563639)
+    states in place of its first reading. The trade-off is that a
+    regression the counts do not show can go unnoticed until the tree that makes the connection
+    the default is read across placements against the switch off ([Choice 78](#choice-own-http1)).
+    The counts from each pull request help narrow down where the regression came from. The
+    rule ends when the switch becomes the default. A count does not show a win in cycles, so
+    a saving from a count is claimed in instructions.
+
+    Earlier placement runs in [Choice 78](#choice-own-http1) read a browser's request in cycles
+    both with the switch on against off and across the header-name change with the switch on in
+    both builds. The latter was run under the
+    [maintainer's ruling of 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
     on that pull request, which says the comparison is not owed by the counted lane and gates
     nothing. It is evidence beside one counted change, not a reading the counted way asks for,
     and it makes no general exception: a counted change still has no required cycles reading,
@@ -12434,10 +12472,15 @@ rules something out.
     the path to it; the former resident-memory rule allowed four pages because a small RSS
     rise might reflect allocator placement, though no run established the cause. The
     live-byte rule keeps four pages as an initial tolerance, not as evidence that a live
-    allocation is only placement. For a change to Corten's own HTTP/1.1 connection that the
-    switch-on cases cover and that is none of the listed kinds, instructions stand in for
-    cycles. This is the counted way's untested premise, not a finding of the maintainer's
-    ruling or of the placement runs in [Choice 78](#choice-own-http1)); measured (one hosted
+    allocation is only placement); bet (the counts of individual changes to code that runs
+    only with `App::own_http1` on help find the cause of a regression that first shows up in
+    cycles before the default changes; the counts do not bound that cost); measured (the
+    request-body placement run took 13 hours 33 minutes of a dedicated host; in its
+    base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
+    standard deviation of 1.23% to 1.73%, and the fit above, a model of those pilots whose
+    shares are estimates, not measured causes, puts most of that in turn-to-turn noise for a
+    bodyless `GET` and a fixed-length `POST`, and leaves sixteen pipelined requests
+    undecided); measured (one hosted
     self-comparison on 2026-11-28: across six readings per case on one runner, live growth
     spanned 0, 0 and 2,048 bytes, all within 16,384 bytes; this does not bound variation on
     other runners; the kit's
@@ -12498,7 +12541,8 @@ rules something out.
     twice the four pages, so the floor still sees a field a connection keeps, which is
     arithmetic no run has read, resident memory moving by the allocator's size classes and
     not by a field's bytes; and a count attributes a cost to one pull request where a reading of `main` against
-    a release cannot, so the count gates and the trend reports);
+    a release cannot, so the count gates and the trend reports); reasoned (a server never runs
+    the code behind `App::own_http1` unless the app opts in while the switch is off by default);
     bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
     request whose only decided miss is an idle reading by resident growth, and whose live-byte
     medians are unchanged, would not miss the margin of a placement run); value (Fast, and proven
@@ -12567,9 +12611,13 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
-    or `App::own_http1` becomes the default, so the kit's cases without `-own` no longer count
-    the connection an app has unless it asks, or the kit's cases with the switch on are taken
-    out, so a change to that connection is of the fifth kind again; or a pull request counted
+    or `App::own_http1` becomes the default, ending the rule that counts changes to code only a
+    server with the switch on runs; the placement reading before the default misses a
+    threshold its plan declares on a workload, the +1% margin or a CPU-cost win, or leaves one
+    unresolved, so the rule is
+    reopened before the default changes and the counts of the pull requests counted under it
+    are where the cause is looked for; the kit's cases with the switch on are taken out, so a
+    change to that connection is of the fifth kind again; or a pull request counted
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
@@ -12666,7 +12714,13 @@ rules something out.
     then in force. And, apart from those, the
     [hosted count](https://github.com/corten-run/corten/actions/runs/46238816375/job/141270746227)
     of its later head against `371e7aea5`, whose six idle readings each had equal medians of
-    allocator live growth on the two sides.
+    allocator live growth on the two sides; 2026-11-30, the maintainer's decision for code
+    that runs only with the switch on, linked above, read against the rule at `c9f3d7c90`, and
+    the `own-http1-bodies` plan ([Choice 78](#choice-own-http1)): the per-pair counts of its
+    three pilots of its base, `ace12e5c2`, against itself (`own-http1-bodies-2277/own-http1-bodies/run/get-pilot`,
+    `post-pilot` and `pipeline-pilot` under `evidence/own-http1-bodies-2277`) read again for the
+    spread and the fit above, and its runner's `log/status` there for the duration, from
+    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run).
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -14551,20 +14605,37 @@ rules something out.
     request bodies are read on Corten's connection, which they now are (A request's body,
     above: this condition also allowed a handoff shown to cost a connection with bodies
     nothing in cycles and no more memory than hyper's own, but that handoff is gone);
-    a placement run, with bodies read here, reads a CPU-cost win on the requests without a
-    body and meets +1% on the others; a security review of the connection and the gate has
-    been made by someone who wrote neither, with nothing it found left open; the gate, or a
-    fixed test where the gate cannot, covers what it does not send today; the tree that makes
-    the connection the default passes the long run as described below, with no new class; and
-    cycles a request with a browser's header lines are read across placements, the switch on
-    against off, under a plan declared before the run ([Choice 72](#choice-placement-runs)).
-    The maintainer made that last a condition on 2026-11-27
-    ([Choice 76](#choice-counted-or-measured)). The plan posted on
+    the placement run below reads a CPU-cost win on the requests without a body and meets +1%
+    on the others; a security review of the connection and the gate has been made by someone
+    who wrote neither, with nothing it found left open; the gate, or a fixed test where the
+    gate cannot, covers what it does not send today; and the tree that makes the connection the
+    default passes the long run as described below, with no new class.
+
+    The placement run reads the tree that makes the connection the default, with bodies read
+    here, the switch on against off, under a plan declared before the run
+    ([Choice 72](#choice-placement-runs)), across placements, and only that run decides it: no
+    single-build reading decides or binds it. The plan declares its workloads before the run,
+    at least one for the requests without a body, read for the CPU-cost win above and held to
+    +1% (in the placement kit, `reads: ["margin", "reduction"]`), and at least one for
+    requests with a body, held to +1%, as are any others it reads (`reads: ["margin"]`, with
+    `reduction: null`). It says which
+    request kinds the `-own` cases of the request-cost kit count under the rule in
+    [Choice 76](#choice-counted-or-measured) each workload stands for (for example a bodyless
+    `GET`, a fixed-length or chunked `POST`, pipelined requests, a browser's header lines), and
+    names each such kind no workload stands for and says why it is left unread; the review of
+    the plan accepts the choice. The placement kit cannot time a protocol switch today, so this
+    reading has no workload for a switch's own cycles; the request-cost kit's
+    [`switch-own` case](../bench/request-cost/README.md#the-cases) counts a switch's
+    instructions. Whether the default waits for a way to time a switch, or goes ahead with that
+    count, is part of the default decision and is not decided here.
+
+    The maintainer first made a placement reading of a request with a browser's header lines
+    a condition on 2026-11-27 ([Choice 76](#choice-counted-or-measured)). The plan posted on
     [#2133 Answer an HTTP/1.1 connection's requests without a body on Corten's own connection when an app asks (App::own_http1, off unless set)](https://github.com/corten-run/corten/pull/2133)
     sent no browser header lines, so at that time a saving on a browser's request was claimed
     in instructions alone.
 
-    That last condition has its reading. On a Xeon Platinum 8168, the plans
+    That earlier condition had its reading. On a Xeon Platinum 8168, the plans
     `own-http1-on-browser` and `own-http1-on-browser-2` compare `347015282` with the switch
     off against the same tree with it on (`9373ed7e7`, made for the reading alone). The
     [first plan's reading](https://github.com/corten-run/corten/issues/2361#issuecomment-7262046928)
@@ -14577,7 +14648,9 @@ rules something out.
     `evidence/own-http1-on-off-2361`. This is one request at a time per connection over loopback,
     on one CPU model, not a reading of latency, throughput, memory or TLS. The readings predate
     Corten reading request bodies; protocol switches and HTTP/1.0 keep-alive are still hyper's.
-    This reads the browser-header cycles condition, not the others, and does not change the default.
+    This read the earlier browser-header condition, not the cycles condition now held on the
+    tree that makes the connection the default. The 2026-11-30 decision did not withdraw that
+    condition, so it stands, met by these readings, beside the reading before the default.
 
     The long run tests both connections on the tree as it stands, so a pass is evidence about
     that tree and not about each change in it: a difference one change brings and a later one
@@ -14910,7 +14983,8 @@ rules something out.
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
     probes are not one program; a placement reading with the switch on against off, on the tree
     that makes the connection the default or on another CPU model, no longer meets the +1% margin
-    on one of the three workloads above;
+    on one of the three workloads above, or misses or leaves unresolved a threshold that
+    reading's plan declares on a workload, the +1% margin or a CPU-cost win;
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
     list; a browser sends a name on most requests that the list lacks, or no longer sends one
     it has; a front end named above changes the case it writes a name in; or hyper is fixed
@@ -14998,7 +15072,10 @@ rules something out.
     and `own-http1-bodies` at `ace12e5c2` and `659be93f1`, records under
     `evidence/own-http1-bodies-2277`;
     2026-11-30, the placement plans `own-http1-ahead` and `own-http1-ahead-2` at `dfc2ea497`
-    and `91d438cab`, records under `evidence/own-http1-ahead-2387`.
+    and `91d438cab`, records under `evidence/own-http1-ahead-2387`; 2026-11-30, the default's
+    cycles conditions, the request-cost kit's switch count and the placement kit's switch
+    limit read at `c9f3d7c90` against the decision in
+    [Choice 76](#choice-counted-or-measured) (no new cycle reading).
 
 ## Rules
 

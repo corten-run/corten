@@ -677,13 +677,32 @@ establish a general ranking.
          `cargo test --release -p corten-run --lib -- staged_page_future_sizes --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
-      5. A change whose changed code no case of the kit runs as the requests it is for do. A
-         change to Corten's own HTTP/1.1 connection (`App::own_http1`) is run by the kit's
-         cases with the switch on, the ones whose names end in `-own`, where they send the
-         requests it is for; it is of this kind where they do not, and of any other kind here
-         it is, as when it changes when the connection writes to its socket (the second). The
-         maintainer ruled so on 2026-11-27
-         ([design Choice 76](docs/design.md#choice-counted-or-measured)).
+      5. A change whose changed code no case of the kit runs as the requests it is for do.
+         While `App::own_http1` is off unless set, a change to code that runs only with the
+         switch on is counted, even if it is of another kind on this list, where a case of
+         the kit with the switch on (its name ends in `-own`) runs the changed code inside
+         the window it counts and on a thread it counts (a turnover case, which opens a
+         connection a request, counts that connection's setup and teardown too); code run only
+         when the probe starts, in uncounted warm-up requests, or on a thread the case reports
+         but does not count does not qualify. Code that a server with the
+         switch off also runs, shared code and the code that picks the connection included,
+         is held to all of item 2.1 as before. A pull request that changes both is measured
+         when either part is: it says `Request path: measured`, gives every count the kit
+         takes, names any case the kit leaves out or refuses, and measures each part that
+         needs it; a count that misses in a case that runs both parts sends that request,
+         with the switch as that case sets it, to the measured way, whichever part may have
+         caused it. Switch-on-only code that no `-own` case runs, a count over budget, a rise in allocations or idle memory, or a case the kit
+         cannot count still sends the change to the measured way, and a pull request that
+         has already declared a placement plan stays measured.
+
+         The description names the changed functions or modules, says why a server with the
+         switch off does not run them, and names the `-own` cases that run them; switch-off
+         counts that do not move support that but do not show it. The review checks it. The
+         rule ends when the switch becomes the default. As a condition for making it the
+         default, the own connection's cycles are read once across placements, with the
+         switch on against off; no single-build reading decides or binds that reading, on the tree that makes that change
+         ([design Choice 78](docs/design.md#choice-own-http1)). See the
+         [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.
@@ -731,8 +750,8 @@ establish a general ranking.
       hosted job decides each idle reading so, from each run's growth and page size, and at its
       fixed 5,000 connections a runner whose page has more bytes than that leaves the reading
       not decided, a case that cannot be counted. The description gives every figure of every run for both builds, each idle run's whole line as
-      `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why the change is none of the kinds above, which the review
-      accepts. To get the original hosted table for the description, run
+      `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
+      the counted way applies, which the review accepts. To get the original hosted table for the description, run
       `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
       It prints the table whether it passed or missed, without editing the PR, after checking
       its bytes against the runner's local summary file before GitHub processes it for
@@ -865,7 +884,9 @@ establish a general ranking.
       it. This single-build reading and the CPU-win rule above do not decide a touched workload
       whose single-build bound's distance from its threshold is inside its recorded placement
       spread or, where none applies, the default band, or one read across placements (a
-      threshold one build read outside stays as that build read it); both are decided as
+      threshold one build read outside stays as that build read it, in a pull request's
+      comparison; the reading before `App::own_http1` becomes the default is decided by its
+      placement run alone); both are decided as
       described below.
 
       A negative control whose bound is at or above +1% but under the layout floor that applies
@@ -975,7 +996,10 @@ establish a general ranking.
       the reading by the rules above, binding by policy, not because placement is shown unable to
       move it. Each threshold a plan declared for a workload, its margin and a reduction, is
       tested on its own distance: one outside stays as one build read it, whatever a placement
-      run then reads, and that run reads only those left inside, but for the case that follows.
+      run then reads, and that run reads only those left inside, but for the case that follows
+      and for the reading before `App::own_http1` becomes the default, which is not a pull
+      request's: its plan's thresholds are read across placements whatever one build reads
+      ([design Choice 78](docs/design.md#choice-own-http1)).
       One case is read otherwise, the catalog's `page` and `json`, since no tool reads the image
       `count.mjs` starts across placements
       ([design Choice 72](docs/design.md#choice-placement-runs)). Where a plan reads one or more
@@ -1014,8 +1038,8 @@ establish a general ranking.
       nothing again. A plan declared before this case was on
       `main` is read by the rule as it then stood (the Choice names four exceptions), and one
       declared before the count had its own A/A by the rule as it stood then, without one.
-      A workload with no single-build bound (a run that failed, too few pairs)
-      does not pass, as before, and a control the plan declared keeps
+      In a pull request's comparison, a workload with no single-build bound (a run that failed,
+      too few pairs) does not pass, as before, and a control the plan declared keeps
       [design Choice 71](docs/design.md#choice-layout-floor)'s rule. Item 2's other requirements
       apply to a run read across placements as to any other: every counter at 100%; the user and
       kernel split and, when the change adds or moves code, user L1 instruction-cache misses per
@@ -1148,7 +1172,9 @@ establish a general ranking.
       placements is under +1% and its A/A resolves. A placement that fails a check above, or has
       fewer than R valid pairs, leaves its comparison with no bound, which does not pass; no
       placement is rerun, replaced or dropped for its result. A layout floor never applies to a
-      workload read across placements. A single-build run stays valid, and binding for each
+      workload read across placements. In a pull request's comparison (not the reading before
+      `App::own_http1` becomes the default, which its placement run alone decides), a
+      single-build run stays valid, and binding for each
       workload its plan read that way whose distance from its threshold is outside the spread or
       the default band, by the test above, or that had no spread that applied under a plan
       declared before the Choice on `main` gave a default band, which the band does not test
