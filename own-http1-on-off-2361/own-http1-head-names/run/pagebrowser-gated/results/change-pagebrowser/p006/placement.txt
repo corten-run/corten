@@ -1,0 +1,8 @@
+comparison change-pagebrowser placement 6 workload pagebrowser
+A base-p21008 7b9293283f27f6f673619fc302b698bb01179a0031e9252fb5a5b4c1fa4214d6
+B head-p21008 3196b6e44d52caf4691566569ed1c20c8e506f2973f2e5555bb287ab2b5cf4c0
+run fe6a1ded-cdad-42cb-b513-a2eee9c52d18
+plan e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348
+seq 10
+started 2026-11-29T18:42:34Z
+ended 2026-11-29T18:43:51Z

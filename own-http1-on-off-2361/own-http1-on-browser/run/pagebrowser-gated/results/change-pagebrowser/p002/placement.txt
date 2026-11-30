@@ -1,0 +1,8 @@
+comparison change-pagebrowser placement 2 workload pagebrowser
+A base-p15120 6de3448576b507347f07c13876b39cf29b61c66717500ebd1af2fadec87a368d
+B head-p15120 0d96570b63e73722473855bb98acaa96cc55b8bbbdded5633fab0e90cb5f94cb
+run 2781fc92-89cd-492f-9d56-ec48f2a51388
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 10
+started 2026-11-29T16:22:13Z
+ended 2026-11-29T16:23:30Z

@@ -1,0 +1,238 @@
+// The probe bench/request-cost counts.
+//
+// Usage: <bin> <port> <api|pages|public-page|screen>
+//   api, an app with an API and no pages:
+//     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
+//     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
+//     GET /pipeline          a route that says `unstaged`, a short str out
+//   pages, an app without an API:
+//     GET /page              a page of about 12 KB
+//     GET /text              a short str out
+//   public-page, with the answer store off: GET /page renders the same document as a Public page.
+//   screen: GET /listing as a document or, with Accept: application/json, its title and data.
+// PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
+// that allocator. PROBE_OWN_HTTP1=1 turns `App::own_http1` on (`own_http1`, below).
+use corten::prelude::*;
+
+mod idle_memory;
+
+#[corten::routes(api = Root)]
+mod url {
+    #[route("/")]
+    pub struct Root;
+
+    #[route("/baseline11", get = crate::baseline, post = crate::baseline)]
+    pub struct Baseline {
+        pub a: Option<i64>,
+        pub b: Option<i64>,
+    }
+
+    #[route("/unstaged11", get = crate::baseline_unstaged, unstaged)]
+    pub struct BaselineUnstaged {
+        pub a: Option<i64>,
+        pub b: Option<i64>,
+    }
+
+    #[route("/pipeline", get = crate::pipeline, unstaged)]
+    pub struct Pipeline;
+}
+
+#[corten::routes]
+mod pages {
+    #[route("/page", get = crate::page)]
+    pub struct Page;
+
+    #[route("/text", get = crate::text)]
+    pub struct Text;
+}
+
+#[corten::routes]
+mod public_pages {
+    #[route("/page", get = crate::public_page)]
+    pub struct Page;
+
+    #[route("/text", get = crate::text)]
+    pub struct Text;
+}
+
+/// The sum of the query values, plus the number in the body when there is one.
+async fn baseline(Params(at): Params<url::Baseline>, body: String) -> String {
+    let number = body.trim().parse::<i64>().unwrap_or(0);
+    (at.a.unwrap_or(0) + at.b.unwrap_or(0) + number).to_string()
+}
+
+/// The sum of the query values. Not `baseline` on another route: a handler of a route that says
+/// `unstaged` cannot take the body, so this one differs from it by the stages and by reading one.
+async fn baseline_unstaged(Params(at): Params<url::BaselineUnstaged>) -> String {
+    (at.a.unwrap_or(0) + at.b.unwrap_or(0)).to_string()
+}
+
+async fn pipeline() -> &'static str {
+    "ok"
+}
+
+#[component]
+fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>{title}</title>
+                <Corten />
+            </head>
+            <body><main>{children}</main></body>
+        </html>
+    }
+}
+
+async fn page(req: Req) -> HtmlResult {
+    items(&req)
+}
+
+async fn public_page(req: Req) -> Public<HtmlResult> {
+    Public::new(std::time::Duration::from_secs(60), items(&req))
+}
+
+fn items<For>(req: &Req) -> corten::Result<corten::HtmlResponse<For>> {
+    req.page(html! {
+        <Layout req={req} title="Items">
+            <h1>"Items"</h1>
+            <table>
+                for n in 0..120u32 {
+                    <tr>
+                        <td>{n}</td>
+                        <td>"A row of the page, about as long as a row of a listing is"</td>
+                        <td>{n * 7}</td>
+                    </tr>
+                }
+            </table>
+        </Layout>
+    })
+}
+
+async fn text() -> &'static str {
+    "ok"
+}
+
+#[corten::routes]
+mod screens {
+    #[route("/listing", get = crate::listing, data = crate::ShownListing)]
+    pub struct Listing;
+}
+
+#[derive(ToJson)]
+pub struct ShownListing {
+    name: &'static str,
+}
+
+async fn listing(req: Req) -> HtmlResult<corten::Screen<ShownListing>> {
+    let shown = ShownListing { name: "Ashen" };
+    req.screen(&shown, html! { <Layout req={&req} title="Listing">{shown.name}</Layout> })
+}
+
+/// Refuses to start unless the allocator PROBE_ALLOCATOR names is the one in use.
+fn check_allocator() -> Result<(), Box<dyn std::error::Error>> {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let found = if maps.contains("libjemalloc") { "jemalloc" } else { "glibc" };
+    eprintln!("ALLOCATOR {found}");
+    match std::env::var("PROBE_ALLOCATOR") {
+        Ok(asked) if asked != found => Err(format!("PROBE_ALLOCATOR={asked}, but the allocator is {found}").into()),
+        _ => Ok(()),
+    }
+}
+
+// The switch's code is below the markup and the header above it keeps its two lines on the
+// allocator, so the markup stays on the lines it had: a page's id is made from where its markup
+// is in the source, and moving it changes `page-browser`'s count (README.md, What a count is not).
+
+/// Whether PROBE_OWN_HTTP1 asks for Corten's own HTTP/1.1 connection: `1`, or not set. Without it
+/// the app keeps every default, the switch off. A probe built without the `own-http1` feature, as
+/// build.sh builds it against a Corten that has no `App::own_http1`, refuses PROBE_OWN_HTTP1=1 with
+/// a line that begins `NO own_http1:`, which the kit reads as a case this build cannot run.
+fn own_http1() -> Result<bool, Box<dyn std::error::Error>> {
+    match std::env::var("PROBE_OWN_HTTP1") {
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Ok(asked) if asked == "1" => Ok(true),
+        _ => Err("PROBE_OWN_HTTP1 is 1 or not set".into()),
+    }
+}
+
+// build-output.mjs matches the guard, signature and call as written; update it if any changes.
+#[cfg(feature = "own-http1")]
+fn switched(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
+    Ok((app.own_http1(own), own))
+}
+
+#[cfg(not(feature = "own-http1"))]
+fn switched(_: App, _: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
+    let word = "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1";
+    eprintln!("{word}");
+    Err(word.into())
+}
+
+#[corten::routes]
+mod mode_check {
+    #[route("/", get = crate::trailed, unstaged)]
+    pub struct Root;
+}
+
+async fn trailed() -> ([(&'static str, &'static str); 2], &'static str) {
+    ([("transfer-encoding", "chunked"), ("trailer", "x-probe-mode")], "ok")
+}
+
+/// Hyper announces the trailer; Corten's own connection drops the header (guide, The server).
+async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut client = tokio::net::TcpStream::connect(address).await?;
+    client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await?;
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).await?;
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_default();
+    let trailer = head.lines().any(|line| line.eq_ignore_ascii_case("trailer: x-probe-mode"));
+    if !head.starts_with("HTTP/1.1 200 ") || body != "2\r\nok\r\n0\r\n\r\n" || trailer == own {
+        return Err(std::io::Error::other(format!("connection check failed with own_http1={own}: {answer:?}")));
+    }
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let usage = "usage: <port> <api|pages|public-page|screen|check-mode>";
+    let port: u16 = args.get(1).ok_or(usage)?.parse()?;
+    let app = match args.get(2).map(String::as_str) {
+        Some("api") => App::new(Routes::new()).api(url::api),
+        Some("pages") => App::new(pages::router()),
+        Some("public-page") => App::new(public_pages::router()).kept_answers(0),
+        Some("screen") => App::new(screens::router()),
+        Some("check-mode") => App::new(mode_check::router()),
+        _ => return Err(usage.into()),
+    };
+    let requested = own_http1()?;
+    let (app, own) = if requested { switched(app, requested)? } else { (app, false) };
+    let mode = if own { "on" } else { "off" };
+    check_allocator()?;
+    if std::env::var_os("PROBE_IDLE_MEMORY").is_some() {
+        idle_memory::start()?;
+    }
+    // A queue as long as Linux allows by default: idle.mjs opens connections faster than one
+    // runtime accepts them, and a connection the queue has no room for waits a second to retry.
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.set_reuseaddr(true)?;
+    socket.bind(([127, 0, 0, 1], port).into())?;
+    let listener = socket.listen(4096)?;
+    eprintln!("READY {} on {port} own_http1={mode}", args[2]);
+    let address = listener.local_addr()?;
+    let serve = corten::serve_on(vec![listener], app);
+    if args[2] == "check-mode" {
+        tokio::select! {
+            result = serve => { result?; return Err("probe stopped during the connection check".into()); }
+            result = tokio::time::timeout(std::time::Duration::from_secs(5), check_mode(address, requested)) => result??,
+        }
+        eprintln!("connection check passed (own_http1={mode})");
+    } else {
+        serve.await?;
+    }
+    Ok(())
+}

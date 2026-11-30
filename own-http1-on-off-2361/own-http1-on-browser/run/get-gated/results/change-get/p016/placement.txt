@@ -1,0 +1,8 @@
+comparison change-get placement 16 workload get
+A base-p21424 887d34f3cebb858c82af227cbf4ac6e7bd540f306613f71c06177b10c6754aed
+B head-p21424 bcc5de4eabe0ba1dc7fda2349a4a0ec24329b998ac832adf06f7c399a59fb487
+run 3b2a0067-2159-45aa-95e7-13ffcb8990b4
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 46
+started 2026-11-29T20:03:20Z
+ended 2026-11-29T20:04:37Z

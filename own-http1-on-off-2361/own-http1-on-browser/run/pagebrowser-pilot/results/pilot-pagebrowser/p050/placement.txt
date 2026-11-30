@@ -1,0 +1,8 @@
+comparison pilot-pagebrowser placement 50 workload pagebrowser
+A base-p32528 b285e23cba764c27aafb32c9a2991bd067c5c3d34388264f1714efa863804c8f
+B base-p34240 87e451f42bf46bd7723eec55ca827a46fa2faee055e2ab4205431426f3103bdf
+run 4a510ade-cdc1-4d19-ba88-81e4fa87d5be
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 78
+started 2026-11-29T15:37:38Z
+ended 2026-11-29T15:38:56Z

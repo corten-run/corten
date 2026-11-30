@@ -1,0 +1,32 @@
+== run 2781fc92-89cd-492f-9d56-ec48f2a51388: gated pagebrowser, plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a; verify start 16:09:40
+verify: 39 placements answer as their unpadded binary
+== turns start 16:10:37; 26 placements to run
+1 aa-pagebrowser p011 ok 16:11:54
+2 change-pagebrowser p011 ok 16:13:12
+3 change-pagebrowser p012 ok 16:14:29
+4 aa-pagebrowser p012 ok 16:15:46
+5 aa-pagebrowser p008 ok 16:17:04
+6 change-pagebrowser p008 ok 16:18:21
+7 change-pagebrowser p009 ok 16:19:38
+8 aa-pagebrowser p009 ok 16:20:56
+9 aa-pagebrowser p002 ok 16:22:13
+10 change-pagebrowser p002 ok 16:23:30
+11 change-pagebrowser p001 ok 16:24:47
+12 aa-pagebrowser p001 ok 16:26:05
+13 aa-pagebrowser p013 ok 16:27:22
+14 change-pagebrowser p013 ok 16:28:40
+15 change-pagebrowser p006 ok 16:29:57
+16 aa-pagebrowser p006 ok 16:31:14
+17 aa-pagebrowser p003 ok 16:32:32
+18 change-pagebrowser p003 ok 16:33:50
+19 change-pagebrowser p004 ok 16:35:07
+20 aa-pagebrowser p004 ok 16:36:25
+21 aa-pagebrowser p007 ok 16:37:43
+22 change-pagebrowser p007 ok 16:39:01
+23 change-pagebrowser p010 ok 16:40:18
+24 aa-pagebrowser p010 ok 16:41:36
+25 aa-pagebrowser p005 ok 16:42:54
+26 change-pagebrowser p005 ok 16:44:11
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

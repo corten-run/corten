@@ -1,0 +1,8 @@
+comparison change-pagebrowser placement 8 workload pagebrowser
+A base-p5552 dfccca25fcf188f09a8ab82333b01bab6314da5986106b934738e15d4327fff4
+B head-p5552 69805edca19a548114e635e9e0c96a55521d3b44b73bb71d1e417903e1d8ab8d
+run 2781fc92-89cd-492f-9d56-ec48f2a51388
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 6
+started 2026-11-29T16:17:04Z
+ended 2026-11-29T16:18:21Z

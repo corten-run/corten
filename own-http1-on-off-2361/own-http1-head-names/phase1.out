@@ -1,0 +1,105 @@
+Phase 1 started 2026-11-29T08:57:47Z
+PLAN-VALIDATED
+plan own-http1-head-names, sha256 e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348: base 371e7aea5c0c88ba67ad1073750ad462671ade76, head 24af1bcbf59a620351b5ced69b33c4f719f5612f
+getbrowser: inputs: sha256 c181d3afa506dad2aab6cd721d9f36eae540ab335913ee2266e1cb54e7382b0d over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+pagebrowser: inputs: sha256 4640f351b08c7a7672670b4a3663ff98d274851070219f2d1547f5230e354ffc over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+get: inputs: sha256 21d423c387fbdb7464c74847cf97beed98db36d44024f63d43bc6e1b9d591172 over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+getbrowser: generated request matches the request-cost case apart from loopback Host spelling
+pagebrowser: generated request matches the request-cost case apart from loopback Host spelling
+get: generated request matches the request-cost case apart from loopback Host spelling
+Dry gated workload: pagebrowser
+base built in 63 s
+head built in 64 s
+BUILD-DONE
+verify: 18 placements answer as their unpadded binary
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
+/root/cycles-2233/dry-pagebrowser/results/aa-pagebrowser/p001/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/aa-pagebrowser/p002/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/aa-pagebrowser/p003/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/aa-pagebrowser/p004/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/aa-pagebrowser/p005/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/aa-pagebrowser/p006/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p001/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p002/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p003/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p004/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p005/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p006/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p001/serve-A.log:READY pages on 18081 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p002/serve-A.log:READY pages on 18081 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p003/serve-A.log:READY pages on 18081 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p004/serve-A.log:READY pages on 18081 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p005/serve-A.log:READY pages on 18081 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p006/serve-A.log:READY pages on 18081 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p001/serve-B.log:READY pages on 18082 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p002/serve-B.log:READY pages on 18082 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p003/serve-B.log:READY pages on 18082 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p004/serve-B.log:READY pages on 18082 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p005/serve-B.log:READY pages on 18082 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p006/serve-B.log:READY pages on 18082 own_http1=on
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p001/answers/A.raw-headers:content-encoding: zstd
+/root/cycles-2233/dry-pagebrowser/results/change-pagebrowser/p001/answers/B.raw-headers:content-encoding: zstd
+Dry gated workload: getbrowser
+base built in 60 s
+head built in 61 s
+BUILD-DONE
+verify: 18 placements answer as their unpadded binary
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
+/root/cycles-2233/dry-getbrowser/results/aa-getbrowser/p001/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/aa-getbrowser/p002/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/aa-getbrowser/p003/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/aa-getbrowser/p004/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/aa-getbrowser/p005/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/aa-getbrowser/p006/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p001/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p002/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p003/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p004/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p005/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p006/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p001/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p002/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p003/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p004/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p005/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p006/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p001/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p002/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p003/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p004/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p005/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-getbrowser/results/change-getbrowser/p006/serve-B.log:READY api on 18082 own_http1=on
+Dry gated workload: get
+base built in 61 s
+head built in 61 s
+BUILD-DONE
+verify: 18 placements answer as their unpadded binary
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
+/root/cycles-2233/dry-get/results/aa-get/p001/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/aa-get/p002/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/aa-get/p003/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/aa-get/p004/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/aa-get/p005/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/aa-get/p006/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/change-get/p001/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/change-get/p002/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/change-get/p003/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/change-get/p004/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/change-get/p005/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/change-get/p006/answers/verdict.txt:answers: same
+/root/cycles-2233/dry-get/results/change-get/p001/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p002/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p003/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p004/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p005/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p006/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p001/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p002/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p003/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p004/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p005/serve-B.log:READY api on 18082 own_http1=on
+/root/cycles-2233/dry-get/results/change-get/p006/serve-B.log:READY api on 18082 own_http1=on
+Phase 1 ended 2026-11-29T09:14:37Z

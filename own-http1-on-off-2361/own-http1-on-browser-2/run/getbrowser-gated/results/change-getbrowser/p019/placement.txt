@@ -1,0 +1,8 @@
+comparison change-getbrowser placement 19 workload getbrowser
+A base-p16608 7e63295a835b4b60fc5f62ff6259d8f8f9ea1e664c49ac1891eae797bccaa38e
+B head-p16608 40400965f5872d90c1e7c12c0ddf62f31aa2d215552e1dac03959e2f1f793e36
+run 94ae1405-fee1-47ac-9256-5d5ee2d4ed49
+plan def7d307a115b9f2d910556ebab3feddfcc4c37a51df415405e96026992523e5
+seq 11
+started 2026-11-30T00:14:41Z
+ended 2026-11-30T00:15:59Z

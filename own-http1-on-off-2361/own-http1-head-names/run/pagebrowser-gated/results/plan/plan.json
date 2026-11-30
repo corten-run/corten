@@ -1,0 +1,60 @@
+{
+  "plan": 1,
+  "name": "own-http1-head-names",
+  "base": "371e7aea5c0c88ba67ad1073750ad462671ade76",
+  "head": "24af1bcbf59a620351b5ced69b33c4f719f5612f",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.0",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release --features own-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api"
+  },
+  "host": { "cpuModel": null, "cpus": { "server": 2, "load": [4, 5], "driver": 7 } },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 8,
+  "placementSeconds": 600,
+  "pilot": { "K": 100 },
+  "workloads": [
+    {
+      "name": "getbrowser",
+      "declared": "get-browser: one bodyless GET at a time per connection to the staged API route, with the request-cost probe's seven Firefox navigation header lines. This exercises the byte matches on a short answer. Read for the +1% margin with no floor and a 2% smallest worthwhile reduction in cycles per request.",
+      "request": { "path": "/baseline11?a=1&b=2", "batch": 1, "headers": [
+        "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language: en-US,en;q=0.5",
+        "Accept-Encoding: gzip, deflate, br, zstd",
+        "Sec-Fetch-Dest: document",
+        "Sec-Fetch-Mode: navigate",
+        "Sec-Fetch-Site: none"
+      ] },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112901,
+      "reads": ["margin", "reduction"], "reduction": 0.02, "recordsSpread": false
+    },
+    {
+      "name": "pagebrowser",
+      "declared": "page-browser: one bodyless GET at a time per connection to the staged page, with the same Firefox lines and a zstd answer. It exercises the byte matches in a much larger rendering and compression workload. Read only for the +1% margin, with no floor.",
+      "request": { "path": "/page", "batch": 1, "headers": [
+        "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language: en-US,en;q=0.5",
+        "Accept-Encoding: gzip, deflate, br, zstd",
+        "Sec-Fetch-Dest: document",
+        "Sec-Fetch-Mode: navigate",
+        "Sec-Fetch-Site: none"
+      ] },
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT pages",
+      "status": 200, "mask": [{ "header": "etag" }], "K": "pilot", "seed": 2026112902,
+      "reads": ["margin"], "reduction": null, "recordsSpread": false
+    },
+    {
+      "name": "get",
+      "declared": "get: one bodyless GET at a time per connection to the same staged API route without the Firefox lines. The changed Host handling still runs, so this is a touched control, not a negative control. Read only for the +1% margin, with no floor.",
+      "request": { "path": "/baseline11?a=1&b=2", "batch": 1, "headers": [] },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112903,
+      "reads": ["margin"], "reduction": null, "recordsSpread": false
+    }
+  ]
+}

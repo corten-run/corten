@@ -1,0 +1,8 @@
+comparison change-get placement 22 workload get
+A base-p15888 4f8363815d1ebcfd7a895522cea7d8de8daa0047575561fcadeb933044b7c7f9
+B head-p15888 d4c828ba1c644cb40f62a0ab1b789be29f3ab62e6476e5dd4f75b67bc2e35f99
+run 3b2a0067-2159-45aa-95e7-13ffcb8990b4
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 38
+started 2026-11-29T19:53:01Z
+ended 2026-11-29T19:54:19Z

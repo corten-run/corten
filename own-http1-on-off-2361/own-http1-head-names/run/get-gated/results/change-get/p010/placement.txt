@@ -1,0 +1,8 @@
+comparison change-get placement 10 workload get
+A base-p30992 c88cf576f23b16545f1b5cfe7736fc8d938d011d9cfb83d8bc4fb3ff2cefa1a1
+B head-p30992 63aa03cfb456b08c387a5f52d462c8e9e26dd7925c9ab62f9f1d2dc27e8baf73
+run 52a9d14d-5333-4a06-985e-82c95503f31e
+plan e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348
+seq 38
+started 2026-11-29T23:12:26Z
+ended 2026-11-29T23:13:44Z

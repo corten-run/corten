@@ -1,0 +1,33 @@
+asked 2026-11-29T11:28:50Z
+getbrowser pilot: plan exit 0 2026-11-29T11:28:50Z: written: /root/cycles-onoff/run/getbrowser-pilot/plan
+getbrowser pilot: build exit 0 2026-11-29T11:31:08Z: BUILD-DONE
+getbrowser pilot: waited 350 s for SSH sessions to end; 0 left
+getbrowser pilot: run start 2026-11-29T11:36:58Z
+getbrowser pilot: run exit 0 2026-11-29T13:51:08Z: RUN-ENDED complete: every comparison complete; results/report.md
+getbrowser pilot: pilot.mjs exit 1 2026-11-29T13:51:08Z
+getbrowser: pilot did not size a gated part
+pagebrowser pilot: plan exit 0 2026-11-29T13:51:08Z: written: /root/cycles-onoff/run/pagebrowser-pilot/plan
+pagebrowser pilot: build exit 0 2026-11-29T13:53:24Z: BUILD-DONE
+pagebrowser pilot: waited 0 s for SSH sessions to end; 0 left
+pagebrowser pilot: run start 2026-11-29T13:53:24Z
+pagebrowser pilot: run exit 0 2026-11-29T16:07:24Z: RUN-ENDED complete: every comparison complete; results/report.md
+pagebrowser pilot: pilot.mjs exit 0 2026-11-29T16:07:27Z
+pagebrowser gated: plan exit 0 2026-11-29T16:07:30Z: written: /root/cycles-onoff/run/pagebrowser-gated/plan
+pagebrowser gated: build exit 0 2026-11-29T16:09:39Z: BUILD-DONE
+pagebrowser gated: waited 0 s for SSH sessions to end; 0 left
+pagebrowser gated: run start 2026-11-29T16:09:39Z
+pagebrowser gated: run exit 0 2026-11-29T16:44:12Z: RUN-ENDED complete: every comparison complete; results/report.md
+pagebrowser gated: report.mjs exit 0 2026-11-29T16:44:12Z
+get pilot: plan exit 0 2026-11-29T16:44:12Z: written: /root/cycles-onoff/run/get-pilot/plan
+get pilot: build exit 0 2026-11-29T16:46:29Z: BUILD-DONE
+get pilot: waited 0 s for SSH sessions to end; 0 left
+get pilot: run start 2026-11-29T16:46:29Z
+get pilot: run exit 0 2026-11-29T19:00:39Z: RUN-ENDED complete: every comparison complete; results/report.md
+get pilot: pilot.mjs exit 0 2026-11-29T19:00:49Z
+get gated: plan exit 0 2026-11-29T19:01:00Z: written: /root/cycles-onoff/run/get-gated/plan
+get gated: build exit 0 2026-11-29T19:03:24Z: BUILD-DONE
+get gated: waited 0 s for SSH sessions to end; 0 left
+get gated: run start 2026-11-29T19:03:24Z
+get gated: run exit 0 2026-11-29T20:12:21Z: RUN-ENDED complete: every comparison complete; results/report.md
+get gated: report.mjs exit 0 2026-11-29T20:12:22Z
+ALL-ENDED 2026-11-29T20:12:22Z

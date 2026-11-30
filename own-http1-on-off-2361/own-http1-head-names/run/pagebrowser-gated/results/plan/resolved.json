@@ -1,0 +1,591 @@
+{
+ "name": "own-http1-head-names",
+ "part": "gated",
+ "workload": "pagebrowser",
+ "dry": null,
+ "K": 33,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026112902,
+ "rank": 22,
+ "lowerRank": 12,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    9,
+    8,
+    8,
+    8
+   ],
+   "pageQuarters": [
+    8,
+    8,
+    9,
+    8
+   ],
+   "pages": [
+    4,
+    3,
+    3,
+    4,
+    3,
+    3,
+    4,
+    3,
+    3,
+    3
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    9,
+    8,
+    8,
+    8
+   ],
+   "pageQuarters": [
+    8,
+    7,
+    9,
+    9
+   ],
+   "pages": [
+    3,
+    3,
+    4,
+    3,
+    3,
+    4,
+    3,
+    3,
+    3,
+    4
+   ],
+   "min": 1440,
+   "max": 39424
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192
+  ],
+  "distinctDiffs": 33,
+  "diffQuarters": [
+   9,
+   8,
+   8,
+   8
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-pagebrowser",
+  "change-pagebrowser"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-pagebrowser",
+   "i": 25
+  },
+  {
+   "seq": 2,
+   "comparison": "change-pagebrowser",
+   "i": 25
+  },
+  {
+   "seq": 3,
+   "comparison": "change-pagebrowser",
+   "i": 33
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-pagebrowser",
+   "i": 33
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-pagebrowser",
+   "i": 21
+  },
+  {
+   "seq": 6,
+   "comparison": "change-pagebrowser",
+   "i": 21
+  },
+  {
+   "seq": 7,
+   "comparison": "change-pagebrowser",
+   "i": 26
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-pagebrowser",
+   "i": 26
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-pagebrowser",
+   "i": 6
+  },
+  {
+   "seq": 10,
+   "comparison": "change-pagebrowser",
+   "i": 6
+  },
+  {
+   "seq": 11,
+   "comparison": "change-pagebrowser",
+   "i": 18
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-pagebrowser",
+   "i": 18
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-pagebrowser",
+   "i": 20
+  },
+  {
+   "seq": 14,
+   "comparison": "change-pagebrowser",
+   "i": 20
+  },
+  {
+   "seq": 15,
+   "comparison": "change-pagebrowser",
+   "i": 1
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-pagebrowser",
+   "i": 1
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-pagebrowser",
+   "i": 32
+  },
+  {
+   "seq": 18,
+   "comparison": "change-pagebrowser",
+   "i": 32
+  },
+  {
+   "seq": 19,
+   "comparison": "change-pagebrowser",
+   "i": 8
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-pagebrowser",
+   "i": 8
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-pagebrowser",
+   "i": 19
+  },
+  {
+   "seq": 22,
+   "comparison": "change-pagebrowser",
+   "i": 19
+  },
+  {
+   "seq": 23,
+   "comparison": "change-pagebrowser",
+   "i": 11
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-pagebrowser",
+   "i": 11
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-pagebrowser",
+   "i": 14
+  },
+  {
+   "seq": 26,
+   "comparison": "change-pagebrowser",
+   "i": 14
+  },
+  {
+   "seq": 27,
+   "comparison": "change-pagebrowser",
+   "i": 9
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-pagebrowser",
+   "i": 9
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-pagebrowser",
+   "i": 29
+  },
+  {
+   "seq": 30,
+   "comparison": "change-pagebrowser",
+   "i": 29
+  },
+  {
+   "seq": 31,
+   "comparison": "change-pagebrowser",
+   "i": 4
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-pagebrowser",
+   "i": 4
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-pagebrowser",
+   "i": 23
+  },
+  {
+   "seq": 34,
+   "comparison": "change-pagebrowser",
+   "i": 23
+  },
+  {
+   "seq": 35,
+   "comparison": "change-pagebrowser",
+   "i": 28
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-pagebrowser",
+   "i": 28
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-pagebrowser",
+   "i": 5
+  },
+  {
+   "seq": 38,
+   "comparison": "change-pagebrowser",
+   "i": 5
+  },
+  {
+   "seq": 39,
+   "comparison": "change-pagebrowser",
+   "i": 31
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-pagebrowser",
+   "i": 31
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-pagebrowser",
+   "i": 12
+  },
+  {
+   "seq": 42,
+   "comparison": "change-pagebrowser",
+   "i": 12
+  },
+  {
+   "seq": 43,
+   "comparison": "change-pagebrowser",
+   "i": 27
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-pagebrowser",
+   "i": 27
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-pagebrowser",
+   "i": 30
+  },
+  {
+   "seq": 46,
+   "comparison": "change-pagebrowser",
+   "i": 30
+  },
+  {
+   "seq": 47,
+   "comparison": "change-pagebrowser",
+   "i": 2
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-pagebrowser",
+   "i": 2
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-pagebrowser",
+   "i": 17
+  },
+  {
+   "seq": 50,
+   "comparison": "change-pagebrowser",
+   "i": 17
+  },
+  {
+   "seq": 51,
+   "comparison": "change-pagebrowser",
+   "i": 15
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-pagebrowser",
+   "i": 15
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-pagebrowser",
+   "i": 16
+  },
+  {
+   "seq": 54,
+   "comparison": "change-pagebrowser",
+   "i": 16
+  },
+  {
+   "seq": 55,
+   "comparison": "change-pagebrowser",
+   "i": 10
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-pagebrowser",
+   "i": 10
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-pagebrowser",
+   "i": 24
+  },
+  {
+   "seq": 58,
+   "comparison": "change-pagebrowser",
+   "i": 24
+  },
+  {
+   "seq": 59,
+   "comparison": "change-pagebrowser",
+   "i": 3
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-pagebrowser",
+   "i": 3
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-pagebrowser",
+   "i": 22
+  },
+  {
+   "seq": 62,
+   "comparison": "change-pagebrowser",
+   "i": 22
+  },
+  {
+   "seq": 63,
+   "comparison": "change-pagebrowser",
+   "i": 13
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-pagebrowser",
+   "i": 13
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-pagebrowser",
+   "i": 7
+  },
+  {
+   "seq": 66,
+   "comparison": "change-pagebrowser",
+   "i": 7
+  }
+ ],
+ "base": "371e7aea5c0c88ba67ad1073750ad462671ade76",
+ "head": "24af1bcbf59a620351b5ced69b33c4f719f5612f",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "page-browser: one bodyless GET at a time per connection to the staged page, with the same Firefox lines and a zstd answer. It exercises the byte matches in a much larger rendering and compression workload. Read only for the +1% margin, with no floor.",
+ "plan": "e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348",
+ "inputs": "4640f351b08c7a7672670b4a3663ff98d274851070219f2d1547f5230e354ffc",
+ "sized": {
+  "from": "3824783b-b71e-4628-8803-e8fd0ccfcb43",
+  "K": 33,
+  "models": [
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "smoothed",
+    "failing": 8960,
+    "rank": 22
+   }
+  ],
+  "model": "Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz"
+ },
+ "request": {
+  "path": "/page",
+  "batch": 1,
+  "headers": [
+   "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+   "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+   "Accept-Language: en-US,en;q=0.5",
+   "Accept-Encoding: gzip, deflate, br, zstd",
+   "Sec-Fetch-Dest: document",
+   "Sec-Fetch-Mode: navigate",
+   "Sec-Fetch-Site: none"
+  ]
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT pages",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [
+  {
+   "header": "etag"
+  }
+ ],
+ "build": "cargo build --release --features own-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

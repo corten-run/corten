@@ -1,0 +1,4 @@
+BIN=/root/cycles-2233/run/get-pilot/bin/base
+HOME=/root
+PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PORT=18083

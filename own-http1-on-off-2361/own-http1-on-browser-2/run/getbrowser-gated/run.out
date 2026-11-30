@@ -1,0 +1,76 @@
+== run 94ae1405-fee1-47ac-9256-5d5ee2d4ed49: gated getbrowser, plan def7d307a115b9f2d910556ebab3feddfcc4c37a51df415405e96026992523e5; verify start 23:59:17
+verify: 105 placements answer as their unpadded binary
+== turns start 00:01:47; 70 placements to run
+1 aa-getbrowser p021 ok 00:03:05
+2 change-getbrowser p021 ok 00:04:22
+3 change-getbrowser p004 ok 00:05:39
+4 aa-getbrowser p004 ok 00:06:57
+5 aa-getbrowser p002 ok 00:08:14
+6 change-getbrowser p002 ok 00:09:32
+7 change-getbrowser p033 ok 00:10:49
+8 aa-getbrowser p033 ok 00:12:06
+9 aa-getbrowser p025 ok 00:13:23
+10 change-getbrowser p025 ok 00:14:41
+11 change-getbrowser p019 ok 00:15:59
+12 aa-getbrowser p019 ok 00:17:16
+13 aa-getbrowser p012 ok 00:18:33
+14 change-getbrowser p012 ok 00:19:51
+15 change-getbrowser p018 ok 00:21:08
+16 aa-getbrowser p018 ok 00:22:26
+17 aa-getbrowser p030 ok 00:23:43
+18 change-getbrowser p030 ok 00:25:01
+19 change-getbrowser p034 ok 00:26:18
+20 aa-getbrowser p034 ok 00:27:36
+21 aa-getbrowser p028 ok 00:28:53
+22 change-getbrowser p028 ok 00:30:10
+23 change-getbrowser p035 ok 00:31:28
+24 aa-getbrowser p035 ok 00:32:45
+25 aa-getbrowser p001 ok 00:34:02
+26 change-getbrowser p001 ok 00:35:20
+27 change-getbrowser p020 ok 00:36:37
+28 aa-getbrowser p020 ok 00:37:55
+29 aa-getbrowser p023 ok 00:39:12
+30 change-getbrowser p023 ok 00:40:30
+31 change-getbrowser p031 ok 00:41:48
+32 aa-getbrowser p031 ok 00:43:06
+33 aa-getbrowser p027 ok 00:44:23
+34 change-getbrowser p027 ok 00:45:41
+35 change-getbrowser p010 ok 00:46:58
+36 aa-getbrowser p010 ok 00:48:15
+37 aa-getbrowser p008 ok 00:49:33
+38 change-getbrowser p008 ok 00:50:50
+39 change-getbrowser p029 ok 00:52:07
+40 aa-getbrowser p029 ok 00:53:25
+41 aa-getbrowser p003 ok 00:54:42
+42 change-getbrowser p003 ok 00:55:59
+43 change-getbrowser p013 ok 00:57:17
+44 aa-getbrowser p013 ok 00:58:34
+45 aa-getbrowser p026 ok 00:59:52
+46 change-getbrowser p026 ok 01:01:10
+47 change-getbrowser p011 ok 01:02:27
+48 aa-getbrowser p011 ok 01:03:45
+49 aa-getbrowser p007 ok 01:05:03
+50 change-getbrowser p007 ok 01:06:20
+51 change-getbrowser p024 ok 01:07:37
+52 aa-getbrowser p024 ok 01:08:55
+53 aa-getbrowser p014 ok 01:10:12
+54 change-getbrowser p014 ok 01:11:29
+55 change-getbrowser p017 ok 01:12:47
+56 aa-getbrowser p017 ok 01:14:04
+57 aa-getbrowser p009 ok 01:15:21
+58 change-getbrowser p009 ok 01:16:38
+59 change-getbrowser p015 ok 01:17:56
+60 aa-getbrowser p015 ok 01:19:13
+61 aa-getbrowser p016 ok 01:20:30
+62 change-getbrowser p016 ok 01:21:48
+63 change-getbrowser p005 ok 01:23:05
+64 aa-getbrowser p005 ok 01:24:22
+65 aa-getbrowser p032 ok 01:25:40
+66 change-getbrowser p032 ok 01:26:57
+67 change-getbrowser p006 ok 01:28:15
+68 aa-getbrowser p006 ok 01:29:32
+69 aa-getbrowser p022 ok 01:30:50
+70 change-getbrowser p022 ok 01:32:07
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

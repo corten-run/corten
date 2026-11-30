@@ -1,0 +1,8 @@
+comparison aa-getbrowser placement 15 workload getbrowser
+A base-p10720 a450c8d541b4358011eb16de36a7c1aabb0bde71e8e8b94bffca9f4ae96323e5
+B base-p12528 d622c1f4e70a25f9aeaf90d0a2a42c4df77079e9ede5666866e82f8d23d4bc26
+run 76196e39-03cf-4191-a649-5f07d7d34b85
+plan e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348
+seq 21
+started 2026-11-29T12:32:26Z
+ended 2026-11-29T12:33:43Z

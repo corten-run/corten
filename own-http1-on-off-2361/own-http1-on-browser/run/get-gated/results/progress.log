@@ -1,0 +1,58 @@
+== run 3b2a0067-2159-45aa-95e7-13ffcb8990b4: gated get, plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a; verify start 19:03:25
+verify: 78 placements answer as their unpadded binary
+== turns start 19:05:15; 52 placements to run
+1 aa-get p009 ok 19:06:33
+2 change-get p009 ok 19:07:50
+3 change-get p017 ok 19:09:08
+4 aa-get p017 ok 19:10:25
+5 aa-get p002 ok 19:11:42
+6 change-get p002 ok 19:12:59
+7 change-get p015 ok 19:14:17
+8 aa-get p015 ok 19:15:36
+9 aa-get p012 ok 19:16:53
+10 change-get p012 ok 19:18:11
+11 change-get p011 ok 19:19:29
+12 aa-get p011 ok 19:20:46
+13 aa-get p026 ok 19:22:03
+14 change-get p026 ok 19:23:21
+15 change-get p003 ok 19:24:38
+16 aa-get p003 ok 19:25:55
+17 aa-get p006 ok 19:27:12
+18 change-get p006 ok 19:28:30
+19 change-get p020 ok 19:29:47
+20 aa-get p020 ok 19:31:06
+21 aa-get p014 ok 19:32:23
+22 change-get p014 ok 19:33:40
+23 change-get p004 ok 19:34:58
+24 aa-get p004 ok 19:36:15
+25 aa-get p007 ok 19:37:33
+26 change-get p007 ok 19:38:51
+27 change-get p021 ok 19:40:08
+28 aa-get p021 ok 19:41:26
+29 aa-get p024 ok 19:42:43
+30 change-get p024 ok 19:44:00
+31 change-get p023 ok 19:45:18
+32 aa-get p023 ok 19:46:35
+33 aa-get p001 ok 19:47:52
+34 change-get p001 ok 19:49:10
+35 change-get p018 ok 19:50:27
+36 aa-get p018 ok 19:51:44
+37 aa-get p022 ok 19:53:01
+38 change-get p022 ok 19:54:19
+39 change-get p019 ok 19:55:36
+40 aa-get p019 ok 19:56:54
+41 aa-get p025 ok 19:58:11
+42 change-get p025 ok 19:59:28
+43 change-get p013 ok 20:00:46
+44 aa-get p013 ok 20:02:03
+45 aa-get p016 ok 20:03:20
+46 change-get p016 ok 20:04:37
+47 change-get p010 ok 20:05:55
+48 aa-get p010 ok 20:07:12
+49 aa-get p008 ok 20:08:29
+50 change-get p008 ok 20:09:47
+51 change-get p005 ok 20:11:04
+52 aa-get p005 ok 20:12:21
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

@@ -1,0 +1,8 @@
+comparison change-get placement 20 workload get
+A base-p31408 d8ddc134ca1a7f2412cb4409abdcd021c075c62417a19287ed5f6b63c92fbc35
+B head-p31408 b8184bb4fc9c64ecd3f748c17c23e163fad321501f39734eeaedfba2bd0b4dd3
+run 3b2a0067-2159-45aa-95e7-13ffcb8990b4
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 19
+started 2026-11-29T19:28:30Z
+ended 2026-11-29T19:29:47Z

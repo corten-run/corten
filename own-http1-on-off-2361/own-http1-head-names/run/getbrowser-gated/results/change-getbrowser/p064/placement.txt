@@ -1,0 +1,8 @@
+comparison change-getbrowser placement 64 workload getbrowser
+A base-p38832 3936c216043ec862ff5001520f9fea0ca86d5dccada07a85be0b3f78fac1a7da
+B head-p38832 3a31fd1d7f274016ca49731c91c73f94fa6cab4eb6eb599f7b855d01dca3de92
+run 76196e39-03cf-4191-a649-5f07d7d34b85
+plan e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348
+seq 186
+started 2026-11-29T16:06:43Z
+ended 2026-11-29T16:08:01Z

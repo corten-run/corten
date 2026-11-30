@@ -1,0 +1,8 @@
+comparison change-get placement 38 workload get
+A base-p6672 33ee5b1ca8290e8ae2b03b9953c68958856c64d0eca9e1f075c6e7c0ce1ee22a
+B head-p6672 054ee87cd6a2cd98f3e6cd5443ca670e1e4bfb2dfe38dbf109eb51d41edc1303
+run 52a9d14d-5333-4a06-985e-82c95503f31e
+plan e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348
+seq 11
+started 2026-11-29T22:37:28Z
+ended 2026-11-29T22:38:45Z

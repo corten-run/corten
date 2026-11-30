@@ -1,0 +1,38 @@
+asked 2026-11-29T09:18:04Z
+getbrowser pilot: plan exit 0 2026-11-29T09:18:04Z: written: /root/cycles-2233/run/getbrowser-pilot/plan
+getbrowser pilot: build exit 0 2026-11-29T09:20:23Z: BUILD-DONE
+getbrowser pilot: waited 350 s for ssh sessions to end; 0 left
+getbrowser pilot: run start 2026-11-29T09:26:13Z
+getbrowser pilot: run exit 0 2026-11-29T11:45:29Z: RUN-ENDED complete: every comparison complete; results/report.md
+getbrowser pilot: pilot.mjs exit 0 2026-11-29T11:50:26Z
+getbrowser gated: plan exit 0 2026-11-29T11:55:24Z: written: /root/cycles-2233/run/getbrowser-gated/plan
+getbrowser gated: build exit 0 2026-11-29T11:59:28Z: BUILD-DONE
+getbrowser gated: waited 0 s for ssh sessions to end; 0 left
+getbrowser gated: run start 2026-11-29T11:59:28Z
+getbrowser gated: run exit 0 2026-11-29T16:08:01Z: RUN-ENDED complete: every comparison complete; results/report.md
+getbrowser gated: report.mjs exit 0 2026-11-29T16:08:02Z
+pagebrowser pilot: plan exit 0 2026-11-29T16:08:02Z: written: /root/cycles-2233/run/pagebrowser-pilot/plan
+pagebrowser pilot: build exit 0 2026-11-29T16:10:25Z: BUILD-DONE
+pagebrowser pilot: waited 0 s for ssh sessions to end; 0 left
+pagebrowser pilot: run start 2026-11-29T16:10:25Z
+pagebrowser pilot: run exit 0 2026-11-29T18:25:13Z: RUN-ENDED complete: every comparison complete; results/report.md
+pagebrowser pilot: pilot.mjs exit 0 2026-11-29T18:25:31Z
+pagebrowser gated: plan exit 0 2026-11-29T18:25:49Z: written: /root/cycles-2233/run/pagebrowser-gated/plan
+pagebrowser gated: build exit 0 2026-11-29T18:28:33Z: BUILD-DONE
+pagebrowser gated: waited 0 s for ssh sessions to end; 0 left
+pagebrowser gated: run start 2026-11-29T18:28:33Z
+pagebrowser gated: run exit 0 2026-11-29T19:56:17Z: RUN-ENDED complete: every comparison complete; results/report.md
+pagebrowser gated: report.mjs exit 0 2026-11-29T19:56:17Z
+get pilot: plan exit 0 2026-11-29T19:56:18Z: written: /root/cycles-2233/run/get-pilot/plan
+get pilot: build exit 0 2026-11-29T19:58:35Z: BUILD-DONE
+get pilot: waited 0 s for ssh sessions to end; 0 left
+get pilot: run start 2026-11-29T19:58:35Z
+get pilot: run exit 0 2026-11-29T22:14:23Z: RUN-ENDED complete: every comparison complete; results/report.md
+get pilot: pilot.mjs exit 0 2026-11-29T22:15:54Z
+get gated: plan exit 0 2026-11-29T22:17:26Z: written: /root/cycles-2233/run/get-gated/plan
+get gated: build exit 0 2026-11-29T22:20:33Z: BUILD-DONE
+get gated: waited 0 s for ssh sessions to end; 0 left
+get gated: run start 2026-11-29T22:20:33Z
+get gated: run exit 0 2026-11-30T00:41:38Z: RUN-ENDED complete: every comparison complete; results/report.md
+get gated: report.mjs exit 0 2026-11-30T00:41:39Z
+ALL-ENDED 2026-11-30T00:41:39Z

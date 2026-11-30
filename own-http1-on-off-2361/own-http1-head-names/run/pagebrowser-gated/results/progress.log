@@ -1,0 +1,72 @@
+== run fe6a1ded-cdad-42cb-b513-a2eee9c52d18: gated pagebrowser, plan e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348; verify start 18:28:34
+verify: 99 placements answer as their unpadded binary
+== turns start 18:30:56; 66 placements to run
+1 aa-pagebrowser p025 ok 18:32:13
+2 change-pagebrowser p025 ok 18:33:31
+3 change-pagebrowser p033 ok 18:34:48
+4 aa-pagebrowser p033 ok 18:36:06
+5 aa-pagebrowser p021 ok 18:37:23
+6 change-pagebrowser p021 ok 18:38:41
+7 change-pagebrowser p026 ok 18:39:59
+8 aa-pagebrowser p026 ok 18:41:16
+9 aa-pagebrowser p006 ok 18:42:34
+10 change-pagebrowser p006 ok 18:43:51
+11 change-pagebrowser p018 ok 18:45:09
+12 aa-pagebrowser p018 ok 18:46:26
+13 aa-pagebrowser p020 ok 18:47:44
+14 change-pagebrowser p020 ok 18:49:02
+15 change-pagebrowser p001 ok 18:50:19
+16 aa-pagebrowser p001 ok 18:51:37
+17 aa-pagebrowser p032 ok 18:52:55
+18 change-pagebrowser p032 ok 18:54:12
+19 change-pagebrowser p008 ok 18:55:30
+20 aa-pagebrowser p008 ok 18:56:47
+21 aa-pagebrowser p019 ok 18:58:05
+22 change-pagebrowser p019 ok 18:59:22
+23 change-pagebrowser p011 ok 19:00:40
+24 aa-pagebrowser p011 ok 19:01:57
+25 aa-pagebrowser p014 ok 19:03:15
+26 change-pagebrowser p014 ok 19:04:32
+27 change-pagebrowser p009 ok 19:05:50
+28 aa-pagebrowser p009 ok 19:07:07
+29 aa-pagebrowser p029 ok 19:08:25
+30 change-pagebrowser p029 ok 19:09:42
+31 change-pagebrowser p004 ok 19:11:00
+32 aa-pagebrowser p004 ok 19:12:17
+33 aa-pagebrowser p023 ok 19:13:35
+34 change-pagebrowser p023 ok 19:14:53
+35 change-pagebrowser p028 ok 19:16:11
+36 aa-pagebrowser p028 ok 19:17:28
+37 aa-pagebrowser p005 ok 19:18:46
+38 change-pagebrowser p005 ok 19:20:04
+39 change-pagebrowser p031 ok 19:21:21
+40 aa-pagebrowser p031 ok 19:22:39
+41 aa-pagebrowser p012 ok 19:23:56
+42 change-pagebrowser p012 ok 19:25:14
+43 change-pagebrowser p027 ok 19:26:31
+44 aa-pagebrowser p027 ok 19:27:49
+45 aa-pagebrowser p030 ok 19:29:07
+46 change-pagebrowser p030 ok 19:30:24
+47 change-pagebrowser p002 ok 19:31:42
+48 aa-pagebrowser p002 ok 19:33:00
+49 aa-pagebrowser p017 ok 19:34:17
+50 change-pagebrowser p017 ok 19:35:35
+51 change-pagebrowser p015 ok 19:36:53
+52 aa-pagebrowser p015 ok 19:38:11
+53 aa-pagebrowser p016 ok 19:39:28
+54 change-pagebrowser p016 ok 19:40:46
+55 change-pagebrowser p010 ok 19:42:03
+56 aa-pagebrowser p010 ok 19:43:21
+57 aa-pagebrowser p024 ok 19:44:39
+58 change-pagebrowser p024 ok 19:45:56
+59 change-pagebrowser p003 ok 19:47:14
+60 aa-pagebrowser p003 ok 19:48:31
+61 aa-pagebrowser p022 ok 19:49:49
+62 change-pagebrowser p022 ok 19:51:07
+63 change-pagebrowser p013 ok 19:52:24
+64 aa-pagebrowser p013 ok 19:53:42
+65 aa-pagebrowser p007 ok 19:54:59
+66 change-pagebrowser p007 ok 19:56:17
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

@@ -1,0 +1,14 @@
+asked 2026-11-29T20:25:40Z
+getbrowser pilot: plan exit 0 2026-11-29T20:25:40Z: written: /root/cycles-onoff2/run/getbrowser-pilot/plan
+getbrowser pilot: build exit 0 2026-11-29T20:28:36Z: BUILD-DONE
+getbrowser pilot: waited 310 s for SSH sessions to end; 0 left
+getbrowser pilot: run start 2026-11-29T20:33:46Z
+getbrowser pilot: run exit 0 2026-11-29T23:55:25Z: RUN-ENDED complete: every comparison complete; results/report.md
+getbrowser pilot: pilot.mjs exit 0 2026-11-29T23:56:03Z
+getbrowser gated: plan exit 0 2026-11-29T23:56:40Z: written: /root/cycles-onoff2/run/getbrowser-gated/plan
+getbrowser gated: build exit 0 2026-11-29T23:59:16Z: BUILD-DONE
+getbrowser gated: waited 0 s for SSH sessions to end; 0 left
+getbrowser gated: run start 2026-11-29T23:59:16Z
+getbrowser gated: run exit 0 2026-11-30T01:32:08Z: RUN-ENDED complete: every comparison complete; results/report.md
+getbrowser gated: report.mjs exit 0 2026-11-30T01:32:08Z
+ALL-ENDED 2026-11-30T01:32:08Z

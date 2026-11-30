@@ -1,0 +1,46 @@
+plan own-http1-on-browser-2, sha256 def7d307a115b9f2d910556ebab3feddfcc4c37a51df415405e96026992523e5: base 34701528250c6f72051926218bfeaffadf218bd1, head 9373ed7e7dec088e555064ae61f2df40cc23af95
+sizing: K = 5: normal 186402 (the 5th), smoothed 181878 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: normal 192050 (the 6th), smoothed 188754 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: normal 195386 (the 7th), smoothed 193012 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: normal 162527 (the 7th), smoothed 151701 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: normal 173694 (the 8th), smoothed 164337 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: normal 181859 (the 9th), smoothed 174182 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: normal 139051 (the 9th), smoothed 123434 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: normal 152703 (the 10th), smoothed 138037 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: normal 102015 (the 10th), smoothed 84816 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 14: normal 117614 (the 11th), smoothed 99551 (the 11th) failing draws of 200000, against at most 10000
+sizing: K = 15: normal 131922 (the 12th), smoothed 113554 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 16: normal 85451 (the 12th), smoothed 67588 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 17: normal 99359 (the 13th), smoothed 80098 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 18: normal 59716 (the 13th), smoothed 44053 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 19: normal 71871 (the 14th), smoothed 54114 (the 14th) failing draws of 200000, against at most 10000
+sizing: K = 20: normal 83903 (the 15th), smoothed 64531 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 21: normal 49942 (the 15th), smoothed 35476 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 22: normal 60389 (the 16th), smoothed 43654 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 23: normal 34093 (the 16th), smoothed 22866 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 24: normal 42277 (the 17th), smoothed 28574 (the 17th) failing draws of 200000, against at most 10000
+sizing: K = 25: normal 51118 (the 18th), smoothed 35182 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 26: normal 28846 (the 18th), smoothed 18573 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 27: normal 35658 (the 19th), smoothed 23187 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 28: normal 19677 (the 19th), smoothed 12005 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 29: normal 24730 (the 20th), smoothed 15159 (the 20th) failing draws of 200000, against at most 10000
+sizing: K = 30: normal 13355 (the 20th), smoothed 7670 (the 20th) failing draws of 200000, against at most 10000
+sizing: K = 31: normal 16845 (the 21st), smoothed 9895 (the 21st) failing draws of 200000, against at most 10000
+sizing: K = 32: normal 21074 (the 22nd), smoothed 12275 (the 22nd) failing draws of 200000, against at most 10000
+sizing: K = 33: normal 11376 (the 22nd), smoothed 6356 (the 22nd) failing draws of 200000, against at most 10000
+sizing: K = 34: normal 14515 (the 23rd), smoothed 7985 (the 23rd) failing draws of 200000, against at most 10000
+sizing: K = 35: normal 7707 (the 23rd), smoothed 3992 (the 23rd) failing draws of 200000, against at most 10000
+sizing from pilot-getbrowser of run 3831a724-546f-4678-bd93-30eb07cc5289 (plan def7d307a115b9f2d910556ebab3feddfcc4c37a51df415405e96026992523e5): 150 of 150 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 0.069, p 0.336; Spearman's correlation with run order rho 0.046, p 0.586; zero inside -0.12% to +0.36%, the 65th to the 86th sorted median: yes)
+placement medians: standard deviation 1.23%; Shapiro-Wilk p 0.513, Anderson-Darling p 0.252; models kept: normal and smoothed
+K = 35, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): normal 7707 (the 23rd), smoothed 3992 (the 23rd); at the K's before it: 32: normal 21074 (the 22nd), smoothed 12275 (the 22nd); 33: normal 11376 (the 22nd), smoothed 6356 (the 22nd); 34: normal 14515 (the 23rd), smoothed 7985 (the 23rd)
+gated getbrowser: K = 35 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-getbrowser and change-getbrowser
+thresholds: the margin (+1%, no floor): read by this run; a smallest worthwhile reduction of 2.00%: read by this run
+the A/A records no placement spread
+the bound is the 23rd smallest of the 35 placement medians, the lower bound the 13th; the order is drawn from seed 2026112925
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088 15888 26592 37296 11072 21776 36576 6320 16960 31760 1504 16304 26944 37648 11488
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096 11408 37584 26896 16224 1440 31712 16928 6256 36528 20528 12080 39424 27008 14400
+70 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 9, 9, 9, 8, by quarter of a page: 9, 8, 9, 9; q: 11, 8, 8, 8 and 8, 7, 11, 9
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 35 distinct values, 9, 9, 9, 8 by quarter of a page (at least 4 asked in each)
+inputs: sha256 c181d3afa506dad2aab6cd721d9f36eae540ab335913ee2266e1cb54e7382b0d over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/cycles-onoff2/run/getbrowser-gated/plan

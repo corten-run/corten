@@ -1,0 +1,331 @@
+{
+ "name": "own-http1-on-browser",
+ "part": "gated",
+ "workload": "pagebrowser",
+ "dry": null,
+ "K": 13,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026112912,
+ "rank": 10,
+ "lowerRank": 4,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    4,
+    3,
+    3,
+    3
+   ],
+   "pageQuarters": [
+    3,
+    3,
+    4,
+    3
+   ],
+   "pages": [
+    2,
+    1,
+    1,
+    2,
+    1,
+    1,
+    2,
+    1,
+    1,
+    1
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    4,
+    4,
+    4,
+    1
+   ],
+   "pageQuarters": [
+    2,
+    4,
+    3,
+    4
+   ],
+   "pages": [
+    1,
+    1,
+    2,
+    1,
+    1,
+    2,
+    1,
+    1,
+    1,
+    2
+   ],
+   "min": 2192,
+   "max": 38336
+  },
+  "linePairCombos": 13,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632
+  ],
+  "distinctDiffs": 13,
+  "diffQuarters": [
+   3,
+   3,
+   3,
+   4
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-pagebrowser",
+  "change-pagebrowser"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-pagebrowser",
+   "i": 11
+  },
+  {
+   "seq": 2,
+   "comparison": "change-pagebrowser",
+   "i": 11
+  },
+  {
+   "seq": 3,
+   "comparison": "change-pagebrowser",
+   "i": 12
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-pagebrowser",
+   "i": 12
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-pagebrowser",
+   "i": 8
+  },
+  {
+   "seq": 6,
+   "comparison": "change-pagebrowser",
+   "i": 8
+  },
+  {
+   "seq": 7,
+   "comparison": "change-pagebrowser",
+   "i": 9
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-pagebrowser",
+   "i": 9
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-pagebrowser",
+   "i": 2
+  },
+  {
+   "seq": 10,
+   "comparison": "change-pagebrowser",
+   "i": 2
+  },
+  {
+   "seq": 11,
+   "comparison": "change-pagebrowser",
+   "i": 1
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-pagebrowser",
+   "i": 1
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-pagebrowser",
+   "i": 13
+  },
+  {
+   "seq": 14,
+   "comparison": "change-pagebrowser",
+   "i": 13
+  },
+  {
+   "seq": 15,
+   "comparison": "change-pagebrowser",
+   "i": 6
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-pagebrowser",
+   "i": 6
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-pagebrowser",
+   "i": 3
+  },
+  {
+   "seq": 18,
+   "comparison": "change-pagebrowser",
+   "i": 3
+  },
+  {
+   "seq": 19,
+   "comparison": "change-pagebrowser",
+   "i": 4
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-pagebrowser",
+   "i": 4
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-pagebrowser",
+   "i": 7
+  },
+  {
+   "seq": 22,
+   "comparison": "change-pagebrowser",
+   "i": 7
+  },
+  {
+   "seq": 23,
+   "comparison": "change-pagebrowser",
+   "i": 10
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-pagebrowser",
+   "i": 10
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-pagebrowser",
+   "i": 5
+  },
+  {
+   "seq": 26,
+   "comparison": "change-pagebrowser",
+   "i": 5
+  }
+ ],
+ "base": "34701528250c6f72051926218bfeaffadf218bd1",
+ "head": "9373ed7e7dec088e555064ae61f2df40cc23af95",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "page-browser: one bodyless GET at a time per connection to the staged page, with the same Firefox lines and a zstd answer. The connection changes here too, but rendering and compression are much more of the work. Read only for the +1% margin, with no floor; mask the process-keyed ETag.",
+ "plan": "6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a",
+ "inputs": "4640f351b08c7a7672670b4a3663ff98d274851070219f2d1547f5230e354ffc",
+ "sized": {
+  "from": "4a510ade-cdc1-4d19-ba88-81e4fa87d5be",
+  "K": 13,
+  "models": [
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "smoothed",
+    "failing": 8854,
+    "rank": 10
+   }
+  ],
+  "model": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz"
+ },
+ "request": {
+  "path": "/page",
+  "batch": 1,
+  "headers": [
+   "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+   "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+   "Accept-Language: en-US,en;q=0.5",
+   "Accept-Encoding: gzip, deflate, br, zstd",
+   "Sec-Fetch-Dest: document",
+   "Sec-Fetch-Mode: navigate",
+   "Sec-Fetch-Site: none"
+  ]
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc $BIN $PORT pages",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [
+  {
+   "header": "etag"
+  }
+ ],
+ "build": "cargo build --release --features own-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

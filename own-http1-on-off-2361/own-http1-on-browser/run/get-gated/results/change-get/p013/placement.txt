@@ -1,0 +1,8 @@
+comparison change-get placement 13 workload get
+A base-p26176 26356310946a45c50192ff3165cba9a8dc4a1ba004e1a27a6be027528f468ba5
+B head-p26176 703dcfedea322badcf2542c32cd1aaa30fd8c4e51c0fbcf6592fbd53aa0a05e4
+run 3b2a0067-2159-45aa-95e7-13ffcb8990b4
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 43
+started 2026-11-29T19:59:28Z
+ended 2026-11-29T20:00:46Z

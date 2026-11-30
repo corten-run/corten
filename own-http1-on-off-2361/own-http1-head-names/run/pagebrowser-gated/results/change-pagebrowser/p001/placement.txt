@@ -1,0 +1,8 @@
+comparison change-pagebrowser placement 1 workload pagebrowser
+A base-p320 a4c4f2d52305c318beb846f8c5d6d1629924abdefe205d180e2835ea12159174
+B head-p320 84bc75dcb576483e9d148c923dc4aff2f997ba99fd123d41e70c4c67ffa63bdb
+run fe6a1ded-cdad-42cb-b513-a2eee9c52d18
+plan e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348
+seq 15
+started 2026-11-29T18:49:02Z
+ended 2026-11-29T18:50:19Z

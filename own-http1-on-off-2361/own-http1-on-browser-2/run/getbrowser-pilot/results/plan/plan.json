@@ -1,0 +1,74 @@
+{
+  "plan": 1,
+  "name": "own-http1-on-browser-2",
+  "base": "34701528250c6f72051926218bfeaffadf218bd1",
+  "head": "9373ed7e7dec088e555064ae61f2df40cc23af95",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.0",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release --features own-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc $BIN $PORT api"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 8,
+  "placementSeconds": 600,
+  "pilot": {
+    "K": 150,
+    "why": "The pilot of 100 placements that the first plan read for this workload was not eligible (lag-1 autocorrelation r1 -0.22, p 0.028), and the sizing rule lets a plan read another under a new plan at a larger K."
+  },
+  "workloads": [
+    {
+      "name": "getbrowser",
+      "declared": "get-browser: one bodyless GET at a time per connection to the staged API route, with the request-cost probe's seven Firefox navigation header lines and a short answer. The connection serving it changes from hyper to Corten's own. Read for the +1% margin with no floor and a 2% smallest worthwhile reduction in cycles per request, not a forecast.",
+      "request": {
+        "path": "/baseline11?a=1&b=2",
+        "batch": 1,
+        "headers": [
+          "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+          "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language: en-US,en;q=0.5",
+          "Accept-Encoding: gzip, deflate, br, zstd",
+          "Sec-Fetch-Dest: document",
+          "Sec-Fetch-Mode: navigate",
+          "Sec-Fetch-Site: none"
+        ]
+      },
+      "status": 200,
+      "mask": [],
+      "K": "pilot",
+      "seed": 2026112925,
+      "reads": [
+        "margin",
+        "reduction"
+      ],
+      "reduction": 0.02,
+      "recordsSpread": false
+    }
+  ]
+}

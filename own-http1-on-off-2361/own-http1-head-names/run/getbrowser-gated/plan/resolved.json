@@ -1,0 +1,1374 @@
+{
+ "name": "own-http1-head-names",
+ "part": "gated",
+ "workload": "getbrowser",
+ "dry": null,
+ "K": 93,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026112901,
+ "rank": 55,
+ "lowerRank": 39,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944,
+  37648,
+  11488,
+  22192,
+  32832,
+  6672,
+  17376,
+  32176,
+  1856,
+  12560,
+  27360,
+  38064,
+  11840,
+  22544,
+  33248,
+  7088,
+  17728,
+  32528,
+  2272,
+  12976,
+  27712,
+  38416,
+  12256,
+  22960,
+  33600,
+  7440,
+  18144,
+  28848,
+  2624,
+  13328,
+  28128,
+  38832,
+  8512,
+  23312,
+  34016,
+  7856,
+  18496,
+  29200,
+  3040,
+  13744,
+  28480,
+  39184,
+  8928,
+  23728,
+  34368,
+  4112,
+  18912,
+  29616,
+  3392,
+  14096,
+  24800,
+  39600,
+  9280,
+  24080,
+  34784,
+  4528,
+  19264,
+  29968,
+  3808,
+  14512,
+  25152
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424,
+  27008,
+  14400,
+  832,
+  33296,
+  16656,
+  7248,
+  35664,
+  23072,
+  9504,
+  37920,
+  25440,
+  12848,
+  3376,
+  31856,
+  19312,
+  5696,
+  34240,
+  21632,
+  16256,
+  40592,
+  27984,
+  14480,
+  1936,
+  30304,
+  16736,
+  4192,
+  36768,
+  23152,
+  10608,
+  39088,
+  25520,
+  12928,
+  512,
+  28864,
+  19392,
+  6864,
+  35216,
+  21712,
+  9168,
+  37536,
+  28064,
+  15520,
+  7136,
+  30384,
+  17840,
+  5360,
+  36848,
+  24256,
+  15936,
+  39168,
+  26688,
+  18192,
+  1488,
+  28944,
+  16400,
+  7904,
+  35296,
+  22752,
+  10272,
+  37616
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    24,
+    23,
+    23,
+    23
+   ],
+   "pageQuarters": [
+    24,
+    23,
+    24,
+    22
+   ],
+   "pages": [
+    10,
+    9,
+    9,
+    10,
+    9,
+    9,
+    10,
+    9,
+    9,
+    9
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    24,
+    24,
+    24,
+    21
+   ],
+   "pageQuarters": [
+    24,
+    20,
+    27,
+    22
+   ],
+   "pages": [
+    8,
+    10,
+    8,
+    10,
+    10,
+    10,
+    9,
+    8,
+    10,
+    10
+   ],
+   "min": 512,
+   "max": 40592
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192,
+   1648,
+   2912,
+   3216,
+   464,
+   1792,
+   2160,
+   3488,
+   736,
+   1040,
+   2368,
+   3760,
+   1008,
+   1312,
+   2704,
+   4032,
+   256,
+   1712,
+   2976,
+   3280,
+   592,
+   1856,
+   2224,
+   3552,
+   800,
+   1104,
+   2432,
+   3824,
+   48,
+   1376,
+   2768,
+   3072,
+   320,
+   1776,
+   3040,
+   3344,
+   656,
+   1920,
+   2288,
+   3616,
+   864,
+   1168,
+   2496,
+   3888,
+   112,
+   1440,
+   2832,
+   3136,
+   384,
+   1840,
+   2080,
+   3472,
+   720,
+   1984,
+   2352,
+   3680,
+   928,
+   1232,
+   2560,
+   3952,
+   176
+  ],
+  "distinctDiffs": 93,
+  "diffQuarters": [
+   24,
+   23,
+   23,
+   23
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-getbrowser",
+  "change-getbrowser"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-getbrowser",
+   "i": 92
+  },
+  {
+   "seq": 2,
+   "comparison": "change-getbrowser",
+   "i": 92
+  },
+  {
+   "seq": 3,
+   "comparison": "change-getbrowser",
+   "i": 3
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-getbrowser",
+   "i": 3
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-getbrowser",
+   "i": 51
+  },
+  {
+   "seq": 6,
+   "comparison": "change-getbrowser",
+   "i": 51
+  },
+  {
+   "seq": 7,
+   "comparison": "change-getbrowser",
+   "i": 86
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-getbrowser",
+   "i": 86
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-getbrowser",
+   "i": 72
+  },
+  {
+   "seq": 10,
+   "comparison": "change-getbrowser",
+   "i": 72
+  },
+  {
+   "seq": 11,
+   "comparison": "change-getbrowser",
+   "i": 29
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-getbrowser",
+   "i": 29
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-getbrowser",
+   "i": 9
+  },
+  {
+   "seq": 14,
+   "comparison": "change-getbrowser",
+   "i": 9
+  },
+  {
+   "seq": 15,
+   "comparison": "change-getbrowser",
+   "i": 89
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-getbrowser",
+   "i": 89
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-getbrowser",
+   "i": 22
+  },
+  {
+   "seq": 18,
+   "comparison": "change-getbrowser",
+   "i": 22
+  },
+  {
+   "seq": 19,
+   "comparison": "change-getbrowser",
+   "i": 56
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-getbrowser",
+   "i": 56
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-getbrowser",
+   "i": 15
+  },
+  {
+   "seq": 22,
+   "comparison": "change-getbrowser",
+   "i": 15
+  },
+  {
+   "seq": 23,
+   "comparison": "change-getbrowser",
+   "i": 50
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-getbrowser",
+   "i": 50
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-getbrowser",
+   "i": 4
+  },
+  {
+   "seq": 26,
+   "comparison": "change-getbrowser",
+   "i": 4
+  },
+  {
+   "seq": 27,
+   "comparison": "change-getbrowser",
+   "i": 57
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-getbrowser",
+   "i": 57
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-getbrowser",
+   "i": 30
+  },
+  {
+   "seq": 30,
+   "comparison": "change-getbrowser",
+   "i": 30
+  },
+  {
+   "seq": 31,
+   "comparison": "change-getbrowser",
+   "i": 47
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-getbrowser",
+   "i": 47
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-getbrowser",
+   "i": 88
+  },
+  {
+   "seq": 34,
+   "comparison": "change-getbrowser",
+   "i": 88
+  },
+  {
+   "seq": 35,
+   "comparison": "change-getbrowser",
+   "i": 91
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-getbrowser",
+   "i": 91
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-getbrowser",
+   "i": 14
+  },
+  {
+   "seq": 38,
+   "comparison": "change-getbrowser",
+   "i": 14
+  },
+  {
+   "seq": 39,
+   "comparison": "change-getbrowser",
+   "i": 43
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-getbrowser",
+   "i": 43
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-getbrowser",
+   "i": 82
+  },
+  {
+   "seq": 42,
+   "comparison": "change-getbrowser",
+   "i": 82
+  },
+  {
+   "seq": 43,
+   "comparison": "change-getbrowser",
+   "i": 35
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-getbrowser",
+   "i": 35
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-getbrowser",
+   "i": 19
+  },
+  {
+   "seq": 46,
+   "comparison": "change-getbrowser",
+   "i": 19
+  },
+  {
+   "seq": 47,
+   "comparison": "change-getbrowser",
+   "i": 24
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-getbrowser",
+   "i": 24
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-getbrowser",
+   "i": 31
+  },
+  {
+   "seq": 50,
+   "comparison": "change-getbrowser",
+   "i": 31
+  },
+  {
+   "seq": 51,
+   "comparison": "change-getbrowser",
+   "i": 67
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-getbrowser",
+   "i": 67
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-getbrowser",
+   "i": 49
+  },
+  {
+   "seq": 54,
+   "comparison": "change-getbrowser",
+   "i": 49
+  },
+  {
+   "seq": 55,
+   "comparison": "change-getbrowser",
+   "i": 13
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-getbrowser",
+   "i": 13
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-getbrowser",
+   "i": 27
+  },
+  {
+   "seq": 58,
+   "comparison": "change-getbrowser",
+   "i": 27
+  },
+  {
+   "seq": 59,
+   "comparison": "change-getbrowser",
+   "i": 66
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-getbrowser",
+   "i": 66
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-getbrowser",
+   "i": 38
+  },
+  {
+   "seq": 62,
+   "comparison": "change-getbrowser",
+   "i": 38
+  },
+  {
+   "seq": 63,
+   "comparison": "change-getbrowser",
+   "i": 73
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-getbrowser",
+   "i": 73
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-getbrowser",
+   "i": 6
+  },
+  {
+   "seq": 66,
+   "comparison": "change-getbrowser",
+   "i": 6
+  },
+  {
+   "seq": 67,
+   "comparison": "change-getbrowser",
+   "i": 80
+  },
+  {
+   "seq": 68,
+   "comparison": "aa-getbrowser",
+   "i": 80
+  },
+  {
+   "seq": 69,
+   "comparison": "aa-getbrowser",
+   "i": 39
+  },
+  {
+   "seq": 70,
+   "comparison": "change-getbrowser",
+   "i": 39
+  },
+  {
+   "seq": 71,
+   "comparison": "change-getbrowser",
+   "i": 58
+  },
+  {
+   "seq": 72,
+   "comparison": "aa-getbrowser",
+   "i": 58
+  },
+  {
+   "seq": 73,
+   "comparison": "aa-getbrowser",
+   "i": 69
+  },
+  {
+   "seq": 74,
+   "comparison": "change-getbrowser",
+   "i": 69
+  },
+  {
+   "seq": 75,
+   "comparison": "change-getbrowser",
+   "i": 40
+  },
+  {
+   "seq": 76,
+   "comparison": "aa-getbrowser",
+   "i": 40
+  },
+  {
+   "seq": 77,
+   "comparison": "aa-getbrowser",
+   "i": 36
+  },
+  {
+   "seq": 78,
+   "comparison": "change-getbrowser",
+   "i": 36
+  },
+  {
+   "seq": 79,
+   "comparison": "change-getbrowser",
+   "i": 60
+  },
+  {
+   "seq": 80,
+   "comparison": "aa-getbrowser",
+   "i": 60
+  },
+  {
+   "seq": 81,
+   "comparison": "aa-getbrowser",
+   "i": 34
+  },
+  {
+   "seq": 82,
+   "comparison": "change-getbrowser",
+   "i": 34
+  },
+  {
+   "seq": 83,
+   "comparison": "change-getbrowser",
+   "i": 1
+  },
+  {
+   "seq": 84,
+   "comparison": "aa-getbrowser",
+   "i": 1
+  },
+  {
+   "seq": 85,
+   "comparison": "aa-getbrowser",
+   "i": 28
+  },
+  {
+   "seq": 86,
+   "comparison": "change-getbrowser",
+   "i": 28
+  },
+  {
+   "seq": 87,
+   "comparison": "change-getbrowser",
+   "i": 62
+  },
+  {
+   "seq": 88,
+   "comparison": "aa-getbrowser",
+   "i": 62
+  },
+  {
+   "seq": 89,
+   "comparison": "aa-getbrowser",
+   "i": 63
+  },
+  {
+   "seq": 90,
+   "comparison": "change-getbrowser",
+   "i": 63
+  },
+  {
+   "seq": 91,
+   "comparison": "change-getbrowser",
+   "i": 61
+  },
+  {
+   "seq": 92,
+   "comparison": "aa-getbrowser",
+   "i": 61
+  },
+  {
+   "seq": 93,
+   "comparison": "aa-getbrowser",
+   "i": 79
+  },
+  {
+   "seq": 94,
+   "comparison": "change-getbrowser",
+   "i": 79
+  },
+  {
+   "seq": 95,
+   "comparison": "change-getbrowser",
+   "i": 18
+  },
+  {
+   "seq": 96,
+   "comparison": "aa-getbrowser",
+   "i": 18
+  },
+  {
+   "seq": 97,
+   "comparison": "aa-getbrowser",
+   "i": 23
+  },
+  {
+   "seq": 98,
+   "comparison": "change-getbrowser",
+   "i": 23
+  },
+  {
+   "seq": 99,
+   "comparison": "change-getbrowser",
+   "i": 41
+  },
+  {
+   "seq": 100,
+   "comparison": "aa-getbrowser",
+   "i": 41
+  },
+  {
+   "seq": 101,
+   "comparison": "aa-getbrowser",
+   "i": 93
+  },
+  {
+   "seq": 102,
+   "comparison": "change-getbrowser",
+   "i": 93
+  },
+  {
+   "seq": 103,
+   "comparison": "change-getbrowser",
+   "i": 37
+  },
+  {
+   "seq": 104,
+   "comparison": "aa-getbrowser",
+   "i": 37
+  },
+  {
+   "seq": 105,
+   "comparison": "aa-getbrowser",
+   "i": 46
+  },
+  {
+   "seq": 106,
+   "comparison": "change-getbrowser",
+   "i": 46
+  },
+  {
+   "seq": 107,
+   "comparison": "change-getbrowser",
+   "i": 21
+  },
+  {
+   "seq": 108,
+   "comparison": "aa-getbrowser",
+   "i": 21
+  },
+  {
+   "seq": 109,
+   "comparison": "aa-getbrowser",
+   "i": 11
+  },
+  {
+   "seq": 110,
+   "comparison": "change-getbrowser",
+   "i": 11
+  },
+  {
+   "seq": 111,
+   "comparison": "change-getbrowser",
+   "i": 48
+  },
+  {
+   "seq": 112,
+   "comparison": "aa-getbrowser",
+   "i": 48
+  },
+  {
+   "seq": 113,
+   "comparison": "aa-getbrowser",
+   "i": 84
+  },
+  {
+   "seq": 114,
+   "comparison": "change-getbrowser",
+   "i": 84
+  },
+  {
+   "seq": 115,
+   "comparison": "change-getbrowser",
+   "i": 8
+  },
+  {
+   "seq": 116,
+   "comparison": "aa-getbrowser",
+   "i": 8
+  },
+  {
+   "seq": 117,
+   "comparison": "aa-getbrowser",
+   "i": 87
+  },
+  {
+   "seq": 118,
+   "comparison": "change-getbrowser",
+   "i": 87
+  },
+  {
+   "seq": 119,
+   "comparison": "change-getbrowser",
+   "i": 55
+  },
+  {
+   "seq": 120,
+   "comparison": "aa-getbrowser",
+   "i": 55
+  },
+  {
+   "seq": 121,
+   "comparison": "aa-getbrowser",
+   "i": 52
+  },
+  {
+   "seq": 122,
+   "comparison": "change-getbrowser",
+   "i": 52
+  },
+  {
+   "seq": 123,
+   "comparison": "change-getbrowser",
+   "i": 70
+  },
+  {
+   "seq": 124,
+   "comparison": "aa-getbrowser",
+   "i": 70
+  },
+  {
+   "seq": 125,
+   "comparison": "aa-getbrowser",
+   "i": 54
+  },
+  {
+   "seq": 126,
+   "comparison": "change-getbrowser",
+   "i": 54
+  },
+  {
+   "seq": 127,
+   "comparison": "change-getbrowser",
+   "i": 90
+  },
+  {
+   "seq": 128,
+   "comparison": "aa-getbrowser",
+   "i": 90
+  },
+  {
+   "seq": 129,
+   "comparison": "aa-getbrowser",
+   "i": 74
+  },
+  {
+   "seq": 130,
+   "comparison": "change-getbrowser",
+   "i": 74
+  },
+  {
+   "seq": 131,
+   "comparison": "change-getbrowser",
+   "i": 71
+  },
+  {
+   "seq": 132,
+   "comparison": "aa-getbrowser",
+   "i": 71
+  },
+  {
+   "seq": 133,
+   "comparison": "aa-getbrowser",
+   "i": 53
+  },
+  {
+   "seq": 134,
+   "comparison": "change-getbrowser",
+   "i": 53
+  },
+  {
+   "seq": 135,
+   "comparison": "change-getbrowser",
+   "i": 7
+  },
+  {
+   "seq": 136,
+   "comparison": "aa-getbrowser",
+   "i": 7
+  },
+  {
+   "seq": 137,
+   "comparison": "aa-getbrowser",
+   "i": 33
+  },
+  {
+   "seq": 138,
+   "comparison": "change-getbrowser",
+   "i": 33
+  },
+  {
+   "seq": 139,
+   "comparison": "change-getbrowser",
+   "i": 81
+  },
+  {
+   "seq": 140,
+   "comparison": "aa-getbrowser",
+   "i": 81
+  },
+  {
+   "seq": 141,
+   "comparison": "aa-getbrowser",
+   "i": 68
+  },
+  {
+   "seq": 142,
+   "comparison": "change-getbrowser",
+   "i": 68
+  },
+  {
+   "seq": 143,
+   "comparison": "change-getbrowser",
+   "i": 25
+  },
+  {
+   "seq": 144,
+   "comparison": "aa-getbrowser",
+   "i": 25
+  },
+  {
+   "seq": 145,
+   "comparison": "aa-getbrowser",
+   "i": 78
+  },
+  {
+   "seq": 146,
+   "comparison": "change-getbrowser",
+   "i": 78
+  },
+  {
+   "seq": 147,
+   "comparison": "change-getbrowser",
+   "i": 44
+  },
+  {
+   "seq": 148,
+   "comparison": "aa-getbrowser",
+   "i": 44
+  },
+  {
+   "seq": 149,
+   "comparison": "aa-getbrowser",
+   "i": 83
+  },
+  {
+   "seq": 150,
+   "comparison": "change-getbrowser",
+   "i": 83
+  },
+  {
+   "seq": 151,
+   "comparison": "change-getbrowser",
+   "i": 32
+  },
+  {
+   "seq": 152,
+   "comparison": "aa-getbrowser",
+   "i": 32
+  },
+  {
+   "seq": 153,
+   "comparison": "aa-getbrowser",
+   "i": 20
+  },
+  {
+   "seq": 154,
+   "comparison": "change-getbrowser",
+   "i": 20
+  },
+  {
+   "seq": 155,
+   "comparison": "change-getbrowser",
+   "i": 10
+  },
+  {
+   "seq": 156,
+   "comparison": "aa-getbrowser",
+   "i": 10
+  },
+  {
+   "seq": 157,
+   "comparison": "aa-getbrowser",
+   "i": 42
+  },
+  {
+   "seq": 158,
+   "comparison": "change-getbrowser",
+   "i": 42
+  },
+  {
+   "seq": 159,
+   "comparison": "change-getbrowser",
+   "i": 75
+  },
+  {
+   "seq": 160,
+   "comparison": "aa-getbrowser",
+   "i": 75
+  },
+  {
+   "seq": 161,
+   "comparison": "aa-getbrowser",
+   "i": 2
+  },
+  {
+   "seq": 162,
+   "comparison": "change-getbrowser",
+   "i": 2
+  },
+  {
+   "seq": 163,
+   "comparison": "change-getbrowser",
+   "i": 45
+  },
+  {
+   "seq": 164,
+   "comparison": "aa-getbrowser",
+   "i": 45
+  },
+  {
+   "seq": 165,
+   "comparison": "aa-getbrowser",
+   "i": 77
+  },
+  {
+   "seq": 166,
+   "comparison": "change-getbrowser",
+   "i": 77
+  },
+  {
+   "seq": 167,
+   "comparison": "change-getbrowser",
+   "i": 17
+  },
+  {
+   "seq": 168,
+   "comparison": "aa-getbrowser",
+   "i": 17
+  },
+  {
+   "seq": 169,
+   "comparison": "aa-getbrowser",
+   "i": 65
+  },
+  {
+   "seq": 170,
+   "comparison": "change-getbrowser",
+   "i": 65
+  },
+  {
+   "seq": 171,
+   "comparison": "change-getbrowser",
+   "i": 16
+  },
+  {
+   "seq": 172,
+   "comparison": "aa-getbrowser",
+   "i": 16
+  },
+  {
+   "seq": 173,
+   "comparison": "aa-getbrowser",
+   "i": 76
+  },
+  {
+   "seq": 174,
+   "comparison": "change-getbrowser",
+   "i": 76
+  },
+  {
+   "seq": 175,
+   "comparison": "change-getbrowser",
+   "i": 5
+  },
+  {
+   "seq": 176,
+   "comparison": "aa-getbrowser",
+   "i": 5
+  },
+  {
+   "seq": 177,
+   "comparison": "aa-getbrowser",
+   "i": 12
+  },
+  {
+   "seq": 178,
+   "comparison": "change-getbrowser",
+   "i": 12
+  },
+  {
+   "seq": 179,
+   "comparison": "change-getbrowser",
+   "i": 59
+  },
+  {
+   "seq": 180,
+   "comparison": "aa-getbrowser",
+   "i": 59
+  },
+  {
+   "seq": 181,
+   "comparison": "aa-getbrowser",
+   "i": 26
+  },
+  {
+   "seq": 182,
+   "comparison": "change-getbrowser",
+   "i": 26
+  },
+  {
+   "seq": 183,
+   "comparison": "change-getbrowser",
+   "i": 85
+  },
+  {
+   "seq": 184,
+   "comparison": "aa-getbrowser",
+   "i": 85
+  },
+  {
+   "seq": 185,
+   "comparison": "aa-getbrowser",
+   "i": 64
+  },
+  {
+   "seq": 186,
+   "comparison": "change-getbrowser",
+   "i": 64
+  }
+ ],
+ "base": "371e7aea5c0c88ba67ad1073750ad462671ade76",
+ "head": "24af1bcbf59a620351b5ced69b33c4f719f5612f",
+ "reduction": 0.02,
+ "reads": [
+  "margin",
+  "reduction"
+ ],
+ "recordsSpread": false,
+ "declared": "get-browser: one bodyless GET at a time per connection to the staged API route, with the request-cost probe's seven Firefox navigation header lines. This exercises the byte matches on a short answer. Read for the +1% margin with no floor and a 2% smallest worthwhile reduction in cycles per request.",
+ "plan": "e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348",
+ "inputs": "c181d3afa506dad2aab6cd721d9f36eae540ab335913ee2266e1cb54e7382b0d",
+ "sized": {
+  "from": "4587b81e-b4bd-41f2-be3f-bd8cf6df8c2b",
+  "K": 93,
+  "models": [
+   "normal",
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "normal",
+    "failing": 3847,
+    "rank": 55
+   },
+   {
+    "model": "smoothed",
+    "failing": 8833,
+    "rank": 55
+   }
+  ],
+  "model": "Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz"
+ },
+ "request": {
+  "path": "/baseline11?a=1&b=2",
+  "batch": 1,
+  "headers": [
+   "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+   "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+   "Accept-Language: en-US,en;q=0.5",
+   "Accept-Encoding: gzip, deflate, br, zstd",
+   "Sec-Fetch-Dest: document",
+   "Sec-Fetch-Mode: navigate",
+   "Sec-Fetch-Site: none"
+  ]
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release --features own-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

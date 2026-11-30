@@ -1,0 +1,13 @@
+sizing: K = 5: smoothed 122412 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: smoothed 135424 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: smoothed 146600 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: smoothed 56017 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: smoothed 67129 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: smoothed 77739 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: smoothed 25170 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: smoothed 31027 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: smoothed 8854 (the 10th) failing draws of 200000, against at most 10000
+sizing from pilot-pagebrowser of run 4a510ade-cdc1-4d19-ba88-81e4fa87d5be (plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 0.174, p 0.061; Spearman's correlation with run order rho 0.034, p 0.734; zero inside -0.04% to +0.28%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 0.77%; Shapiro-Wilk p 0.046, Anderson-Darling p 0.222; models kept: smoothed
+K = 13, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): smoothed 8854 (the 10th); at the K's before it: 10: smoothed 77739 (the 9th); 11: smoothed 25170 (the 9th); 12: smoothed 31027 (the 10th)

@@ -1,0 +1,8 @@
+comparison change-pagebrowser placement 13 workload pagebrowser
+A base-p26176 2878a896195907684cd4c4406b64df685f085b043cf82591db71210da8c0e556
+B head-p26176 119574d44f630a0e7bb25f91f3ffb28a54738474f4cabac424dda1f05abec42d
+run 2781fc92-89cd-492f-9d56-ec48f2a51388
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 14
+started 2026-11-29T16:27:22Z
+ended 2026-11-29T16:28:40Z

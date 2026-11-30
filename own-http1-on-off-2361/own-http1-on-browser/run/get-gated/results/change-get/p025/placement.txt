@@ -1,0 +1,8 @@
+comparison change-get placement 25 workload get
+A base-p11072 e89a54ce5b7bee446d34677d4bccdf0d5cf4f31c5cab5d98999b2ac89d84b081
+B head-p11072 7a54af450688704a16ae84b97a61d5edfcd618cdf9878ea079f671186d921cf3
+run 3b2a0067-2159-45aa-95e7-13ffcb8990b4
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 42
+started 2026-11-29T19:58:11Z
+ended 2026-11-29T19:59:28Z

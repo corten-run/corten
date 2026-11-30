@@ -1,0 +1,8 @@
+comparison change-pagebrowser placement 10 workload pagebrowser
+A base-p30992 4d373a682dbf9775aeda0d66355c341cddec95fab7402f2d1ebf367c600fd1d3
+B head-p30992 d9fb4ed1d616f7fff77b76d621cc9ca6f015bb1a080dfadf31f2b7c0114166bf
+run 2781fc92-89cd-492f-9d56-ec48f2a51388
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 23
+started 2026-11-29T16:39:01Z
+ended 2026-11-29T16:40:18Z

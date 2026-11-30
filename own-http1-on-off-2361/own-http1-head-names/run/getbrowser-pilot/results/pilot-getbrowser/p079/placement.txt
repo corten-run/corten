@@ -1,0 +1,8 @@
+comparison pilot-getbrowser placement 79 workload getbrowser
+A base-p18912 aed739ed597e9aca66509f16a70263484c35f38923a05dafe93b01da2d6830ff
+B base-p5360 8f3cc565e5b0cae114cc27cc23228a60d9ed178c3ec65590429e6691c9ea50bd
+run 4587b81e-b4bd-41f2-be3f-bd8cf6df8c2b
+plan e475d20fb874094da543d0ed72e1a5785ac52d0d495a54a8b27a7a7bfc94a348
+seq 1
+started 2026-11-29T09:31:00Z
+ended 2026-11-29T09:32:18Z

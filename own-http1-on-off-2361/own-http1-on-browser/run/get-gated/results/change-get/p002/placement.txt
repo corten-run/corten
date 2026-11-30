@@ -1,0 +1,8 @@
+comparison change-get placement 2 workload get
+A base-p15120 b17f2c96356ce43445ca2debdec6f98588ba73dc5c89e02d9c598b18f166659b
+B head-p15120 3c09a46586bb33acd3b69fa06c134dfb6759ab3b4555aa43ed2665e86c0afeeb
+run 3b2a0067-2159-45aa-95e7-13ffcb8990b4
+plan 6bcb895ba4f4730e7a8ed81cbf9a96c3512a088da57fdde629ad3666b5f6643a
+seq 6
+started 2026-11-29T19:11:42Z
+ended 2026-11-29T19:12:59Z
