@@ -508,10 +508,13 @@ pub(crate) fn write(
         return Err(Unsendable);
     }
     let start = out.len();
+    let sent = final_status(status, asked.http11);
     let mut keep_alive = asked.keep_alive;
     let mut version = version;
     if !asked.http11 {
-        keep_alive = http10_headers(headers, version, status, body, asked)?;
+        if sent == status {
+            keep_alive = http10_headers(headers, version, status, body, asked)?;
+        }
         version = Version::HTTP_10;
     } else if !keep_alive && !headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "close")) {
         headers.append(header::CONNECTION, HeaderValue::from_static("close"));
@@ -519,7 +522,6 @@ pub(crate) fn write(
     let mut body = body;
     let mut wrote_len = false;
     let mut last = !keep_alive;
-    let sent = final_status(status, asked.http11);
     if sent != status {
         headers.clear();
         body = Known::Nothing;

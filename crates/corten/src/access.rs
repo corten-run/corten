@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::h1::head::{final_status, OwnHttp10};
-use crate::http::{Method, Request};
+use crate::http::{Method, Request, Version};
 use http::Response;
 
 #[derive(Clone)]
@@ -72,7 +72,7 @@ pub(crate) fn answer(
         });
     }
     let access = Access::start(&req);
-    let sends_101 = req.extensions().get::<OwnHttp10>().is_none();
+    let sends_101 = req.version() != Version::HTTP_10 || req.extensions().get::<OwnHttp10>().is_none();
     let (native_offer, native_connect) = if req.method() == Method::GET {
         (req.extensions().get::<crate::upgrade::Native>().is_some(), false)
     } else {

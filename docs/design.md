@@ -14130,15 +14130,17 @@ rules something out.
     cases in `tests/h1_fuzz.rs`. A final informational status returns an HTTP/1.0 500, including
     an unrequested `101` (hyper sends the `101` and closes, or writes an HTTP/1.1 500 for another
     informational status); `http_1_0_does_not_send_a_switch_or_an_interim_answer` holds both.
+    The substituted 500 discards the original headers without validating `Content-Length`.
     A marker kept from another request does not change the HTTP/1.0 refusal or stop its access
     event: no switch check runs for that 101, so the event is written with the encoder's 500.
     An app-authored HTTP/2 reply without a keep-alive token goes out as HTTP/1.0 and closes here;
     hyper rewrites its version but can reuse the socket without the token.
     `http_1_0_normalizes_an_application_response` holds that difference (RFC 9112 9.3).
-    A supplied `Content-Length` has to be decimal regardless of the response status (RFC 9110
-    8.6). `HEAD` and `304` lengths describe the representation, not the bytes sent. A `204` cannot
-    carry a length, and an explicit length on a sized body that is sent must match the bytes
-    the encoder will write. Hyper can write the app's line as given; the tests
+    A supplied `Content-Length` on an answer that is not replaced has to be decimal regardless
+    of the response status (RFC 9110 8.6). `HEAD` and `304` lengths describe the representation,
+    not the bytes sent. A `204` cannot carry a length, and an explicit length on a sized body
+    that is sent must match the bytes the encoder will write. Hyper can write the app's line as
+    given; the tests
     `http_1_0_does_not_advertise_a_length_it_cannot_send` and
     `http_1_0_length_metadata_is_decimal_without_counting_absent_content` hold those differences.
 
@@ -14299,9 +14301,11 @@ rules something out.
     the protocol as hyper's builder names it. It is not an environment variable, which an app's
     author could not see in the app's code or test, nor a Cargo feature, which would give one
     workspace two servers to test and a dependency the power to turn it on. With it off a
-    connection takes one more branch when it is accepted and nothing more a request: the same
-    path through hyper, and byte-identical answers from the kit's nineteen requests. The
-    compiled program is not the same, though, and with the switch off the kit counts between 2
+    connection takes one more branch when it is accepted. Hyper still serves every request.
+    When access logging is enabled, the access stage also compares the request's version and
+    looks for the own-connection marker only on HTTP/1.0 requests. The original comparison,
+    before this logging change, found byte-identical answers from the kit's nineteen requests. The
+    compiled program was not the same, though, and with the switch off the kit counted between 2
     instructions a request fewer than `main` and 6 more (10,589 and 10,587 on the shortest
     request, 33,214 and 33,220 on the page; allocations the same; of the bytes an idle
     connection holds, no median of three readings more than 1 byte from `main`'s), 0.02% of a

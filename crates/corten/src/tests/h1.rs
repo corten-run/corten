@@ -731,6 +731,27 @@ async fn http_1_0_does_not_send_a_switch_or_an_interim_answer() {
     hyper.stop().await;
 }
 
+#[cfg(feature = "log")]
+#[tokio::test]
+async fn http_1_0_discards_a_malformed_length_on_an_informational_answer() {
+    let lines = Lines(Arc::default());
+    let _logging = log_to(&lines);
+    let table = Table::new()
+        .route("/interim", get(|| async { (StatusCode::PROCESSING, [(header::CONTENT_LENGTH, "abc")]) }))
+        .route("/switch", get(|| async { (StatusCode::SWITCHING_PROTOCOLS, [(header::CONTENT_LENGTH, "abc")]) }));
+    let own = Served::start(App::new(Routes::from(table)).access_log(true), true).await;
+    for path in ["/interim", "/switch"] {
+        let request = format!("GET {path} HTTP/1.0\r\n{HOST}connection: keep-alive\r\n\r\n{}", last());
+        let got = dateless(&own.closed(request).await);
+        let log = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
+        let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
+        assert_eq!(events.len(), 1, "{path}: {log}");
+        assert!(events[0].contains(&format!("path=\"{path}\"")) && events[0].contains("status=500 bytes=0"), "{log}");
+        assert_eq!(got, "HTTP/1.0 500 Internal Server Error\r\ncontent-length: 0\r\ndate: -\r\n\r\n", "{path}");
+    }
+    own.stop().await;
+}
+
 #[test]
 fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
     use crate::h1::head::{write, Asked, Coding, Known};
@@ -775,21 +796,34 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
     }
 }
 
-/// An app-authored success does not open a tunnel for HTTP/1.0 on the own connection.
+/// Neither an app-authored success nor a 101 opens a tunnel for HTTP/1.0 on the own connection.
 #[tokio::test]
 async fn http_1_0_connect_is_refused_without_switching() {
-    let tunnel = crate::router::any(|mut req: Request<Body>| async move {
-        relay(&mut req);
-        StatusCode::OK
-    });
-    let table = Table::new().route("/tunnel", tunnel);
-    let own = Served::start(App::new(Routes::from(table)), true).await;
-    let got = dateless(&own.closed(format!("CONNECT /tunnel HTTP/1.0\r\n{HOST}\r\nthrough")).await);
-    assert!(got.starts_with("HTTP/1.0 501 Not Implemented\r\n"), "{got}");
-    assert!(got.contains("\r\ncache-control: private, no-store\r\n"), "{got}");
-    let (head, rest) = got.split_once("\r\n\r\n").unwrap();
-    assert!(head.contains("\r\ncontent-length: 0") && rest.is_empty(), "{got}");
-    own.stop().await;
+    #[cfg(feature = "log")]
+    let lines = Lines(Arc::default());
+    #[cfg(feature = "log")]
+    let _logging = log_to(&lines);
+    for status in [StatusCode::OK, StatusCode::SWITCHING_PROTOCOLS] {
+        let tunnel = crate::router::any(move |mut req: Request<Body>| async move {
+            assert!(hyper::upgrade::on(&mut req).await.is_err());
+            status
+        });
+        let table = Table::new().route("/tunnel", tunnel);
+        let own = Served::start(App::new(Routes::from(table)).access_log(true), true).await;
+        let got = dateless(&own.closed(format!("CONNECT /tunnel HTTP/1.0\r\n{HOST}\r\nthrough")).await);
+        assert!(got.starts_with("HTTP/1.0 501 Not Implemented\r\n"), "{status}: {got}");
+        assert!(got.contains("\r\ncache-control: private, no-store\r\n"), "{status}: {got}");
+        let (head, rest) = got.split_once("\r\n\r\n").unwrap();
+        assert!(head.lines().any(|line| line == "content-length: 0") && rest.is_empty(), "{status}: {got}");
+        own.stop().await;
+        #[cfg(feature = "log")]
+        {
+            let log = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
+            let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
+            assert_eq!(events.len(), 1, "{status}: {log}");
+            assert!(events[0].contains("path=\"/tunnel\"") && events[0].contains("status=501 bytes=0"), "{status}: {log}");
+        }
+    }
 }
 
 #[tokio::test]

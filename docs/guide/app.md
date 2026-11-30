@@ -227,12 +227,14 @@ fixed-length reply, `HEAD`, or a reply with no content can leave the connection 
 reply also says `keep-alive` and does not say `close`. Corten adds the token to an app-authored
 HTTP/1.1 reply when the connection can still be kept; a reply authored with another version
 has to supply it. An HTTP/1.0 reply with a non-decimal `Content-Length` is refused before its
-head is sent. Decimal lengths on `HEAD` and `304` describe the representation, not the bytes on
-the wire. Neither chunked coding nor trailers are sent on HTTP/1.0. `Host` may be absent, but
-is checked when supplied. A fixed-length request body is read normally and `Transfer-Encoding`
-is refused with 400. `Expect: 100-continue` and `Upgrade` have no effect, and a final `101`
+head is sent, unless Corten replaces the reply and discards the original headers. Decimal
+lengths on `HEAD` and `304` describe the representation, not the bytes on the wire. Neither
+chunked coding nor trailers are sent on HTTP/1.0. `Host` may be absent, but is checked when
+supplied. A fixed-length request body is read normally and `Transfer-Encoding` is refused with
+400. `Expect: 100-continue` and `Upgrade` have no effect, and a final informational answer
 becomes an empty `500`. A parser refusal uses the last accepted request's version, or HTTP/1.1
-if there has been none. A successful `CONNECT` is replaced by an HTTP/1.0 `501`, not a tunnel.
+if there has been none. A `CONNECT` answered with `2xx` or `101` is replaced by an HTTP/1.0
+`501`, not a tunnel.
 
 A request's body is read as hyper reads one. A `Content-Length` is that many bytes, and a
 `Transfer-Encoding` that ends in `chunked` is chunks, with their extensions passed over and
