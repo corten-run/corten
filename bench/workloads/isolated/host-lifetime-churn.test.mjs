@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import childProcess, { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { storageLimits } from "./host-durable-writer.mjs";
 import { beginLifetime, captureBrowserParticipant, inspectBrowserParticipants, processIdentity } from "./host-lifetime.mjs";
@@ -640,9 +641,127 @@ test("an earlier sampling fault does not hide a later executable proof failure",
   assert.throws(f.proof, { code: "ENOENT" });
 });
 
+test("Browser final hash handles a connected watchdog fault before publishing proof", { skip: process.platform !== "linux", timeout: 10000 }, async (t) => {
+  const revoke = new AbortController(), f = await fixture(t, [], true, undefined, 0, false, null, undefined, revoke.signal);
+  const exec = childProcess.execFileSync, launch = childProcess.spawn;
+  let watchdogClosed, hashClosed, heldAtRevocation = 0, settled = 0;
+  function watchdog() {
+    assert.equal(watchdogClosed, undefined);
+    const child = launch(process.execPath, ["-e", "process.stdout.write('F')"], { stdio: ["ignore", "pipe", "ignore"] });
+    watchdogClosed = once(child, "close");
+    child.stdout.once("data", (bytes) => {
+      assert.equal(String(bytes), "F"); heldAtRevocation = f.held.size;
+      revoke.abort();
+    });
+  }
+  t.mock.method(childProcess, "execFileSync", (file, args, options) => {
+    if (args[1] === "--hash-open-executables") watchdog();
+    return exec(file, args, options);
+  });
+  t.mock.method(childProcess, "spawn", (file, args, options) => {
+    assert.equal(args[1], "--hash-open-executables");
+    // A real, still-running hash stand-in with the same inherited descriptor.
+    const child = launch(file, ["-e", "require('node:fs').fstatSync(3); process.stdin.resume(); process.stdout.write('ready'); setInterval(() => {}, 1000)"],
+      { ...options, timeout: 5000, killSignal: "SIGKILL" });
+    hashClosed = once(child, "close");
+    child.stdout.once("data", () => watchdog());
+    return child;
+  });
+  syncBuiltinESMExports();
+  const outcome = await f.finish(false, () => { settled++; }).catch((error) => error);
+  const watchdogExit = await watchdogClosed;
+  assert.match(outcome?.message ?? outcome?.status, /cancelled during storage drain/);
+  assert.deepEqual(watchdogExit, [0, null]);
+  assert.deepEqual(await hashClosed, [null, "SIGKILL"]);
+  assert.equal(heldAtRevocation, 1);
+  assert.equal(f.held.size, 0); assert.equal(settled, 0);
+  assert.throws(f.proof, { code: "ENOENT" });
+  assert.equal(f.hasTerminal(), false); assert.notEqual(f.removed, true);
+});
+
+for (const browser of [true, false]) test(`final executable helper budget: ${browser ? "Browser" : "Catalog"}`, async (t) => {
+  const f = await fixture(t, [], browser, undefined, 0, !browser);
+  const timeouts = [];
+  if (browser) {
+    const set = globalThis.setTimeout, launch = childProcess.spawn;
+    let hashing = false;
+    t.mock.method(childProcess, "spawn", (file, args, options) => {
+      assert.equal(args[1], "--hash-open-executables"); hashing = true;
+      return launch(file, args, options);
+    });
+    syncBuiltinESMExports();
+    t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+      if (hashing) timeouts.push(ms);
+      return set(callback, ms, ...args);
+    });
+    assert.equal((await f.finish()).status, "verified");
+    assert.equal(f.proof().executables[0].sha256, createHash("sha256").update("original executable").digest("hex"));
+  } else {
+    const exec = childProcess.execFileSync;
+    t.mock.method(childProcess, "execFileSync", (file, args, options) => {
+      if (args[1] === "--hash-open-executables") { timeouts.push(options.timeout); throw missing("ETIMEDOUT"); }
+      return exec(file, args, options);
+    });
+    syncBuiltinESMExports();
+    await assert.rejects(f.finish, { message: "host-executable-proof-incomplete: executable-hash-helper: ETIMEDOUT" });
+    assert.throws(f.proof, { code: "ENOENT" });
+  }
+  assert.deepEqual(timeouts, [browser ? 300_000 : 30_000]);
+  assert.equal(f.held.size, 0);
+});
+
+for (const mode of ["timeout then close", "late success", "no close"]) test(`Browser final hash cutoff: ${mode}`, { timeout: 3000 }, async (t) => {
+  const f = await fixture(t, [], true);
+  const timers = new Map(), set = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    if (ms === 300_000 || ms === 5_000) { timers.set(ms, callback); return; }
+    return set(callback, ms, ...args);
+  });
+  const started = Promise.withResolvers(), child = new EventEmitter();
+  const { stdin, stdout } = Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), pid: 1, unref() {} });
+  stdin.unref = stdout.unref = () => {};
+  const kills = []; child.kill = (signal) => kills.push(signal);
+  let input = "", finished = false, settled = 0;
+  stdin.on("data", (bytes) => { input += bytes; });
+  t.mock.method(childProcess, "spawn", (_file, args, options) => {
+    assert.equal(args[1], "--hash-open-executables");
+    assert.ok(f.held.has(options.stdio[3]));
+    started.resolve(); return child;
+  });
+  syncBuiltinESMExports();
+  const completion = f.finish(false, () => { settled++; }).finally(() => { finished = true; });
+  const failure = assert.rejects(completion, { message: mode === "no close" ? "Browser executable hash helper did not close"
+    : "host-executable-proof-incomplete: executable-hash-helper: ETIMEDOUT" });
+  await started.promise;
+  f.clock += 300_000;
+  if (mode === "late success") {
+    stdout.write(JSON.stringify(JSON.parse(input).map((row) => ({ ...row, sha256: createHash("sha256").update("original executable").digest("hex") }))));
+    child.emit("close", 0, null);
+  } else {
+    timers.get(300_000)();
+    await Promise.resolve();
+    assert.deepEqual(kills, ["SIGKILL"]); assert.equal(finished, false); assert.equal(f.held.size, 1);
+    assert.equal(f.hasTerminal(), false);
+    if (mode === "no close") { f.clock += 5_000; timers.get(5_000)(); }
+    else child.emit("close", null, "SIGKILL");
+  }
+  await failure;
+  assert.equal(f.held.size, 0); assert.throws(f.proof, { code: "ENOENT" });
+  if (mode === "no close") child.emit("close", null, "SIGKILL");
+  assert.equal(f.hasTerminal(), mode !== "no close"); assert.equal(settled, mode === "no close" ? 0 : 1);
+});
+
 for (const [fault, operation, code] of [["failHash", "executable-hash-helper", "EIO"],
   ["failProofWrite", "executable-proof-publish", "ENOSPC"]]) test(`failed lifetime finish retains ${operation} and closes its descriptors`, async (t) => {
-  const f = await fixture(t, [], true); assert.equal(f.held.size, 1); f[fault] = true;
+  const f = await fixture(t, [], true); assert.equal(f.held.size, 1);
+  if (fault === "failHash") {
+    t.mock.method(childProcess, "spawn", () => {
+      const child = new EventEmitter(); child.unref = () => {};
+      queueMicrotask(() => { child.emit("error", missing("EIO")); child.emit("close", -1, null); });
+      return child;
+    });
+    syncBuiltinESMExports();
+  } else f[fault] = true;
   await assert.rejects(f.finish, { message: `host-executable-proof-incomplete: ${operation}: ${code}` });
   assert.equal(f.held.size, 0); assert.throws(f.proof, { code: "ENOENT" });
   assert.equal(f.terminal.observerError, "host-executable-proof-incomplete");

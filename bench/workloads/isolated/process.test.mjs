@@ -14,6 +14,42 @@ const plan = (...args) => ({ executable: "node", argv: ["bench/workloads/dispatc
 const sealTask = "browser-01234567-abc", sealImages = ["sha256:" + "a".repeat(64)], sealContainers = ["b".repeat(64)];
 const sealRequest = { type: "browser-executable-seal", task: sealTask, images: sealImages, containers: sealContainers };
 
+for (const mode of ["on time", "timeout", "late completion"]) test(`Browser supervisor checkpoint: ${mode} with separate startup and checkpoint bounds`, { timeout: 3000 }, async (t) => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const entered = Promise.withResolvers(), helper = Promise.withResolvers(), acks = [];
+  const child = fakeChild(() => child.emit("message", sealRequest)), send = child.send;
+  child.send = (message, sent) => {
+    assert.notEqual(message.type, "cancel");
+    if (message.type !== "browser-executable-seal-ack") return send(message, sent);
+    acks.push(message.ok); sent(null);
+    queueMicrotask(() => child.close(0));
+  };
+  t.mock.method(childProcess, "spawn", () => child);
+  const running = supervise(plan("unused"), { cwd, env: {}, log() {}, onBrowserExecutableSeal(_message, signal) {
+    entered.resolve(signal);
+    return helper.promise;
+  } }, { readyMs: 30, browserSealMs: 300, runMs: 5000, stopMs: 50, killMs: 100 });
+  const signal = await entered.promise;
+  now += 31; t.mock.timers.tick(31);
+  const prematureAbort = signal.aborted;
+  if (mode !== "on time") {
+    now += 269;
+    // With no timer dispatch, the monotonic check must still refuse a late success.
+    if (mode === "timeout") t.mock.timers.tick(269);
+  }
+  const abortedAtCutoff = signal.aborted;
+  helper.resolve();
+  const result = await running;
+  assert.equal(prematureAbort, false);
+  assert.equal(abortedAtCutoff, mode === "timeout");
+  assert.deepEqual(acks, [mode === "on time"]);
+  assert.equal(signal.aborted, true);
+  assert.equal(result.terminal, true);
+  assert.equal(result.success, mode === "on time");
+});
+
 test("native Browser checkpoint failures never cancel cleanup and never report success", async (t) => {
   for (const mode of ["ok", "refused", "lost", "timeout", "missing", "duplicate"]) await t.test(mode, async (t) => {
     let calls = 0, cleaned = 0;
@@ -36,7 +72,7 @@ test("native Browser checkpoint failures never cancel cleanup and never report s
       calls++; checkpointSignal = signal; assert.deepEqual(message, sealRequest);
       if (mode === "refused") throw new Error("private refusal");
       if (mode === "timeout") return new Promise((accept) => signal.addEventListener("abort", accept, { once: true }));
-    } }, { readyMs: 250, runMs: 5000, stopMs: 50, killMs: 50 });
+    } }, { readyMs: 250, browserSealMs: 250, runMs: 5000, stopMs: 50, killMs: 50 });
     assert.equal(cleaned, 1); assert.equal(calls, mode === "missing" ? 0 : 1);
     if (checkpointSignal) assert.equal(checkpointSignal.aborted, true);
     assert.equal(result.cancelled || result.forced, false);
@@ -61,7 +97,7 @@ test("Browser checkpoint timeout acknowledges refusal, then joins the helper aft
     const run = supervise(plan("unused"), { cwd, env: {}, log() {}, onBrowserExecutableSeal(_message, checkpointSignal) {
       signal = checkpointSignal;
       return helper;
-    } }, { readyMs: 250, runMs: 5000, stopMs: 50, killMs: 100 }).then((value) => { result = value; return value; });
+    } }, { readyMs: 250, browserSealMs: 250, runMs: 5000, stopMs: 50, killMs: 100 }).then((value) => { result = value; return value; });
     try {
       await cleaned; assert.equal(signal.aborted, true);
       await Promise.resolve();
@@ -74,6 +110,67 @@ test("Browser checkpoint timeout acknowledges refusal, then joins the helper aft
       assert.equal(outcome.error, browserSealRefusal);
     } finally { release(); await run; }
   });
+});
+
+for (const stop of ["runtime deadline", "caller cancellation"]) test(`Browser checkpoint refuses on ${stop} before stop grace`, { timeout: 3000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cancel = new AbortController(), entered = Promise.withResolvers(), helper = Promise.withResolvers();
+  const child = fakeChild(() => child.emit("message", sealRequest)), send = child.send;
+  const messages = [];
+  let cleaned = false, kills = 0, outcome;
+  const kill = child.kill;
+  child.kill = (signal) => { kills++; kill(signal); };
+  child.send = (message, sent) => {
+    if (message.type === "cancel") messages.push("cancel");
+    if (message.type !== "browser-executable-seal-ack") return send(message, sent);
+    messages.push(message.ok); sent(null);
+    queueMicrotask(() => { cleaned = true; child.close(0); });
+  };
+  t.mock.method(childProcess, "spawn", () => child);
+  const deadlines = { readyMs: 30, runMs: 40, stopMs: 120, killMs: 5, browserSealMs: 300 };
+  const running = supervise(plan("unused"), { cwd, env: {}, log() {}, signal: cancel.signal,
+    onBrowserExecutableSeal(_message, signal) { entered.resolve(signal); return helper.promise; },
+  }, deadlines).then((result) => { outcome = result; return result; });
+  const signal = await entered.promise;
+  if (stop === "runtime deadline") t.mock.timers.tick(deadlines.runMs);
+  else cancel.abort();
+  await Promise.resolve();
+  const atStop = { messages: [...messages], aborted: signal.aborted, cleaned, outcome };
+  t.mock.timers.tick(cleaned ? deadlines.killMs - 1 : deadlines.stopMs);
+  await Promise.resolve();
+  assert.equal(outcome, undefined, "runner close does not settle a live checkpoint helper");
+  helper.resolve(); // Even a successful late result must not send another acknowledgement.
+  const result = await running;
+  assert.deepEqual(atStop, { messages: ["cancel", false], aborted: true, cleaned: true, outcome: undefined });
+  assert.deepEqual(messages, ["cancel", false]);
+  assert.equal(kills, 0);
+  assert.equal(result.terminal, true); assert.equal(result.cancelled, true);
+  assert.equal(result.forced, false); assert.equal(result.success, false);
+  assert.equal(result.error, browserSealRefusal);
+  assert.equal(browserSealUnsettled(result), false);
+});
+
+for (const mode of ["on time", "timeout", "late acknowledgement"]) test(`Browser runner's default checkpoint bound: ${mode}`, async (t) => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const channel = new EventEmitter(); channel.connected = true;
+  channel.send = (message, sent) => { assert.deepEqual(message, sealRequest); sent(null); };
+  const running = requestBrowserExecutableSeal(sealTask, sealImages, sealContainers, channel).then(() => true, (error) => {
+    assert.equal(error.message, browserSealRefusal); return false;
+  });
+  now += 30_001; t.mock.timers.tick(30_001);
+  const listeningAfterShortBound = channel.listenerCount("message");
+  if (mode !== "on time") {
+    now += 269_999;
+    if (mode === "timeout") t.mock.timers.tick(269_999);
+  }
+  const listeningAtCutoff = channel.listenerCount("message");
+  channel.emit("message", { type: "browser-executable-seal-ack", ok: true });
+  assert.equal(await running, mode === "on time");
+  assert.equal(listeningAfterShortBound, 1);
+  assert.equal(listeningAtCutoff, mode === "timeout" ? 0 : 1);
+  assert.equal(channel.listenerCount("message") + channel.listenerCount("disconnect"), 0);
 });
 
 test("Browser requests are bounded on a lost ack and release their IPC listeners", async () => {

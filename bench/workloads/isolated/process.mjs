@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-export const limits = Object.freeze({ readyMs: 30000, runMs: 36 * 60 * 60 * 1000, stopMs: 120000, killMs: 5000 });
+export const limits = Object.freeze({ readyMs: 30000, browserSealMs: 5 * 60 * 1000,
+  runMs: 36 * 60 * 60 * 1000, stopMs: 120000, killMs: 5000 });
 const sealRequest = "browser-executable-seal", sealAck = "browser-executable-seal-ack";
 export const browserSealRefusal = "Browser executable cleanup checkpoint unconfirmed";
 export const browserSealTask = (task) => typeof task === "string" && /^browser-[a-f0-9]{8}-[a-f0-9]{3}$/.test(task);
@@ -13,7 +14,7 @@ export function validBrowserSeal(task, images, containers) {
   return browserSealTask(task) && ids(images, 64, /^sha256:[a-f0-9]{64}$/) && ids(containers, 1024, /^[a-f0-9]{64}$/);
 }
 
-export function requestBrowserExecutableSeal(task, images, containers, channel = process, timeout = limits.readyMs) {
+export function requestBrowserExecutableSeal(task, images, containers, channel = process, timeout = limits.browserSealMs) {
   return new Promise((resolve, reject) => {
     const deadline = performance.now() + timeout;
     const refuse = () => finish(false);
@@ -48,15 +49,17 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
     let child, ready = false, settled = false, cancelled = false, forced = false, error = null, exited = false;
     let code = null, exitSignal = null, timer, stopTimer, killTimer, setupTimer, pendingTerminal;
     let started = false, sealController, sealComplete = false, sealTimer, sealJoinTimer, sealJoinCutoff, sealTerminal;
-    let sealPending = false;
+    let sealPending = false, acknowledgeSeal;
     function refuseSeal() { error ??= browserSealRefusal; }
     function stopSeal() { clearTimeout(sealTimer); sealController?.abort(); }
     function browserSeal(message) {
       if (!onBrowserExecutableSeal || settled) return;
-      if (!started || exited || sealController) { refuseSeal(); stopSeal(); return; }
+      if (!started || exited) { refuseSeal(); stopSeal(); return; }
+      if (sealController) { refuseSeal(); acknowledgeSeal(false); return; }
       sealController = new AbortController();
-      const sealSignal = sealController.signal, deadline = performance.now() + deadlines.readyMs;
-      const acknowledge = (ok) => {
+      const sealMs = deadlines.browserSealMs ?? limits.browserSealMs;
+      const sealSignal = sealController.signal, deadline = performance.now() + sealMs;
+      acknowledgeSeal = (ok) => {
         if (sealSignal.aborted || settled) return;
         if (!ok || performance.now() >= deadline) { refuseSeal(); ok = false; }
         stopSeal();
@@ -67,18 +70,21 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
           child.send({ type: sealAck, ok }, (failure) => { if (failure) refuseSeal(); else sealComplete = ok; });
         } catch { refuseSeal(); }
       };
-      sealTimer = setTimeout(() => acknowledge(false), deadlines.readyMs);
-      if (!validBrowserSeal(message.task, message.images, message.containers)) return acknowledge(false);
+      sealTimer = setTimeout(() => acknowledgeSeal(false), sealMs);
+      if (cancelled || !validBrowserSeal(message.task, message.images, message.containers)) return acknowledgeSeal(false);
       sealPending = true;
       function sealDone(ok) {
         sealPending = false;
-        acknowledge(ok);
+        acknowledgeSeal(ok);
         if (sealTerminal !== undefined) {
           const late = performance.now() >= sealJoinCutoff;
           finish(sealTerminal && !late, late);
         }
       }
-      Promise.resolve().then(() => onBrowserExecutableSeal(message, sealSignal)).then(() => sealDone(true), () => sealDone(false));
+      Promise.resolve().then(() => {
+        sealSignal.throwIfAborted();
+        return onBrowserExecutableSeal(message, sealSignal);
+      }).then(() => sealDone(true), () => sealDone(false));
     }
     const startup = new AbortController();
     // Rejection stops capture immediately, but the callback remains owned until
@@ -177,6 +183,9 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
         } catch (failure) { error ??= failure.message; }
         killTimer = setTimeout(() => finish(false), deadlines.killMs);
       }, deadlines.stopMs);
+      // The runner waits for this acknowledgement before removing its images.
+      // Abort the helper now, but still join it when the runner closes.
+      acknowledgeSeal?.(false);
     }
     function start() {
       if (!ready || admission !== "accepted" || settled || cancelled || exited || startup.signal.aborted) return;
