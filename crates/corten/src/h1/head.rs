@@ -459,7 +459,7 @@ fn http10_headers(
     asked: Asked,
 ) -> Result<bool, Unsendable> {
     // Reuse requires a `keep-alive` token on the wire. As hyper does, we can add it to a
-    // reply authored as HTTP/1.1; rewriting HTTP/2 alone cannot keep the socket.
+    // reply authored as HTTP/1.1; unlike hyper, rewriting HTTP/2 alone cannot keep the socket.
     let mut keep_alive = asked.keep_alive;
     let says = headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "keep-alive"));
     if !says {
