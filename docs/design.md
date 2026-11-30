@@ -12795,6 +12795,33 @@ rules something out.
     to flush: hyper's experimental `pipeline_flush` reports a flush complete without writing
     whenever unread input is buffered, even if all it holds is an incomplete head.
 
+    An answer marked with a version HTTP/1.1 cannot say (`Version::HTTP_09`, `Version::HTTP_3`)
+    is marked HTTP/1.1 in one place both connections take every answer through, the future it
+    comes back by (`watch::Answer`), with a `debug!` as hyper's for HTTP/2: an answer's version
+    is a marker, and hyper's encoder writes one marked HTTP/2 as HTTP/1.1 and panics at any
+    version but HTTP/1.0 and HTTP/1.1. This only normalizes the marker before the answer is
+    encoded; the encoding that follows is the one an answer marked HTTP/1.1 gets on either
+    connection, which is not always HTTP/1.1: an answer to an HTTP/1.0 request is rewritten to
+    HTTP/1.0, and an informational status other than `101` is replaced with an empty HTTP/1.1
+    `500`, even to an HTTP/1.0 request, as both writers do for any answer. A `101` or a `2xx`
+    to `CONNECT` so marked switches as any other. Until then, to a request other than HTTP/1.0,
+    it panicked the task of a connection hyper served (the switch off, or a connection handed
+    to it); to an HTTP/1.0 request it did not, since hyper rewrites the version to HTTP/1.0
+    before the check that panics, but the answer lacked the `connection: keep-alive` hyper adds
+    for one marked HTTP/1.1 to a client that keeps its connection, which it now has. This
+    connection's head writer refused it to any request, closing the connection, only to do as
+    hyper did. Refusing it was tried and dropped: an error from the service makes hyper leave
+    its loop before that pass's flush and without shutting the transport down (no TLS
+    `close_notify`), where the answer marked HTTP/1.1 ends in a flush and an orderly shutdown
+    (the answers before it are already flushed in the bodyless pipeline the test sends); and an
+    empty `500` in its place leaves hyper's pending upgrade in place, so after a `101` or a
+    `2xx` to `CONNECT` the route can still be handed the socket when the connection ends, and
+    the `500` need not end a kept connection at once
+    ([#2391 A handler's answer marked with a version HTTP/1.1 cannot carry (HTTP/3, HTTP/0.9) panics hyper's connection task on the default connection, where Corten's own connection refuses it](https://github.com/corten-run/corten/issues/2391)).
+    `a_response_version_http1_cannot_say_is_written_as_http11` sends each case on both
+    connections, against the same answer marked HTTP/1.1. It costs every answer one comparison
+    of its version, which on this connection replaces the same comparison in the head's writer.
+
     **How far handlers run ahead.** For requests without a body, hyper flushes each answer
     before it parses the next head, so it runs one handler beyond what its transport takes.
     Corten counts the answers finished since the last successful drain and flush, including
@@ -13968,7 +13995,9 @@ rules something out.
     send today, each named by a review: an answer whose body fails, has trailers, or is cut by
     its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests on both
     connections cover a failing and a panicking body, an error between the two flush thresholds,
-    short and overlong bodies, trailers, a `101` nobody asked for, and a head with invalid framing);
+    short and overlong bodies, trailers, a `101` nobody asked for, a head with invalid framing,
+    and an answer marked HTTP/0.9 or HTTP/3, to HTTP/1.1 alone and pipelined, to HTTP/1.0 with
+    and without `keep-alive`, and as a `101` or a `2xx` to `CONNECT` the route takes);
     a request with a body over a pipe that holds little, except to a handler that reads all of
     it, and none changed at random (above); a request that asks to switch in such a stream
     (a fixed test holds hyper's cut there); a body its handler holds while the rest of it
@@ -14373,7 +14402,12 @@ rules something out.
     and `91d438cab`, records under `evidence/own-http1-ahead-2387`; 2026-11-30, the default's
     cycles conditions, the request-cost kit's switch count and the placement kit's switch
     limit read at `c9f3d7c90` against the decision in
-    [Choice 76](#choice-counted-or-measured) (no new cycle reading).
+    [Choice 76](#choice-counted-or-measured) (no new cycle reading); 2026-11-30, an answer
+    marked HTTP/0.9 or HTTP/3 by `a_response_version_http1_cannot_say_is_written_as_http11` on
+    both connections, failing with hyper's panic on `main` at `85fbfbac5` in its first case (a
+    lone HTTP/1.1 request; the test stops there, so the other cases were not run on `main`) and
+    passing in every case with the change at `2314d8da1`, against hyper 1.12.0's `role.rs`,
+    `conn.rs` and `dispatch.rs`.
 
 ## Rules
 
