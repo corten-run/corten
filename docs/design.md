@@ -13936,7 +13936,7 @@ rules something out.
     -7.69%, at K = 26. The [second plan's reading](https://github.com/corten-run/corten/issues/2361#issuecomment-7266474893)
     took the browser's `GET` alone with an eligible pilot at K = 150: -7.43%, bound -7.15%, at
     K = 35. All three meet the plans' +1% margin; the bare `GET` establishes its declared 3%
-    reduction and the browser's `GET` its 2%; the page declared none. The records are for
+    reduction and the browser's `GET` its 2%; the page declared none. The records are under
     `evidence/own-http1-on-off-2361`. This is one request at a time per connection over loopback,
     on one CPU model, not a reading of latency, throughput, memory or TLS. The tree is from
     before request bodies, protocol switches and HTTP/1.0 keep-alive are Corten's. This reads
@@ -14075,10 +14075,10 @@ rules something out.
     with the switch off and `9373ed7e7` with it on: the page with a browser's lines and the
     bare `GET` in `own-http1-on-browser`, then the browser's `GET` in
     `own-http1-on-browser-2`, one gated run of each read workload, with eight recorded pairs
-    a placement; plans and records for `evidence/own-http1-on-off-2361`, figures above);
+    a placement; plans and records under `evidence/own-http1-on-off-2361`, figures above);
     measured (the names' cycles across placements on a Xeon Platinum 8280, `own-http1-head-names`
     at `371e7aea5` and `24af1bcbf`, with the switch on in both builds, one gated run of each
-    workload; records for the same tag, figures above);
+    workload; records under the same tag, figures above);
     measured (the gate's long run, seed 20261124, at `7fd1cd46a`, with up to two of 41 browser
     lines each request, every listed name in both spellings and five in others: 252,454 streams,
     252,272 answered alike, the app answering in 178,556 of them, 182 in the one listed class,
@@ -14228,9 +14228,9 @@ rules something out.
     2026-11-29, one release run of the long gate at `a304ff139`, seed 20261124, with 252,454
     streams, 252,272 answered alike, 182 in the one listed class and none failed;
     2026-11-30, the on-against-off placement plans `own-http1-on-browser` and
-    `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, records for
+    `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, records under
     `evidence/own-http1-on-off-2361`; 2026-11-30, the header names placement plan
-    `own-http1-head-names` at `371e7aea5` and `24af1bcbf`, records for the same tag.
+    `own-http1-head-names` at `371e7aea5` and `24af1bcbf`, records under the same tag.
 
 ## Rules
 
