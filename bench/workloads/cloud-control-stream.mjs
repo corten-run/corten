@@ -265,7 +265,8 @@ export function requireStoppedJsonAuditWait(local, state) {
     } else if (step === 2) {
       required(kind === "audit-begin");
       required(isDeepStrictEqual(payload, ready));
-    } else if (step === 3) required(kind === "progress" && payload.state === "active" && payload.round === state.round);
+    } else if (step === 3) required(kind === "progress" && payload.state === "active"
+      && payload.round === state.round && payload.campaign === campaign);
     else required(kind === "registered" && sequence === 1 && digest(JSON.stringify(payload)) === state.control.monitor.registrationSha256);
     step++;
   }

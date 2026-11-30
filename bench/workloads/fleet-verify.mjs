@@ -929,7 +929,7 @@ export function readExternalFailedHost(fleet, { processStart = windowsProcessSta
   assert.ok(stillSame(receipt, lockEvidence(path, 8192)), "external failure receipt changed during replay");
   const { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256 } = binding;
   return { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256,
-    root: fleet.root, externalFailureSha256: digest(bytes) };
+    root: fleet.root, externalFailureSha256: digest(bytes), ...(stoppedAuditWait ? { stoppedAuditWait: true } : {}) };
 }
 
 export function recheckExternalFailedHost(root, row, successor) {

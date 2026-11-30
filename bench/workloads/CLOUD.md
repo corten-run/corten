@@ -806,17 +806,21 @@ data or recoverable results. Keep the archive and operator proof outside the
 attempt and outside Git. Use the v2 receipt fields, with
 `binding` from `externalFailedHostBinding(fleet, { stoppedAuditWait: true })`.
 The reader requires a revoked, locally closed stream with the matching ready
-record, exported subject and audit begin/end frames, but no published or
-accepted delivery or terminal frame. The acknowledged unit start and sealed
-bootstrap may be followed only by the unacknowledged SSH unit-status query.
+record, exported subject, active progress for that campaign and audit begin/end
+frames, but no published or accepted delivery or terminal frame. The acknowledged
+unit start and sealed bootstrap may be followed only by the unacknowledged SSH
+unit-status query.
 The original three locks and the distinct stopped recovery lock must all remain
 unchanged. The reader pins their bytes and file identities and does not infer
 that either PID was reused. The external archive and proof hashes bind reviewed
 evidence; the receipt does not replay the archive or qualify the attempt.
-Other groups use normal approval. A JSON API replacement needs a higher round
-and a different reviewed merged commit. Both paths recheck the receipt and
-custody and require the complete same-account pre-create census to exclude the
-old ID, name and tag. This is not a way to retry collection or delete the old host.
+Other groups use normal approval. A JSON API replacement must be monitored and
+needs a higher round and a different reviewed merged commit. Both paths recheck
+the receipt and custody and require the complete same-account pre-create census
+to exclude the old ID, name and tag. A v3 receipt refusal at the last local
+check is a known unsent create: the controller clears the unchanged successor
+intent and a new round needs a new approval. This is not a way to retry
+collection or delete the old host.
 
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
