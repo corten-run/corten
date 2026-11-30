@@ -677,13 +677,23 @@ establish a general ranking.
          `cargo test --release -p corten-run --lib -- staged_page_future_sizes --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
-      5. A change whose changed code no case of the kit runs as the requests it is for do. A
-         change to Corten's own HTTP/1.1 connection (`App::own_http1`) is run by the kit's
-         cases with the switch on, the ones whose names end in `-own`, where they send the
-         requests it is for; it is of this kind where they do not, and of any other kind here
-         it is, as when it changes when the connection writes to its socket (the second). The
-         maintainer ruled so on 2026-11-27
-         ([design Choice 76](docs/design.md#choice-counted-or-measured)).
+      5. A change whose changed code no case of the kit runs as the requests it is for do.
+         While `App::own_http1` is off unless set, a change to code that runs only with the
+         switch on is counted where the kit's `-own` cases exercise it, even if it is of
+         another kind on this list. A count over budget, a rise in allocations or idle
+         memory, or a case the kit cannot count still sends the change to the measured way.
+         Code a server runs with the switch off is held to this item as before, even if the
+         same pull request changes code that runs only with the switch on. A pull request
+         that has already declared a placement plan stays measured.
+
+         The description names the changed functions or modules, shows why the server
+         cannot reach them with the switch off, and names the `-own` cases that run them.
+         It shows the switch-off counts too, so the review can check that only the switch-on
+         code takes this rule. The rule ends when the switch becomes the default. As a
+         condition for making it the default, the own connection's cycles are read once
+         across placements, with the switch on against off, on the tree that makes that
+         change ([design Choice 78](docs/design.md#choice-own-http1)). See the
+         [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.
@@ -731,8 +741,8 @@ establish a general ranking.
       hosted job decides each idle reading so, from each run's growth and page size, and at its
       fixed 5,000 connections a runner whose page has more bytes than that leaves the reading
       not decided, a case that cannot be counted. The description gives every figure of every run for both builds, each idle run's whole line as
-      `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why the change is none of the kinds above, which the review
-      accepts. To get the original hosted table for the description, run
+      `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
+      the counted way applies, which the review accepts. To get the original hosted table for the description, run
       `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
       It prints the table whether it passed or missed, without editing the PR, after checking
       its bytes against the runner's local summary file before GitHub processes it for
