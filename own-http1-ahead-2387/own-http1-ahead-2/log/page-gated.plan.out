@@ -1,0 +1,39 @@
+plan own-http1-ahead-2, sha256 1cfbf9f90e45a280e8b72d99206ad941c36f3d2ea2612cd3c4ecc76312e34a2f: base dfc2ea497a032de1af6b994f6e830e4d677376e9, head 91d438cabd0ddf846c4257a2c01bfcb6390caacb
+sizing: K = 5: smoothed 176911 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: smoothed 184980 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: smoothed 190211 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: smoothed 140936 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: smoothed 154716 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: smoothed 165873 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: smoothed 109717 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: smoothed 124044 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: smoothed 71074 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 14: smoothed 84832 (the 11th) failing draws of 200000, against at most 10000
+sizing: K = 15: smoothed 97982 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 16: smoothed 54950 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 17: smoothed 65768 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 18: smoothed 34529 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 19: smoothed 42706 (the 14th) failing draws of 200000, against at most 10000
+sizing: K = 20: smoothed 51562 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 21: smoothed 27328 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 22: smoothed 33684 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 23: smoothed 17057 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 24: smoothed 21466 (the 17th) failing draws of 200000, against at most 10000
+sizing: K = 25: smoothed 26638 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 26: smoothed 13950 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 27: smoothed 17344 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 28: smoothed 8786 (the 19th) failing draws of 200000, against at most 10000
+sizing from pilot-page of run d1836822-9e94-493c-847a-d7aa04cd13e3 (plan 1cfbf9f90e45a280e8b72d99206ad941c36f3d2ea2612cd3c4ecc76312e34a2f): 150 of 150 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 -9.8e-2, p 0.264; Spearman's correlation with run order rho 0.089, p 0.288; zero inside -0.24% to +0.06%, the 65th to the 86th sorted median: yes)
+placement medians: standard deviation 1.02%; Shapiro-Wilk p 0.021, Anderson-Darling p 0.020; models kept: smoothed
+K = 28, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): smoothed 8786 (the 19th); at the K's before it: 25: smoothed 26638 (the 18th); 26: smoothed 13950 (the 18th); 27: smoothed 17344 (the 19th)
+gated page: K = 28 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-page and change-page
+thresholds: the margin (+1%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 19th smallest of the 28 placement medians, the lower bound the 10th; the order is drawn from seed 2026112926
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088 15888 26592 37296 11072 21776 36576 6320
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096 11408 37584 26896 16224 1440 31712 16928
+56 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 7, 7, 7, 7, by quarter of a page: 7, 7, 8, 6; q: 8, 8, 8, 4 and 7, 7, 7, 7
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 28 distinct values, 7, 7, 7, 7 by quarter of a page (at least 3 asked in each)
+inputs: sha256 78fbaa552e087bbf892b540743aea25e476813def7a074af09be7992c6edecdd over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/cycles-2387b/run/page-gated/plan

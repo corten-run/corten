@@ -1,0 +1,28 @@
+reply 1:
+HTTP/1.1 200 OK
+content-type: text/plain; charset=utf-8
+x-content-type-options: nosniff
+content-security-policy: sandbox
+content-length: 2
+
+reply 2:
+HTTP/1.1 200 OK
+content-type: text/plain; charset=utf-8
+x-content-type-options: nosniff
+content-security-policy: sandbox
+content-length: 2
+
+reply 3:
+HTTP/1.1 200 OK
+content-type: text/plain; charset=utf-8
+x-content-type-options: nosniff
+content-security-policy: sandbox
+content-length: 2
+
+reply 4:
+HTTP/1.1 200 OK
+content-type: text/plain; charset=utf-8
+x-content-type-options: nosniff
+content-security-policy: sandbox
+content-length: 2
+

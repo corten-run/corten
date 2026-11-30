@@ -1,0 +1,8 @@
+comparison aa-shallow placement 10 workload shallow
+A base-p30992 e3f4478eb3d4308e4b8019ab4a31d109da01843d0639e1f5a18df141deb9e256
+B base-p33184 6e6b24f380ce90e74779aa0886c4b0aceeb1e8b3570d0abda4efb8293223eefd
+run c372d3d3-274d-4838-8e9c-5a960c7bbdaa
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 5
+started 2026-11-29T15:40:22Z
+ended 2026-11-29T15:41:39Z

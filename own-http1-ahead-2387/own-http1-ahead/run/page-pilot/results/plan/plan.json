@@ -1,0 +1,54 @@
+{
+  "plan": 1,
+  "name": "own-http1-ahead",
+  "base": "dfc2ea497a032de1af6b994f6e830e4d677376e9",
+  "head": "91d438cabd0ddf846c4257a2c01bfcb6390caacb",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.0",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release --features own-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": { "server": 2, "load": [4, 5], "driver": 7 }
+  },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 8,
+  "placementSeconds": 600,
+  "pilot": { "K": 100 },
+  "workloads": [
+    {
+      "name": "deep",
+      "declared": "Bodyless GET /pipeline, 16 written together per connection, to the unstaged route that answers ok (2 bytes). This reaches the new 16-answer drain-and-flush limit when the batch is processed without an earlier flush. Read only for the +1% margin, with no floor.",
+      "request": { "path": "/pipeline", "headers": [], "batch": 16 },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112901,
+      "reads": ["margin"], "reduction": null, "recordsSpread": false
+    },
+    {
+      "name": "shallow",
+      "declared": "Bodyless GET /pipeline, four written together per connection, with the same unstaged route and short answer. This takes the changed connection path without reaching its 16-answer limit in a batch. Read only for the +1% margin, with no floor.",
+      "request": { "path": "/pipeline", "headers": [], "batch": 4 },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112902,
+      "reads": ["margin"], "reduction": null, "recordsSpread": false
+    },
+    {
+      "name": "get",
+      "declared": "Bodyless GET /baseline11?a=1&b=2, one outstanding per connection, to a staged API route that parses typed query values and answers 3. It runs the changed connection's answer path without pipelining. Read only for the +1% margin, with no floor.",
+      "request": { "path": "/baseline11?a=1&b=2", "headers": [] },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112903,
+      "reads": ["margin"], "reduction": null, "recordsSpread": false
+    },
+    {
+      "name": "page",
+      "declared": "Bodyless GET /page, one outstanding per connection, to a staged page with an uncompressed answer of about 12 KB. It runs the changed connection's answer path with rendering and a longer response. Read only for the +1% margin, with no floor.",
+      "request": { "path": "/page", "headers": [] },
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT pages",
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026112904,
+      "reads": ["margin"], "reduction": null, "recordsSpread": false
+    }
+  ]
+}

@@ -1,0 +1,520 @@
+{
+ "name": "own-http1-ahead",
+ "part": "gated",
+ "workload": "shallow",
+ "dry": null,
+ "K": 28,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026112902,
+ "rank": 19,
+ "lowerRank": 10,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    7,
+    7,
+    7,
+    7
+   ],
+   "pageQuarters": [
+    7,
+    7,
+    8,
+    6
+   ],
+   "pages": [
+    3,
+    3,
+    3,
+    3,
+    2,
+    3,
+    3,
+    2,
+    3,
+    3
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    8,
+    8,
+    8,
+    4
+   ],
+   "pageQuarters": [
+    7,
+    7,
+    7,
+    7
+   ],
+   "pages": [
+    3,
+    2,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    2,
+    3
+   ],
+   "min": 1440,
+   "max": 38336
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416
+  ],
+  "distinctDiffs": 28,
+  "diffQuarters": [
+   7,
+   7,
+   7,
+   7
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-shallow",
+  "change-shallow"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-shallow",
+   "i": 15
+  },
+  {
+   "seq": 2,
+   "comparison": "change-shallow",
+   "i": 15
+  },
+  {
+   "seq": 3,
+   "comparison": "change-shallow",
+   "i": 7
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-shallow",
+   "i": 7
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-shallow",
+   "i": 10
+  },
+  {
+   "seq": 6,
+   "comparison": "change-shallow",
+   "i": 10
+  },
+  {
+   "seq": 7,
+   "comparison": "change-shallow",
+   "i": 5
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-shallow",
+   "i": 5
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-shallow",
+   "i": 24
+  },
+  {
+   "seq": 10,
+   "comparison": "change-shallow",
+   "i": 24
+  },
+  {
+   "seq": 11,
+   "comparison": "change-shallow",
+   "i": 27
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-shallow",
+   "i": 27
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-shallow",
+   "i": 17
+  },
+  {
+   "seq": 14,
+   "comparison": "change-shallow",
+   "i": 17
+  },
+  {
+   "seq": 15,
+   "comparison": "change-shallow",
+   "i": 16
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-shallow",
+   "i": 16
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-shallow",
+   "i": 28
+  },
+  {
+   "seq": 18,
+   "comparison": "change-shallow",
+   "i": 28
+  },
+  {
+   "seq": 19,
+   "comparison": "change-shallow",
+   "i": 19
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-shallow",
+   "i": 19
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-shallow",
+   "i": 25
+  },
+  {
+   "seq": 22,
+   "comparison": "change-shallow",
+   "i": 25
+  },
+  {
+   "seq": 23,
+   "comparison": "change-shallow",
+   "i": 26
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-shallow",
+   "i": 26
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-shallow",
+   "i": 23
+  },
+  {
+   "seq": 26,
+   "comparison": "change-shallow",
+   "i": 23
+  },
+  {
+   "seq": 27,
+   "comparison": "change-shallow",
+   "i": 4
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-shallow",
+   "i": 4
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-shallow",
+   "i": 21
+  },
+  {
+   "seq": 30,
+   "comparison": "change-shallow",
+   "i": 21
+  },
+  {
+   "seq": 31,
+   "comparison": "change-shallow",
+   "i": 9
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-shallow",
+   "i": 9
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-shallow",
+   "i": 22
+  },
+  {
+   "seq": 34,
+   "comparison": "change-shallow",
+   "i": 22
+  },
+  {
+   "seq": 35,
+   "comparison": "change-shallow",
+   "i": 2
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-shallow",
+   "i": 2
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-shallow",
+   "i": 1
+  },
+  {
+   "seq": 38,
+   "comparison": "change-shallow",
+   "i": 1
+  },
+  {
+   "seq": 39,
+   "comparison": "change-shallow",
+   "i": 14
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-shallow",
+   "i": 14
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-shallow",
+   "i": 12
+  },
+  {
+   "seq": 42,
+   "comparison": "change-shallow",
+   "i": 12
+  },
+  {
+   "seq": 43,
+   "comparison": "change-shallow",
+   "i": 13
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-shallow",
+   "i": 13
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-shallow",
+   "i": 8
+  },
+  {
+   "seq": 46,
+   "comparison": "change-shallow",
+   "i": 8
+  },
+  {
+   "seq": 47,
+   "comparison": "change-shallow",
+   "i": 20
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-shallow",
+   "i": 20
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-shallow",
+   "i": 3
+  },
+  {
+   "seq": 50,
+   "comparison": "change-shallow",
+   "i": 3
+  },
+  {
+   "seq": 51,
+   "comparison": "change-shallow",
+   "i": 18
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-shallow",
+   "i": 18
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-shallow",
+   "i": 11
+  },
+  {
+   "seq": 54,
+   "comparison": "change-shallow",
+   "i": 11
+  },
+  {
+   "seq": 55,
+   "comparison": "change-shallow",
+   "i": 6
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-shallow",
+   "i": 6
+  }
+ ],
+ "base": "dfc2ea497a032de1af6b994f6e830e4d677376e9",
+ "head": "91d438cabd0ddf846c4257a2c01bfcb6390caacb",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "Bodyless GET /pipeline, four written together per connection, with the same unstaged route and short answer. This takes the changed connection path without reaching its 16-answer limit in a batch. Read only for the +1% margin, with no floor.",
+ "plan": "c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2",
+ "inputs": "9ab3b0c1868e72503d37d0974b43c119aa48a33a9864c7655f96e9a3ddf9a6f9",
+ "sized": {
+  "from": "25ad7780-efb9-488a-9c91-779c7120cd92",
+  "K": 28,
+  "models": [
+   "normal",
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "normal",
+    "failing": 8871,
+    "rank": 19
+   },
+   {
+    "model": "smoothed",
+    "failing": 9645,
+    "rank": 19
+   }
+  ],
+  "model": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz"
+ },
+ "request": {
+  "path": "/pipeline",
+  "headers": [],
+  "batch": 4
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release --features own-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

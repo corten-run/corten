@@ -1,0 +1,2 @@
+two starts of base: every header the plan masks differs between them (none masked)
+wire starts 41df204bec067d5a29c6e5c0c47bdffbc12b7bc848225b55d188044325de4724 sha256 91ec6b84ca1e04b71857d63cad87b41f4f5fc08f8131ad488cfc422cac2aef8e 91ec6b84ca1e04b71857d63cad87b41f4f5fc08f8131ad488cfc422cac2aef8e

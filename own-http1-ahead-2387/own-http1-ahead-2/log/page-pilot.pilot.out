@@ -1,0 +1,28 @@
+sizing: K = 5: smoothed 176911 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: smoothed 184980 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: smoothed 190211 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: smoothed 140936 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: smoothed 154716 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: smoothed 165873 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: smoothed 109717 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: smoothed 124044 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: smoothed 71074 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 14: smoothed 84832 (the 11th) failing draws of 200000, against at most 10000
+sizing: K = 15: smoothed 97982 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 16: smoothed 54950 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 17: smoothed 65768 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 18: smoothed 34529 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 19: smoothed 42706 (the 14th) failing draws of 200000, against at most 10000
+sizing: K = 20: smoothed 51562 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 21: smoothed 27328 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 22: smoothed 33684 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 23: smoothed 17057 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 24: smoothed 21466 (the 17th) failing draws of 200000, against at most 10000
+sizing: K = 25: smoothed 26638 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 26: smoothed 13950 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 27: smoothed 17344 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 28: smoothed 8786 (the 19th) failing draws of 200000, against at most 10000
+sizing from pilot-page of run d1836822-9e94-493c-847a-d7aa04cd13e3 (plan 1cfbf9f90e45a280e8b72d99206ad941c36f3d2ea2612cd3c4ecc76312e34a2f): 150 of 150 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 -9.8e-2, p 0.264; Spearman's correlation with run order rho 0.089, p 0.288; zero inside -0.24% to +0.06%, the 65th to the 86th sorted median: yes)
+placement medians: standard deviation 1.02%; Shapiro-Wilk p 0.021, Anderson-Darling p 0.020; models kept: smoothed
+K = 28, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): smoothed 8786 (the 19th); at the K's before it: 25: smoothed 26638 (the 18th); 26: smoothed 13950 (the 18th); 27: smoothed 17344 (the 19th)

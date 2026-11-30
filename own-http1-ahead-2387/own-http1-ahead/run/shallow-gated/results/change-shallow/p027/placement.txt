@@ -1,0 +1,8 @@
+comparison change-shallow placement 27 workload shallow
+A base-p36576 7869665c5ab43287a05615bb813a026b7bb9dfec33d25c386a55c6d787d42d26
+B head-p36576 4efc8640edd67a9b1fdcb0d5297e72d7e9e5e4f9badfd52685b696ca1a425ea9
+run c372d3d3-274d-4838-8e9c-5a960c7bbdaa
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 11
+started 2026-11-29T15:48:05Z
+ended 2026-11-29T15:49:22Z

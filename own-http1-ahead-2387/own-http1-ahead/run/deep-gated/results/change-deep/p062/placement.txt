@@ -1,0 +1,8 @@
+comparison change-deep placement 62 workload deep
+A base-p13328 82dd978e62fd8fed48c14df40f12678abc5d86d355571af485dbd1fd2f12b673
+B head-p13328 d8db89daa79f852bb37dc2dc0d16a1dde56d2b9f3de06aeb2743d85847d1d417
+run b4aa78f2-fb2f-4603-a18c-9b7289f0302a
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 119
+started 2026-11-29T12:48:19Z
+ended 2026-11-29T12:49:37Z

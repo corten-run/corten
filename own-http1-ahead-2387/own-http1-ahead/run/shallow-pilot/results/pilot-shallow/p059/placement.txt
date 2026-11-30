@@ -1,0 +1,8 @@
+comparison pilot-shallow placement 59 workload shallow
+A base-p18144 125d3c8f6ea0f81203a3e2354ac37e2e60f3835f26fe0dcd78eb1c6166186c78
+B base-p4192 1defef21ceff14415aaae3bd167e1635e7442514a8b07dfbdc9eca50dfdf64c8
+run 25ad7780-efb9-488a-9c91-779c7120cd92
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 4
+started 2026-11-29T13:24:50Z
+ended 2026-11-29T13:26:07Z

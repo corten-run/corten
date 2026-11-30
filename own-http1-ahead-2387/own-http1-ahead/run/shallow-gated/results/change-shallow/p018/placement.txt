@@ -1,0 +1,8 @@
+comparison change-shallow placement 18 workload shallow
+A base-p5904 edf00db6e87bdfc22a5671082bec69749dcba2420ebfd20e233af2dc49501448
+B head-p5904 8f303d0d97fb15e1c0e94ef90e022e92b2547f28ee4be0a525ed7f4202d643ff
+run c372d3d3-274d-4838-8e9c-5a960c7bbdaa
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 51
+started 2026-11-29T16:39:32Z
+ended 2026-11-29T16:40:49Z

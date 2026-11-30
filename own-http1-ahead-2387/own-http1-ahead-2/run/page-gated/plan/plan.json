@@ -1,0 +1,65 @@
+{
+  "plan": 1,
+  "name": "own-http1-ahead-2",
+  "base": "dfc2ea497a032de1af6b994f6e830e4d677376e9",
+  "head": "91d438cabd0ddf846c4257a2c01bfcb6390caacb",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.0",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release --features own-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 8,
+  "placementSeconds": 600,
+  "pilot": {
+    "K": 150,
+    "why": "The pilot of 100 placements that the first plan read for this workload was not eligible (its interval from the 42nd to the 59th sorted median, +0.07% to +0.33%, did not hold zero), and the sizing rule lets a plan read another under a new plan at a larger K."
+  },
+  "workloads": [
+    {
+      "name": "page",
+      "declared": "Bodyless GET /page, one outstanding per connection, to a staged page with an uncompressed answer of about 12 KB. It runs the changed connection's answer path with rendering and a longer response. Read only for the +1% margin, with no floor.",
+      "request": {
+        "path": "/page",
+        "headers": []
+      },
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT pages",
+      "status": 200,
+      "mask": [],
+      "K": "pilot",
+      "seed": 2026112926,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

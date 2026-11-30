@@ -1,0 +1,8 @@
+comparison pilot-deep placement 25 workload deep
+A base-p11072 d0e1fab16330c3ad62b0b425912def50ea628bd6e20aed2237704013d67ccbc1
+B base-p16224 f9fce5f0eb57b610724ecbd6cf40c8ad0374845d958a72a0e360faefb8c8a4d4
+run f395f458-8c8f-4bed-99da-93784f32aa12
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 30
+started 2026-11-29T08:29:36Z
+ended 2026-11-29T08:30:53Z

@@ -1,0 +1,8 @@
+comparison pilot-page placement 28 workload page
+A base-p6320 fdc4af2eaf5b69e4b49a83cdc2740bdfed42f3c9f45ad8e10444e4f7fd6ed123
+B base-p16928 de31876625eab741a2d3756a67a20e9dbc29615b2c81ade34a3dd74f8d18a785
+run 7160a196-7a9a-4b05-be13-b8e32e04770a
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 58
+started 2026-11-29T21:44:39Z
+ended 2026-11-29T21:45:56Z

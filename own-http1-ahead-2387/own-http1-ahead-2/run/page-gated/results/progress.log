@@ -1,0 +1,62 @@
+== run 12cf4ac7-e297-42ca-9b47-7932beb88c93: gated page, plan 1cfbf9f90e45a280e8b72d99206ad941c36f3d2ea2612cd3c4ecc76312e34a2f; verify start 02:19:53
+verify: 84 placements answer as their unpadded binary
+== turns start 02:21:41; 56 placements to run
+1 aa-page p002 ok 02:22:58
+2 change-page p002 ok 02:24:16
+3 change-page p001 ok 02:25:33
+4 aa-page p001 ok 02:26:50
+5 aa-page p026 ok 02:28:07
+6 change-page p026 ok 02:29:24
+7 change-page p022 ok 02:30:41
+8 aa-page p022 ok 02:31:58
+9 aa-page p028 ok 02:33:15
+10 change-page p028 ok 02:34:32
+11 change-page p020 ok 02:35:50
+12 aa-page p020 ok 02:37:07
+13 aa-page p027 ok 02:38:24
+14 change-page p027 ok 02:39:41
+15 change-page p005 ok 02:40:58
+16 aa-page p005 ok 02:42:15
+17 aa-page p021 ok 02:43:32
+18 change-page p021 ok 02:44:49
+19 change-page p008 ok 02:46:06
+20 aa-page p008 ok 02:47:23
+21 aa-page p003 ok 02:48:40
+22 change-page p003 ok 02:49:57
+23 change-page p023 ok 02:51:14
+24 aa-page p023 ok 02:52:31
+25 aa-page p010 ok 02:53:49
+26 change-page p010 ok 02:55:06
+27 change-page p011 ok 02:56:23
+28 aa-page p011 ok 02:57:40
+29 aa-page p013 ok 02:58:57
+30 change-page p013 ok 03:00:14
+31 change-page p017 ok 03:01:31
+32 aa-page p017 ok 03:02:49
+33 aa-page p014 ok 03:04:06
+34 change-page p014 ok 03:05:23
+35 change-page p015 ok 03:06:40
+36 aa-page p015 ok 03:07:57
+37 aa-page p018 ok 03:09:14
+38 change-page p018 ok 03:10:31
+39 change-page p004 ok 03:11:48
+40 aa-page p004 ok 03:13:05
+41 aa-page p024 ok 03:14:23
+42 change-page p024 ok 03:15:40
+43 change-page p007 ok 03:16:57
+44 aa-page p007 ok 03:18:14
+45 aa-page p009 ok 03:19:31
+46 change-page p009 ok 03:20:48
+47 change-page p006 ok 03:22:05
+48 aa-page p006 ok 03:23:23
+49 aa-page p012 ok 03:24:40
+50 change-page p012 ok 03:25:57
+51 change-page p019 ok 03:27:14
+52 aa-page p019 ok 03:28:31
+53 aa-page p025 ok 03:29:48
+54 change-page p025 ok 03:31:05
+55 change-page p016 ok 03:32:22
+56 aa-page p016 ok 03:33:39
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

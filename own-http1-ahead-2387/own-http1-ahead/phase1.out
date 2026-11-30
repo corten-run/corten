@@ -1,0 +1,95 @@
+Phase 1 started 2026-11-29T07:10:06Z
+Setup: SETUP-DONE
+/root/cycles-2387/inputs.bundle is okay
+The bundle contains this ref:
+91d438cabd0ddf846c4257a2c01bfcb6390caacb refs/remotes/origin/feat/own-http1-ahead
+The bundle records a complete history.
+The bundle uses this hash algorithm: sha1
+From /root/cycles-2387/inputs.bundle
+ * [new ref]         origin/feat/own-http1-ahead -> benchmark-input
+PLAN-VALIDATED
+Dry gated workload: deep
+base built in 57 s
+head built in 56 s
+BUILD-DONE
+verify: 18 placements answer as their unpadded binary
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
+/root/cycles-2387/dry-deep/results/aa-deep/p001/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/aa-deep/p002/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/aa-deep/p003/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/aa-deep/p004/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/aa-deep/p005/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/aa-deep/p006/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/change-deep/p001/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/change-deep/p002/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/change-deep/p003/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/change-deep/p004/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/change-deep/p005/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/change-deep/p006/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-deep/results/change-deep/p001/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2387/dry-deep/results/change-deep/p001/serve-B.log:READY api on 18082 own_http1=on
+Dry gated workload: shallow
+base built in 57 s
+head built in 56 s
+BUILD-DONE
+verify: 18 placements answer as their unpadded binary
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
+/root/cycles-2387/dry-shallow/results/aa-shallow/p001/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/aa-shallow/p002/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/aa-shallow/p003/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/aa-shallow/p004/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/aa-shallow/p005/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/aa-shallow/p006/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/change-shallow/p001/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/change-shallow/p002/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/change-shallow/p003/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/change-shallow/p004/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/change-shallow/p005/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/change-shallow/p006/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-shallow/results/change-shallow/p001/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2387/dry-shallow/results/change-shallow/p001/serve-B.log:READY api on 18082 own_http1=on
+Dry gated workload: get
+base built in 55 s
+head built in 56 s
+BUILD-DONE
+verify: 18 placements answer as their unpadded binary
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
+/root/cycles-2387/dry-get/results/aa-get/p001/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/aa-get/p002/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/aa-get/p003/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/aa-get/p004/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/aa-get/p005/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/aa-get/p006/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/change-get/p001/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/change-get/p002/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/change-get/p003/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/change-get/p004/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/change-get/p005/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/change-get/p006/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-get/results/change-get/p001/serve-A.log:READY api on 18081 own_http1=on
+/root/cycles-2387/dry-get/results/change-get/p001/serve-B.log:READY api on 18082 own_http1=on
+Dry gated workload: page
+base built in 56 s
+head built in 55 s
+BUILD-DONE
+verify: 18 placements answer as their unpadded binary
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
+/root/cycles-2387/dry-page/results/aa-page/p001/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/aa-page/p002/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/aa-page/p003/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/aa-page/p004/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/aa-page/p005/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/aa-page/p006/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/change-page/p001/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/change-page/p002/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/change-page/p003/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/change-page/p004/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/change-page/p005/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/change-page/p006/answers/verdict.txt:answers: same
+/root/cycles-2387/dry-page/results/change-page/p001/serve-A.log:READY pages on 18081 own_http1=on
+/root/cycles-2387/dry-page/results/change-page/p001/serve-B.log:READY pages on 18082 own_http1=on
+Phase 1 ended 2026-11-29T07:32:11Z

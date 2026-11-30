@@ -1,0 +1,8 @@
+comparison pilot-page placement 39 workload page
+A base-p17376 62c4e1d9791b13d67d56cf5ba28e05f1a69f6bf5cfefca64bae0054b4ea4e580
+B base-p7248 b6b4f8fad2b63222997560c76e6d1beab6e9c8132b08cd68bd71ce7a1636d3c9
+run d1836822-9e94-493c-847a-d7aa04cd13e3
+plan 1cfbf9f90e45a280e8b72d99206ad941c36f3d2ea2612cd3c4ecc76312e34a2f
+seq 143
+started 2026-11-30T02:06:32Z
+ended 2026-11-30T02:07:49Z

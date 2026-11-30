@@ -1,0 +1,8 @@
+comparison aa-deep placement 7 workload deep
+A base-p35808 57a67a95f79e15c764356685c13e8bd0f317c99c1d8dccbadfc4c10a6df745c1
+B base-p32464 2ac45ab5edf6cc7d349a3dbec3138a7029ee7fcee9b788d9534582dbfa07e1d7
+run b4aa78f2-fb2f-4603-a18c-9b7289f0302a
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 108
+started 2026-11-29T12:34:11Z
+ended 2026-11-29T12:35:28Z

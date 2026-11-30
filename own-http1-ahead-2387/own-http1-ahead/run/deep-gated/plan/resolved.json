@@ -1,0 +1,1053 @@
+{
+ "name": "own-http1-ahead",
+ "part": "gated",
+ "workload": "deep",
+ "dry": null,
+ "K": 69,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026112901,
+ "rank": 42,
+ "lowerRank": 28,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944,
+  37648,
+  11488,
+  22192,
+  32832,
+  6672,
+  17376,
+  32176,
+  1856,
+  12560,
+  27360,
+  38064,
+  11840,
+  22544,
+  33248,
+  7088,
+  17728,
+  32528,
+  2272,
+  12976,
+  27712,
+  38416,
+  12256,
+  22960,
+  33600,
+  7440,
+  18144,
+  28848,
+  2624,
+  13328,
+  28128,
+  38832,
+  8512,
+  23312,
+  34016,
+  7856,
+  18496
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424,
+  27008,
+  14400,
+  832,
+  29200,
+  16656,
+  7248,
+  35664,
+  23072,
+  9504,
+  37920,
+  25440,
+  12848,
+  3376,
+  31856,
+  19312,
+  5696,
+  34240,
+  21632,
+  16256,
+  40592,
+  27984,
+  14480,
+  1936,
+  30304,
+  16736,
+  4192,
+  36768,
+  23152,
+  10608,
+  39088,
+  25520,
+  12928,
+  512,
+  28864,
+  19392,
+  6864
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    18,
+    17,
+    17,
+    17
+   ],
+   "pageQuarters": [
+    17,
+    17,
+    18,
+    17
+   ],
+   "pages": [
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    6,
+    7,
+    7
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    20,
+    17,
+    16,
+    16
+   ],
+   "pageQuarters": [
+    19,
+    14,
+    20,
+    16
+   ],
+   "pages": [
+    7,
+    7,
+    6,
+    8,
+    7,
+    7,
+    7,
+    7,
+    6,
+    7
+   ],
+   "min": 512,
+   "max": 40592
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192,
+   1648,
+   2912,
+   3216,
+   464,
+   1792,
+   2160,
+   3488,
+   736,
+   1040,
+   2368,
+   3760,
+   1008,
+   1312,
+   2704,
+   4032,
+   256,
+   1712,
+   2976,
+   3280,
+   592,
+   1856,
+   2224,
+   3552,
+   800,
+   1104,
+   2432,
+   3824,
+   48,
+   1376,
+   2768,
+   3072,
+   320,
+   1776,
+   3040,
+   3344,
+   656
+  ],
+  "distinctDiffs": 69,
+  "diffQuarters": [
+   18,
+   17,
+   17,
+   17
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-deep",
+  "change-deep"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-deep",
+   "i": 15
+  },
+  {
+   "seq": 2,
+   "comparison": "change-deep",
+   "i": 15
+  },
+  {
+   "seq": 3,
+   "comparison": "change-deep",
+   "i": 26
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-deep",
+   "i": 26
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-deep",
+   "i": 31
+  },
+  {
+   "seq": 6,
+   "comparison": "change-deep",
+   "i": 31
+  },
+  {
+   "seq": 7,
+   "comparison": "change-deep",
+   "i": 23
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-deep",
+   "i": 23
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-deep",
+   "i": 16
+  },
+  {
+   "seq": 10,
+   "comparison": "change-deep",
+   "i": 16
+  },
+  {
+   "seq": 11,
+   "comparison": "change-deep",
+   "i": 24
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-deep",
+   "i": 24
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-deep",
+   "i": 8
+  },
+  {
+   "seq": 14,
+   "comparison": "change-deep",
+   "i": 8
+  },
+  {
+   "seq": 15,
+   "comparison": "change-deep",
+   "i": 11
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-deep",
+   "i": 11
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-deep",
+   "i": 61
+  },
+  {
+   "seq": 18,
+   "comparison": "change-deep",
+   "i": 61
+  },
+  {
+   "seq": 19,
+   "comparison": "change-deep",
+   "i": 6
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-deep",
+   "i": 6
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-deep",
+   "i": 35
+  },
+  {
+   "seq": 22,
+   "comparison": "change-deep",
+   "i": 35
+  },
+  {
+   "seq": 23,
+   "comparison": "change-deep",
+   "i": 3
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-deep",
+   "i": 3
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-deep",
+   "i": 59
+  },
+  {
+   "seq": 26,
+   "comparison": "change-deep",
+   "i": 59
+  },
+  {
+   "seq": 27,
+   "comparison": "change-deep",
+   "i": 64
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-deep",
+   "i": 64
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-deep",
+   "i": 40
+  },
+  {
+   "seq": 30,
+   "comparison": "change-deep",
+   "i": 40
+  },
+  {
+   "seq": 31,
+   "comparison": "change-deep",
+   "i": 43
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-deep",
+   "i": 43
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-deep",
+   "i": 51
+  },
+  {
+   "seq": 34,
+   "comparison": "change-deep",
+   "i": 51
+  },
+  {
+   "seq": 35,
+   "comparison": "change-deep",
+   "i": 41
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-deep",
+   "i": 41
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-deep",
+   "i": 13
+  },
+  {
+   "seq": 38,
+   "comparison": "change-deep",
+   "i": 13
+  },
+  {
+   "seq": 39,
+   "comparison": "change-deep",
+   "i": 38
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-deep",
+   "i": 38
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-deep",
+   "i": 36
+  },
+  {
+   "seq": 42,
+   "comparison": "change-deep",
+   "i": 36
+  },
+  {
+   "seq": 43,
+   "comparison": "change-deep",
+   "i": 18
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-deep",
+   "i": 18
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-deep",
+   "i": 21
+  },
+  {
+   "seq": 46,
+   "comparison": "change-deep",
+   "i": 21
+  },
+  {
+   "seq": 47,
+   "comparison": "change-deep",
+   "i": 65
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-deep",
+   "i": 65
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-deep",
+   "i": 50
+  },
+  {
+   "seq": 50,
+   "comparison": "change-deep",
+   "i": 50
+  },
+  {
+   "seq": 51,
+   "comparison": "change-deep",
+   "i": 47
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-deep",
+   "i": 47
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-deep",
+   "i": 69
+  },
+  {
+   "seq": 54,
+   "comparison": "change-deep",
+   "i": 69
+  },
+  {
+   "seq": 55,
+   "comparison": "change-deep",
+   "i": 20
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-deep",
+   "i": 20
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-deep",
+   "i": 25
+  },
+  {
+   "seq": 58,
+   "comparison": "change-deep",
+   "i": 25
+  },
+  {
+   "seq": 59,
+   "comparison": "change-deep",
+   "i": 60
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-deep",
+   "i": 60
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-deep",
+   "i": 49
+  },
+  {
+   "seq": 62,
+   "comparison": "change-deep",
+   "i": 49
+  },
+  {
+   "seq": 63,
+   "comparison": "change-deep",
+   "i": 27
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-deep",
+   "i": 27
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-deep",
+   "i": 10
+  },
+  {
+   "seq": 66,
+   "comparison": "change-deep",
+   "i": 10
+  },
+  {
+   "seq": 67,
+   "comparison": "change-deep",
+   "i": 42
+  },
+  {
+   "seq": 68,
+   "comparison": "aa-deep",
+   "i": 42
+  },
+  {
+   "seq": 69,
+   "comparison": "aa-deep",
+   "i": 67
+  },
+  {
+   "seq": 70,
+   "comparison": "change-deep",
+   "i": 67
+  },
+  {
+   "seq": 71,
+   "comparison": "change-deep",
+   "i": 39
+  },
+  {
+   "seq": 72,
+   "comparison": "aa-deep",
+   "i": 39
+  },
+  {
+   "seq": 73,
+   "comparison": "aa-deep",
+   "i": 58
+  },
+  {
+   "seq": 74,
+   "comparison": "change-deep",
+   "i": 58
+  },
+  {
+   "seq": 75,
+   "comparison": "change-deep",
+   "i": 57
+  },
+  {
+   "seq": 76,
+   "comparison": "aa-deep",
+   "i": 57
+  },
+  {
+   "seq": 77,
+   "comparison": "aa-deep",
+   "i": 33
+  },
+  {
+   "seq": 78,
+   "comparison": "change-deep",
+   "i": 33
+  },
+  {
+   "seq": 79,
+   "comparison": "change-deep",
+   "i": 37
+  },
+  {
+   "seq": 80,
+   "comparison": "aa-deep",
+   "i": 37
+  },
+  {
+   "seq": 81,
+   "comparison": "aa-deep",
+   "i": 28
+  },
+  {
+   "seq": 82,
+   "comparison": "change-deep",
+   "i": 28
+  },
+  {
+   "seq": 83,
+   "comparison": "change-deep",
+   "i": 66
+  },
+  {
+   "seq": 84,
+   "comparison": "aa-deep",
+   "i": 66
+  },
+  {
+   "seq": 85,
+   "comparison": "aa-deep",
+   "i": 34
+  },
+  {
+   "seq": 86,
+   "comparison": "change-deep",
+   "i": 34
+  },
+  {
+   "seq": 87,
+   "comparison": "change-deep",
+   "i": 5
+  },
+  {
+   "seq": 88,
+   "comparison": "aa-deep",
+   "i": 5
+  },
+  {
+   "seq": 89,
+   "comparison": "aa-deep",
+   "i": 56
+  },
+  {
+   "seq": 90,
+   "comparison": "change-deep",
+   "i": 56
+  },
+  {
+   "seq": 91,
+   "comparison": "change-deep",
+   "i": 2
+  },
+  {
+   "seq": 92,
+   "comparison": "aa-deep",
+   "i": 2
+  },
+  {
+   "seq": 93,
+   "comparison": "aa-deep",
+   "i": 45
+  },
+  {
+   "seq": 94,
+   "comparison": "change-deep",
+   "i": 45
+  },
+  {
+   "seq": 95,
+   "comparison": "change-deep",
+   "i": 17
+  },
+  {
+   "seq": 96,
+   "comparison": "aa-deep",
+   "i": 17
+  },
+  {
+   "seq": 97,
+   "comparison": "aa-deep",
+   "i": 54
+  },
+  {
+   "seq": 98,
+   "comparison": "change-deep",
+   "i": 54
+  },
+  {
+   "seq": 99,
+   "comparison": "change-deep",
+   "i": 30
+  },
+  {
+   "seq": 100,
+   "comparison": "aa-deep",
+   "i": 30
+  },
+  {
+   "seq": 101,
+   "comparison": "aa-deep",
+   "i": 53
+  },
+  {
+   "seq": 102,
+   "comparison": "change-deep",
+   "i": 53
+  },
+  {
+   "seq": 103,
+   "comparison": "change-deep",
+   "i": 22
+  },
+  {
+   "seq": 104,
+   "comparison": "aa-deep",
+   "i": 22
+  },
+  {
+   "seq": 105,
+   "comparison": "aa-deep",
+   "i": 14
+  },
+  {
+   "seq": 106,
+   "comparison": "change-deep",
+   "i": 14
+  },
+  {
+   "seq": 107,
+   "comparison": "change-deep",
+   "i": 7
+  },
+  {
+   "seq": 108,
+   "comparison": "aa-deep",
+   "i": 7
+  },
+  {
+   "seq": 109,
+   "comparison": "aa-deep",
+   "i": 29
+  },
+  {
+   "seq": 110,
+   "comparison": "change-deep",
+   "i": 29
+  },
+  {
+   "seq": 111,
+   "comparison": "change-deep",
+   "i": 52
+  },
+  {
+   "seq": 112,
+   "comparison": "aa-deep",
+   "i": 52
+  },
+  {
+   "seq": 113,
+   "comparison": "aa-deep",
+   "i": 1
+  },
+  {
+   "seq": 114,
+   "comparison": "change-deep",
+   "i": 1
+  },
+  {
+   "seq": 115,
+   "comparison": "change-deep",
+   "i": 32
+  },
+  {
+   "seq": 116,
+   "comparison": "aa-deep",
+   "i": 32
+  },
+  {
+   "seq": 117,
+   "comparison": "aa-deep",
+   "i": 68
+  },
+  {
+   "seq": 118,
+   "comparison": "change-deep",
+   "i": 68
+  },
+  {
+   "seq": 119,
+   "comparison": "change-deep",
+   "i": 62
+  },
+  {
+   "seq": 120,
+   "comparison": "aa-deep",
+   "i": 62
+  },
+  {
+   "seq": 121,
+   "comparison": "aa-deep",
+   "i": 46
+  },
+  {
+   "seq": 122,
+   "comparison": "change-deep",
+   "i": 46
+  },
+  {
+   "seq": 123,
+   "comparison": "change-deep",
+   "i": 12
+  },
+  {
+   "seq": 124,
+   "comparison": "aa-deep",
+   "i": 12
+  },
+  {
+   "seq": 125,
+   "comparison": "aa-deep",
+   "i": 55
+  },
+  {
+   "seq": 126,
+   "comparison": "change-deep",
+   "i": 55
+  },
+  {
+   "seq": 127,
+   "comparison": "change-deep",
+   "i": 4
+  },
+  {
+   "seq": 128,
+   "comparison": "aa-deep",
+   "i": 4
+  },
+  {
+   "seq": 129,
+   "comparison": "aa-deep",
+   "i": 9
+  },
+  {
+   "seq": 130,
+   "comparison": "change-deep",
+   "i": 9
+  },
+  {
+   "seq": 131,
+   "comparison": "change-deep",
+   "i": 44
+  },
+  {
+   "seq": 132,
+   "comparison": "aa-deep",
+   "i": 44
+  },
+  {
+   "seq": 133,
+   "comparison": "aa-deep",
+   "i": 19
+  },
+  {
+   "seq": 134,
+   "comparison": "change-deep",
+   "i": 19
+  },
+  {
+   "seq": 135,
+   "comparison": "change-deep",
+   "i": 63
+  },
+  {
+   "seq": 136,
+   "comparison": "aa-deep",
+   "i": 63
+  },
+  {
+   "seq": 137,
+   "comparison": "aa-deep",
+   "i": 48
+  },
+  {
+   "seq": 138,
+   "comparison": "change-deep",
+   "i": 48
+  }
+ ],
+ "base": "dfc2ea497a032de1af6b994f6e830e4d677376e9",
+ "head": "91d438cabd0ddf846c4257a2c01bfcb6390caacb",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "Bodyless GET /pipeline, 16 written together per connection, to the unstaged route that answers ok (2 bytes). This reaches the new 16-answer drain-and-flush limit when the batch is processed without an earlier flush. Read only for the +1% margin, with no floor.",
+ "plan": "c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2",
+ "inputs": "997e709b468f8913d79a9781f78768e5df7e6d640e170fbcb4e7794d213617bb",
+ "sized": {
+  "from": "f395f458-8c8f-4bed-99da-93784f32aa12",
+  "K": 69,
+  "models": [
+   "normal",
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "normal",
+    "failing": 1175,
+    "rank": 42
+   },
+   {
+    "model": "smoothed",
+    "failing": 8441,
+    "rank": 42
+   }
+  ],
+  "model": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz"
+ },
+ "request": {
+  "path": "/pipeline",
+  "headers": [],
+  "batch": 16
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release --features own-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

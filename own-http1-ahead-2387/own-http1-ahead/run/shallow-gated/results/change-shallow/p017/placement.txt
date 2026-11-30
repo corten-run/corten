@@ -1,0 +1,8 @@
+comparison change-shallow placement 17 workload shallow
+A base-p36160 3df2ea268620ca47e5b8eee34e8a519f3ae40a0b13597343ee1924c93cfba224
+B head-p36160 275bafa01fa06f6040bddfb92e50ffd70111a82edb82dbdb74c055f91a9fdd17
+run c372d3d3-274d-4838-8e9c-5a960c7bbdaa
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 14
+started 2026-11-29T15:51:56Z
+ended 2026-11-29T15:53:14Z

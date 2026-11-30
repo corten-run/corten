@@ -1,0 +1,62 @@
+== run c372d3d3-274d-4838-8e9c-5a960c7bbdaa: gated shallow, plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2; verify start 15:33:14
+verify: 84 placements answer as their unpadded binary
+== turns start 15:35:13; 56 placements to run
+1 aa-shallow p015 ok 15:36:30
+2 change-shallow p015 ok 15:37:47
+3 change-shallow p007 ok 15:39:04
+4 aa-shallow p007 ok 15:40:22
+5 aa-shallow p010 ok 15:41:39
+6 change-shallow p010 ok 15:42:56
+7 change-shallow p005 ok 15:44:13
+8 aa-shallow p005 ok 15:45:30
+9 aa-shallow p024 ok 15:46:48
+10 change-shallow p024 ok 15:48:05
+11 change-shallow p027 ok 15:49:22
+12 aa-shallow p027 ok 15:50:39
+13 aa-shallow p017 ok 15:51:56
+14 change-shallow p017 ok 15:53:14
+15 change-shallow p016 ok 15:54:31
+16 aa-shallow p016 ok 15:55:48
+17 aa-shallow p028 ok 15:57:05
+18 change-shallow p028 ok 15:58:23
+19 change-shallow p019 ok 15:59:40
+20 aa-shallow p019 ok 16:00:57
+21 aa-shallow p025 ok 16:02:14
+22 change-shallow p025 ok 16:03:32
+23 change-shallow p026 ok 16:04:49
+24 aa-shallow p026 ok 16:06:06
+25 aa-shallow p023 ok 16:07:23
+26 change-shallow p023 ok 16:08:40
+27 change-shallow p004 ok 16:09:57
+28 aa-shallow p004 ok 16:11:14
+29 aa-shallow p021 ok 16:12:31
+30 change-shallow p021 ok 16:13:49
+31 change-shallow p009 ok 16:15:06
+32 aa-shallow p009 ok 16:16:23
+33 aa-shallow p022 ok 16:17:41
+34 change-shallow p022 ok 16:18:58
+35 change-shallow p002 ok 16:20:15
+36 aa-shallow p002 ok 16:21:32
+37 aa-shallow p001 ok 16:22:49
+38 change-shallow p001 ok 16:24:06
+39 change-shallow p014 ok 16:25:23
+40 aa-shallow p014 ok 16:26:41
+41 aa-shallow p012 ok 16:27:58
+42 change-shallow p012 ok 16:29:15
+43 change-shallow p013 ok 16:30:32
+44 aa-shallow p013 ok 16:31:49
+45 aa-shallow p008 ok 16:33:06
+46 change-shallow p008 ok 16:34:24
+47 change-shallow p020 ok 16:35:41
+48 aa-shallow p020 ok 16:36:58
+49 aa-shallow p003 ok 16:38:15
+50 change-shallow p003 ok 16:39:32
+51 change-shallow p018 ok 16:40:49
+52 aa-shallow p018 ok 16:42:07
+53 aa-shallow p011 ok 16:43:24
+54 change-shallow p011 ok 16:44:41
+55 change-shallow p006 ok 16:45:58
+56 aa-shallow p006 ok 16:47:15
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

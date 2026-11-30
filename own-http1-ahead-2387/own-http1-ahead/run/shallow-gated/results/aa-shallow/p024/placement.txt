@@ -1,0 +1,8 @@
+comparison aa-shallow placement 24 workload shallow
+A base-p37296 dcb93688711f7ffe4d39ce3510eb841b3ef040f8a5785a7c8c634cb6833c46ed
+B base-p26896 85b5cfc11093cdbc1b85e7461d0c9b3ff894d57f96c78cfc866a366b7fd8cb92
+run c372d3d3-274d-4838-8e9c-5a960c7bbdaa
+plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2
+seq 9
+started 2026-11-29T15:45:30Z
+ended 2026-11-29T15:46:48Z

@@ -1,0 +1,46 @@
+asked 2026-11-29T07:38:20Z
+deep pilot: plan exit 0 2026-11-29T07:38:20Z: written: /root/cycles-2387/run/deep-pilot/plan
+deep pilot: build exit 0 2026-11-29T07:40:34Z: BUILD-DONE
+deep pilot: waited 420 s for ssh sessions to end; 0 left
+deep pilot: run start 2026-11-29T07:47:35Z
+deep pilot: run exit 0 2026-11-29T10:03:29Z: RUN-ENDED complete: every comparison complete; results/report.md
+deep pilot: pilot.mjs exit 0 2026-11-29T10:06:02Z
+deep gated: plan exit 0 2026-11-29T10:08:35Z: written: /root/cycles-2387/run/deep-gated/plan
+deep gated: build exit 0 2026-11-29T10:11:47Z: BUILD-DONE
+deep gated: waited 0 s for ssh sessions to end; 0 left
+deep gated: run start 2026-11-29T10:11:47Z
+deep gated: run exit 0 2026-11-29T13:14:03Z: RUN-ENDED complete: every comparison complete; results/report.md
+deep gated: report.mjs exit 0 2026-11-29T13:14:04Z
+shallow pilot: plan exit 0 2026-11-29T13:14:04Z: written: /root/cycles-2387/run/shallow-pilot/plan
+shallow pilot: build exit 0 2026-11-29T13:16:18Z: BUILD-DONE
+shallow pilot: waited 0 s for ssh sessions to end; 0 left
+shallow pilot: run start 2026-11-29T13:16:18Z
+shallow pilot: run exit 0 2026-11-29T15:30:00Z: RUN-ENDED complete: every comparison complete; results/report.md
+shallow pilot: pilot.mjs exit 0 2026-11-29T15:30:23Z
+shallow gated: plan exit 0 2026-11-29T15:30:46Z: written: /root/cycles-2387/run/shallow-gated/plan
+shallow gated: build exit 0 2026-11-29T15:33:12Z: BUILD-DONE
+shallow gated: waited 0 s for ssh sessions to end; 0 left
+shallow gated: run start 2026-11-29T15:33:12Z
+shallow gated: run exit 0 2026-11-29T16:47:15Z: RUN-ENDED complete: every comparison complete; results/report.md
+shallow gated: report.mjs exit 0 2026-11-29T16:47:16Z
+get pilot: plan exit 0 2026-11-29T16:47:16Z: written: /root/cycles-2387/run/get-pilot/plan
+get pilot: build exit 0 2026-11-29T16:49:30Z: BUILD-DONE
+get pilot: waited 0 s for ssh sessions to end; 0 left
+get pilot: run start 2026-11-29T16:49:30Z
+get pilot: run exit 0 2026-11-29T19:02:36Z: RUN-ENDED complete: every comparison complete; results/report.md
+get pilot: pilot.mjs exit 0 2026-11-29T19:03:03Z
+get gated: plan exit 0 2026-11-29T19:03:29Z: written: /root/cycles-2387/run/get-gated/plan
+get gated: build exit 0 2026-11-29T19:05:57Z: BUILD-DONE
+get gated: waited 0 s for ssh sessions to end; 0 left
+get gated: run start 2026-11-29T19:05:57Z
+get gated: run exit 0 2026-11-29T20:24:57Z: RUN-ENDED complete: every comparison complete; results/report.md
+get gated: report.mjs exit 0 2026-11-29T20:24:57Z
+page pilot: plan exit 0 2026-11-29T20:24:57Z: written: /root/cycles-2387/run/page-pilot/plan
+page pilot: build exit 0 2026-11-29T20:27:11Z: BUILD-DONE
+page pilot: waited 0 s for ssh sessions to end; 0 left
+page pilot: run start 2026-11-29T20:27:11Z
+page pilot: run exit 0 2026-11-29T22:39:53Z: RUN-ENDED complete: every comparison complete; results/report.md
+page pilot: pilot.mjs exit 1 2026-11-29T22:39:54Z
+page gated: plan exit 1 2026-11-29T22:39:54Z: plan.mjs: /root/cycles-2387/run/page-pilot/results sizes no K for page: the workload is not read across placements under this plan
+page: stopped at its gated part
+ALL-ENDED 2026-11-29T22:39:54Z

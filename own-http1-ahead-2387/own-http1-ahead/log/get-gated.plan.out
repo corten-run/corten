@@ -1,0 +1,41 @@
+plan own-http1-ahead, sha256 c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2: base dfc2ea497a032de1af6b994f6e830e4d677376e9, head 91d438cabd0ddf846c4257a2c01bfcb6390caacb
+sizing: K = 5: normal 180952 (the 5th), smoothed 180044 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: normal 188004 (the 6th), smoothed 187438 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: normal 192473 (the 7th), smoothed 192139 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: normal 149523 (the 7th), smoothed 148484 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: normal 162331 (the 8th), smoothed 161397 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: normal 172467 (the 9th), smoothed 171421 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: normal 120372 (the 9th), smoothed 119447 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: normal 134852 (the 10th), smoothed 134102 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: normal 81057 (the 10th), smoothed 82024 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 14: normal 95755 (the 11th), smoothed 96142 (the 11th) failing draws of 200000, against at most 10000
+sizing: K = 15: normal 109679 (the 12th), smoothed 109809 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 16: normal 63892 (the 12th), smoothed 65913 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 17: normal 75939 (the 13th), smoothed 78044 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 18: normal 41002 (the 13th), smoothed 44016 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 19: normal 50464 (the 14th), smoothed 53330 (the 14th) failing draws of 200000, against at most 10000
+sizing: K = 20: normal 60235 (the 15th), smoothed 63488 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 21: normal 32309 (the 15th), smoothed 36039 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 22: normal 39949 (the 16th), smoothed 44035 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 23: normal 20326 (the 16th), smoothed 24217 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 24: normal 25809 (the 17th), smoothed 30151 (the 17th) failing draws of 200000, against at most 10000
+sizing: K = 25: normal 31840 (the 18th), smoothed 36398 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 26: normal 16314 (the 18th), smoothed 20515 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 27: normal 20663 (the 19th), smoothed 24976 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 28: normal 10296 (the 19th), smoothed 14006 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 29: normal 13288 (the 20th), smoothed 17324 (the 20th) failing draws of 200000, against at most 10000
+sizing: K = 30: normal 6540 (the 20th), smoothed 9365 (the 20th) failing draws of 200000, against at most 10000
+sizing from pilot-get of run 0d4c972d-3207-401c-a525-838a5f6ea6c4 (plan c21a7bec2e21fa0df613e6dc605657e3823d10c296721a1c04a534923c4850d2): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 -3.9e-2, p 0.778; Spearman's correlation with run order rho 0.097, p 0.338; zero inside -0.32% to +0.06%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 1.13%; Shapiro-Wilk p 0.528, Anderson-Darling p 0.278; models kept: normal and smoothed
+K = 30, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): normal 6540 (the 20th), smoothed 9365 (the 20th); at the K's before it: 27: normal 20663 (the 19th), smoothed 24976 (the 19th); 28: normal 10296 (the 19th), smoothed 14006 (the 19th); 29: normal 13288 (the 20th), smoothed 17324 (the 20th)
+gated get: K = 30 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-get and change-get
+thresholds: the margin (+1%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 20th smallest of the 30 placement medians, the lower bound the 11th; the order is drawn from seed 2026112903
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088 15888 26592 37296 11072 21776 36576 6320 16960 31760
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096 11408 37584 26896 16224 1440 31712 16928 6256 36528
+60 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 8, 8, 7, 7, by quarter of a page: 8, 7, 8, 7; q: 8, 8, 8, 6 and 7, 7, 8, 8
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 30 distinct values, 8, 8, 7, 7 by quarter of a page (at least 3 asked in each)
+inputs: sha256 78fbaa552e087bbf892b540743aea25e476813def7a074af09be7992c6edecdd over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/cycles-2387/run/get-gated/plan
