@@ -116,9 +116,38 @@ function scratch() {
   return { results, kit, done: () => rmSync(results, { recursive: true, force: true }) };
 }
 const env = { BENCH_APP_CPUS: "1", BENCH_LOAD_CPUS: "4-7", PATH: "/usr/bin" };
-const options = (s, h, over = {}) => ({ prefix: "t1", images: { base: "cb-corten-base", head: "cb-corten-head" }, last: 6, targets: ["json"], results: s.results, kit: s.kit, exec: h.exec, bounded: h.bounded, which: h.which, env, now: () => 0, ...over });
+const goodProbe = async (_cmd, args) => ({ status: 0, cleanup: "confirmed", stdout: args[args.indexOf("-e") + 1].split(",").map(e => `CPU1,123,,${e},100,100.00`).join("\n") });
+const options = (s, h, over = {}) => ({ prefix: "t1", images: { base: "cb-corten-base", head: "cb-corten-head" }, last: 6, targets: ["json"], results: s.results, kit: s.kit, exec: h.exec, bounded: h.bounded, probe: goodProbe, which: h.which, env, now: () => 0, ...over });
 /** The calls that change what is counted: a tag or a count. */
 const counts = (h) => h.state.tags.length + h.state.counted.length;
+
+test("the paired run refuses an unread counter before any tag or count", async (t) => {
+  const s = scratch(), h = host(s.results), probes = [];
+  t.after(s.done);
+  const probe = async (cmd, args, opts) => {
+    probes.push({ cmd, args, env: opts.env });
+    return { status: 0, cleanup: "confirmed", stdout: "CPU1,123,,unread-row,100,100.00\n" };
+  };
+  await assert.rejects(runPairs(options(s, h, { probe })), /unread-row.*use a host.*capture/i);
+  assert.equal(probes.length, 1);
+  assert.equal(probes[0].cmd, "perf");
+  assert.ok(probes[0].args.includes("-A"));
+  assert.deepEqual(probes[0].args.slice(1, 3), ["-C", "1"]);
+  assert.equal(probes[0].env.LC_ALL, "C");
+  assert.equal(counts(h), 0);
+  assert.ok(!existsSync(join(s.results, "t1", "invocations.jsonl")));
+  assert.ok(!existsSync(join(s.results, "t1", "report.json")));
+});
+
+test("a run whose preflight did not confirm perf's exit cannot resume before a Docker call", async (t) => {
+  const s = scratch(), h = host(s.results);
+  t.after(s.done);
+  await assert.rejects(runPairs(options(s, h, { probe: async () => ({ cleanup: "unconfirmed" }) })), /preflight was not seen to end/);
+  assert.equal(counts(h), 0);
+  const calls = h.state.calls;
+  await assert.rejects(runPairs(options(s, h)), /preflight was not seen to end/);
+  assert.equal(h.state.calls, calls);
+});
 
 test("a run is four invocations a pair and target, the A/A the change with the base's image under both names", () => {
   const plan = schedule(100, ["page", "json"], "p1");
@@ -1226,7 +1255,7 @@ function copyRoundScripts(/** @type {string} */ kit) {
   for (const file of ["run-all.mjs", "summarize.mjs"]) copy(join(here, file));
 }
 
-test("the runner records each real count.mjs probe refusal before load and goes on to the next invocation", posixStandIns, async (t) => {
+test("an unread perf row refuses the whole paired run at preflight, but one first seen later refuses each affected count", posixStandIns, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "count-pairs-probe-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { kit, bin, k6Image } = await standInCountKit(root);
@@ -1235,7 +1264,13 @@ test("the runner records each real count.mjs probe refusal before load and goes 
   const exec = (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {Parameters<typeof spawnExec>[2]} */ opts) =>
     cmd === process.execPath ? spawnExec(cmd, args, opts) : h.exec(cmd, args, opts);
   const env = { PATH: `${bin}:${process.env.PATH}`, BENCH_APP_CPUS: "1", FAKE_DIR: root, FAKE_K6: k6Image, FAKE_PROBE_ONLY: "1", FAKE_PERF_L1I: "cpu/L1-icache-load-misses/" };
-  const { targets } = await runPairs(options(s, h, { exec, env, last: MIN_PAIRS }));
+  await assert.rejects(runPairs(options(s, h, { exec, env, probe: undefined, last: MIN_PAIRS })), /preflight refused.*cpu\/L1-icache-load-misses\/.*capture/);
+  assert.equal(counts(h), 0);
+  assert.ok(!existsSync(join(s.results, "t1", "invocations.jsonl")));
+  assert.ok(!existsSync(join(root, "docker.json")));
+  // On retry only the later count subprocesses see the unfamiliar row.
+  const later = (cmd, args, opts) => cmd === process.execPath ? exec(cmd, args, { ...opts, env: { ...opts.env, FAKE_PERF_L1I: env.FAKE_PERF_L1I } }) : exec(cmd, args, opts);
+  const { targets } = await runPairs(options(s, h, { exec: later, env: { ...env, FAKE_PERF_L1I: "L1-icache-load-misses [cpu]" }, probe: undefined, last: MIN_PAIRS }));
   assert.equal(targets.json.reading.verdict, changeFailed);
   assert.equal(complete(targets), false);
   const plan = schedule(MIN_PAIRS, ["json"], "t1");

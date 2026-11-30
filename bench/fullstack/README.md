@@ -1677,10 +1677,14 @@ three runs:
    event at the probe. An optional event that passes the probe but fails under load can still
    produce a null count, which the paired runner marks not valid. `count-kernel.txt` records
    this mode when enabled; for a direct `count.mjs` the variable must be `1` or unset.
-   When a probe under `count-pairs.mjs` refuses because an event lacks a whole count or a row
-   the count reads, that invocation exits before its load and is recorded as not valid, with the
-   reason in its log. The runner starts the next invocation and goes to its end; if all
-   invocations have this fault, the run has no bound. The probe checks names and counts only;
+   Before the first scheduled invocation, the paired runner probes those same event sets on the
+   count's CPUs in strict mode. A missing or unreadable counter stops the run before it tags an
+   image or starts a count. For an unfamiliar name, capture the printed probe command's output
+   to check an alias, or use a host whose perf gives the required row. Retry a confirmed refusal
+   after correcting it. If the preflight's end is unknown, the ledger retains `probe.pending`;
+   use a fresh host and prefix rather than rerunning it. A fault that appears only at a later
+   invocation still invalidates that invocation before load, with its own log, and the runner
+   continues after a confirmed refusal. The probe checks names and counts only;
    one row a CPU and the running times are the count's checks. Each set is written
    to `count-kernel.txt` before it runs, so a host that stops during one leaves its name. A host
    that stops cannot refuse: `droplet.mjs` notices one that does not answer (`--stall`). A count's
