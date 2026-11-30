@@ -93,6 +93,9 @@ inspected with its original kit, but this kit will not report it as qualified an
 The new check does not establish that an earlier POST or pipeline run answered the measured
 request as intended.
 
+The kit writes the workload's header mask to `plan/mask.json`. An older plan may also contain
+`mask.sed`; the current kit does not read it. Leave saved plans and their evidence unchanged.
+
 The pad lists are not in the plan: `pads.mjs` gives the two lists for a K in the declared mode,
 and `plan.mjs` refuses lists that miss that mode's phase rules.
 

@@ -133,7 +133,7 @@ cargo_configs() { # the files cargo reads from the directories above the probe's
 ( cd "$KIT" && find . -type f | LC_ALL=C sort | xargs sha256sum && sha256sum ../request-cost/requests.mjs ) >"$RES/kit-sha256.txt"
 cp "$PL/schedule.txt" "$RES/schedule.txt"
 export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN EXPECT PORT_A PORT_B
-export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK="$PL/mask.sed" MASK_JSON="$PL/mask.json" WARMUP=1
+export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK_JSON="$PL/mask.json" WARMUP=1
 export PLACEMENT_PLAN="$PL/plan.json"
 nth() { echo "$2" | cut -d' ' -f"$1"; }
 
