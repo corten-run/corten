@@ -13,7 +13,7 @@ checking the reported numbers, not native replay or qualification.
 
 | Group | Measured commit | Date (UTC) | Result |
 |---|---|---|---|
-| Lean catalog page | [30b39d455](https://github.com/corten-run/corten/commit/30b39d455ad4c9840e1a4206cbd716f519448f1a) | 2026-11-21 | [Throughput, CPU, memory, latency, cold start and pass ranges](r24/catalog-page/report.md). Five of seven passed every phase. |
+| Lean catalog page | [04cfdc13c](https://github.com/corten-run/corten/commit/04cfdc13cd1787eb9329651e4327233420f9a86f) | 2026-11-30 | [Throughput, CPU, memory, latency, cold start and pass ranges](r145/catalog-page/report.md). All eight measured; six passed every phase. |
 | JSON API | | | No verified result yet |
 | Localized marketplace | [28cdc5bc7](https://github.com/corten-run/corten/commit/28cdc5bc7ec3a48cb0db7288f9d448becfdff81f) | 2026-11-26 | [Localized pages and locale-neutral JSON](r84/localized-marketplace/report.md). Eight adapters passed the feature gate; load failures are marked by phase. |
 | Mixed production | | | No verified result yet |
@@ -23,14 +23,20 @@ checking the reported numbers, not native replay or qualification.
 | Recoverable live | | | No verified result yet |
 | Hardening | [6345df88c](https://github.com/corten-run/corten/commit/6345df88c530fe7fcca7f10bab934aa324179de5) | 2026-11-27 to 2026-11-28 | [Timeout, limit and recovery outcomes](r112/hardening/report.md). All 108 cells observed; eight adapters met the scoped production checks. |
 
-On the lean catalog page at 64 users, Corten served **29,160 pages/s** from the in-memory
+On the current lean catalog page at 64 users, Corten served **26,962 pages/s** from the
+in-memory fixture and **8,920 pages/s** with the HTTP data source (medians of three passes).
+The [r145 evidence record](r145/catalog-page/provenance.json) keeps every contender's
+comparison eligibility and exact per-pass failure counts. Express and FastAPI remain
+visible but ineligible for comparison because of their 256-user timeouts.
+
+In the [earlier r24 round](r24/catalog-page/report.md), which did not include Proa,
+Corten served **29,160 pages/s** at 64 users from the in-memory
 fixture and **9,227 pages/s** with the HTTP data source. Axum + Maud was next among eligible
 contenders at **25,709** and **8,688 pages/s**, respectively. Express and FastAPI served the
 64-user phases but recorded timeouts at 256 users. Their numbers remain visible in the
 report and are not used to rank them. The [evidence record](r24/catalog-page/provenance.json)
 includes the exact per-pass timeout counts and the source archive checksum.
-The current catalog definition also lists Proa, which was not part of r24 and is
-not measured or ranked here.
+The rounds differ in measured inputs; do not read their numbers as a performance trend.
 The compact export keeps each contender's cold probes and timed phases by origin
 and pass, including the numeric inputs for throughput, latency, CPU and memory,
 failures and comparison eligibility. Recompute the report within each source and
