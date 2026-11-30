@@ -995,7 +995,7 @@ function externalFailureFixture(p) {
     const monitor = { schema: "benchmark-supervised-control/v1", id: monitorId };
     const markedCatalog = posted && group === "catalog-page";
     const state = posted ? { ...initial, skipHostChromium: true, status: "creating", createPending: { dropletId: "701", actionId: "801" },
-      ...(markedCatalog ? { quietBootstrap: "prelogin", rootSessionDiagnostic: true } : {}),
+      ...(markedCatalog ? { quietBootstrap: "prelogin", rootSessionDiagnostic: true, boundedBootstrapApt: true } : {}),
       control: { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: [],
         monitor: { ...monitor, phase: "pending" } } } : { ...initial, status: "running",
       id: "701", ip: "192.0.2.1",
@@ -1098,6 +1098,10 @@ function externalFailureFixture(p) {
       assert.equal(binding.actionId, state.createPending.actionId);
       assert.throws(() => unacknowledgedCreateBinding(fleet), /without a posted ID/);
       const statePath = path.join(local, "state.json");
+      if (markedCatalog) {
+        fs.writeFileSync(statePath, JSON.stringify({ ...state, boundedBootstrapApt: false }));
+        assert.throws(() => externalFailedHostBinding(fleet), /bounded bootstrap APT/);
+      }
       const { monitor, ...unmonitoredControl } = state.control;
       fs.writeFileSync(statePath, JSON.stringify({ ...state, control: unmonitoredControl }));
       assert.throws(() => externalFailedHostBinding(fleet), markedCatalog

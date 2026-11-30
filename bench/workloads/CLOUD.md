@@ -2942,6 +2942,25 @@ generated scripts with a private sshd and nftables table in Linux namespaces.
 
 The generated job records a fixed preparation stage, source line and original
 exit code on command failure, never the failed command or an environment dump.
+Only newly allocated controlled prelogin v5 reservations save
+`boundedBootstrapApt: true`. Their first index update uses the image's APT
+sources and trust configuration unchanged. HTTP and HTTPS use 10-second
+connection and data timeouts. `Acquire::Retries=0` disables APT's configured
+acquire retries, not all repeated HTTP requests. `--error-on=any` refuses partial
+fetch failures even if old indexes are present. The job invokes `apt-get` at
+most twice, with 60 seconds and up to 5 seconds of kill grace per attempt
+(130 seconds of command budget total). The private `run.log` records
+fixed `apt-index-update` attempt and outcome markers before packaging; raw APT
+output stays in that log, not in public controller errors. If both attempts
+fail, the job exits before package installation.
+Each attempt sends KILL to its isolated process group, even if APT itself
+exited while a fetch helper was still running. A bounded process census must
+confirm there is no live process in the attempt's session before another
+attempt or package installation. Unconfirmed settlement ends the job without
+a retry. Install commands and native timing are unchanged, and unmarked
+reservations regenerate their original job, packer and unit bytes. This bounds
+the setup failure seen in r154; the archived timeout did not identify a mirror.
+
 The EXIT handler retains the original failure and packages the terminal logs.
 The production adapter also names campaign-directory, source-cleanliness and
 bootstrap-marker stages before native entry. These diagnostics do not convert
