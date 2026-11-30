@@ -12181,8 +12181,13 @@ rules something out.
     cycles, so a saving from a count is claimed in instructions. The placement runs in
     [Choice 78](#choice-own-http1) read a browser's request in cycles both with the switch on
     against off and across the header-name change with the switch on in both builds. The latter
-    reading decided nothing on the counted lane. The change that added the switch is measured,
-    by the second kind among others, and these readings do not move it.
+    was run under the [maintainer's ruling of 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
+    on that pull request, which says the comparison is not owed by the counted lane and gates
+    nothing. It is evidence beside one counted change, not a reading the counted way asks for,
+    and it makes no general exception: a counted change still has no required cycles reading,
+    and a pull request that declares a plan to be decided by it is measured. The change that
+    added the switch is measured, by the second kind among others, and these readings do not
+    move it.
 
     The trend's first run. Its first run with every workload read was a condition under Revisit
     when (below), and that run has been made. It read `main` at `056aba61c` against `v0.2.0`
@@ -12491,8 +12496,9 @@ rules something out.
     one before it and no such count, so the guard this Choice leans on is not there; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
     by more than a quarter of the budget in a case, so a count no longer resolves it; a placement
-    run is read on the kit's probe, which its page says none has been, and shows what a few tens
-    of instructions between two commits are worth; the hosted job counts one binary more than
+    run read on the kit's probe shows what a few tens of instructions between two commits are
+    worth (the three read on it under [Choice 78](#choice-own-http1) declared no recorded
+    spread, and none was planned to answer that); the hosted job counts one binary more than
     a quarter of the budget apart in a case, which fails no job and means its count no longer
     resolves the budget there (two binaries of the same crates that differ so are where the
     code was placed, which a count cannot tell from a change); the hosted job reads a rise in
@@ -14227,10 +14233,12 @@ rules something out.
     linked above and the socket matrix at `55241de26`, run with both test defaults;
     2026-11-29, one release run of the long gate at `a304ff139`, seed 20261124, with 252,454
     streams, 252,272 answered alike, 182 in the one listed class and none failed;
-    2026-11-30, the on-against-off placement plans `own-http1-on-browser` and
-    `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, records under
-    `evidence/own-http1-on-off-2361`; 2026-11-30, the header names placement plan
-    `own-http1-head-names` at `371e7aea5` and `24af1bcbf`, records under the same tag.
+    2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
+    `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
+    2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
+    2026-11-29 and ended on 2026-11-30, records under the same tag; 2026-11-30, the header names placement
+    plan `own-http1-head-names` at `371e7aea5` and `24af1bcbf`, begun on 2026-11-29 and ended
+    on 2026-11-30, records under the same tag.
 
 ## Rules
 
