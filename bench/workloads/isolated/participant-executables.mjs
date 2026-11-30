@@ -121,14 +121,17 @@ function sealAsync(values, descriptors, signal, timeout) {
       stdio: ["pipe", "pipe", "ignore", ...descriptors], windowsHide: true, env: helperEnv,
     });
     const { stdin, stdout } = child;
-    const chunks = []; let length = 0, problem, stopping = false, timer, joinTimer;
+    const chunks = []; let length = 0, problem, stopping = false, timer, joinTimer, joinCutoff;
     function stop(error) {
       problem ??= error;
       if (stopping) return;
       stopping = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
-      if (timeout !== undefined) joinTimer = setTimeout(() => reject(new ExecutableHelperUnsettled()), limits.killMs);
+      if (timeout !== undefined) {
+        joinCutoff = performance.now() + limits.killMs;
+        joinTimer = setTimeout(() => reject(new ExecutableHelperUnsettled()), limits.killMs);
+      }
       // unref does not cancel an outstanding write request.
       stdin?.destroy();
       stdout?.destroy();
@@ -142,6 +145,7 @@ function sealAsync(values, descriptors, signal, timeout) {
     child.once("close", (status, signalName) => {
       clearTimeout(timer); clearTimeout(joinTimer);
       signal?.removeEventListener("abort", abort);
+      if (joinCutoff !== undefined && performance.now() >= joinCutoff) return reject(new ExecutableHelperUnsettled());
       if (timeout !== undefined && performance.now() >= deadline) problem ??= { code: "ETIMEDOUT" };
       const output = Buffer.concat(chunks).toString("utf8");
       if (problem || !stdin || !stdout || status !== 0 || signalName)

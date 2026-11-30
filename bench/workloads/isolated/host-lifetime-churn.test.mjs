@@ -710,7 +710,7 @@ for (const browser of [true, false]) test(`final executable helper budget: ${bro
   assert.equal(f.held.size, 0);
 });
 
-for (const mode of ["timeout then close", "late success", "no close"]) test(`Browser final hash cutoff: ${mode}`, { timeout: 3000 }, async (t) => {
+for (const mode of ["timeout then close", "late success", "no close", "late close"]) test(`Browser final hash cutoff: ${mode}`, { timeout: 3000 }, async (t) => {
   const f = await fixture(t, [], true);
   const timers = new Map(), set = globalThis.setTimeout;
   t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
@@ -730,7 +730,8 @@ for (const mode of ["timeout then close", "late success", "no close"]) test(`Bro
   });
   syncBuiltinESMExports();
   const completion = f.finish(false, () => { settled++; }).finally(() => { finished = true; });
-  const failure = assert.rejects(completion, { message: mode === "no close" ? "Browser executable hash helper did not close"
+  const unsettled = mode === "no close" || mode === "late close";
+  const failure = assert.rejects(completion, { message: unsettled ? "Browser executable hash helper did not close"
     : "host-executable-proof-incomplete: executable-hash-helper: ETIMEDOUT" });
   await started.promise;
   f.clock += 300_000;
@@ -743,12 +744,13 @@ for (const mode of ["timeout then close", "late success", "no close"]) test(`Bro
     assert.deepEqual(kills, ["SIGKILL"]); assert.equal(finished, false); assert.equal(f.held.size, 1);
     assert.equal(f.hasTerminal(), false);
     if (mode === "no close") { f.clock += 5_000; timers.get(5_000)(); }
+    else if (mode === "late close") { f.clock += 5_001; child.emit("close", null, "SIGKILL"); }
     else child.emit("close", null, "SIGKILL");
   }
   await failure;
   assert.equal(f.held.size, 0); assert.throws(f.proof, { code: "ENOENT" });
   if (mode === "no close") child.emit("close", null, "SIGKILL");
-  assert.equal(f.hasTerminal(), mode !== "no close"); assert.equal(settled, mode === "no close" ? 0 : 1);
+  assert.equal(f.hasTerminal(), !unsettled); assert.equal(settled, unsettled ? 0 : 1);
 });
 
 for (const [fault, operation, code] of [["failHash", "executable-hash-helper", "EIO"],

@@ -150,6 +150,38 @@ for (const stop of ["runtime deadline", "caller cancellation"]) test(`Browser ch
   assert.equal(browserSealUnsettled(result), false);
 });
 
+for (const boundary of ["request", "answer", "close"]) test(`Browser runtime cutoff precedes a late ${boundary} even without timer dispatch`, { timeout: 3000 }, async (t) => {
+  let now = 100, calls = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers(), entered = Promise.withResolvers(), helper = Promise.withResolvers();
+  const acknowledged = Promise.withResolvers(), responses = [];
+  const child = fakeChild(() => started.resolve()), send = child.send;
+  child.send = (message, sent) => {
+    if (message.type !== "browser-executable-seal-ack") return send(message, sent);
+    responses.push(message.ok); sent(null); acknowledged.resolve();
+  };
+  t.mock.method(childProcess, "spawn", () => child);
+  const run = supervise(plan("unused"), { cwd, env: {}, log() {}, onBrowserExecutableSeal() {
+    calls++; entered.resolve(); return helper.promise;
+  } }, { readyMs: 30, runMs: 40, browserSealMs: 300, stopMs: 120, killMs: 5 });
+  await started.promise;
+  if (boundary === "request") now += 41;
+  child.emit("message", sealRequest);
+  if (boundary !== "request") await entered.promise;
+  if (boundary === "answer") now += 41;
+  helper.resolve();
+  await acknowledged.promise;
+  if (boundary === "close") now += 41;
+  child.close(0);
+  const result = await run;
+  assert.equal(calls, boundary === "request" ? 0 : 1);
+  assert.deepEqual(responses, [boundary === "close"]);
+  assert.equal(result.terminal, true);
+  assert.equal(result.cancelled, true);
+  assert.equal(result.success, false);
+});
+
 for (const mode of ["on time", "timeout", "late acknowledgement"]) test(`Browser runner's default checkpoint bound: ${mode}`, async (t) => {
   let now = 100;
   t.mock.method(performance, "now", () => now);

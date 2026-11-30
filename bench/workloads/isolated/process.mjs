@@ -49,7 +49,8 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
     let child, ready = false, settled = false, cancelled = false, forced = false, error = null, exited = false;
     let code = null, exitSignal = null, timer, stopTimer, killTimer, setupTimer, pendingTerminal;
     let started = false, sealController, sealComplete = false, sealTimer, sealJoinTimer, sealJoinCutoff, sealTerminal;
-    let sealPending = false, acknowledgeSeal;
+    let sealPending = false, acknowledgeSeal, browserRunCutoff;
+    const browserRuntimeElapsed = () => browserRunCutoff !== undefined && performance.now() >= browserRunCutoff;
     function refuseSeal() { error ??= browserSealRefusal; }
     function stopSeal() { clearTimeout(sealTimer); sealController?.abort(); }
     function browserSeal(message) {
@@ -61,6 +62,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       const sealSignal = sealController.signal, deadline = performance.now() + sealMs;
       acknowledgeSeal = (ok) => {
         if (sealSignal.aborted || settled) return;
+        if (ok && browserRuntimeElapsed()) { requestStop(); return; }
         if (!ok || performance.now() >= deadline) { refuseSeal(); ok = false; }
         stopSeal();
         // Refusal/lost IPC invalidates qualification but must not send cancel
@@ -71,6 +73,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
         } catch { refuseSeal(); }
       };
       sealTimer = setTimeout(() => acknowledgeSeal(false), sealMs);
+      if (browserRuntimeElapsed()) requestStop();
       if (cancelled || !validBrowserSeal(message.task, message.images, message.containers)) return acknowledgeSeal(false);
       sealPending = true;
       function sealDone(ok) {
@@ -82,6 +85,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
         }
       }
       Promise.resolve().then(() => {
+        if (browserRuntimeElapsed()) requestStop();
         sealSignal.throwIfAborted();
         return onBrowserExecutableSeal(message, sealSignal);
       }).then(() => sealDone(true), () => sealDone(false));
@@ -127,6 +131,8 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
         rejectStartup(); return;
       }
       rejectStartup();
+      // Event delivery can reach close before the already-due runtime timer.
+      if (browserRuntimeElapsed()) cancelled = true;
       stopSeal();
       if (started && onBrowserExecutableSeal && !sealComplete) refuseSeal();
       clearTimeout(timer); clearTimeout(stopTimer); clearTimeout(killTimer); clearTimeout(setupTimer);
@@ -190,6 +196,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
     function start() {
       if (!ready || admission !== "accepted" || settled || cancelled || exited || startup.signal.aborted) return;
       if (performance.now() >= startupCutoff) { expireReady(); return; }
+      if (onBrowserExecutableSeal) browserRunCutoff = performance.now() + deadlines.runMs;
       clearTimeout(timer); timer = setTimeout(cancel, deadlines.runMs);
       started = true;
       send({ type: "start" });
