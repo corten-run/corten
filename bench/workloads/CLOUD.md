@@ -815,7 +815,9 @@ unchanged. The reader pins their bytes and file identities and does not infer
 that either PID was reused. The external archive and proof hashes bind reviewed
 evidence; the receipt does not replay the archive or qualify the attempt.
 Other groups use normal approval. A JSON API replacement must be monitored and
-needs a higher round and a different reviewed merged commit. Both paths recheck
+needs a higher round and a different reviewed merged commit. Preparation and
+approval both refuse offline mode, including a previously saved reservation.
+Both paths recheck
 the receipt and custody and require the complete same-account pre-create census
 to exclude the old ID, name and tag. A v3 receipt refusal at the last local
 check is a known unsent create: the controller clears the unchanged successor

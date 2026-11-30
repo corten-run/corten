@@ -1236,6 +1236,34 @@ test("external stopped JSON audit wait requires exact query, closed journal and 
   assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
 });
 
+test("external stopped JSON audit wait refuses approval of an already-prepared offline replacement", { timeout: 60000 }, async (t) => {
+  const group = "json-api", round = "r20", next = "r21";
+  const p = fixture(t, "ssh-late", group), root = p.h.base;
+  p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+  fs.writeFileSync(path.join(root, "index.json"), "[]");
+  const { prepare, seed } = externalFailureFixture(p);
+  const { old } = await seed(group, round, false, false, undefined, { stoppedAuditWait: true, source: "b".repeat(40) });
+  const oldHash = treeHash(old);
+  assert.equal(await prepare(next, group), 3);
+  const slot = path.join(root, `${group}--${next}`), saved = path.join(slot, `fleet-${next}.json`);
+  // A valid offline manifest may have been saved by a controller predating the gate.
+  const { commit: measured, token, sshKey, provider, jobs, createdAt, host, single } = JSON.parse(fs.readFileSync(saved));
+  const offline = fleetPlan({ round: next, commit: measured, token, sshKey, provider,
+    tokens: Object.fromEntries(jobs.map(({ group, token }) => [group, token])) },
+    createdAt, host.region, { stagedPlacement: true, single: { ...single, offlineHandoff: true } });
+  fs.writeFileSync(saved, JSON.stringify(offline));
+  const args = [next, "--continuation-root", root, "--group", group, "--detach"];
+  const preview = [...args, "--print-approval"];
+  const approve = [...args, "--approve-reviewed-merged-ready", "f".repeat(64)];
+  await assert.rejects(fleetMain(preview, p.deps), /replacement for a stopped JSON audit wait must be monitored/);
+  await assert.rejects(fleetMain(approve, p.deps), /replacement for a stopped JSON audit wait must be monitored/);
+  assert.ok(!fs.existsSync(path.join(slot, "launch-intent.json")));
+  assert.ok(!fs.existsSync(path.join(slot, ".fleet-operation.lock")));
+  assert.ok(!fs.existsSync(path.join(root, ".continuation-operation.lock")));
+  assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
+  assert.equal(treeHash(old), oldHash);
+});
+
 for (const scenario of ["sibling", "replacement", "offline at dispatch", "renamed old ID", "incomplete census", "receipt after preview", "receipt at dispatch"]) {
   test(`external stopped JSON audit wait before create: ${scenario}`, { timeout: 60000 }, async (t) => {
     const group = "json-api", round = "r20", next = "r21", replacement = scenario === "replacement";
