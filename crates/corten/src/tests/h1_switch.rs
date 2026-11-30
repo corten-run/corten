@@ -2387,48 +2387,67 @@ async fn a_refused_switch_or_a_connect_as_the_sixteenth_answer_goes_in_order_and
     }
 }
 
-/// A switch whose 101 follows answers that cross the 16 KiB the own connection holds before it
-/// writes, to a client that reads nothing at first over a pipe of 64 bytes: the answers and the
-/// 101 go in order, and the work starts only once they have gone.
+/// A switch behind three answers of 6 KiB, the third of which crosses the 16 KiB the own
+/// connection holds before it must write, over a transport whose writes all wait, with the whole
+/// pipeline arrived: the connection waits for the three answers to go before it parses the
+/// switch's head, so the switch's handler is not run while they wait (below the threshold, with
+/// three answers counted of sixteen, it would be). Once the transport takes writes, the answers
+/// and the 101 go in order, and the work starts behind them.
 #[tokio::test(start_paused = true)]
-async fn a_switch_behind_answers_past_the_write_threshold_starts_after_them() {
+async fn a_switch_behind_answers_past_the_write_threshold_is_not_read_until_they_go() {
+    use crate::h1::{FLUSH_AT, PARSED};
+    use std::sync::atomic::AtomicUsize;
     const PIECE: usize = 6 * 1024;
+    assert!(2 * PIECE < FLUSH_AT && 3 * PIECE >= FLUSH_AT, "the third answer crosses the threshold");
+    let flush = Arc::new(Flush::default());
+    flush.set(3);
+    let (handled, asked) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (started, mut runs) = mpsc::unbounded_channel();
-    let big = get(|| async { "x".repeat(PIECE) });
-    let switch = get(move |upgrade: Upgrade| {
-        let started = started.clone();
-        async move {
-            upgrade.switch(HeaderMap::new(), move |mut stream: Stream, _: crate::Signal| async move {
-                started.send(()).unwrap();
-                stream.write_all(b"switched").await.unwrap();
-                stream.shutdown().await.unwrap();
-            })
-        }
-    });
-    let server = Server::start(routes(Table::new().route("/big", big).route("/switch", switch)), true, None);
-    let (client, io) = tokio::io::duplex(64);
-    server.connect.send(io).unwrap();
-    let (mut reads, mut writes) = tokio::io::split(client);
+    let big = {
+        let handled = handled.clone();
+        get(move || {
+            handled.fetch_add(1, SeqCst);
+            async { "x".repeat(PIECE) }
+        })
+    };
+    let switch = {
+        let asked = asked.clone();
+        get(move |upgrade: Upgrade| {
+            asked.fetch_add(1, SeqCst);
+            let started = started.clone();
+            async move {
+                upgrade.switch(HeaderMap::new(), move |mut stream: Stream, _: crate::Signal| async move {
+                    started.send(()).unwrap();
+                    stream.write_all(b"switched").await.unwrap();
+                    stream.shutdown().await.unwrap();
+                })
+            }
+        })
+    };
+    PARSED.set(0);
+    let server = Server::start(routes(Table::new().route("/big", big).route("/switch", switch)), true, Some(flush.clone()));
+    let mut client = server.client();
+    // The pipe holds 8 KiB, so the whole pipeline is taken in this one write.
     let sent = "GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(3) + &ask("/switch", "echo", "");
-    let writer = tokio::spawn(async move {
-        writes.write_all(sent.as_bytes()).await.unwrap();
-        writes
-    });
+    client.write_all(sent.as_bytes()).await.unwrap();
+    tokio::time::timeout(WAIT, flush.tried.notified()).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
+    let state = || (PARSED.get(), handled.load(SeqCst), asked.load(SeqCst));
+    assert_eq!(state(), (3, 3, 0), "the switch's head waits for the answers past the threshold");
+    assert!(tokio::time::timeout(Duration::from_millis(100), client.read_u8()).await.is_err(), "nothing has gone");
     assert!(runs.try_recv().is_err(), "no work while the answers ahead wait");
+    flush.set(0);
     for index in 0..3 {
-        let answer = head(&mut reads).await;
+        let answer = head(&mut client).await;
         assert!(answer.starts_with("HTTP/1.1 200 "), "answer {index}: {answer}");
         let mut body = vec![0; PIECE];
-        tokio::time::timeout(WAIT, reads.read_exact(&mut body)).await.unwrap().unwrap();
+        tokio::time::timeout(WAIT, client.read_exact(&mut body)).await.unwrap().unwrap();
         assert!(body.iter().all(|byte| *byte == b'x'), "answer {index}");
     }
-    let switched = head(&mut reads).await;
+    let switched = head(&mut client).await;
     assert!(switching_to(&switched, "echo"), "{switched}");
     assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), Some(()), "the work starts after its 101");
-    let mut rest = Vec::new();
-    tokio::time::timeout(WAIT, reads.read_to_end(&mut rest)).await.unwrap().unwrap();
-    assert_eq!(rest, b"switched");
-    drop(writer.await.unwrap());
+    assert_eq!(tail(&mut client).await, b"switched");
+    assert_eq!(state(), (4, 3, 1));
     server.stop().await;
 }
