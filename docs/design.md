@@ -14490,6 +14490,14 @@ rules something out.
     two switches classes, which the old HTTP/1.0 parent did not exercise natively. These are
     class totals from different corpora, not matched stream-by-stream changes.
 
+    After the next switches merge (`66beb9449`), the orchestrating session ran the canonical
+    release gate at `5c87dd0e0` in a container held to eight CPUs, with no `H1_FUZZ_*` variables.
+    It passed in 1,052 seconds, with the same counts as the previous HTTP/1.0 run: 257,818
+    streams, 257,077 alike, the app answering in 183,631, and none failed. The pin remains 741:
+    230 head-limit refusals (one held by replay), 8 bare LF, 59 length and chunks, 324 cut
+    refusals, and 120 refused tunnels. All 973 separate switches committed alike, and 33 refusals
+    were held by replay. No class total moved from the previous HTTP/1.0 run.
+
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
     tested `main` tips. An older `rust` result does not cover the long run. If the base advances
@@ -15332,7 +15340,10 @@ rules something out.
     and `own-http1-bodies` at `ace12e5c2` and `659be93f1`, records under
     `evidence/own-http1-bodies-2277`;
     2026-11-30, the placement plans `own-http1-ahead` and `own-http1-ahead-2` at `dfc2ea497`
-    and `91d438cab`, records under `evidence/own-http1-ahead-2387`.
+    and `91d438cab`, records under `evidence/own-http1-ahead-2387`;
+    2026-11-30, the canonical long release gate at `5c87dd0e0` in an eight-CPU container after
+    the merge of the switches head `66beb9449`: the same totals, class by class, as the prior
+    HTTP/1.0 run at `a45099ba4`, with 741 listed and none failed.
 
 ## Rules
 
