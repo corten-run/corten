@@ -637,21 +637,23 @@ fn accept_value(key: &HeaderValue) -> HeaderValue {
 
 /// `Sec-WebSocket-Accept` for a key: SHA-1 of the key and the protocol's GUID, base64.
 fn accept(key: &[u8]) -> String {
-    let mut text = key.to_vec();
-    text.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    // The validated wire key is the 24 base64 characters, not their 16 decoded bytes.
+    let mut text = [0; 60];
+    text[..24].copy_from_slice(key);
+    text[24..].copy_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
     crate::security::base64(&sha1(&text))
 }
 
 /// SHA-1 (FIPS 180-4), which the WebSocket handshake names; not used for anything secret.
 fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-    let mut message = data.to_vec();
-    message.push(0x80);
-    while message.len() % 64 != 56 {
-        message.push(0);
-    }
-    message.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-    for block in message.as_chunks::<64>().0 {
+    let (blocks, rest) = data.as_chunks::<64>();
+    let mut tail = [0; 128];
+    tail[..rest.len()].copy_from_slice(rest);
+    tail[rest.len()] = 0x80;
+    let len = if rest.len() < 56 { 64 } else { 128 };
+    tail[len - 8..len].copy_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for block in blocks.iter().chain(tail[..len].as_chunks::<64>().0) {
         let mut w = [0u32; 80];
         for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
             *word = u32::from_be_bytes(*bytes);
