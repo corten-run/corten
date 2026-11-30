@@ -784,6 +784,7 @@ function sweep() {
     group.delete(el);
     life?.abort();
   }
+  releaseTyped();
 }
 
 /**
@@ -1633,6 +1634,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     if (key && drawnFor && (drawnFor !== key || traverse)) remember(drawnFor, main);
     if (key) drawnFor = key;
     typedFields.clear();
+    detachedTyped = undefined;
     // Back or forward to an entry: what the user typed there and had not sent, put in before the
     // page joins, so a component that reads its fields as it connects reads them.
     const typed = traverse ? typedIn.get(key ?? "") : undefined;
@@ -3076,13 +3078,24 @@ navigation?.addEventListener("currententrychange", () => {
 /**
  * The fields an `input` or `change` was seen on (the user's, or one a script dispatched) since
  * `<main>` was drawn, and those the runtime gave the user's state back to: the only ones
- * `remember` reads, so leaving a page of many fields costs nothing for those left as drawn. A
- * value a script sets fires neither unless the script dispatches them.
+ * `remember` reads. Detached fields leave this index at the end of their mutation batch.
+ * A value a script sets fires neither unless the script dispatches them.
  * @type {Set<Element>}
  */
 const typedFields = new Set();
 for (const type of ["input", "change"])
   document.addEventListener(type, (event) => event.target instanceof Element && typedFields.add(event.target), { capture: true, passive: true });
+
+/** Dirty fields that left the document may rejoin before a history read. Remember their identity
+ * without holding their old subtree alive. @type {WeakSet<Element> | undefined} */
+let detachedTyped;
+
+function releaseTyped() {
+  for (const field of typedFields) if (!inPage(field) || field.ownerDocument !== document) {
+    (detachedTyped ??= new WeakSet()).add(field);
+    typedFields.delete(field);
+  }
+}
 
 /**
  * A field whose state the browser does not keep for its history entry: a password, a file, one with
@@ -3113,6 +3126,11 @@ const fieldDrawn = (f) => {
  * @param {string} key @param {Element} main
  */
 function remember(key, main) {
+  // Only if dirty fields left since the last draw might there be a reinserted field to find.
+  if (detachedTyped) {
+    for (const field of queryAll(main, "input, textarea, select"))
+      if (detachedTyped.has(field)) typedFields.add(field);
+  }
   /** @type {[Element, string, string, string][]} */
   const fields = [];
   for (const f of typedFields) {

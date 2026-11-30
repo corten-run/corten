@@ -1,9 +1,103 @@
 import { base, skip, check } from "./helpers.mjs";
 
+/** @param {import("@playwright/test").Browser} browser */
+async function detachedScreens(browser) {
+  const name = "dirty detached screens are collectible without leaving the document";
+  if (browser.browserType().name() !== "chromium") return skip(name, "requires Chromium's garbage collection probe");
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(`${base}/alerts`);
+    const cdp = await context.newCDPSession(page);
+    const counts = [];
+    for (let i = 0; i < 5; i++) {
+      await page.evaluate(() => {
+        const w = /** @type {Window & { fieldProbes?: WeakRef<Element>[][], heldScreens?: Element[] }} */ (window);
+        const probes = w.fieldProbes ??= [[], [], []];
+        const main = /** @type {HTMLElement} */ (document.querySelector("main"));
+        for (const [kind, group] of probes.entries()) {
+          const screen = document.createElement("section");
+          const field = document.createElement("input");
+          screen.append(field);
+          main.append(screen);
+          field.value = "edited";
+          if (kind !== 1) field.dispatchEvent(new Event("input", { bubbles: true }));
+          if (kind === 2) (w.heldScreens ??= []).push(screen);
+          group.push(new WeakRef(screen));
+          screen.remove();
+        }
+      });
+      await cdp.send("HeapProfiler.collectGarbage");
+      await cdp.send("HeapProfiler.collectGarbage");
+      counts.push(await page.evaluate(() => /** @type {Window & { fieldProbes?: WeakRef<Element>[][] }} */ (window).fieldProbes?.map((group) => group.filter((ref) => ref.deref()).length)));
+    }
+    check(name, counts.every((n, i) => n?.[0] === 0 && n[1] === 0 && n[2] === i + 1), JSON.stringify({ dirtyUntypedHeld: counts }));
+  } finally {
+    await context.close();
+  }
+}
+
+/** @param {import("@playwright/test").Browser} browser */
+async function reinsertedField(browser) {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(`${base}/news`);
+    await page.evaluate(() => {
+      /** @type {Window & { originalDocument?: Document }} */ (window).originalDocument = document;
+    });
+    await page.click('header nav a[href="/alerts"]');
+    await page.selectOption("#alert-form select", "SOLR");
+    await page.fill("#alert-form input[name=above]", "234.56");
+    await page.evaluate(() => {
+      const w = /** @type {Window & { detachedField?: Element }} */ (window);
+      const field = /** @type {Element} */ (document.querySelector('#alert-form input[name="above"]'));
+      const wrapper = document.createElement("div");
+      field.before(wrapper);
+      wrapper.append(field);
+      w.detachedField = wrapper;
+      wrapper.remove();
+    });
+    // A later browser task, after the removal observer, returns the *same* field without typing.
+    await page.evaluate(() => {
+      const w = /** @type {Window & { detachedField?: Element }} */ (window);
+      /** @type {Element} */ (document.querySelector("#alert-form")).append(/** @type {Element} */ (w.detachedField));
+      delete w.detachedField;
+    });
+    if (browser.browserType().name() === "chromium") {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("HeapProfiler.collectGarbage");
+      await cdp.send("HeapProfiler.collectGarbage");
+      await cdp.detach();
+    }
+    const readRestored = async () => {
+      await page.waitForSelector("#alert-form");
+      return {
+        sameDocument: await page.evaluate(() => /** @type {Window & { originalDocument?: Document }} */ (window).originalDocument === document),
+        selected: await page.inputValue("#alert-form select"),
+        above: await page.inputValue("#alert-form input[name=above]"),
+      };
+    };
+    await page.goBack();
+    await page.waitForFunction(() => document.title === "News | Watchlist");
+    await page.goForward();
+    const forward = await readRestored();
+    await page.click('header nav a[href="/news"]');
+    await page.waitForFunction(() => document.title === "News | Watchlist");
+    await page.goBack();
+    const back = await readRestored();
+    check("back and forward preserve both a still-live dirty field and one detached and returned between tasks", [forward, back].every((f) => f.sameDocument && f.selected === "SOLR" && f.above === "234.56"), JSON.stringify({ forward, back }));
+  } finally {
+    await context.close();
+  }
+}
+
 export async function history(swaps, browser, noSwaps, errors) {
+  await detachedScreens(browser);
   // Back to a page the runtime swapped in puts back what the user typed or chose there, as the
   // browser does without the script; the page is still drawn again from the server.
   if (swaps) {
+    await reinsertedField(browser);
     const typedPage = await (await browser.newContext()).newPage();
     await typedPage.goto(`${base}/alerts`);
     const drawn = await typedPage.inputValue("#alert-form select");
@@ -322,6 +416,7 @@ export async function history(swaps, browser, noSwaps, errors) {
     await kindPage.context().close();
   } else {
     for (const name of [
+      "back and forward preserve both a still-live dirty field and one detached and returned between tasks",
       "back to a page the runtime swapped in puts back what the user typed and chose there",
       'back to a page puts back its fields but one autocomplete="off" marks',
       "back to a page leaves a field the server now draws otherwise as the server draws it",
