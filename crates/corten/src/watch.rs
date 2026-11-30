@@ -460,14 +460,14 @@ pub(crate) struct Answer<F> {
     pub connect: bool,
 }
 
-/// Marks an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3) HTTP/1.1, as hyper writes
+/// Returns HTTP/1.1 for an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3), as hyper writes
 /// one marked HTTP/2, with a `debug!` as hyper's for that: an answer's version is a marker, and
 /// either connection writes it as HTTP/1.1, or as HTTP/1.0 to an HTTP/1.0 request.
 #[cold]
 #[inline(never)]
-fn said_as_http11(version: &mut http::Version) {
+fn said_as_http11(version: http::Version) -> http::Version {
     tracing::debug!(?version, "corten: response version coerced to HTTP/1.1");
-    *version = http::Version::HTTP_11;
+    http::Version::HTTP_11
 }
 
 impl<F: Future<Output = Result<crate::response::Response, std::convert::Infallible>> + Unpin> Future for Answer<F> {
@@ -481,8 +481,9 @@ impl<F: Future<Output = Result<crate::response::Response, std::convert::Infallib
         };
         // hyper writes an answer marked HTTP/2 as HTTP/1.1 and panics at any version but these
         // three, so either connection is given one of them.
-        if !matches!(res.version(), http::Version::HTTP_10 | http::Version::HTTP_11 | http::Version::HTTP_2) {
-            said_as_http11(res.version_mut());
+        let version = res.version();
+        if !matches!(version, http::Version::HTTP_10 | http::Version::HTTP_11 | http::Version::HTTP_2) {
+            *res.version_mut() = said_as_http11(version);
         }
         let status = res.status();
         let switched = status == http::StatusCode::SWITCHING_PROTOCOLS || (this.connect && status.is_success());
