@@ -456,7 +456,10 @@ A number the user types is an `Entry` of its type: the text as sent and the numb
 Its allowed values are a `Bounds` constant of that type, which gives the input its `min`, `max`
 and `step` and the handler its check, so the rule is declared once. The browser uses the
 attributes for native validation, and `Bounds::read` gives the handler the number within
-the bounds, or `None` for the field's message, whatever the client sent:
+the bounds, or `None` for the field's message, whatever the client sent.
+For an integer range, the input's `max` is the last whole step from `min`: a range
+from 1 to 10 in steps of 4 writes `max="9"`. `Bounds::max()` still returns 10.
+Floating-point ranges keep their declared maximum.
 
 ```rust,ignore
 const COPIES: Bounds<u32> = Bounds::new(0, 3); // decimals: Bounds::new(0.0, 10_000.0).step(0.01)
