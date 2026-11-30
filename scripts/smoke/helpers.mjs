@@ -138,6 +138,22 @@ export async function withCleanup(run, cleanup) {
   }
 }
 
+/** Hold observations until their required cleanup has settled. A recorded body failure and
+ * the teardown error can both matter; report both and still stop on unconfirmed cleanup.
+ * @param {(record: typeof check) => Promise<void>} run */
+export async function reportChecksAfter(run) {
+  /** @type {Parameters<typeof check>[]} */
+  const recorded = [];
+  try {
+    await run((...args) => { recorded.push(args); });
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).split("\n")[0];
+    for (const [name, , detail] of recorded) check(name, false, `${detail ? `${detail}; ` : ""}${message}`);
+    throw error;
+  }
+  for (const args of recorded) check(...args);
+}
+
 /** @param {import("@playwright/test").BrowserContext} context @param {string} name @param {number} [ms] */
 function closeContext(context, name, ms = 30_000) {
   return driverStep(`${name}: close context`, context.close(), ms);
@@ -148,6 +164,10 @@ export function openPage(context, name) {
   return driverStep(`${name}: open page`, context.newPage(), 30_000);
 }
 
+/** The smoke's tracked context opener, before Trusted Types init.
+ * @type {WeakMap<import("@playwright/test").Browser, import("@playwright/test").Browser["newContext"]>} */
+const beforeInit = new WeakMap();
+
 /** A case owns its context as soon as it opens, even if creating its first page fails.
  * @template T
  * @param {import("@playwright/test").Browser} browser
@@ -156,7 +176,8 @@ export function openPage(context, name) {
  * @param {import("@playwright/test").BrowserContextOptions} [options]
  * @param {number} [closeMs] */
 export async function withContext(browser, name, run, options, closeMs) {
-  const opening = browser.newContext(options);
+  const open = beforeInit.get(browser);
+  const opening = open ? open(options) : browser.newContext(options);
   let context;
   try {
     context = await driverStep(`${name}: open context`, opening, 30_000);
@@ -169,6 +190,7 @@ export async function withContext(browser, name, run, options, closeMs) {
   }
   return withCleanup(async () => {
     try {
+      if (open) await installTrustedTypes(context);
       return await run(context);
     } catch (error) {
       // Closing the context drops its requests from the suite's later failure report.
@@ -340,18 +362,11 @@ function track(browser) {
  */
 function trusting(browser) {
   const newContext = browser.newContext.bind(browser);
+  beforeInit.set(browser, newContext);
   browser.newContext = async (...args) => {
     const context = await newContext(...args);
     try {
-      await driverStep("install smoke Trusted Types init script", context.addInitScript(() => {
-        /** @type {{ createHTML: (html: string) => unknown } | undefined} */
-        let policy;
-        Object.defineProperty(window, "__html", { value: (/** @type {string} */ html) => {
-          // This init script also runs on redirect destinations where the test writes no markup.
-          policy ??= /** @type {any} */ (globalThis).trustedTypes?.createPolicy("smoke", { createHTML: (/** @type {string} */ html) => html });
-          return policy ? policy.createHTML(html) : html;
-        } });
-      }));
+      await installTrustedTypes(context);
     } catch (error) {
       // The caller never gets the context if its init script fails.
       try {
@@ -363,6 +378,19 @@ function trusting(browser) {
     }
     return context;
   };
+}
+
+/** @param {import("@playwright/test").BrowserContext} context */
+function installTrustedTypes(context) {
+  return driverStep("install smoke Trusted Types init script", context.addInitScript(() => {
+    /** @type {{ createHTML: (html: string) => unknown } | undefined} */
+    let policy;
+    Object.defineProperty(window, "__html", { value: (/** @type {string} */ html) => {
+      // This init script also runs on redirect destinations where the test writes no markup.
+      policy ??= /** @type {any} */ (globalThis).trustedTypes?.createPolicy("smoke", { createHTML: (/** @type {string} */ html) => html });
+      return policy ? policy.createHTML(html) : html;
+    } });
+  }));
 }
 /**
  * What is still loading, oldest first, each with its context's and page's number, so a stalled

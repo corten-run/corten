@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { failedPartLink } from "./parts.mjs";
-import { withPage, withSmokeBrowser } from "./helpers.mjs";
+import { driverStep, reportChecksAfter, withCleanup, withPage, withSmokeBrowser } from "./helpers.mjs";
 import { pageWrites } from "./page-writes.mjs";
 
 for (const stuck of ["route", "close"]) {
@@ -87,6 +87,89 @@ test("Trusted Types init that never acknowledges closes its context before the c
   assert.equal(browserClosed, true);
   init.reject(new Error("init command rejected after the close"));
   await nextTurn();
+});
+
+test("a stalled Trusted Types init remains primary when its context close also stalls", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const never = new Promise(() => {});
+  const log = t.mock.method(console, "error", () => {});
+  let failure, closing = 0, browserClosed = false;
+  const context = {
+    on() {},
+    addInitScript: () => never,
+    async newPage() { assert.fail("a context whose init script stalled cannot open a page"); },
+    close() { closing++; return never; },
+  };
+  const browser = { async newContext() { return context; }, async close() { browserClosed = true; } };
+  void withSmokeBrowser(browser, (managed) => withPage(managed, "init and close control", async () => {
+    assert.fail("a context whose init script stalled cannot run the case");
+  })).catch((error) => { failure = error; });
+  await nextTurn();
+  t.mock.timers.tick(5000);
+  await nextTurn();
+  assert.equal(closing, 1);
+  assert.equal(failure, undefined);
+  t.mock.timers.tick(25_000);
+  await nextTurn();
+  assert.equal(failure, undefined, "the acquisition deadline must not replace the init failure");
+  t.mock.timers.tick(5000);
+  await nextTurn();
+  assert.ok(failure);
+  assert.match(failure.message, /install smoke Trusted Types init script timed out after 5000 ms/);
+  assert.equal(log.mock.callCount(), 1);
+  assert.match(log.mock.calls[0].arguments[1].message, /init and close control: close context timed out after 30000 ms/);
+  assert.equal(browserClosed, true);
+});
+
+for (const closeStalls of [false, true]) {
+  test(`write observations are reported only after context close ${closeStalls ? "times out" : "succeeds"}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const closing = Promise.withResolvers();
+    const log = t.mock.method(console, "log", () => {});
+    const context = { async newPage() { return {}; }, close: () => closing.promise };
+    const browser = { async newContext() { return context; } };
+    const run = reportChecksAfter((record) => withPage(browser, "write control", async () => {
+      record("patch draw control", true, "drawn");
+      record("return draw control", !closeStalls, closeStalls ? "return navigation failed" : "returned");
+    }, 5000));
+    const result = closeStalls ? assert.rejects(run, /write control: close context timed out after 5000 ms/) : run;
+    await nextTurn();
+    t.mock.timers.tick(4999);
+    await nextTurn();
+    assert.equal(log.mock.callCount(), 0);
+    if (closeStalls) t.mock.timers.tick(1);
+    else closing.resolve();
+    await result;
+    const lines = log.mock.calls.map((call) => call.arguments[0]);
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], closeStalls ? /^FAIL .*patch draw control.*close context timed out/ : /^ok .*patch draw control.*drawn/);
+    assert.match(lines[1], closeStalls ? /^FAIL .*return draw control.*return navigation failed.*close context timed out/ : /^ok .*return draw control.*returned/);
+  });
+}
+
+test("a stored alerts failure is reported even when unroute times out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const log = t.mock.method(console, "log", () => {});
+  const never = new Promise(() => {});
+  let stopped = "";
+  const done = assert.rejects(reportChecksAfter((record) => withCleanup(async () => {
+    stopped = "no read held within 5 s";
+  }, async () => {
+    try {
+      await driverStep("slow alerts read: remove route", never);
+    } catch (error) {
+      if (stopped) record("alerts repeat the cancelled read", false, stopped);
+      throw error;
+    }
+  })), /slow alerts read: remove route timed out after 5000 ms/);
+  await nextTurn();
+  t.mock.timers.tick(4999);
+  await nextTurn();
+  assert.equal(log.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  await done;
+  assert.equal(log.mock.callCount(), 1);
+  assert.match(log.mock.calls[0].arguments[0], /^FAIL .*alerts repeat the cancelled read.*no read held within 5 s.*remove route timed out/);
 });
 
 for (const stuck of ["context", "page"]) {

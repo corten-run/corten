@@ -1,4 +1,4 @@
-import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup } from "./helpers.mjs";
+import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, reportChecksAfter } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 /** Capture the document's slot before allowing the read. A new message element means the
@@ -400,7 +400,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       page.on("requestfinished", onFinished);
       try {
         // Armed inside the guard: the read the route holds is let go however the steps end.
-        await withCleanup(async () => {
+        await reportChecksAfter((record) => withCleanup(async () => {
           const got = await capture();
           const body = got?.status === 200 ? asSaving(got.body) : null;
           if (!got || !body) stopped = `the fixture drew no page for its write: ${got ? `${got.status}` : "no receipt"}`;
@@ -456,8 +456,13 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
         }, async () => {
           shut = false;
           release();
-          await driverStep("slow alerts read: remove route", page.unroute(alerts, slow));
-        });
+          try {
+            await driverStep("slow alerts read: remove route", page.unroute(alerts, slow));
+          } catch (error) {
+            if (stopped) record(name, false, stopped);
+            throw error;
+          }
+        }));
         if (!stopped) {
           const drawn = await pollFor(6000, () =>
             page.evaluate(() => document.getElementById("alert-status")?.textContent === "Saved." && (/** @type {any} */ (window)).__replayed === 7),

@@ -1,4 +1,4 @@
-import { base, skip, check, steps, within, driverStep, withPage } from "./helpers.mjs";
+import { base, skip, check, steps, within, driverStep, withPage, reportChecksAfter } from "./helpers.mjs";
 
 export async function pageWrites(page, browser) {
   // After a write, the page it sends the browser to is fetched whole; when that page's handler
@@ -353,7 +353,7 @@ export async function pageWrites(page, browser) {
       continue;
     }
     const target = new URL("/smoke/written/again", base).href;
-    await withPage(browser, failedName, async (own) => {
+    await reportChecksAfter((record) => withPage(browser, failedName, async (own) => {
       const seen = await writtenPage(own, (body, writes, headers) =>
         legacy && writes === 2 && headers && "corten-page" in headers
           ? body + "<smoke-written></smoke-written>"
@@ -444,8 +444,8 @@ export async function pageWrites(page, browser) {
         release.resolve();
         try { await within(5000, "route cleanup timed out", own.unrouteAll({ behavior: "ignoreErrors" })); } catch (error) { cleanup = message(error); }
       }
-      check(failedName, failure === null && cleanup === null, JSON.stringify({ failure, cleanup, asked: seen.asked }));
-    }, 5000);
+      record(failedName, failure === null && cleanup === null, JSON.stringify({ failure, cleanup, asked: seen.asked }));
+    }, 5000));
   }
   /** Follows the link to /smoke/quoted, and whether that page came in. @param {import("@playwright/test").Page} own */
   const toQuoted = async (own) => {
@@ -864,7 +864,7 @@ export async function pageWrites(page, browser) {
       headers["corten-patch"] = "";
       return '<nav id="sector-nav" data-on="connect:quoted.show()">Patched section</nav>';
     };
-    await withPage(browser, patchName, async (own) => {
+    await reportChecksAfter((record) => withPage(browser, patchName, async (own) => {
       const seen = await writtenPage(own, patched);
       /** @type {() => void} */
       let release = () => {};
@@ -890,7 +890,7 @@ export async function pageWrites(page, browser) {
           () => false,
         );
       const shown = await shownOf(own);
-      check(
+      record(
         patchName,
         stalled && seen.answers === 1 && arrived && shown.brand === "Watchlist, written" && shown.same && seen.asked.includes("GET /smoke/quoted page"),
         JSON.stringify({ stalled, answers: seen.answers, arrived, asked: seen.asked, shown }),
@@ -926,11 +926,11 @@ export async function pageWrites(page, browser) {
         recording = false;
       }
       const visits = returnReads.filter(({ mode, purpose }) => mode !== "nav" || purpose !== "prefetch");
-      check(
+      record(
         "a write's patch answered before a navigation left it is drawn by that page, and the next navigation reads <main> alone",
         returned && visits.length === 1 && visits[0].mode === "nav",
         JSON.stringify({ returned, returnReads, returnError, asked: seen.asked }),
       );
-    }, 5000);
+    }, 5000));
   }
 }
