@@ -2892,11 +2892,12 @@ first byte the stream reads is the first byte after that body. If the body canno
 complete, the own connection replaces the 101 with an empty 400 and closes. It also does so
 when the framing indicates content and `Expect: 100-continue` was not answered by ordinary
 body demand: RFC 9110, 7.8 requires the 100 before a 101. No late 100 is sent for a switch.
-Without content framing, or with `Content-Length: 0`, the switch proceeds without a 100 as
+These 400s are for a switch that is otherwise valid: a 101 that does not carry this request's
+`Switch` is the 500 whatever the request's body or `Expect`. Without content framing, or with `Content-Length: 0`, the switch proceeds without a 100 as
 on hyper's connection (RFC 9110, 10.1.1). Replacement responses are private and not cacheable.
 
-A `CONNECT` on the own connection never opens a tunnel. If the app would send a `2xx` (or 101),
-Corten sends an empty, non-cacheable `501 Not Implemented` and closes. The access log, when
+A `CONNECT` on the own connection never opens a tunnel. If the app would send a `2xx` (or 101,
+whatever it carries), Corten sends an empty, non-cacheable `501 Not Implemented` and closes. The access log, when
 enabled, records the selected wire status for both CONNECT and switch replacements. Without
 an access event, unsupported tunnels and invalid 101s produce a `corten::h1` warning.
 Other responses, including a route's refusal and the 404 for an authority-form target, are

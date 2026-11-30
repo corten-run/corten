@@ -1184,6 +1184,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 crate::cache::unshared((status, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response());
             (response, warning)
         };
+        // The order the checks are made in decides which refusal an answer that fails more than
+        // one gets. A `CONNECT` is refused by its method first, whatever its 101 or 2xx carries:
+        // no tunnel is made here. Then a 101 that does not carry this request's switch is the
+        // empty 500, whatever the request's body; only a valid switch whose request's end cannot
+        // be proved (a body unread, or a client still waiting for `100 Continue`) is the 400.
         let (failure, warning) = if connect {
             refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT tunnels are not supported by Corten's own connection"))
         } else {
@@ -1192,10 +1197,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             headers.remove(header::TRANSFER_ENCODING);
             const INVALID: Option<&str> = Some("a 101 did not carry a valid switch for its current request");
             match &self.switch {
-                Some(SwitchRequest::Upgrade(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
                 Some(SwitchRequest::Upgrade(offer)) if !offer.selects(answer) => {
                     refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID)
                 }
+                Some(SwitchRequest::Upgrade(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
                 Some(SwitchRequest::Upgrade(_)) => {
                     if let Some(feed) = &self.feed {
                         if let Asks::Dropped { ready, took } = feed.looks(cx) {

@@ -2026,3 +2026,53 @@ async fn access_logging_counts_a_switch_once_on_hypers_entry_points() {
         assert!(switched.iter().all(|line| line.contains("status=101 bytes=0")), "{log}");
     }
 }
+
+/// Which refusal an answer that fails more than one check gets. A 101 that does not carry this
+/// request's switch is the empty 500 even to a request whose client still waits for `100
+/// Continue`, on both connections; only a valid switch there is the own connection's 400 (its
+/// request's end cannot be proved), where hyper's connection sends the 101. A `CONNECT` is
+/// refused by its method on the own connection whatever its answer carries: a 101 with a
+/// helper's marker is the 501, where hyper's connection answers it as the invalid 101, the 500.
+#[tokio::test]
+async fn a_switch_is_checked_before_its_request_end_and_a_connect_before_both() {
+    const WAITING: &str = "Content-Length: 4\r\nExpect: 100-continue\r\n";
+    let markers = kept_markers().await;
+    for own in [false, true] {
+        for (from_own, marker) in &markers {
+            let marker = marker.clone();
+            let bare = crate::router::any(|| async {
+                (StatusCode::SWITCHING_PROTOCOLS, [("connection", "upgrade"), ("upgrade", "echo")], "")
+            });
+            let app =
+                routes(Table::new().route("/bare", bare)).layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
+                    *res.extensions_mut() = marker.clone();
+                    res
+                }));
+            let server = Server::start(app, own, None);
+            let connect = "CONNECT /bare HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned();
+            for (request, status) in [(ask("/bare", "echo", WAITING), 500), (connect, if own { 501 } else { 500 })] {
+                let mut client = server.client();
+                client.write_all(request.as_bytes()).await.unwrap();
+                let answer = head(&mut client).await;
+                let case = format!("own={own}, marker from own={from_own}, {request:?}: {answer}");
+                assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")) && answer.contains("connection: close\r\n"), "{case}");
+                assert!(tail(&mut client).await.is_empty(), "{case}");
+            }
+            server.stop().await;
+        }
+        let (started, mut runs) = mpsc::unbounded_channel();
+        let route = get(move |upgrade: Upgrade| {
+            let started = started.clone();
+            async move { upgrade.switch(HeaderMap::new(), move |_, _| async move { started.send(()).unwrap() }) }
+        });
+        let server = Server::start(routes(Table::new().route("/switch", route)), own, None);
+        let mut client = server.client();
+        client.write_all(ask("/switch", "echo", WAITING).as_bytes()).await.unwrap();
+        let answer = head(&mut client).await;
+        let status = if own { 400 } else { 101 };
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}: {answer}");
+        assert!(tail(&mut client).await.is_empty(), "own={own}");
+        server.stop().await;
+        assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), (!own).then_some(()), "own={own}");
+    }
+}

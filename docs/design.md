@@ -14200,7 +14200,10 @@ rules something out.
     the same when the framing indicates content, the request expects `100-continue`, and body
     demand did not schedule the 100 (RFC 9110 7.8, the paragraph beginning "A client cannot begin").
     It sends no late 100. When framing indicates there is no content, it commits without a 100 as
-    hyper does (RFC 9110 10.1.1, Requirements for servers). The 101
+    hyper does (RFC 9110 10.1.1, Requirements for servers). These 400s are for a switch that is
+    otherwise valid: the marker and the selection are checked first, so a 101 that does not carry
+    this request's switch is the empty 500 whatever the request's body or `Expect`, as on hyper's
+    connection, which sends a valid switch's 101 to a client still waiting for its 100. The 101
     carries no content or framing headers, including ones supplied by middleware.
     After the previous answers and the switch head
     are flushed, the same watched socket and the bytes beyond the proved frame end go to the work
@@ -14211,6 +14214,9 @@ rules something out.
 
     **CONNECT.** No tunnel helper is added. A route's non-switching refusal remains an ordinary
     answer. A final `2xx` (or 101) becomes an empty `501 Not Implemented` and closes the connection.
+    The method decides before anything the answer carries: a 101 with a helper's marker to a
+    `CONNECT` is the 501 too, not the 500 of an invalid switch, since no tunnel is made here
+    whatever it carries (hyper's connection, which makes tunnels, answers that 101 with the 500).
     The access event records the wire status for CONNECT and switch replacements
     ([Choice 61](#choice-access-logs)). When no access event is in use, an unsupported tunnel
     or invalid 101 logs a transport warning with both statuses. RFC 9110 9.3.6 makes any `2xx`
