@@ -9722,7 +9722,9 @@ rules something out.
     cancel between sides, including when their second pad sizes differ; line phase is enough
     to vary the relevant data placement; one- and two-pad spreads and sizing transfer; the
     old 15-of-16 unpadded diagnostic and later offset comparison did not settle pad bias;
-    the default band and the sizing models are useful across applicable runs; matched probes
+    a recorded spread still applies after a kernel or toolchain change on an otherwise
+    matching setup, an assumption not verified by those runs; the default band and sizing
+    models are useful across applicable runs; matched probes
     and resolved catalog A/As stand in for what the image's change can resolve); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
