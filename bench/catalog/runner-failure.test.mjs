@@ -14,9 +14,14 @@ const repo = join(here, "../..");
 const idOf = (name) => createHash("sha256").update(name).digest("hex");
 
 for (const [index, mode] of ["cached", "absent", "wrong platform", "daemon error", "registry error", "start error", "prepare timeout",
-  "app start stall", "app start held", "app logs stall", "app logs receipt unwritable", "startup logs stall twice", "app logs replaced"].entries()) {
+  "app start stall", "app start held", "app logs stall", "app logs receipt unwritable", "startup logs stall twice", "app logs replaced",
+  "late app create", "late app create absent", "late app create foreign name", "late app create foreign ID",
+  "late app create different ID", "late app create malformed listing", "late app create stalled lookup",
+  "late app create removal refused", "late app create final inventory failed"].entries()) {
   test(`runner upstream image: ${mode}`, () => run(mode, index));
 }
+
+test("successful runner command trace", (t) => t.diagnostic(run("success", 80)));
 
 test("upstream logs take the same single ownership check as every other log collection", () => {
   const source = readFileSync(join(here, "run.mjs"), "utf8");
@@ -56,7 +61,8 @@ function run(mode, index) {
   const timers = join(scratch, "upstream-timers.json");
   const journal = join(scratch, "docker-journal.json");
   const holder = join(scratch, "holder.pid");
-  const stall = stalls[mode];
+  const late = mode.startsWith("late app create");
+  const stall = stalls[mode] ?? (late ? { command: "run", source: "fixture", ms: 800, at: [0], script: () => "setInterval(()=>{},1000)" } : null);
   // Exercise the real runner's artifacts, gating and cleanup with external commands
   // and readiness replaced. No fake negative receipt makes the browser assertion pass.
   writeFileSync(hook, `
@@ -74,8 +80,12 @@ const stall = ${JSON.stringify(stall ? { command: stall.command, source: stall.s
   replace: !!stall.replace } : null)};
 const stallScript = ${stall ? stall.script.toString() : "null"};
 const holder = ${JSON.stringify(holder)};
-const journal = [], stallDeadlines = [];
-let matched = 0, stallTimer = false;
+const journal = [], stallDeadlines = [], commandDeadlines = [];
+const late = ${late}, variation = mode.slice('late app create'.length).trim();
+const fullId = /^[0-9a-f]{64}$/;
+const now = performance.now.bind(performance);
+let matched = 0, stallTimer = false, lateName, lookups = 0, dockerCommand, advance = 0, stallLookup = false;
+if (late) Object.defineProperty(performance, 'now', { value: () => now() + advance });
 // A replaced container keeps its name but gets a new immutable ID.
 const idOf = name => createHash('sha256').update(name + (containers.get(name)?.replaced ? '#replaced' : '')).digest('hex');
 // Docker resolves a container by its name or its ID.
@@ -84,6 +94,8 @@ const localPlatform = mode === 'wrong platform' ? 'linux/arm64' : ['absent', 're
 const deadlines = [], setTimer = globalThis.setTimeout;
 let upstreamCommand;
 globalThis.setTimeout = (callback, ms, ...args) => {
+  if (dockerCommand) { commandDeadlines.push(ms); dockerCommand = false; }
+  if (stallLookup) { ms = 100; stallLookup = false; }
   if (stallTimer) { stallDeadlines.push(ms); ms = stall.ms; stallTimer = false; }
   if (upstreamCommand) {
     deadlines.push([upstreamCommand, ms]);
@@ -94,7 +106,7 @@ globalThis.setTimeout = (callback, ms, ...args) => {
 };
 process.on('exit', () => {
   fs.writeFileSync(${JSON.stringify(timers)}, JSON.stringify(deadlines));
-  fs.writeFileSync(${JSON.stringify(journal)}, JSON.stringify({ journal, stallDeadlines }));
+  fs.writeFileSync(${JSON.stringify(journal)}, JSON.stringify({ journal, stallDeadlines, commandDeadlines }));
 });
 let network, runId;
 fs.readFileSync = (path, ...args) => String(path).replaceAll('\\\\', '/').endsWith('/bench/catalog/fixtures/catalog.json') ? Buffer.from(JSON.stringify(records())) : read(path, ...args);
@@ -105,24 +117,33 @@ if (stall?.unwritable) {
 }
 globalThis.fetch = async () => ({ status: 200, ok: true, text: async () => '{}', arrayBuffer: async () => new ArrayBuffer(0) });
 const info = name => {
-  const row = containers.get(name), running = row.source !== 'fixture' && !name.endsWith('-check') && !(stall?.startup && name.endsWith('-gin'));
+  const row = containers.get(name), running = (mode === 'success' || row.source !== 'fixture') && !name.endsWith('-check') && !(stall?.startup && name.endsWith('-gin'));
   return { Id: idOf(name), Name: '/' + name, Image: imageId, Path: 'node', Args: [], RestartCount: 0, Mounts: [],
     State: { Running: running, Status: running ? 'running' : 'exited', ExitCode: running ? 0 : 1 },
-    Config: { Labels: { 'run.corten.catalog': runId }, Env: [], Entrypoint: null, Cmd: [] }, HostConfig: {},
+    Config: { Labels: { 'run.corten.catalog': row.foreign ? 'foreign-owner' : runId }, Env: [], Entrypoint: null, Cmd: [] }, HostConfig: {},
     NetworkSettings: { Networks: { [network]: {} }, Ports: running ? { '8080/tcp': [{ HostPort: '18480' }] } : {} } };
 };
 cp.spawn = (binary, args, options) => {
   if (!['docker', 'git'].includes(binary)) return spawn(binary, args, options);
-  if (binary === 'docker') journal.push(args);
+  if (binary === 'docker') { journal.push(args); dockerCommand = true; }
   if (stall && binary === 'docker' && args[0] === stall.command) {
     const name = stall.command === 'run' ? args[2] : resolve(args[1]);
     const source = stall.command === 'run' ? args.find(a => a.startsWith('CATALOG_SOURCE='))?.split('=')[1] : containers.get(resolve(name))?.source;
     if (name === runId + '-gin' && (stall.source === null || source === stall.source) && stall.at.includes(matched++)) {
       stallTimer = true;
-      if (stall.command === 'run') containers.set(name, { source }); // The daemon created it; its client stalls.
+      if (late) {
+        lateName = name;
+        if (variation === 'foreign name') containers.set(name, { source, foreign: true });
+      }
+      else if (stall.command === 'run') containers.set(name, { source }); // The daemon created it; its client stalls.
       if (stall.replace) containers.get(name).replaced = true;
       return spawn(process.execPath, ['-e', stallScript(name, holder, matched)], options);
     }
+  }
+  if (lateName && variation === 'stalled lookup' && lookups === 1 && args[0] === 'ps' && args.includes('name=^/' + lateName + '$')) {
+    lookups++;
+    stallLookup = true;
+    return spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], options);
   }
   const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => {};
   if (binary === 'docker' && ['create', 'start', 'run'].includes(args[0]) && args.includes(runId + '-upstream')) upstreamCommand = args[0];
@@ -146,7 +167,13 @@ cp.spawn = (binary, args, options) => {
       else if (args[1] === 'rm') network = null;
     } else if (['run', 'create'].includes(args[0])) {
       const name = args[args.indexOf('--name') + 1];
-      containers.set(name, { source: args.find(a => a.startsWith('CATALOG_SOURCE='))?.split('=')[1] }); output = name;
+      if (name === lateName || containers.has(name)) {
+        if (name === lateName) containers.set(name, { source: 'fixture' });
+        code = 125; error = 'container name already in use';
+      } else {
+        containers.set(name, { source: args.find(a => a.startsWith('CATALOG_SOURCE='))?.split('=')[1],
+          results: args.find(a => a.endsWith(':/results'))?.slice(0, -':/results'.length) }); output = name;
+      }
       if (name.endsWith('-upstream')) {
         const platform = args.includes('--platform') ? args[args.indexOf('--platform') + 1] : process.env.DOCKER_DEFAULT_PLATFORM;
         if (args[0] !== 'create' || !args.includes('--pull=missing') || !args.includes(upstreamImage)
@@ -161,19 +188,44 @@ cp.spawn = (binary, args, options) => {
       }
     } else if (args[0] === 'inspect') {
       const name = resolve(args.at(-1));
-      if (name) output = JSON.stringify([info(name)]); else { code = 1; error = 'Error: No such container: ' + args.at(-1); }
+      if (name) {
+        const row = info(name);
+        if (name === lateName && fullId.test(args.at(-1))) {
+          if (variation === 'foreign ID') containers.get(name).foreign = true;
+          if (variation === 'foreign ID') row.Config.Labels['run.corten.catalog'] = 'foreign-owner';
+          if (variation === 'different ID') row.Id = 'f'.repeat(64);
+        }
+        output = JSON.stringify([row]);
+      } else { code = 1; error = 'Error: No such container: ' + args.at(-1); }
     } else if (args[0] === 'events') {
       const id = args[args.indexOf('--filter') + 1].slice('container='.length);
       output = JSON.stringify({ Type: 'container', Action: 'create', Actor: { ID: id, Attributes: { name: resolve(id) } }, time: Math.floor(Number(args[2])) + 60 });
     }
     else if (args[0] === 'start' && args[1] === runId + '-upstream' && containers.has(args[1])) {
       if (mode === 'start error') { code = 1; error = 'failed to start upstream process'; }
+    } else if (args[0] === 'start' && mode === 'success') {
+      write(containers.get(args.at(-1)).results + '/checks.json', JSON.stringify({ jsonRecords: 500, profiles: Array(8).fill({}) }));
     } else if (args[0] === 'start') { code = 1; error = 'AssertionError: desktop-light js=false record_1: article styles at 0'; }
     else if (args[0] === 'logs') { if (containers.get(resolve(args[1])).source === 'fixture') error = 'open /fixtures/catalog.json: permission denied'; }
     else if (args[0] === 'ps') {
-      const filter = args[args.indexOf('--filter') + 1];
-      output = [...containers.keys()].filter(name => !filter.startsWith('name=') || filter === 'name=^/' + name + '$').join('\\n');
-    } else if (args[0] === 'rm') containers.delete(resolve(args.at(-1)));
+      const filter = args.find(a => a.startsWith('name='));
+      const owned = args.includes('label=run.corten.catalog=' + runId);
+      const attempt = lateName && filter === 'name=^/' + lateName + '$';
+      if (attempt && ++lookups === 1 && ['absent', 'foreign name', 'stalled lookup'].includes(variation))
+        advance = variation === 'stalled lookup' ? 7000 : 10001;
+      if (attempt && lookups === 2) containers.set(lateName, { source: 'fixture' });
+      output = [...containers.keys()].filter(name => (!filter || filter === 'name=^/' + name + '$') && (!owned || !containers.get(name).foreign))
+        .map(name => args.includes('--no-trunc') ? idOf(name) : name).join('\\n');
+      if (attempt && lookups === 2 && variation === 'malformed listing') output += '\\nshortid';
+      if (!filter && owned && variation === 'final inventory failed') { code = 1; error = 'inventory unavailable'; }
+    } else if (args[0] === 'rm') {
+      const name = resolve(args.at(-1));
+      if (name && name === lateName && variation === 'removal refused') { code = 1; error = 'remove refused'; }
+      else {
+        containers.delete(name);
+        if (name === lateName && args.includes('-v')) lateName = undefined;
+      }
+    }
     else throw Error('unhandled fake Docker command: ' + args.join(' '));
     child.stdout.end(output); child.stderr.end(error); child.exitCode = code; child.signalCode = null; child.emit('close', code, null);
   });
@@ -182,11 +234,23 @@ cp.spawn = (binary, args, options) => {
 syncBuiltinESMExports();
 `);
   try {
-    const result = spawnSync(process.execPath, ["--import", pathToFileURL(hook).href, join(here, "run.mjs"), round, "--apps", "gin", "--check-only"], {
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(hook).href, join(here, "run.mjs"), round, "--apps", mode === "success" ? "nextjs" : "gin", "--check-only"], {
       cwd: repo, encoding: "utf8", windowsHide: true, timeout: 15000, env: { ...process.env, DOCKER_DEFAULT_PLATFORM: "linux/amd64" },
     });
-    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.status, mode === "success" ? 0 : 1, result.stderr + result.stdout);
     const summary = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
+    const trace = JSON.parse(readFileSync(journal, "utf8"));
+    if (mode === "success") {
+      assert.equal(summary.complete, true);
+      assert.deepEqual(summary.cleanupFailures, []);
+      assert.equal(trace.journal.length, trace.commandDeadlines.length);
+      assert.ok(trace.journal.every(args => !args.includes("--no-trunc")));
+      let normalized = JSON.stringify([trace.journal, trace.commandDeadlines]);
+      for (const suffix of ["upstream", "nextjs", "nextjs-check"]) normalized = normalized.replaceAll(idOf(`${summary.runId}-${suffix}`), `ID_${suffix}`);
+      normalized = normalized.replaceAll(summary.runId, "RUN_ID").replaceAll(round, "ROUND");
+      return `${trace.journal.length} Docker calls, argv and timeout SHA-256 ${createHash("sha256").update(normalized).digest("hex")}`;
+    }
+    if (late) return verifyLateCreate(mode, summary, folder, trace);
     const createFailed = ["daemon error", "registry error", "prepare timeout"].includes(mode);
     assert.deepEqual(JSON.parse(readFileSync(timers, "utf8")), createFailed ? [["create", 600000]] : [["create", 600000], ["start", 30000]]);
     const preparation = readFileSync(join(folder, "prepare-upstream.log"), "utf8");
@@ -217,7 +281,6 @@ syncBuiltinESMExports();
       if (stall?.command !== "run") assert.match(failure("fixture"), /native startup failed.*\nopen \/fixtures\/catalog.json: permission denied/);
     }
     assert.equal(summary.checksPassed, false);
-    const trace = stall && JSON.parse(readFileSync(journal, "utf8"));
     if (stall?.startup) verifyStartupStalls(stall, summary, folder, trace);
     else if (stall?.unwritable) verifyUnwritable(summary, folder, trace);
     else if (stall?.replace) verifyReplaced(summary, folder, trace);
@@ -226,6 +289,72 @@ syncBuiltinESMExports();
     if (existsSync(holder)) try { process.kill(Number(readFileSync(holder, "utf8"))); } catch {}
     assert.equal(dirname(folder), join(here, "results")); rmSync(folder, { recursive: true, force: true });
     assert.equal(dirname(scratch), tmpdir()); rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, commandDeadlines }) {
+  const name = `${summary.runId}-gin`, id = idOf(name);
+  assert.deepEqual(stallDeadlines, [30000]);
+  assert.equal(summary.complete, false);
+  const receipt = JSON.parse(readFileSync(join(folder, "fixture/gin/app-start.failure.json"), "utf8"));
+  assert.equal(receipt.exit.expired, true);
+  assert.equal(receipt.lifetime.stdout.bytes, 0);
+  assert.equal(receipt.lifetime.stderr.bytes, 0);
+  const refusal = mode.endsWith("foreign name") ? "not owned by this run" : "not inspected";
+  assert.equal(receipt.refusal, refusal);
+  assert.equal(receipt.inspect, null);
+  assert.equal(receipt.events, null);
+  assert.match(summary.failures.find(row => row.source === "fixture" && row.stage === "checks").error, /timeout after 30000 ms/);
+  const logs = JSON.parse(readFileSync(join(folder, "fixture/gin/app.log.failure.json"), "utf8"));
+  assert.equal(logs.refusal, refusal);
+  assert.equal(logs.id, null);
+  assert.equal(logs.events, null);
+  assert.equal(existsSync(join(folder, "api/gin/app-start.failure.json")), false, "the added API create must not collide with the old one");
+  const api = journal.findIndex(args => args[0] === "run" && args.includes(name) && args.includes("CATALOG_SOURCE=api"));
+  const removal = journal.findIndex(args => args[0] === "rm" && args.at(-1) === id);
+  const failed = {
+    "late app create absent": /no owned container appeared/,
+    "late app create foreign name": /no owned container appeared/,
+    "late app create foreign ID": /not owned by this run/,
+    "late app create different ID": /not owned by this run/,
+    "late app create malformed listing": /inventory did not return full IDs/,
+    "late app create stalled lookup": /timeout after \d+ ms/,
+    "late app create removal refused": /remove refused/,
+    "late app create final inventory failed": /inventory unavailable/,
+  }[mode];
+  const attemptedRemoval = !failed || mode.endsWith("removal refused") || mode.endsWith("final inventory failed");
+  const canReuse = attemptedRemoval && !mode.endsWith("removal refused");
+  if (attemptedRemoval) {
+    assert.ok(removal > 0);
+    assert.deepEqual(journal[removal - 1], ["inspect", "--type", "container", id]);
+    assert.deepEqual(journal[removal], ["rm", "-f", "-v", id]);
+  } else assert.equal(removal, -1);
+  if (canReuse) assert.ok(api > removal, "remove the late fixture by ID before reusing the name for API");
+  else {
+    assert.equal(api, -1, "never reuse the name of an unresolved create");
+    assert.deepEqual(journal.filter(args => args[0] === "rm").map(args => args.at(-1)).sort(),
+      [idOf(`${summary.runId}-upstream`), ...(attemptedRemoval ? [id] : [])].sort());
+    assert.equal(journal.some(args => args[0] === "logs" && args.at(-1) === id), false);
+  }
+  assert.ok(journal.every(args => args[0] !== "rm" || /^[0-9a-f]{64}$/.test(args.at(-1))));
+  assert.equal(journal.some(args => args[0] === "inspect" && args.at(-1) === "shortid"), false);
+  if (mode.endsWith("malformed listing")) assert.equal(journal.some(args => args[0] === "inspect" && args.at(-1) === id), false);
+  assert.equal(journal.some(args => args[0] === "events"), false);
+  const lookups = journal.flatMap((args, i) => args[0] === "ps" && args.includes("--no-trunc") && args.includes(`name=^/${name}$`) ? [commandDeadlines[i]] : []);
+  assert.ok(lookups.length && lookups.every(ms => ms > 0 && ms <= 10000));
+  if (mode.endsWith("absent") || mode.endsWith("foreign name")) assert.equal(lookups.length, 1, "never start a lookup after expiry");
+  if (mode.endsWith("stalled lookup")) {
+    assert.equal(lookups.length, 2);
+    assert.ok(lookups[1] > 0 && lookups[1] <= 3000, "the second lookup gets the remaining budget only");
+  }
+  if (failed) assert.match(summary.cleanupFailures[0]?.error ?? "", failed);
+  else assert.deepEqual(summary.cleanupFailures, []);
+  if (mode.endsWith("final inventory failed")) {
+    assert.equal(existsSync(join(folder, "cleanup.json")), false, "no invented empty inventory after a failed query");
+  } else {
+    const containers = /different ID|malformed listing|removal refused/.test(mode) ? [id] : [];
+    assert.deepEqual(JSON.parse(readFileSync(join(folder, "cleanup.json"), "utf8")), { runId: summary.runId, containers, networks: [] });
+    if (containers.length) assert.match(summary.cleanupFailures.at(-1).error, /owned containers remain/);
   }
 }
 
@@ -273,8 +402,11 @@ function verifyStall(stall, summary, folder, { journal, stallDeadlines }) {
   const removal = find(Math.max(state, events), (args) => args[0] === "rm" && args.at(-1) === id);
   assert.ok(state >= 0 && events >= 0 && removal > Math.max(state, events), JSON.stringify(journal));
   assert.equal(journal.filter((args) => args[0] === "events").length, 1, "exactly one receipt was taken");
-  // A detached start's receipt reuses its one ownership check's snapshot: the container is never inspected by ID.
-  if (stall.command === "run") assert.equal(journal.filter((args) => args[0] === "inspect" && args.at(-1) === id).length, 0, JSON.stringify(journal));
+  // The receipt still reuses its one ownership check. Teardown independently checks the full ID.
+  if (stall.command === "run") {
+    assert.equal(journal.slice(0, events).some(args => args[0] === "inspect" && args.at(-1) === id), false);
+    assert.deepEqual(journal[removal - 1], ["inspect", "--type", "container", id]);
+  }
   if (stall.command === "logs") {
     const logs = journal.filter((args) => args[0] === "logs");
     assert.ok(logs.length > 0 && logs.every((args) => /^[0-9a-f]{64}$/.test(args[1])), JSON.stringify(logs));
