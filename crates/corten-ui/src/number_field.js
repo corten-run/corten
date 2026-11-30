@@ -105,13 +105,18 @@ function atMinimum(input, value) {
   const limit = Number(min);
   if (value !== limit) return value < limit;
   const text = input.value;
-  if (text === min) return true;
-  // Binary64 ties even on adjacent u64 values. Compare only these differently spelled ties.
-  const a = decimal(text), b = decimal(min);
-  if (!a || !b) return false;
-  if (a.sign !== b.sign) return a.sign < b.sign;
-  if (a.order !== b.order) return a.sign > 0 ? a.order < b.order : a.order > b.order;
-  return a.sign < 0 ? a.digits >= b.digits : a.digits <= b.digits;
+  if (text === min || !/^\d+$/.test(input.step || "1")) return true;
+  // Binary64 ties even on adjacent u64 values. Leave fractional grids to the native input.
+  return decimalOrder(text, min) <= 0;
+}
+
+/** @param {string} left @param {string} right */
+function decimalOrder(left, right) {
+  const a = decimal(left), b = decimal(right);
+  if (!a || !b) return NaN;
+  if (a.sign !== b.sign) return a.sign - b.sign;
+  if (a.order !== b.order) return a.sign * (a.order < b.order ? -1 : 1);
+  return a.digits === b.digits ? 0 : a.sign * (a.digits < b.digits ? -1 : 1);
 }
 
 /** @param {string} text */
@@ -156,9 +161,13 @@ function commit(input, before) {
   if (input.value !== "" && input.step !== "any") {
     const text = input.value, value = Number(text);
     const places = (input.step.split(".")[1] ?? "").length;
-    // Keep the native step's integer; toFixed on its rounded Number can skip a step.
-    if (Math.abs(value) <= Number.MAX_SAFE_INTEGER || !/^-?\d+$/.test(text)) input.value = value.toFixed(places);
-    else if (places) input.value = text + "." + "0".repeat(places);
+    // On a whole step there is no padding to add. Keep a large native result (possibly in
+    // exponent form) rather than formatting the different integer its Number rounds to.
+    if (places || Math.abs(value) <= Number.MAX_SAFE_INTEGER) input.value = value.toFixed(places);
+    else if (text !== before && value === Number(before) && decimalOrder(text, before) === 0) {
+      input.value = before;
+      return false; // the browser changed only the notation, not the integer
+    }
   }
   if (input.value === before) return false;
   input.dispatchEvent(new Event("input", { bubbles: true }));

@@ -152,20 +152,22 @@ async function integerMinimum(qty) {
     const button = input.previousElementSibling;
     const rows = [];
     try {
-      for (const [min, value, disabled] of [
+      for (const [min, value, disabled, step = "1", equivalent] of [
         ["9007199254740992", "9007199254740994", false], // stepDown returns an odd integer
         ["9007199254740992", "9007199254740993", false], // rounds to min
         ["9007199254740992", "90071992547409920e-1", true],
         ["-9007199254740993", "-9007199254740992", false],
         ["-9007199254740992", "-9007199254740993", true],
         ["0", "-0", true],
+        ["9007199254740992", "9007199254740992.25", true, "0.25"],
+        ["1000000000000000200000", "1000000000000000300000", false, "100000", "1.0000000000000003e+21"],
       ]) {
-        Object.assign(input, { min, max: "", step: "1", value });
+        Object.assign(input, { min, max: "", step, value });
         input.dispatchEvent(new Event("input", { bubbles: true }));
         const native = input.cloneNode();
         native.value = input.value;
         native.stepDown();
-        const expected = disabled ? value : native.value;
+        const expected = disabled || native.value === equivalent ? value : native.value;
         const events = [];
         const record = event => events.push(event.type);
         const off = button.disabled;
