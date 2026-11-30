@@ -14,12 +14,18 @@ export function installRetention(app) {
   const scope = (target) => target === window.clientSource ? "source" : target === window ? "window"
     : target === doc ? "document" : target === doc.body ? "body" : target === doc.documentElement ? "html" : null;
   const dictionary = (options) => options != null && (typeof options === "object" || typeof options === "function");
-  const registration = (target, type, callback, capture) => [...registrations.keys()]
-    .find((r) => r.target === target && r.type === type && r.callback === callback && r.capture === capture);
   const release = (r) => {
     const abort = registrations.get(r);
     registrations.delete(r);
     if (abort) native.remove.call(r.signal, "abort", abort);
+  };
+  const registration = (target, type, callback, capture) => {
+    for (const r of registrations.keys()) {
+      if (r.target !== target || r.type !== type || r.callback !== callback || r.capture !== capture) continue;
+      // The browser removes its listener even when an earlier abort handler blocks our hook.
+      if (r.signal?.aborted) release(r);
+      else return r;
+    }
   };
   EventTarget.prototype.addEventListener = function(type, callback, options) {
     const owner = scope(this);

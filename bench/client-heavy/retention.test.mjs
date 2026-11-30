@@ -16,10 +16,10 @@ test.before(async () => {
 });
 test.after(async () => { await browser?.close(); });
 
-async function observeInChromium(t, run) {
+async function observeInChromium(t, run, instrument = true) {
   const page = await browser.newPage();
   t.after(() => page.close());
-  await page.addInitScript(installRetention, "fixture");
+  if (instrument) await page.addInitScript(installRetention, "fixture");
   await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
   await page.goto("http://127.0.0.1/");
   return page.evaluate(run);
@@ -55,6 +55,39 @@ test("listener accounting uses the options at registration, not at delivery or r
   });
   assert.deepEqual(observed, { afterDispatch: ["window:repeat:capture"], afterWrongRemove: ["window:repeat:capture"],
     remaining: [], onceCalls: 1, repeatCalls: 2, onceReads: 1 });
+});
+
+test("listener re-registration after a blocked abort hook matches native Chromium", { timeout: 10000 }, async (t) => {
+  const run = () => [false, true].map((withSignal) => {
+    const original = new AbortController(), replacement = new AbortController(), duplicate = new AbortController();
+    const type = `reregister-${withSignal}`;
+    const dispatch = () => window.dispatchEvent(new Event(type));
+    const count = () => window.retention?.resourceCounts().listeners.filter((entry) => entry === `window:${type}:bubble`).length;
+    let calls = 0, abortEvents = 0;
+    const listener = () => { calls++; };
+    original.signal.addEventListener("abort", (event) => { abortEvents++; event.stopImmediatePropagation(); }, { once: true });
+    window.addEventListener(type, listener, { signal: original.signal });
+    dispatch();
+    original.abort();
+    dispatch();
+    const afterOriginalAbort = calls;
+    // Neither the re-registration nor the duplicate may depend on a prior sample.
+    window.addEventListener(type, listener, withSignal ? { signal: replacement.signal } : undefined);
+    window.addEventListener(type, listener, { once: true, signal: duplicate.signal });
+    duplicate.abort();
+    const active = count();
+    dispatch();
+    dispatch();
+    const afterReplacement = calls;
+    window.removeEventListener(type, listener);
+    dispatch();
+    return { withSignal, abortEvents, afterOriginalAbort, afterReplacement, afterRemoval: calls, active, remaining: count() };
+  });
+  const native = await observeInChromium(t, run, false);
+  assert.deepEqual(native, [false, true].map((withSignal) => ({ withSignal, abortEvents: 1,
+    afterOriginalAbort: 1, afterReplacement: 3, afterRemoval: 3, active: undefined, remaining: undefined })));
+  const observed = await observeInChromium(t, run);
+  assert.deepEqual(observed, native.map((row) => ({ ...row, active: 1, remaining: 0 })));
 });
 
 test("MessageChannel counts queued and delivered work but not posts to a closed peer", { timeout: 10000 }, async (t) => {
