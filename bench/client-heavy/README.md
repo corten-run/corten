@@ -117,13 +117,18 @@ Read the three observations separately:
 
 - **Active resources:** subscriptions on the real shared input target; window,
   document, HTML and body listeners and handler properties; timers and the tracked
-  task APIs. Known fixed document-lifetime framework listeners are listed separately,
-  not subtracted from a first-cycle leak. Unexpected HTTP and WebSockets are
-  blocked and refused. Other event targets, arbitrary promise chains and
-  uninstrumented browser APIs are outside the resource count.
+  task APIs. Listener options are read at registration. A `MessageChannel` post to
+  a closed peer does not count as pending; work queued for an open peer still
+  counts until delivered or discarded by closing the receiving port. Known fixed
+  document-lifetime framework listeners are listed separately, not subtracted from
+  a first-cycle leak. Unexpected HTTP and WebSockets are blocked and refused.
+  Other event targets, arbitrary promise chains and uninstrumented browser APIs
+  are outside the resource count.
 - **Reachable detached DOM:** cumulative weak probes of hosts, screens, observed
   rows and cards. Two Chromium garbage collections precede each post-disposal
-  sample. The report groups still-reachable wrappers by their original cycle, so a
+  sample. A sampled element still connected outside the mount host fails the
+  lifecycle check rather than counting as reachable detached DOM. The report
+  groups still-reachable detached wrappers by their original cycle, so a
   survivor from the latest cycle is distinguishable from older survivors stacking
   up. No survivor after this window is not proof of leak freedom; a survivor is
   a signal to inspect retaining paths, not a count of all retained DOM or bytes.
@@ -133,11 +138,14 @@ Read the three observations separately:
   bytes, browser or renderer RSS, a pass/fail threshold, or a framework ranking.
 
 Run `node --test bench/client-heavy/retention.test.mjs` for the real-browser
-controls. Set `CLIENT_RETENTION_CORTEN_GENERATED` to the generated directory to
-include Corten. The controls independently keep timers/subscriptions alive and
+controls. Hosted Benchmark Evidence runs the npm-client controls in its existing
+browser suite after installing the locked browser dependencies. Set
+`CLIENT_RETENTION_CORTEN_GENERATED` to the generated directory to include Corten
+in a local run. The controls independently keep timers/subscriptions alive and
 hold a real detached screen with zero active resources, verify native disposal
-and real mutations cannot be skipped, reject unexpected HTTP, and interrupt a
-stalled browser evaluation. These checks neither replace nor extend r87.
+and real mutations cannot be skipped, reject escaped connected DOM and unexpected
+HTTP, and interrupt a stalled browser evaluation. These checks neither replace
+nor extend r87.
 
 ## Candidate freshness
 

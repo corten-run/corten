@@ -13,9 +13,9 @@ export function installRetention(app) {
   let samples = [], probeCount = 0, cycle, dispose, host, source, refused = 0;
   const scope = (target) => target === window.clientSource ? "source" : target === window ? "window"
     : target === doc ? "document" : target === doc.body ? "body" : target === doc.documentElement ? "html" : null;
-  const capture = (options) => typeof options === "boolean" ? options : !!options?.capture;
-  const registration = (target, type, callback, options) => [...registrations.keys()]
-    .find((r) => r.target === target && r.type === type && r.callback === callback && r.capture === capture(options));
+  const dictionary = (options) => options != null && (typeof options === "object" || typeof options === "function");
+  const registration = (target, type, callback, capture) => [...registrations.keys()]
+    .find((r) => r.target === target && r.type === type && r.callback === callback && r.capture === capture);
   const release = (r) => {
     const abort = registrations.get(r);
     registrations.delete(r);
@@ -23,10 +23,17 @@ export function installRetention(app) {
   };
   EventTarget.prototype.addEventListener = function(type, callback, options) {
     const owner = scope(this);
-    if (!owner || !callback || options?.signal?.aborted) return native.add.call(this, type, callback, options);
-    if (registration(this, type, callback, options)) return;
-    const r = { target: this, owner, type, callback, capture: capture(options), signal: options?.signal };
-    r.passive = options?.passive === true;
+    if (!owner || !callback) return native.add.call(this, type, callback, options);
+    // Read the caller's dictionary only at registration. Leave an omitted
+    // passive value undefined so Chromium still applies its target/type default.
+    const snapshot = dictionary(options)
+      ? { capture: !!options.capture, once: !!options.once, passive: options.passive, signal: options.signal }
+      : { capture: !!options };
+    const { capture, once, passive, signal } = snapshot;
+    if (signal?.aborted) return native.add.call(this, type, callback, snapshot);
+    const existing = registration(this, type, callback, capture);
+    if (existing) return native.add.call(this, type, existing.wrapped, snapshot);
+    const r = { target: this, owner, type, callback, capture, passive: !!passive, signal };
     const key = `${owner}:${type}:${r.capture}${r.passive ? ":passive" : ""}`;
     const caller = new Error().stack?.split("\n")[2] ?? "";
     // Narrow, one-per-key document-lifetime framework delegates. None of these
@@ -34,21 +41,23 @@ export function installRetention(app) {
     r.infrastructure = !delegates.has(key) && (
       (app === "corten" && cortenDelegates.has(key) && /\/corten\/runtime\.js:\d+:\d+\)?$/.test(caller)) ||
       (app === "react" && key === "document:selectionchange:false" && /\/react\/app\.js:\d+:\d+\)?$/.test(caller)));
-    if (r.infrastructure) delegates.add(key);
     r.wrapped = function(event) {
-      if (options?.once) release(r);
+      if (once) release(r);
       return typeof callback === "function" ? callback.call(this, event) : callback.handleEvent(event);
     };
-    const abort = r.signal && (() => release(r));
-    native.add.call(this, type, r.wrapped, options);
+    const abort = signal && (() => release(r));
+    native.add.call(this, type, r.wrapped, snapshot);
+    if (r.infrastructure) delegates.add(key);
     registrations.set(r, abort);
-    if (abort) native.add.call(r.signal, "abort", abort, { once: true });
+    if (abort) native.add.call(signal, "abort", abort, { once: true });
   };
   EventTarget.prototype.removeEventListener = function(type, callback, options) {
-    const r = scope(this) && registration(this, type, callback, options);
-    if (!r) return native.remove.call(this, type, callback, options);
+    if (!scope(this)) return native.remove.call(this, type, callback, options);
+    const capture = dictionary(options) ? !!options.capture : !!options;
+    const r = registration(this, type, callback, capture);
+    if (!r) return native.remove.call(this, type, callback, capture);
     release(r);
-    return native.remove.call(this, type, r.wrapped, options);
+    return native.remove.call(this, type, r.wrapped, capture);
   };
   for (const [set, clear, repeat] of [["setTimeout", "clearTimeout", false], ["setInterval", "clearInterval", true],
     ["requestAnimationFrame", "cancelAnimationFrame", false], ["requestIdleCallback", "cancelIdleCallback", false]]) {
@@ -83,11 +92,20 @@ export function installRetention(app) {
   window.MessageChannel = class extends NativeChannel {
     constructor() {
       super();
+      const closed = new WeakSet();
       for (const [from, to] of [[this.port1, this.port2], [this.port2, this.port1]]) {
         const pending = [], post = from.postMessage.bind(from), close = to.close.bind(to);
-        from.postMessage = (...args) => { post(...args); const token = {}; pending.push(token); messages.add(token); };
+        from.postMessage = (...args) => {
+          post(...args);
+          if (closed.has(from) || closed.has(to)) return;
+          const token = {}; pending.push(token); messages.add(token);
+        };
         for (const event of ["message", "messageerror"]) native.add.call(to, event, () => messages.delete(pending.shift()));
-        to.close = () => { for (const token of pending.splice(0)) messages.delete(token); close(); };
+        to.close = () => {
+          close();
+          closed.add(to);
+          for (const token of pending.splice(0)) messages.delete(token);
+        };
       }
     }
   };
@@ -118,6 +136,11 @@ export function installRetention(app) {
   const observe = (node, kind) => {
     if (!ids.has(node)) { ids.set(node, ++probeCount); samples.push({ kind, cycle, ref: new WeakRef(node) }); }
     return ids.get(node);
+  };
+  const checkConnected = (node, kind, cycle, allowedHost) => {
+    if (node?.isConnected && !allowedHost?.contains(node)) {
+      throw new Error(`sampled ${kind} from cycle ${cycle} remains connected outside the mount host`);
+    }
   };
   const dom = () => {
     const screen = doc.getElementById("screen");
@@ -158,6 +181,7 @@ export function installRetention(app) {
     async unmount() {
       await dispose(); dispose = undefined;
       await settle();
+      for (const { ref, kind, cycle } of samples) checkConnected(ref.deref(), kind, cycle, host);
       if (host.children.length || doc.getElementById("screen")) throw new Error("native disposal did not remove its rendered elements");
       host.remove(); host = undefined;
     },
@@ -171,7 +195,9 @@ export function installRetention(app) {
       const retained = {};
       // A cleared WeakRef cannot become live again. Keep every survivor across cycles.
       samples = samples.filter(({ kind, cycle, ref }) => {
-        if (!ref.deref()) return false;
+        const node = ref.deref();
+        if (!node) return false;
+        checkConnected(node, kind, cycle);
         const row = retained[cycle] ??= {};
         row[kind] = (row[kind] ?? 0) + 1;
         return true;

@@ -5,6 +5,7 @@ import { chromium } from "playwright";
 import { buildOptions, localRoot } from "./contract.mjs";
 import { buildRetention, repeatableEntry } from "./retention-build.mjs";
 import { sampleRetention } from "./retention.mjs";
+import { installRetention } from "./retention-observer.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
 
 const cortenGenerated = process.env.CLIENT_RETENTION_CORTEN_GENERATED;
@@ -14,6 +15,72 @@ test.before(async () => {
   browser = await chromium.launch({ headless: true, timeout: 15000 });
 });
 test.after(async () => { await browser?.close(); });
+
+async function observeInChromium(t, run) {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.addInitScript(installRetention, "fixture");
+  await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
+  await page.goto("http://127.0.0.1/");
+  return page.evaluate(run);
+}
+
+test("listener accounting uses the options at registration, not at delivery or removal", { timeout: 10000 }, async (t) => {
+  const observed = await observeInChromium(t, () => {
+    const listeners = () => retention.resourceCounts().listeners;
+    let onceCalls = 0, repeatCalls = 0, onceReads = 0;
+    let once = true;
+    const onceOptions = { capture: true, get once() { onceReads++; return once; } };
+    const repeatOptions = { capture: true, once: false };
+    function repeat() { repeatCalls++; }
+    const controller = new AbortController();
+    window.addEventListener("single", () => { onceCalls++; }, onceOptions);
+    window.addEventListener("repeat", repeat, repeatOptions);
+    window.addEventListener("repeat", repeat, { capture: true, once: true }); // Duplicate cannot change `once`.
+    window.addEventListener("aborted", () => {}, { signal: controller.signal, passive: true });
+    once = false;
+    repeatOptions.once = true;
+    repeatOptions.capture = false;
+    controller.abort();
+    window.dispatchEvent(new Event("single"));
+    window.dispatchEvent(new Event("single"));
+    window.dispatchEvent(new Event("repeat"));
+    const afterDispatch = listeners();
+    window.removeEventListener("repeat", repeat, repeatOptions); // Wrong capture leaves the original.
+    const afterWrongRemove = listeners();
+    window.dispatchEvent(new Event("repeat"));
+    window.removeEventListener("repeat", repeat, true);
+    window.dispatchEvent(new Event("repeat"));
+    return { afterDispatch, afterWrongRemove, remaining: listeners(), onceCalls, repeatCalls, onceReads };
+  });
+  assert.deepEqual(observed, { afterDispatch: ["window:repeat:capture"], afterWrongRemove: ["window:repeat:capture"],
+    remaining: [], onceCalls: 1, repeatCalls: 2, onceReads: 1 });
+});
+
+test("MessageChannel counts queued and delivered work but not posts to a closed peer", { timeout: 10000 }, async (t) => {
+  const observed = await observeInChromium(t, async () => {
+    const pending = () => retention.resourceCounts().pending.message;
+    const open = new MessageChannel(), closed = new MessageChannel();
+    closed.port1.postMessage("discard queued");
+    const queuedBeforeClose = pending();
+    closed.port2.close();
+    closed.port1.postMessage("discard later");
+    const afterPeerClose = pending();
+    closed.port1.close();
+    const delivered = new Promise((resolve) => open.port2.addEventListener("message", (event) => {
+      resolve({ data: event.data, pending: pending() });
+    }, { once: true }));
+    open.port1.postMessage("deliver");
+    open.port1.close(); // Closing the sender must not discard work already sent to an open peer.
+    const queuedForDelivery = pending();
+    open.port2.start();
+    const delivery = await delivered;
+    open.port2.close();
+    return { queuedBeforeClose, afterPeerClose, queuedForDelivery, delivery, afterDelivery: pending() };
+  });
+  assert.deepEqual(observed, { queuedBeforeClose: 1, afterPeerClose: 0, queuedForDelivery: 1,
+    delivery: { data: "deliver", pending: 0 }, afterDelivery: 0 });
+});
 
 test("alternate entries refuse drift in the ordinary bootstrap", async () => {
   for (const app of ["react", "remix", "vue", "solid", "svelte"]) {
@@ -102,6 +169,44 @@ test("detached app DOM is reported across cycles even with zero active resources
     assert.ok(Object.values(sample.dom.retained).every(({ screen }) => screen === 1));
   }
   assert.deepEqual(result.signals.map((s) => s.kind), Array(3).fill("reachable-detached-dom"));
+  assert.ok(result.contextClosed);
+});
+
+test("a sampled row moved outside the mount stays connected and fails disposal", { timeout: 20000 }, async () => {
+  const asset = react["app.js"] + `
+    const mountNative = window.retentionMount;
+    window.retentionMount = (host) => {
+      const unmount = mountNative(host);
+      return () => {
+        const row = host.querySelector("tr[data-row]");
+        unmount();
+        document.body.append(row);
+      };
+    };
+  `;
+  const result = await sampleRetention(browser, "react", { ...react, "app.js": asset }, { cycles: 2 });
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.failure.cycle, 1);
+  assert.equal(result.failure.phase, "dispose native view");
+  assert.match(result.failure.reason, /sampled row from cycle 1 remains connected outside the mount host/);
+  assert.equal(result.cycles[0].operations, 18);
+  assert.ok(result.contextClosed);
+});
+
+test("a detached sampled screen reattached by the quiet tick fails the post-disposal check", { timeout: 20000 }, async () => {
+  const result = await sampleRetention(browser, "react", react, { cycles: 2, testHook: (page) => page.evaluate(() => {
+    const screen = document.getElementById("screen");
+    window.clientSource.addEventListener("tick", function reattach() {
+      if (screen.isConnected) return;
+      document.body.append(screen);
+      window.clientSource.removeEventListener("tick", reattach);
+    });
+  }) });
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.failure.cycle, 1);
+  assert.equal(result.failure.phase, "check detached DOM reachability and resource counts");
+  assert.match(result.failure.reason, /sampled screen from cycle 1 remains connected outside the mount host/);
+  assert.equal(result.cycles[0].operations, 18);
   assert.ok(result.contextClosed);
 });
 
