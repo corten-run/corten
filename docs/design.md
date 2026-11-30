@@ -14615,8 +14615,10 @@ rules something out.
     here, the switch on against off, under a plan declared before the run
     ([Choice 72](#choice-placement-runs)), across placements, and only that run decides it: no
     single-build reading decides or binds it. The plan declares its workloads before the run,
-    at least one for the requests without a body, read for the CPU-cost win above, and at
-    least one for requests with a body, held to +1%, as are any others it reads. It says which
+    at least one for the requests without a body, read for the CPU-cost win above and held to
+    +1% (in the placement kit, `reads: ["margin", "reduction"]`), and at least one for
+    requests with a body, held to +1%, as are any others it reads (`reads: ["margin"]`, with
+    `reduction: null`). It says which
     request kinds the `-own` cases of the request-cost kit count under the rule in
     [Choice 76](#choice-counted-or-measured) each workload stands for (for example a bodyless
     `GET`, a fixed-length or chunked `POST`, pipelined requests, a browser's header lines), and

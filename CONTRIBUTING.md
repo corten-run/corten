@@ -681,9 +681,10 @@ establish a general ranking.
          While `App::own_http1` is off unless set, a change to code that runs only with the
          switch on is counted, even if it is of another kind on this list, where a case of
          the kit with the switch on (its name ends in `-own`) runs the changed code inside
-         the window it counts (a turnover case, which opens a connection a request, counts
-         that connection's setup and teardown too); code run only when the probe starts or
-         in uncounted warm-up requests does not qualify. Code that a server with the
+         the window it counts and on a thread it counts (a turnover case, which opens a
+         connection a request, counts that connection's setup and teardown too); code run only
+         when the probe starts, in uncounted warm-up requests, or on a thread the case reports
+         but does not count does not qualify. Code that a server with the
          switch off also runs, shared code and the code that picks the connection included,
          is held to all of item 2.1 as before. A pull request that changes both is measured
          when either part is: it says `Request path: measured`, gives every count the kit
