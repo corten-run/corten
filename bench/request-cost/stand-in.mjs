@@ -212,7 +212,9 @@ function serve() {
         part.requests += 1;
         requests += 1;
         lastAnswer = answered;
-        const line = /** @type {string} */ (head.split("\r\n")[0]).replace(/ HTTP\/1\.1$/, "");
+        const first = /** @type {string} */ (head.split("\r\n")[0]);
+        const http10 = first.endsWith(" HTTP/1.0");
+        const line = first.replace(/ HTTP\/1\.[01]$/, "");
         if (configuration === "switch" && line === "GET /socket") {
           const date = `date: ${new Date().toUTCString()}\r\n`;
           const response = head.split("\r\n").includes("Upgrade: websocket")
@@ -237,7 +239,13 @@ function serve() {
         }
         if (requests >= notFoundFrom) body = undefined;
         const [status, sent] = body === undefined ? ["404 Not Found", ""] : ["200 OK", body];
-        socket.write(`HTTP/1.1 ${status}\r\n${type}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`, "latin1");
+        const keep = http10 && head.split("\r\n").includes("Connection: keep-alive");
+        const response = `HTTP/${http10 ? "1.0" : "1.1"} ${status}\r\n${type}${keep ? "connection: keep-alive\r\n" : ""}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`;
+        if (http10 && !keep) {
+          socket.end(response, "latin1");
+          return;
+        }
+        socket.write(response, "latin1");
         if (held > 0) {
           held += 1;
           hold(1);

@@ -513,6 +513,20 @@ test("the handed case captures the GET answer, not the first POST's answer", { s
   assert.equal(readFileSync(join(answers, "get-handed-own.http"), "latin1"), "HTTP/1.1 200 OK\r\ncontent-length: 1\r\ndate: -\r\n\r\n3");
 });
 
+test("the HTTP/1.0 cases count requests on one kept connection in each mode", { skip }, async () => {
+  for (const name of ["get-10", "get-10-own"]) {
+    const { window, started, parts, connections } = await counting(name, 1);
+    assert.equal(started.PROBE_OWN_HTTP1, name.endsWith("-own") ? "1" : null);
+    assert.equal(window.serving, 1_000_600);
+    assert.deepEqual(parts, [
+      { requests: 240, opened: 1, closed: 0, mostInARead: 1 },
+      { requests: 1000, opened: 0, closed: 0, mostInARead: 1 },
+      { requests: 0, opened: 0, closed: 1, mostInARead: 0 },
+    ]);
+    assert.deepEqual(connections, [Array(1240).fill(sent(name, Number(started.port)))]);
+  }
+});
+
 test("at a depth both the 240 and the 1,000 are written that many at a time, in whole batches", { skip }, async () => {
   const { window, parts, started } = await counting("text", 7);
   assert.equal(window.serving, 994_600);

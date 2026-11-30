@@ -1,4 +1,4 @@
-// Instructions and allocations a request costs the probe, counted by callgrind over HTTP/1.1.
+// Instructions and allocations a request costs the probe, counted by callgrind over HTTP/1.0 or HTTP/1.1.
 // Needs Linux with valgrind, taskset and libjemalloc.so.2 (README.md).
 //
 // Usage: node count.mjs <probe binary> [--cases get,post,...] [--depth 1] [--reps 3] [--cpu 0] [--port 8080]

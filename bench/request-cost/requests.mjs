@@ -13,7 +13,7 @@ const BROWSER = [
   "Sec-Fetch-Site: none",
 ];
 
-const get = (path, more = []) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, `Host: localhost:${port}`, ...more, "", ""].join("\r\n"), "latin1");
+const get = (path, more = [], version = "1.1") => (port) => Buffer.from([`GET ${path} HTTP/${version}`, `Host: localhost:${port}`, ...more, "", ""].join("\r\n"), "latin1");
 /** A GET with `Host` after the browser's lines: the last of eight. */
 const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER, `Host: localhost:${port}`, "", ""].join("\r\n"), "latin1");
 /** A GET whose `Host` is `name` and the port. */
@@ -70,7 +70,8 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
  * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); without it the switch is off, as an app has it.
  * `before` names a request sent once and checked on the same connection before the case's requests.
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch", hosts?: "*", own?: true, before?: "post", split?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
+ * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch", hosts?: "*", own?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -117,6 +118,7 @@ const off = {
       chunkedPost,
     ]),
   },
+  "get-10": { configuration: "api", keep10: true, request: get("/baseline11?a=1&b=2", ["Connection: keep-alive"], "1.0"), body: "3" },
 };
 
 off["unstaged-any-long-split"] = { .../** @type {Case} */ (off["unstaged-any-long"]), split: true };
@@ -130,9 +132,10 @@ off.switch = {
  * The cases also sent with `App::own_http1` on, each as `<case>-own`, with the same request and
  * answer: those Corten's own connection changes most, the bare `get`, `unstaged` and `pipeline`
  * and the two with a browser's lines, the head longer than its first read of 2,560 bytes, and
- * both body framings, `post` and `post-chunked`, and the connection-turnover pair.
+ * both body framings, `post` and `post-chunked`, the connection-turnover pair, and the kept
+ * HTTP/1.0 GET.
  */
-export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "close", "switch"];
+export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "close", "switch", "get-10"];
 
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
 export const cases = {
@@ -146,10 +149,14 @@ export const cases = {
 export function countCases(list, depth) {
   const names = list === undefined ? Object.keys(cases) : named(list);
   if (depth === 1) return names;
-  const fits = (/** @type {string} */ name) => !cases[name]?.split && !cases[name]?.turnover;
+  const fits = (/** @type {string} */ name) => !cases[name]?.split && !cases[name]?.turnover && !cases[name]?.keep10;
   if (list === undefined) return names.filter(fits);
   const incompatible = names.find((name) => !fits(name));
-  if (incompatible) throw new Error(`${incompatible} sends ${cases[incompatible]?.split ? "one split head at a time" : "one request per connection"}`);
+  if (incompatible) {
+    const test = cases[incompatible];
+    const why = test?.keep10 ? "does not pipeline HTTP/1.0" : test?.split ? "sends one split head at a time" : "sends one request per connection";
+    throw new Error(`${incompatible} ${why}`);
+  }
   return names;
 }
 
@@ -182,13 +189,13 @@ function fieldValues(head, field) {
     .map((line) => line.slice(field.length).replace(/^[ \t]+|[ \t]+$/g, ""));
 }
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "turnover">} expected @param {Buffer} answer */
-function checkAnswer(name, { body, encoding, type, turnover }, answer) {
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover">} expected @param {Buffer} answer */
+function checkAnswer(name, { body, encoding, type, keep10, turnover }, answer) {
   const end = answer.indexOf("\r\n\r\n");
-  if (turnover && end === -1) return "not a whole answer head";
+  if ((keep10 || turnover) && end === -1) return "not a whole answer head";
   const head = answer.latin1Slice(0, end);
   const status = turnover === "switch" ? 101 : 200;
-  if (!head.startsWith(`HTTP/1.1 ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
+  if (!head.startsWith(`HTTP/${keep10 ? "1.0" : "1.1"} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
     return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
@@ -200,8 +207,9 @@ function checkAnswer(name, { body, encoding, type, turnover }, answer) {
     if (fieldValues(head, "sec-websocket-protocol:").length) return "unsolicited Sec-WebSocket-Protocol";
     if (fieldValues(head, "sec-websocket-extensions:").length) return "unsolicited Sec-WebSocket-Extensions";
     if (fieldValues(head, "content-length:").length || fieldValues(head, "transfer-encoding:").length) return "a 101 cannot frame HTTP content";
-  } else if (turnover === "close") {
-    if (!one("connection:", "close", true)) return "expected a single Connection: close";
+  } else if (keep10 || turnover === "close") {
+    const connection = keep10 ? "keep-alive" : "close";
+    if (!one("connection:", connection, true)) return `expected a single Connection: ${connection}`;
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }
   if (type !== undefined) {

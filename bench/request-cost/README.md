@@ -35,7 +35,7 @@ item 2 asks for cycles under load as well, which this kit does not give.
 ## The cases
 
 Each case measures one request. The `api` and `pages` configurations keep every `App` default
-unless a case asks for the HTTP/1.1 switch: the former has an API and no pages; the latter has
+unless a case asks for Corten's own connection: the former has an API and no pages; the latter has
 pages and no API. The `public-page` configuration serves the same document as `pages` at the
 same address, but the handler returns `Public<HtmlResult>` and `kept_answers(0)` disables the
 store. Each request therefore measures public-page handling, not a cache hit. All configurations answer
@@ -46,6 +46,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | Case | Configuration | Request | Answer |
 | --- | --- | --- | --- |
 | `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
+| `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
@@ -75,10 +76,12 @@ requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
-of 2,560 bytes. `post-own` and `post-chunked-own` count POSTs on Corten's connection. In
-`get-handed-own`, the initial POST's answer is checked before sending any GET, and the 240
-warm-up requests and the counted window contain only bodiless GETs. No case counted the old
-handoff itself, and no request hands off to hyper with the switch on now. The probe is
+of 2,560 bytes. `get-10` and `get-10-own` count the staged GET on a kept HTTP/1.0 connection.
+Each adds one answer capture, three depth-one instruction windows and one allocation window per
+build, with no depth-16 or idle runs. `post-own` and `post-chunked-own` count POSTs on Corten's
+connection. In `get-handed-own`, the initial POST's answer is checked before sending any GET,
+and the 240 warm-up requests and the counted window contain only bodiless GETs. No case counted
+the old handoff itself, and no request hands off to hyper with the switch on now. The probe is
 started for the switch-on cases with
 `PROBE_OWN_HTTP1=1`, read once as it starts; every other case is started without it, whatever
 the environment the kit runs in holds, so the cases without `-own` count what they counted
@@ -165,9 +168,10 @@ which are read in line. Every answer is checked
 against the table: the status, the encoding or none, and the response bytes, which for the page
 are the whole of it from its doctype to its last row. The compressed page is decompressed (with
 Node's own zstd) and checked as the page is. `count.mjs --depth 16` writes 16 requests at a time,
-as a client that pipelines does. Without `--cases`, depths above one omit split and turnover
-cases; explicitly naming one at those depths is an error. `idle.mjs` also refuses turnover cases. The rows read that way have been
-`pipeline`, `get`, `unstaged` and `text`, and are those four and `pipeline-own`.
+as a client that pipelines does. Without `--cases`, depths above one omit split, turnover and
+HTTP/1.0 cases; explicitly naming one at those depths is an error. `idle.mjs` also refuses
+turnover cases. The rows read at depth 16 have been `pipeline`, `get`, `unstaged` and `text`,
+and are those four and `pipeline-own`.
 
 ## Running it
 
