@@ -105,7 +105,7 @@ answers() {
 
 wire=
 if [ -n "${PLACEMENT_PLAN:-}" ]; then
-    wire=$(answers wire "$PLACEMENT_PLAN" "$workload" "$SCRIPT") || exit 1
+    wire=$(answers wire "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "$status") || exit 1
 else
     cmp -s "$SCRIPT" "$KIT/get.lua" || fail "only the kit's default GET can run without a resolved plan"
 fi

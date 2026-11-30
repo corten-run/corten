@@ -106,7 +106,7 @@ answers() {
 wire=
 if [ -f "$PL/plan.json" ] || [ -n "${PLACEMENT_PLAN:-}" ]; then
     export PLACEMENT_PLAN="$PL/plan.json"
-    wire=$(answers wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT") || exit 1
+    wire=$(answers wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$STATUS") || exit 1
 else
     cmp -s "$SCRIPT" "$KIT/get.lua" || { echo "verify: only the kit's default GET can run without a resolved plan" >&2; exit 1; }
 fi
