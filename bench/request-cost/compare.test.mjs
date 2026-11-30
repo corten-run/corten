@@ -90,7 +90,7 @@ function printed(file, measured, page = 4_096) {
   if (of.kind === "allocations") {
     const [allocations, frees] = /** @type {[number, number]} */ (measured);
     const otherFrees = Math.min(1000, frees);
-    const split = turnover && { serving: { allocations, frees: frees - otherFrees }, others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles };
+    const split = turnover && { serving: { allocations, frees: frees - otherFrees }, others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 } };
     return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
@@ -507,36 +507,39 @@ test("one case over the budget does not pass as counted, and the verdict names i
   assert.match(at16.markdown, /`text`, 16 at a time runs 48 more instructions a request than base's 9,500, over the budget of 47 \(\+0\.5%\)\. Read from the description: `Request path: counted`, at line 1\. By /);
 });
 
-for (const [before, after] of /** @type {const} */ ([[23_001, 23_002], [23_002, 23_001], [23_000, 23_999], [23_000, 23_001], [23_999, 24_000]])) {
-  test(`turnover allocations ${before} to ${after} are undecided and show both exact remainders`, (t) => {
+for (const [before, after] of [[23_001, 23_002], [23_002, 23_001], [23_000, 23_999], [23_999, 24_000], [23_002, 24_002], [23_001, 23_001]]) {
+  test(`turnover allocations compare ${before} to ${after} exactly`, (t) => {
     const { base, head } = builds(t, (b, h) => {
       b.allocations["close-own"] = [before, 23_000];
       h.allocations["close-own"] = [after, 23_000];
     });
     const report = compare(base, head, { description: counting });
-    assertMiss(report, counting);
+    const rose = after > before;
+    assert.deepEqual([report.status, report.holds], [rose ? 1 : 0, !rose], verdict(report.markdown));
     const row = report.markdown.split("\n").find((line) => line.startsWith("| `close-own` |") && line.includes("allocations/frees: serving"));
     assert.ok(row);
     const columns = row.split("|").map((part) => part.trim());
-    assert.deepEqual(columns.slice(2, 4), [before, after].map((n) => `${Math.floor(n / 1000)} + ${n % 1000}/1,000`));
-    assert.equal(columns.at(-2), "not decided");
-    assert.ok(verdict(report.markdown).includes(`\`close-own\`'s allocations are not decided (${before.toLocaleString("en-US")} to ${after.toLocaleString("en-US")} in 1,000 requests, a difference below one a request)`));
-    assert.doesNotMatch(verdict(report.markdown), /no case's allocations rise/);
+    assert.equal(columns.at(-2), rose ? "rose" : "");
+    assert.deepEqual(columns.slice(2, 4), [before, after].map((n) => (n / 1000).toFixed(2)));
+    if (rose) {
+      const whole = (/** @type {number} */ n) => n.toLocaleString("en-US");
+      assert.ok(verdict(report.markdown).includes(`\`close-own\` makes ${whole(after - before)} more allocations in 1,000 requests (${whole(before)} to ${whole(after)})`));
+    }
   });
 }
 
-test("turnover decides a whole-allocation rise and kept connections still compare exact totals", (t) => {
-  const { base, head } = builds(t, (b, h) => {
-    b.allocations["close-own"] = [23_002, 23_000];
-    h.allocations["close-own"] = [24_002, 23_000];
-    b.allocations.get = [23_001, 23_000];
-    h.allocations.get = [23_002, 23_000];
+for (const [what, pace] of /** @type {const} */ ([
+  ["without a pace", undefined],
+  ["with another batch size", { batch: 159, pauseMs: 1250 }],
+  ["with another pause", { batch: 160, pauseMs: 1249 }],
+])) {
+  test(`a turnover allocation receipt ${what} is refused`, () => {
+    const file = "allocations-switch.json";
+    const run = printed(file, [16_000, 16_000]);
+    assert.ok(figure(run, expect[file]));
+    assert.equal(figure(JSON.stringify({ ...JSON.parse(run), pace }), expect[file]), null);
   });
-  const rise = compare(base, head, { description: counting });
-  assertMiss(rise, counting);
-  assert.match(verdict(rise.markdown), /`close-own`'s allocations rise \(23,002 to 24,002 in 1,000 requests, at least one more a request\)/);
-  assert.match(verdict(rise.markdown), /`get` makes 1 more allocations in 1,000 requests \(23,001 to 23,002\)/);
-});
+}
 
 test("a turnover allocation receipt cannot use other allocator calls in place of clock frees", () => {
   const file = "allocations-switch.json";

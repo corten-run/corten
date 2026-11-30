@@ -250,8 +250,8 @@ reading with the switch on, not against the one with it off.
    instructions and the warm-up and counted watch frees for each window.
    [How a number is read](#how-a-number-is-read) says what each is for.
 3. `--allocations` prints allocations and frees a request, and the calls they are made of.
-   Turnover rows show whole allocations a request and the leftover calls in the window,
-   the serving and other threads' rates separately, and the same watch-free counts.
+   Turnover rows also show the exact allocation total, the serving and other threads' rates
+   separately, and the same watch-free counts.
 4. `idle.mjs` prints bytes a connection for 5,000 connections (`--connections`), the resident
    growth in bytes and the page size it is read from (Idle memory, below). One client
    address has ports for about 28,000: for more, `--addresses` spreads them over that many
@@ -400,17 +400,24 @@ forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free
 allocations than requests is refused: every case allocates for each request, so it is not a
 profile of them.
 
-A turnover window also reads capacity growth whose timing depends on the sweep. In repeat
-`close-own` windows on one binary built against `fa9146420`, the serving thread made 21,000
-`malloc` and 2,000 `posix_memalign` calls each time, plus one or two `realloc` calls made when
-`Clock::watch` grew its watch vector. That growth depends on how many watches accumulate before a
-sweep. The dumps label its `realloc` caller `<alloc::raw_vec::RawVecInner>::finish_grow` on the
-serving thread, the same label and call site that also include other reallocations in the switch
-cases. The kit cannot reliably separate the growth, so it does not subtract it. Turnover rows show
-both exact totals as whole allocations a request plus the leftover calls over the window. A
-nonzero difference below one allocation a request is not decided, even across a whole-rate
-boundary. A rise of one or more a request fails. Kept-connection cases still compare the exact
-totals.
+How many watches accumulate before a sweep can change the number of `realloc` calls as the
+clock's watch list grows. The switch cases share that call site with other reallocations, so
+rather than subtract calls the kit paces the counted turnover connections: batches of at most
+160, with a 1.25-second pause after the last connection closes before opening the next batch.
+Warm-up still sends its 240 connections without pauses. In syscall traces of each turnover case
+on builds of main and the historical switches branch, all 240 arrived in one warm-up tick
+([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431)).
+That leaves a capacity of 256: the watch list's vector doubles as it grows and keeps its capacity
+on sweep. The paced window had at most 160 arrivals per tick in those traces, leaving 96 slots
+of headroom. The six extra pauses add an estimated 7.5 seconds per allocation reading, or
+60 seconds to the hosted job across both builds, before retries. Instruction windows and kept
+cases do not use this pace.
+
+The pace stands on the probe's one-second clock tick, with 250 ms for the clock and the
+connection task to finish. If that timing changes enough for the list to grow in the window,
+its reallocations are part of the exact total and a rise is visible to the gate. The JSON
+receipt records the batch size and pause as `pace`; a turnover allocation receipt without
+that pace is not a figure.
 
 **Idle memory.** The probe is started without callgrind and warmed with 50 connections. The
 client then opens the connections one after another, sends what the case says on each and reads
@@ -595,11 +602,11 @@ requests and connections, complete allocator counters and sweep times, and resid
 after, growth and page size. Missing live bytes mean no figure. The job's connections stay 5,000: on a runner whose page
 has more bytes than that (65,536-byte pages), four pages are more than four bytes a connection
 (52), and `idleRise` refuses the reading; `compare.mjs` refuses six runs not all of one page size before
-asking `idleRise`. Either way the reading is not decided and cannot be counted. Kept cases
-compare the allocator's exact calls over the same requests: 16,004 against 16,000 in 1,000
-requests is a rise even though both print as 16.00. A turnover allocation row shows the exact
-totals and does not decide a nonzero difference below one allocation a request. An undecided
-row cannot pass as counted. Both kinds of turnover reading must carry the sweep proof.
+asking `idleRise`. Either way the reading is not decided and cannot be counted. Allocation
+rows compare the allocator's exact calls over the same requests: 16,004 against 16,000 in
+1,000 requests is a rise even though both print as 16.00. Turnover allocation rows require
+the paced window described under [Allocations](#how-a-number-is-read). Both kinds of turnover
+reading must carry the sweep proof.
 
 An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
 after it, and must match the case. A switch capture instead contains the 101 head and exactly

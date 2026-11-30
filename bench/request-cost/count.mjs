@@ -121,7 +121,7 @@ async function allocations() {
   await forCases(names, "allocation counts", async (name) => {
     let window;
     try {
-      window = await counted(binary, name, { cpu, port, depth, scratch });
+      window = await counted(binary, name, { cpu, port, depth, scratch, allocations: true });
     } catch (error) {
       if (!(error instanceof WithoutOwnHttp1)) throw error;
       unsupported("allocations", name, error);
@@ -141,12 +141,11 @@ async function allocations() {
     // Every case allocates for each request: fewer means the profile is not of the requests.
     if (allocations < sent(COUNTED, depth)) throw new Error(`${name}: the profile holds ${allocations} allocations for ${sent(COUNTED, depth)} requests`);
     const turnover = cases[name]?.turnover;
-    const { watchFrees, watchProfiles } = window;
-    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees, watchProfiles }) };
+    const { watchFrees, watchProfiles, pace } = window;
+    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees, watchProfiles, pace }) };
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
-    const split = turnover ? ` (allocations/frees a request: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; ${allocations % measured.requests} allocation calls left over in ${measured.requests} requests; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
-    const rate = turnover ? String(Math.floor(allocations / measured.requests)) : two(allocations);
-    console.log(values.json ? JSON.stringify(measured) : name.padEnd(width) + rate.padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
+    const split = turnover ? ` (${allocations} allocation calls in ${measured.requests} requests; allocations/frees a request: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
+    console.log(values.json ? JSON.stringify(measured) : name.padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
   });
 }
 
@@ -185,7 +184,7 @@ async function capture(directory, name) {
     probe = await start(binary, configuration, { cpu, port, hosts, own, deadline });
     const destination = join(directory, `${name}.http`);
     if (deadline) {
-      const bytes = await sendEach(name, port, 3, TURNOVER_CAPTURE_MS, deadline);
+      const bytes = await sendEach(name, port, 3, TURNOVER_CAPTURE_MS, { deadline });
       await probe.stop();
       deadline.throwIfAborted();
       writeFileSync(destination, bytes);

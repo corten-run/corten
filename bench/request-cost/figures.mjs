@@ -4,6 +4,8 @@
 export const WARM = 240;
 /** Requests counted. */
 export const COUNTED = 1000;
+/** Counted turnover allocations only: leave time for the probe's one-second clock between batches. */
+export const TURNOVER_ALLOCATION_PACE = Object.freeze({ batch: 160, pauseMs: 1250 });
 
 /**
  * How many of `count` requests are written `depth` at a time: whole batches only, so 992 of

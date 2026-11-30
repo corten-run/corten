@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { instructions, watchProfile, watchSweep } from "./allocations.mjs";
-import { COUNTED, WARM, alone } from "./figures.mjs";
+import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, masked, unexpected } from "./requests.mjs";
 
@@ -313,12 +313,14 @@ export async function send(connection, name, count, depth = 1, reads) {
 }
 
 /** Each request opens a socket and must receive its complete answer through server EOF.
- * @param {string} name @param {number} port @param {number} count @param {number} [patience] @param {AbortSignal} [deadline] */
-export async function sendEach(name, port, count, patience = 30_000, deadline) {
+ * @param {string} name @param {number} port @param {number} count @param {number} [patience]
+ * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, pace } = {}) {
   const request = /** @type {typeof cases[string]} */ (cases[name]).request(port);
   /** @type {Buffer | undefined} */
   let first;
   for (let at = 0; at < count; at += 1) {
+    if (pace && at > 0 && at % pace.batch === 0) await sleep(pace.pauseMs);
     const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal: deadline ?? AbortSignal.timeout(patience) });
     const gone = new Promise((resolve) => socket.once("close", resolve));
     try {
@@ -359,17 +361,19 @@ export async function sendEach(name, port, count, patience = 30_000, deadline) {
  * it), the instructions it holds (`serving`), what the other threads ran in the window together
  * (`others`, and how many `threads`), and how long the window lasted (`seconds`, from the first
  * dump asked for to the second written). Turnover cases return `otherProfiles` and prove both
- * dumps with `watchFrees`. Fails when the first thread did not serve, when the turnover sweep
- * missed a boundary, or on a kept connection when the other threads exceed the tick allowance.
+ * dumps with `watchFrees`. Only turnover allocation counts pace the counted connections and
+ * return that `pace`. Fails when the first thread did not serve, when the turnover sweep missed
+ * a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
- * @param {{ cpu: string, port: number, depth: number, scratch: string }} how `scratch`: a directory for the dumps
+ * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean }} how `scratch`: a directory for the dumps
  */
-export async function counted(binary, name, { cpu, port, depth, scratch }) {
+export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
   const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
   if (turnover && depth !== 1) throw new Error(`${name} sends one request per connection`);
+  const pace = turnover && allocations ? TURNOVER_ALLOCATION_PACE : undefined;
   const split = cases[name]?.split;
   const trace = join(directory, "syscalls");
   if (split) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
@@ -388,12 +392,13 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   try {
     reads = split ? followReads(trace) : undefined;
     const connection = turnover ? undefined : await connect(name, port);
-    const requests = (/** @type {number} */ count) => connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count);
+    const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
+      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
     dump(1);
-    await requests(COUNTED);
+    await requests(COUNTED, pace);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     dump(2);
     seconds = (performance.now() - began) / 1000;
@@ -415,7 +420,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles };
+  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

@@ -40,6 +40,7 @@
 //   STAND_IN_SWEEP_FRAME         split, eof, cr, missing, or oversized final observer reply
 //   STAND_IN_DELAY_WATCHES       hold warm or counted watches past their dump
 //   STAND_IN_WATCH_PROFILE       short warm, split, unrelated thread, or clock lookalike
+//   STAND_IN_REQUIRE_PACE=<n>    withhold the counted dump without a pause after each n connections
 //   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
 //   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
 //   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
@@ -94,6 +95,8 @@ function serve() {
   /** Milliseconds from the last answer to each explicit dump. @type {number[]} */
   const waits = [];
   let lastAnswer = 0;
+  const batch = Number(process.env.STAND_IN_REQUIRE_PACE);
+  let missingPause = false;
   let pending = 0;
   let forgotten = 0;
   if (out && configuration === "switch") {
@@ -107,6 +110,7 @@ function serve() {
   /** Writes what was done since the last dump: a part's files, or the files of the server's end. */
   function dump(end = false) {
     const n = parts.length + 1;
+    if (!end && n === 2 && missingPause) return;
     const named = end ? "" : `.${n}`;
     const serving = part.requests * 1000 + 600 + part.opened * 100_000_000 + part.closed * 10_000_000;
     const wait = performance.now() - lastAnswer;
@@ -192,9 +196,11 @@ function serve() {
       part.mostInARead = Math.max(part.mostInARead, heads.length);
       for (const head of heads) {
         seen.push(head);
+        const answered = performance.now();
+        if (parts.length === 1 && part.requests > 0 && part.requests % batch === 0 && answered - lastAnswer < 1200) missingPause = true;
         part.requests += 1;
         requests += 1;
-        lastAnswer = performance.now();
+        lastAnswer = answered;
         const line = /** @type {string} */ (head.split("\r\n")[0]).replace(/ HTTP\/1\.1$/, "");
         if (configuration === "switch" && line === "GET /socket") {
           const date = `date: ${new Date().toUTCString()}\r\n`;

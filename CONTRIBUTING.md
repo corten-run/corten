@@ -711,9 +711,9 @@ establish a general ranking.
       fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it), and the median of head's three growths of
       allocator live bytes (`idle.mjs --allocator`) is not above base's by more
       than the larger of base's three-run span and four pages (16,384 bytes with 4,096-byte
-      pages, under 3.3 bytes a connection over the default 5,000). Turnover allocation rows resolve
-      differences to one allocation a request because the profiles cannot reliably separate watch-list
-      growth, so a smaller nonzero difference is undecided. Report resident growth from
+      pages, under 3.3 bytes a connection over the default 5,000). Turnover allocation rows compare
+      exact totals from a paced window that keeps the clock's watch list from growing inside it.
+      Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
       [design Choice 76](docs/design.md#choice-counted-or-measured) gives the readings it rests

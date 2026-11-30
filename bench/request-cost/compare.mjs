@@ -30,8 +30,8 @@
 // Without both checksums, or with two, the builds are compared as below.
 //
 // The rule: no case's instructions a request rise by more than +0.5% of base's, by the medians
-// the kit gives; no case's allocations rise, by exact calls for kept connections. For turnover,
-// a nonzero difference below one a request is undecided. No idle reading rises,
+// the kit gives; no case's exact allocation total rises, with a paced window for turnover.
+// No idle reading rises,
 // by `idleRise` (figures.mjs): the median of head's three growths of allocator live bytes
 // is not above base's by more than the larger of base's
 // three span and four pages, over at least as many connections as the page has bytes. The figures a
@@ -59,7 +59,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { allocatorTotals, watchSweep } from "./allocations.mjs";
-import { COUNTED, FLOOR_WORD, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
+import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, unexpected } from "./requests.mjs";
 
@@ -158,6 +158,7 @@ export function figure(text, expect) {
     )));
     if (!sound || found.allocations < found.requests) return null;
     if (turnover) {
+      if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
       const sweep = swept(found);
       if (!sweep || !found.calls || typeof found.calls !== "object" || Array.isArray(found.calls) || !Object.values(found.calls).every(whole)) return null;
       const total = allocatorTotals(found.calls);
@@ -471,9 +472,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     const [b, h] = figuresFor(`allocations-${name}.json`, `${code(name)}'s allocations`);
     const waived = waiveComparison(name, h !== null);
     const turnover = cases[name]?.turnover;
-    const perRequest = (/** @type {any} */ side) => Math.floor(side.allocations / side.requests);
-    const each = (/** @type {any} */ side) => !side ? "none" : turnover ?
-      `${whole(perRequest(side))} + ${whole(side.allocations % side.requests)}/${whole(side.requests)}` : (side.allocations / side.requests).toFixed(2);
+    const each = (/** @type {any} */ side) => !side ? "none" : (side.allocations / side.requests).toFixed(2);
     const calls = (/** @type {any} */ side) => {
       if (!side) return "none";
       const parts = turnover ? ` (allocations/frees: serving ${whole(side.serving.allocations)}/${whole(side.serving.frees)}, others ${whole(side.others.allocations)}/${whole(side.others.frees)}; warm/count watch frees ${side.watchFrees.warm}/${side.watchFrees.counted})` : "";
@@ -484,16 +483,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
     const after = h.allocations;
     const more = after - before;
     const difference = `in ${whole(h.requests)}`;
-    let rule = "";
-    if (turnover && more !== 0 && Math.abs(more) < h.requests) {
-      rule = "not decided";
-      against.push(`${code(name)}'s allocations are not decided (${whole(before)} to ${whole(after)} ${difference} requests, a difference below one a request)`);
-    } else if (more > 0) {
-      rule = "rose";
-      against.push(turnover ? `${code(name)}'s allocations rise (${whole(before)} to ${whole(after)} ${difference} requests, at least one more a request)` :
-        `${code(name)} makes ${whole(more)} more allocations ${difference} requests (${whole(before)} to ${whole(after)})`);
-    }
-    return [code(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), rule];
+    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} requests (${whole(before)} to ${whole(after)})`);
+    return [code(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
   });
 
   // An idle reading is decided by its growths in bytes, not by the figures a connection, which

@@ -334,7 +334,7 @@ test("turnover figures include the other threads' instructions, allocations and 
   assert.deepEqual(watchFrees, { warm: 240, counted: 1000 });
   assert.deepEqual([counts, median], [[110_001_151], 110_001_151]);
 
-  const calls = await running("count.mjs", ["--cases", "close", "--json", "--allocations"], asked);
+  const calls = await running("count.mjs", ["--cases", "close", "--json", "--allocations"], { ...asked, STAND_IN_REQUIRE_PACE: "160" });
   assert.equal(calls.status, 0, calls.stderr);
   assert.deepEqual(JSON.parse(calls.stdout), {
     kind: "allocations", case: "close", depth: 1, requests: 1000, allocations: 17_000, frees: 1000,
@@ -344,6 +344,7 @@ test("turnover figures include the other threads' instructions, allocations and 
       warm: [{ instructions: 24_243, free: 244, watch: 240 }, { instructions: 50_000, free: 0, watch: 0 }],
       counted: [{ instructions: 100_243, free: 1000, watch: 1000 }, { instructions: 50_000, free: 0, watch: 0 }],
     },
+    pace: { batch: 160, pauseMs: 1250 },
   });
 
   await assert.rejects(counting("get", 1, { ...asked, STAND_IN_OTHERS: "100243" }), /not a count: 2 other threads ran 150243 instructions/);
