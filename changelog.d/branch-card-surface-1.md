@@ -1,0 +1,1 @@
+- **Breaking:** When updating the copied kit, add `surface: CardSurface::Raised` to existing `Card` and `CardPanel` values to keep their appearance. Choose `Outline` for a border without a shadow or `Muted` for a tint without either. [#2101 Kit Card and CardPanel cannot express a quiet surface independently of density](https://github.com/corten-run/corten/issues/2101).

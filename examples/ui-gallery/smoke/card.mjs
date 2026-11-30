@@ -29,6 +29,25 @@ export async function card(orders) {
     cards.row && cards.end && cards.note && cards.panel === "flex 1.5 1.5 true solid" && cards.compact === 1,
     JSON.stringify(cards),
   );
+  try {
+    for (const colorScheme of /** @type {const} */ (["light", "dark"])) {
+      await orders.emulateMedia({ colorScheme });
+      const surfaces = await orders.evaluate(() => {
+        const muted = document.querySelector(".card__card.card__muted");
+        const nested = muted?.querySelector(".card__panel");
+        const outline = muted?.nextElementSibling;
+        if (!muted || !nested || !outline?.matches(".card__panel.card__outline")) return false;
+        const [m, n, o] = [muted, nested, outline].map(e => getComputedStyle(e));
+        return m.borderTopWidth === "0px" && m.boxShadow === "none" && m.backgroundColor !== o.backgroundColor &&
+          o.borderTopWidth === "1px" && o.boxShadow === "none" &&
+          n.borderTopWidth === "1px" && n.boxShadow !== "none" && n.backgroundColor === o.backgroundColor &&
+          m.paddingTop === n.paddingTop && n.paddingTop === o.paddingTop;
+      });
+      check(`Card: muted grouping, raised nested panel and outlined sibling keep their own surfaces in ${colorScheme}`, surfaces);
+    }
+  } finally {
+    await orders.emulateMedia({ colorScheme: null });
+  }
   // A theme whose cards are tight keeps a small card smaller than a default one: its padding and
   // gap follow the theme's --card-padding, not a number of the kit's (#1151).
   const tight = await orders.evaluate(() => {
