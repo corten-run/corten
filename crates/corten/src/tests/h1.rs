@@ -764,7 +764,7 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
     type Made = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response, std::convert::Infallible>> + Send>>;
     impl tower_service::Service<Request<Body>> for Slow {
         type Response = ::http::Response<crate::watch::Answered>;
-        type Error = crate::watch::UnsupportedVersion;
+        type Error = std::convert::Infallible;
         type Future = crate::watch::Answer<Made>;
 
         fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
@@ -1188,7 +1188,7 @@ struct Hi(Arc<AtomicUsize>);
 
 impl tower_service::Service<Request<Body>> for Hi {
     type Response = ::http::Response<crate::watch::Answered>;
-    type Error = crate::watch::UnsupportedVersion;
+    type Error = std::convert::Infallible;
     type Future = crate::watch::Answer<std::future::Ready<Result<Response, std::convert::Infallible>>>;
 
     fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
@@ -2065,7 +2065,7 @@ struct Does<F>(F);
 
 impl<F: FnMut(Request<Body>) -> Response> tower_service::Service<Request<Body>> for Does<F> {
     type Response = ::http::Response<crate::watch::Answered>;
-    type Error = crate::watch::UnsupportedVersion;
+    type Error = std::convert::Infallible;
     type Future = crate::watch::Answer<std::future::Ready<Result<Response, std::convert::Infallible>>>;
 
     fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {

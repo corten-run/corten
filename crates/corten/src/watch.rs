@@ -460,46 +460,34 @@ pub(crate) struct Answer<F> {
     pub connect: bool,
 }
 
-/// An answer marked with a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3): [`Answer`] refuses it,
-/// so neither connection writes any of it and the connection closes.
-#[derive(Debug)]
-pub(crate) struct UnsupportedVersion;
-
-impl std::fmt::Display for UnsupportedVersion {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("an answer's version is not one HTTP/1.1 can say")
-    }
-}
-
-impl std::error::Error for UnsupportedVersion {}
-
+/// Marks an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3) HTTP/1.1, as hyper writes
+/// one marked HTTP/2, with a `debug!` as hyper's for that: an answer's version is a marker, and
+/// either connection writes it as HTTP/1.1, or as HTTP/1.0 to an HTTP/1.0 request.
 #[cold]
 #[inline(never)]
-fn unsupported(version: http::Version) -> UnsupportedVersion {
-    tracing::error!(?version, "corten: an answer whose version HTTP/1.1 cannot say was not sent; its connection closed");
-    UnsupportedVersion
+fn said_as_http11(version: &mut http::Version) {
+    tracing::debug!(?version, "corten: response version coerced to HTTP/1.1");
+    *version = http::Version::HTTP_11;
 }
 
 impl<F: Future<Output = Result<crate::response::Response, std::convert::Infallible>> + Unpin> Future for Answer<F> {
-    type Output = Result<http::Response<Answered>, UnsupportedVersion>;
+    type Output = Result<http::Response<Answered>, std::convert::Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let res = match std::task::ready!(Pin::new(&mut this.inner).poll(cx)) {
+        let mut res = match std::task::ready!(Pin::new(&mut this.inner).poll(cx)) {
             Ok(res) => res,
             Err(never) => match never {},
         };
+        // hyper writes an answer marked HTTP/2 as HTTP/1.1 and panics at any version but these
+        // three, so either connection is given one of them.
+        if !matches!(res.version(), http::Version::HTTP_10 | http::Version::HTTP_11 | http::Version::HTTP_2) {
+            said_as_http11(res.version_mut());
+        }
         let status = res.status();
         let switched = status == http::StatusCode::SWITCHING_PROTOCOLS || (this.connect && status.is_success());
         let watch = this.watch.take().filter(|_| !switched);
-        let answer = res.map(|body| Answered { body, watch });
-        // hyper writes HTTP/1.1 for an answer marked HTTP/2 and panics at any version but these
-        // three. The answer is dropped unsent, as Corten's own connection drops a head it cannot
-        // send, and the error closes either connection.
-        match answer.version() {
-            http::Version::HTTP_11 | http::Version::HTTP_10 | http::Version::HTTP_2 => Poll::Ready(Ok(answer)),
-            version => Poll::Ready(Err(unsupported(version))),
-        }
+        Poll::Ready(Ok(res.map(|body| Answered { body, watch })))
     }
 }
 

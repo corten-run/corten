@@ -13498,18 +13498,24 @@ rules something out.
     whenever unread input is buffered, even if all it holds is an incomplete head.
 
     An answer marked with a version HTTP/1.1 cannot say (`Version::HTTP_09`, `Version::HTTP_3`)
-    is refused by both connections in one place, the future every answer comes back through
-    (`watch::Answer`), before either writes any of it: the answers before it go, its body is not
-    polled, an error is logged and the connection closes, as this connection did with such a
-    head before. hyper's encoder writes HTTP/1.1 for an answer marked HTTP/2 and panics at any
-    version but HTTP/1.0 and HTTP/1.1, so until then such an answer panicked the task of a
-    connection hyper served (the switch off, or a connection handed to it), and an answer to an
-    HTTP/1.0 request hyper wrote as HTTP/1.0 whatever it was marked, where this connection
-    refused it; `a_response_version_http1_cannot_say_is_refused_without_a_panic` read each on
-    both connections before the change
+    is marked HTTP/1.1 in one place both connections take every answer through, the future it
+    comes back by (`watch::Answer`), with a `debug!` as hyper's for HTTP/2: an answer's version
+    is a marker, and hyper's encoder writes one marked HTTP/2 as HTTP/1.1 and panics at any
+    version but HTTP/1.0 and HTTP/1.1. So such an answer is written as one marked HTTP/1.1 is,
+    as HTTP/1.1, or as HTTP/1.0 to an HTTP/1.0 request, and a `101` or a `2xx` to `CONNECT` so
+    marked switches as any other. Until then it panicked the task of a connection hyper served
+    (the switch off, or a connection handed to it), and this connection's head writer refused
+    it, closing the connection, only to do as hyper did; an answer to an HTTP/1.0 request hyper
+    wrote as HTTP/1.0 whatever it was marked, but without the `connection: keep-alive` it adds
+    for one marked HTTP/1.1 to a client that keeps its connection, which it now has. Refusing
+    it was tried and dropped: an error from the service makes hyper leave its write loop before
+    it flushes the answers before it and without shutting the transport down (no TLS
+    `close_notify`), and an empty `500` in its place still hands the route its socket after a
+    `101` or a `2xx` to `CONNECT`, since hyper's pending upgrade is not cleared
     ([#2391 A handler's answer marked with a version HTTP/1.1 cannot carry (HTTP/3, HTTP/0.9) panics hyper's connection task on the default connection, where Corten's own connection refuses it](https://github.com/corten-run/corten/issues/2391)).
-    It costs every answer one comparison of its version, which on this connection replaces the
-    same comparison in the head's writer.
+    `a_response_version_http1_cannot_say_is_written_as_http11` sends each case on both
+    connections, against the same answer marked HTTP/1.1. It costs every answer one comparison
+    of its version, which on this connection replaces the same comparison in the head's writer.
 
     **How far handlers run ahead.** For requests without a body, hyper flushes each answer
     before it parses the next head, so it runs one handler beyond what its transport takes.
@@ -14685,7 +14691,8 @@ rules something out.
     its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests on both
     connections cover a failing and a panicking body, an error between the two flush thresholds,
     short and overlong bodies, trailers, a `101` nobody asked for, a head with invalid framing,
-    and an answer marked HTTP/0.9 or HTTP/3, to HTTP/1.1, to HTTP/1.0 and at a handover);
+    and an answer marked HTTP/0.9 or HTTP/3, to HTTP/1.1 alone and pipelined, to HTTP/1.0 with
+    and without `keep-alive`, and as a `101` or a `2xx` to `CONNECT` the route takes);
     a request with a body over a pipe that holds little, except to a handler that reads all of
     it, and none changed at random (above); a request that asks to switch in such a stream
     (a fixed test holds hyper's cut there); a body its handler holds while the rest of it
@@ -15090,7 +15097,10 @@ rules something out.
     and `91d438cab`, records under `evidence/own-http1-ahead-2387`; 2026-11-30, the default's
     cycles conditions, the request-cost kit's switch count and the placement kit's switch
     limit read at `c9f3d7c90` against the decision in
-    [Choice 76](#choice-counted-or-measured) (no new cycle reading).
+    [Choice 76](#choice-counted-or-measured) (no new cycle reading); 2026-11-30, an answer
+    marked HTTP/0.9 or HTTP/3 by `a_response_version_http1_cannot_say_is_written_as_http11` on
+    both connections, failing with hyper's panic on `main` at `85fbfbac5` and passing with the
+    change on `582b6a793`, against hyper 1.12.0's `role.rs` and `conn.rs`.
 
 ## Rules
 

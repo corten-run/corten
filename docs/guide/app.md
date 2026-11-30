@@ -222,10 +222,11 @@ request after it on the connection are hyper's, as all are with the switch off. 
 handshake and a tunnel are hyper's either way: a route sees the same `Upgrade` and the same
 socket.
 
-An answer is HTTP/1.1 unless a handler or layer sets its version. One marked with a version
-other than HTTP/1.0, HTTP/1.1 or HTTP/2 (`Version::HTTP_09`, `Version::HTTP_3`) is not sent,
-with the switch on or off and whatever version the request was: the answers before it go, an
-error is logged, and the connection closes.
+An answer is HTTP/1.1 unless a handler or layer sets its version, and the version it is marked
+with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
+`Version::HTTP_3`) is written as one marked HTTP/1.1, with the switch on or off: as HTTP/1.1, or
+as HTTP/1.0 to an HTTP/1.0 request, as hyper writes one marked HTTP/2. A `101` or a `2xx` to a
+`CONNECT` so marked switches as any other.
 
 A request's body is read as hyper reads one. A `Content-Length` is that many bytes, and a
 `Transfer-Encoding` that ends in `chunked` is chunks, with their extensions passed over and
