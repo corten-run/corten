@@ -7763,7 +7763,8 @@ rules something out.
     handler-checked End candidate alongside the unchanged native hints. If the handler also
     admits the cap as its declared number type, the browser can use it first; otherwise it
     only tries the last grid point. Native validation still applies to both. End leaves the
-    edit alone if neither fits or the drawn bounds changed. Precision-heavy grids keep the
+    edit alone if neither fits or the drawn bounds changed, unless only the maximum was
+    set to the exact spelling of the already checked last point. Precision-heavy grids keep the
     prior behavior; this is not a general search for a native spelling.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with

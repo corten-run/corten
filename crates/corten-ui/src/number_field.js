@@ -130,7 +130,7 @@ export function sync(decrease, inputs, increase, root) {
 /** @param {HTMLInputElement} input @param {string} hint */
 function endpoint(input, hint) {
   const [min, max, spacing, last, alias] = hint.split(",");
-  return min === input.min && max === input.max && spacing === input.step && last ? { last, alias } : undefined;
+  return min === input.min && spacing === input.step && last && (input.max === max || input.max === last) ? { last, alias } : undefined;
 }
 
 /**

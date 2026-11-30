@@ -571,6 +571,22 @@ async function typedEnd(page, enabled, engine) {
     await last.getAttribute("data-edits") === "", await last.inputValue());
 
   await page.goto(url);
+  await ready("below");
+  const below = page.getByLabel("below", { exact: true });
+  await below.evaluate(i => {
+    i.max = "0.2";
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+    i.dataset.edits = "";
+    i.oninput = i.onchange = e => { i.dataset.edits += e.type + " "; };
+  });
+  await below.press("End");
+  await below.press("End");
+  const narrowed = await below.evaluate(i => ({ value: i.value, valid: i.validity.valid, edits: i.dataset.edits }));
+  const narrowedPost = narrowed.valid ? await submit(below) : null;
+  check("End can submit a maximum narrowed to the checked last step", narrowed.value === "0.2" && narrowed.edits === "input change " &&
+    narrowedPost?.status === 200 && narrowedPost.post === "below=0.2", JSON.stringify({ narrowed, narrowedPost }));
+
+  await page.goto(url);
   const only = page.getByLabel("only", { exact: true });
   await ready("only");
   await only.evaluate(i => {
@@ -580,8 +596,9 @@ async function typedEnd(page, enabled, engine) {
     i.oninput = i.onchange = e => { i.dataset.edits += e.type + " "; };
   });
   await only.press("End");
-  check("End still refuses a stale hint when the bounds coincide",
-    await only.inputValue() === "0.5" && await only.getAttribute("data-edits") === "");
+  check("End selects the checked last point when it is also the minimum",
+    await only.inputValue() === "0" && await only.getAttribute("data-edits") === "input change ");
+  await only.evaluate(i => { i.value = "0.5"; i.dataset.edits = ""; });
   await only.press("Home");
   const home = await only.evaluate(i => ({ value: i.value, valid: i.validity.valid, edits: i.dataset.edits }));
   const posted = home.valid ? await submit(only) : null;
