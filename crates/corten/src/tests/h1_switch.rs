@@ -2221,3 +2221,212 @@ async fn a_request_layer_that_removes_the_upgrade_option_leaves_no_switch_to_tak
         assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None, "own={own}");
     }
 }
+
+/// A switch that is exactly request 17 behind sixteen answers whose flush is blocked, on the own
+/// connection: its head is not parsed, nor its handler run, until the sixteen answers have gone.
+/// Then they come in order, then its 101, and its work starts behind that.
+#[tokio::test(start_paused = true)]
+async fn a_switch_as_request_seventeen_waits_for_the_blocked_flush_of_sixteen_answers() {
+    use crate::h1::PARSED;
+    use std::sync::atomic::AtomicUsize;
+    let flush = Arc::new(Flush::default());
+    flush.set(1);
+    let (handled, asked) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (started, mut runs) = mpsc::unbounded_channel();
+    let count = {
+        let handled = handled.clone();
+        get(move || {
+            let index = handled.fetch_add(1, SeqCst);
+            async move {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                format!("{index:02}")
+            }
+        })
+    };
+    let switch = {
+        let asked = asked.clone();
+        get(move |upgrade: Upgrade| {
+            asked.fetch_add(1, SeqCst);
+            let started = started.clone();
+            async move {
+                upgrade.switch(HeaderMap::new(), move |mut stream: Stream, _: crate::Signal| async move {
+                    started.send(()).unwrap();
+                    stream.write_all(b"switched").await.unwrap();
+                    stream.shutdown().await.unwrap();
+                })
+            }
+        })
+    };
+    PARSED.set(0);
+    let table = Table::new().route("/count", count).route("/switch", switch);
+    let server = Server::start(routes(table), true, Some(flush.clone()));
+    let mut client = server.client();
+    let sent = "GET /count HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(16) + &ask("/switch", "echo", "");
+    client.write_all(sent.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let state = || (PARSED.get(), handled.load(SeqCst), asked.load(SeqCst));
+    assert_eq!(state(), (16, 16, 0), "head seventeen waits for the flush of sixteen answers");
+    assert!(tokio::time::timeout(Duration::from_millis(100), client.read_u8()).await.is_err(), "nothing has gone");
+    assert!(runs.try_recv().is_err());
+    flush.set(0);
+    for index in 0..16 {
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "answer {index}: {answer}");
+        let mut body = [0; 2];
+        tokio::time::timeout(WAIT, client.read_exact(&mut body)).await.unwrap().unwrap();
+        assert_eq!(body, format!("{index:02}").as_bytes(), "the answers come in order");
+    }
+    let switched = head(&mut client).await;
+    assert!(switching_to(&switched, "echo"), "{switched}");
+    assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), Some(()), "the work starts after its 101");
+    assert_eq!(tail(&mut client).await, b"switched");
+    assert_eq!(state(), (17, 16, 1));
+    server.stop().await;
+}
+
+/// A switch behind a request whose body is still being read, by a task its handler left it to,
+/// when that request's answer is finished (`poll_behind`), on the own connection: the answer
+/// goes out while the body waits, the switch is read behind the body's end, its 101 follows,
+/// and the work starts behind it with the bytes after the switch's request.
+#[tokio::test(start_paused = true)]
+async fn a_switch_behind_a_body_still_being_read_starts_after_that_body_and_its_answer() {
+    use std::sync::atomic::AtomicUsize;
+    let (read, mut bodies) = mpsc::unbounded_channel();
+    let (started, mut runs) = mpsc::unbounded_channel();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let hold = crate::router::any(move |req: Request<Body>| {
+        let read = read.clone();
+        tokio::spawn(async move { read.send(req.into_body().collect().await.unwrap().to_bytes()).unwrap() });
+        std::future::ready("held")
+    });
+    let switch = {
+        let asked = asked.clone();
+        get(move |upgrade: Upgrade| {
+            asked.fetch_add(1, SeqCst);
+            let started = started.clone();
+            async move {
+                upgrade.switch(HeaderMap::new(), move |mut stream: Stream, _: crate::Signal| async move {
+                    started.send(()).unwrap();
+                    let mut first = [0; 5];
+                    stream.read_exact(&mut first).await.unwrap();
+                    stream.write_all(&first).await.unwrap();
+                    stream.shutdown().await.unwrap();
+                })
+            }
+        })
+    };
+    let server = Server::start(routes(Table::new().route("/hold", hold).route("/switch", switch)), true, None);
+    let mut client = server.client();
+    client.write_all(b"POST /hold HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nbo").await.unwrap();
+    let answer = head(&mut client).await;
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    let mut body = [0; 4];
+    tokio::time::timeout(WAIT, client.read_exact(&mut body)).await.unwrap().unwrap();
+    assert_eq!(&body, b"held", "the answer goes out while its request's body waits");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(bodies.try_recv().is_err(), "the body has not ended");
+    client.write_all((String::from("dy") + &ask("/switch", "echo", "") + "\0tail").as_bytes()).await.unwrap();
+    assert_eq!(tokio::time::timeout(WAIT, bodies.recv()).await.unwrap().unwrap(), "body");
+    let switched = head(&mut client).await;
+    assert!(switching_to(&switched, "echo"), "{switched}");
+    assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), Some(()));
+    assert_eq!(tail(&mut client).await, b"\0tail");
+    assert_eq!(asked.load(SeqCst), 1);
+    server.stop().await;
+}
+
+/// A refused switch (the empty 500) and a `CONNECT` (the 501) as the sixteenth answer behind a
+/// blocked flush, on the own connection: each is counted with the fifteen before it and each
+/// closes, so the request behind it is never read; once the flush goes, the fifteen answers and
+/// the refusal come in order, and nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_refused_switch_or_a_connect_as_the_sixteenth_answer_is_counted_and_closes() {
+    use crate::h1::PARSED;
+    use std::sync::atomic::AtomicUsize;
+    let connect = "CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned();
+    for (refused, status) in [(ask("/bad", "echo", ""), 500), (connect, 501)] {
+        let flush = Arc::new(Flush::default());
+        flush.set(1);
+        let handled = Arc::new(AtomicUsize::new(0));
+        let count = {
+            let handled = handled.clone();
+            get(move || {
+                handled.fetch_add(1, SeqCst);
+                async move {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    "counted"
+                }
+            })
+        };
+        let bad = get(|upgrade: Upgrade| async move {
+            upgrade.switch(HeaderMap::new(), |_, _| async {}).header(header::UPGRADE, HeaderValue::from_static("not-offered"))
+        });
+        let table = Table::new()
+            .route("/count", count)
+            .route("/bad", bad)
+            .route("/tunnel", crate::router::any(|| async { StatusCode::CREATED }));
+        PARSED.set(0);
+        let server = Server::start(routes(table), true, Some(flush.clone()));
+        let mut client = server.client();
+        let sent = "GET /count HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(15) + &refused + SENTINEL;
+        client.write_all(sent.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!((PARSED.get(), handled.load(SeqCst)), (16, 15), "{status}");
+        assert!(tokio::time::timeout(Duration::from_millis(100), client.read_u8()).await.is_err(), "nothing has gone");
+        flush.set(0);
+        let received = tail(&mut client).await;
+        let statuses: Vec<_> = super::h1_fuzz::answers(&received).iter().map(|answer| answer.status).collect();
+        let mut expected = vec![200; 15];
+        expected.push(status);
+        assert_eq!(statuses, expected, "{:?}", String::from_utf8_lossy(&received));
+        assert!(received.ends_with(b"\r\n\r\n"), "the refusal is the last of it, and empty");
+        assert_eq!(PARSED.get(), 16, "{status}: the request behind the refusal is never read");
+        server.stop().await;
+    }
+}
+
+/// A switch whose 101 follows answers that cross the 16 KiB the own connection holds before it
+/// writes, to a client that reads nothing at first over a pipe of 64 bytes: the answers and the
+/// 101 go in order, and the work starts only once they have gone.
+#[tokio::test(start_paused = true)]
+async fn a_switch_behind_answers_past_the_write_threshold_starts_after_them() {
+    const PIECE: usize = 6 * 1024;
+    let (started, mut runs) = mpsc::unbounded_channel();
+    let big = get(|| async { "x".repeat(PIECE) });
+    let switch = get(move |upgrade: Upgrade| {
+        let started = started.clone();
+        async move {
+            upgrade.switch(HeaderMap::new(), move |mut stream: Stream, _: crate::Signal| async move {
+                started.send(()).unwrap();
+                stream.write_all(b"switched").await.unwrap();
+                stream.shutdown().await.unwrap();
+            })
+        }
+    });
+    let server = Server::start(routes(Table::new().route("/big", big).route("/switch", switch)), true, None);
+    let (client, io) = tokio::io::duplex(64);
+    server.connect.send(io).unwrap();
+    let (mut reads, mut writes) = tokio::io::split(client);
+    let sent = "GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(3) + &ask("/switch", "echo", "");
+    let writer = tokio::spawn(async move {
+        writes.write_all(sent.as_bytes()).await.unwrap();
+        writes
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(runs.try_recv().is_err(), "no work while the answers ahead wait");
+    for index in 0..3 {
+        let answer = head(&mut reads).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "answer {index}: {answer}");
+        let mut body = vec![0; PIECE];
+        tokio::time::timeout(WAIT, reads.read_exact(&mut body)).await.unwrap().unwrap();
+        assert!(body.iter().all(|byte| *byte == b'x'), "answer {index}");
+    }
+    let switched = head(&mut reads).await;
+    assert!(switching_to(&switched, "echo"), "{switched}");
+    assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), Some(()), "the work starts after its 101");
+    let mut rest = Vec::new();
+    tokio::time::timeout(WAIT, reads.read_to_end(&mut rest)).await.unwrap().unwrap();
+    assert_eq!(rest, b"switched");
+    drop(writer.await.unwrap());
+    server.stop().await;
+}
