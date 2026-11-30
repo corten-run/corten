@@ -612,10 +612,12 @@ async function typedEnd(page, enabled, engine) {
   await page.goto(url);
   await ready("signed_max");
   const adjusted = page.getByLabel("signed_max", { exact: true });
-  await adjusted.fill("1000000.35");
+  await adjusted.fill("1000000.25");
+  check("the End witness names the displayed cap and its reachable grid point", await adjusted.evaluate(i =>
+    i.nextElementSibling.dataset.stepEnd === [i.min, i.max, i.step, i.max].join(",")));
   await adjusted.evaluate(i => { i.max = "1000000.44"; });
   await adjusted.press("End");
-  check("restoring the old maximum does not revive a stale End hint", await adjusted.inputValue() === "1000000.35");
+  check("restoring the old maximum does not revive a stale End hint", await adjusted.inputValue() === "1000000.25");
 
   await page.goto(url);
   await ready("ordinary");
