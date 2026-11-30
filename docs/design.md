@@ -12477,9 +12477,10 @@ rules something out.
     cycles before the default changes; the counts do not bound that cost); measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
-    standard deviation of 1.23% to 1.73%); reasoned (the fit above, a model of those pilots
-    whose shares are estimates, puts most of that in turn-to-turn noise for a bodyless `GET` and a fixed-length `POST`, and
-    leaves sixteen pipelined requests undecided); measured (one hosted
+    standard deviation of 1.23% to 1.73%, and the fit above, a model of those pilots whose
+    shares are estimates, not measured causes, puts most of that in turn-to-turn noise for a
+    bodyless `GET` and a fixed-length `POST`, and leaves sixteen pipelined requests
+    undecided); measured (one hosted
     self-comparison on 2026-11-28: across six readings per case on one runner, live growth
     spanned 0, 0 and 2,048 bytes, all within 16,384 bytes; this does not bound variation on
     other runners; the kit's
@@ -14614,12 +14615,13 @@ rules something out.
     here, the switch on against off, under a plan declared before the run
     ([Choice 72](#choice-placement-runs)), across placements, and only that run decides it: no
     single-build reading decides or binds it. The plan declares its workloads before the run,
-    names which of them stand for the requests without a body and are read for the CPU-cost
-    win above, holds the others to +1%, and says which request kinds counted under the rule in
-    [Choice 76](#choice-counted-or-measured) each stands for (for example a bodyless `GET`, a
-    fixed-length or chunked `POST`, pipelined requests, a browser's header lines), names each
-    such kind no workload stands for and says why it is left unread; the review of the plan
-    accepts the choice. The placement kit cannot time a protocol switch today, so this
+    at least one for the requests without a body, read for the CPU-cost win above, and at
+    least one for requests with a body, held to +1%, as are any others it reads. It says which
+    request kinds the `-own` cases of the request-cost kit count under the rule in
+    [Choice 76](#choice-counted-or-measured) each workload stands for (for example a bodyless
+    `GET`, a fixed-length or chunked `POST`, pipelined requests, a browser's header lines), and
+    names each such kind no workload stands for and says why it is left unread; the review of
+    the plan accepts the choice. The placement kit cannot time a protocol switch today, so this
     reading has no workload for a switch's own cycles; the request-cost kit's
     [`switch-own` case](../bench/request-cost/README.md#the-cases) counts a switch's
     instructions. Whether the default waits for a way to time a switch, or goes ahead with that

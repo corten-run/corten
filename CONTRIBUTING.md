@@ -680,8 +680,10 @@ establish a general ranking.
       5. A change whose changed code no case of the kit runs as the requests it is for do.
          While `App::own_http1` is off unless set, a change to code that runs only with the
          switch on is counted, even if it is of another kind on this list, where a case of
-         the kit with the switch on (its name ends in `-own`) runs the changed code in the
-         requests it counts, not only at startup or before them. Code that a server with the
+         the kit with the switch on (its name ends in `-own`) runs the changed code inside
+         the window it counts (a turnover case, which opens a connection a request, counts
+         that connection's setup and teardown too); code run only when the probe starts or
+         in uncounted warm-up requests does not qualify. Code that a server with the
          switch off also runs, shared code and the code that picks the connection included,
          is held to all of item 2.1 as before. A pull request that changes both is measured
          when either part is: it says `Request path: measured`, gives every count the kit
