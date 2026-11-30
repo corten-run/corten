@@ -220,7 +220,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guarded_end_uses_the_handlers_type_without_changing_native_hints() {
+    fn guarded_end_uses_the_native_hint_for_the_handlers_type() {
         fn increase_tag(html: &str) -> &str {
             html.split_once(r#"data-ref="increase""#).unwrap().1.split_once('>').unwrap().0
         }
@@ -240,8 +240,8 @@ mod tests {
         assert!(double.read(&Entry::typed(cap)).is_none());
         let field = Number::new(EndId, f.single, single, "Less", "More");
         let html = NumberField { field: &field }.to_html();
-        assert!(html.contains(r#"min="0.01" max="2000000" step="1000000""#));
-        assert!(increase_tag(&html).contains(r#" data-step-end="0.01,2000000,1000000,1000000.01,max""#));
+        assert!(html.contains(r#"min="0.01" max="2000000.01" step="1000000""#));
+        assert!(increase_tag(&html).contains(r#" data-step-end="0.01,2000000.01,1000000,2000000.01""#));
         let field = Number::new(EndId, f.double, double, "Less", "More");
         let html = NumberField { field: &field }.to_html();
         assert!(html.contains(r#"min="0.01" max="2000000" step="1000000""#));
