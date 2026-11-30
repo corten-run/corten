@@ -27,7 +27,7 @@ fn ask(path: &str, protocol: &str, fields: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: {protocol}\r\n{fields}\r\n")
 }
 
-async fn head(from: &mut DuplexStream) -> String {
+async fn head(from: &mut (impl AsyncRead + Unpin)) -> String {
     tokio::time::timeout(WAIT, async {
         let mut got = Vec::new();
         while !got.ends_with(b"\r\n\r\n") {
@@ -1537,6 +1537,68 @@ async fn a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_conne
             }
         }
     }
+}
+
+/// A switch asked for behind more requests than the own connection answers between flushes, by
+/// a client that reads nothing over a pipe that holds 64 bytes. Each handler waits, so the turn's
+/// count begins again and only the answer count stops the connection: at 16 answers, before it
+/// reads the switch's head. When the client reads, the answers ahead come in order, then the
+/// 101, and the switch's work starts only once the 101 has gone through.
+#[tokio::test(start_paused = true)]
+async fn a_switch_behind_sixteen_unread_answers_starts_after_them_and_its_101() {
+    const AHEAD: usize = 20;
+    let handled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (started, mut runs) = mpsc::unbounded_channel();
+    let count = {
+        let handled = handled.clone();
+        get(move || {
+            let index = handled.fetch_add(1, SeqCst);
+            async move {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                format!("{index:02}")
+            }
+        })
+    };
+    let switch = get(move |upgrade: Upgrade| {
+        let started = started.clone();
+        async move {
+            upgrade.switch(HeaderMap::new(), move |mut stream: Stream, _: crate::Signal| async move {
+                started.send(()).unwrap();
+                stream.write_all(b"switched").await.unwrap();
+                stream.shutdown().await.unwrap();
+            })
+        }
+    });
+    let server = Server::start(routes(Table::new().route("/count", count).route("/switch", switch)), true, None);
+    let (client, io) = tokio::io::duplex(64);
+    server.connect.send(io).unwrap();
+    let (mut reads, mut writes) = tokio::io::split(client);
+    let sent = "GET /count HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(AHEAD) + &ask("/switch", "Echo/1", "");
+    let writer = tokio::spawn(async move {
+        writes.write_all(sent.as_bytes()).await.unwrap();
+        writes
+    });
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(handled.load(SeqCst), 16, "the connection stops at 16 answers");
+    assert!(runs.try_recv().is_err(), "no switch while the answers ahead wait");
+    for index in 0..AHEAD {
+        let answer = head(&mut reads).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "answer {index}: {answer}");
+        let mut body = [0; 2];
+        tokio::time::timeout(WAIT, reads.read_exact(&mut body)).await.unwrap().unwrap();
+        assert_eq!(body, format!("{index:02}").as_bytes(), "the answers ahead come in order");
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(runs.try_recv().is_err(), "the work waits until its 101 has gone through");
+    let switched = head(&mut reads).await;
+    assert!(switched.starts_with("HTTP/1.1 101 ") && switched.len() > 64, "{switched}");
+    assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), Some(()), "the work starts after its 101");
+    let mut rest = Vec::new();
+    tokio::time::timeout(WAIT, reads.read_to_end(&mut rest)).await.unwrap().unwrap();
+    assert_eq!(rest, b"switched");
+    assert_eq!(handled.load(SeqCst), AHEAD);
+    drop(writer.await.unwrap());
+    server.stop().await;
 }
 
 #[tokio::test]
