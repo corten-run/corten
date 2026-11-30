@@ -28,7 +28,6 @@
 //! as it is without this module in the program.
 
 use std::{
-    convert::Infallible,
     future::Future,
     io,
     pin::Pin,
@@ -38,7 +37,10 @@ use std::{
 use bytes::{Buf, Bytes};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::{body::Body, watch::Answered};
+use crate::{
+    body::Body,
+    watch::{Answered, UnsupportedVersion},
+};
 
 /// A future or an IO as a type of its own, which passes every call on: what Corten's own
 /// connection reads, writes and polls is `Apart`, so nothing generic over it is the function
@@ -97,11 +99,11 @@ pub(crate) struct Handed<S>(pub S);
 
 impl<S> hyper::service::Service<hyper::Request<hyper::body::Incoming>> for Handed<S>
 where
-    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + Clone,
+    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = UnsupportedVersion> + Clone,
     S::Future: Unpin,
 {
     type Response = http::Response<HandedBody>;
-    type Error = Infallible;
+    type Error = UnsupportedVersion;
     type Future = HandedAnswer<S::Future>;
 
     fn call(&self, req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
@@ -115,8 +117,8 @@ where
 /// [`Handed`]'s future: the service's, with the answer's body as a [`HandedBody`].
 pub(crate) struct HandedAnswer<F>(F);
 
-impl<F: Future<Output = Result<http::Response<Answered>, Infallible>> + Unpin> Future for HandedAnswer<F> {
-    type Output = Result<http::Response<HandedBody>, Infallible>;
+impl<F: Future<Output = Result<http::Response<Answered>, UnsupportedVersion>> + Unpin> Future for HandedAnswer<F> {
+    type Output = Result<http::Response<HandedBody>, UnsupportedVersion>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.get_mut().0).poll(cx).map(|answer| answer.map(|answer| answer.map(HandedBody)))

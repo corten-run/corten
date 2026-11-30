@@ -225,6 +225,48 @@ async fn an_unsendable_response_head_leaves_the_previous_reply_whole() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_response_version_http1_cannot_say_is_refused_without_a_panic() {
+    count_panics();
+    // An upgrade the route does not take: Corten's own connection hands the rest to hyper here.
+    const HANDED: &str = "GET /case HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: test\r\n\r\n";
+    // hyper writes an answer to HTTP/1.0 as HTTP/1.0 whatever version it is marked with.
+    const OLD: &str = "GET /case HTTP/1.0\r\nhost: localhost\r\n\r\n";
+    for version in [http::Version::HTTP_3, http::Version::HTTP_09] {
+        for (name, request) in [("HTTP/1.1", CASE), ("handed to hyper", HANDED), ("HTTP/1.0", OLD)] {
+            let mut replies = Vec::new();
+            for own in BOTH {
+                let ran = Ledger::default();
+                let polled = Arc::new(AtomicUsize::new(0));
+                let case = {
+                    let polled = polled.clone();
+                    move || {
+                        let polled = polled.clone();
+                        let body = unknown(stream::once(async move {
+                            polled.fetch_add(1, Relaxed);
+                            Ok(Bytes::from_static(b"never sent"))
+                        }));
+                        let mut response = reply("case", body);
+                        *response.version_mut() = version;
+                        response
+                    }
+                };
+                let panics = PANICS.get();
+                let mut client = connect(app(&ran, case), own, PIPE);
+                client.write_all([BEFORE, request, AFTER].concat().as_bytes()).await.unwrap();
+                let wire = eof(&mut client).await;
+                let scenario = (version, name, own);
+                assert_eq!(PANICS.get(), panics, "{scenario:?}; a refusal is not a panic");
+                assert!(tagged(&wire, "before").is_empty(), "{scenario:?}; no part of the refused answer");
+                assert_eq!(polled.load(Relaxed), 0, "{scenario:?}; refused before the body");
+                assert_eq!(*ran.lock().unwrap(), ["before", "case"], "{scenario:?}");
+                replies.push(undated(&wire));
+            }
+            assert_eq!(replies[0], replies[1], "{version:?}, {name}");
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Fail {
     Write(usize),

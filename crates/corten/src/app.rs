@@ -22,6 +22,7 @@ use crate::{
     signal::{self, Watch},
     sse::Event,
     task::{Finishing, Running, Task},
+    watch::UnsupportedVersion,
     Mode, Signal,
 };
 
@@ -2415,10 +2416,14 @@ pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
     type Service: tower_service::Service<
             hyper::Request<hyper::body::Incoming>,
             Response = http::Response<crate::watch::Answered>,
-            Error = Infallible,
+            Error = UnsupportedVersion,
             Future = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>,
-        > + tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future = OwnAnswer>
-        + Clone
+        > + tower_service::Service<
+            Request,
+            Response = http::Response<crate::watch::Answered>,
+            Error = UnsupportedVersion,
+            Future = OwnAnswer,
+        > + Clone
         + Send
         + 'static;
 
@@ -2450,7 +2455,7 @@ pub(crate) struct Informed<T> {
 
 impl<T: Clone + Send + Sync + 'static> tower_service::Service<hyper::Request<hyper::body::Incoming>> for Informed<T> {
     type Response = http::Response<crate::watch::Answered>;
-    type Error = Infallible;
+    type Error = UnsupportedVersion;
     type Future = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
@@ -2474,7 +2479,7 @@ pub(crate) type OwnAnswer =
 /// one hyper calls on a server without is compiled as it is without this one.
 impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<T> {
     type Response = http::Response<crate::watch::Answered>;
-    type Error = Infallible;
+    type Error = UnsupportedVersion;
     type Future = OwnAnswer;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
@@ -2489,11 +2494,11 @@ impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Infor
 
 impl tower_service::Service<Request> for Connection {
     type Response = http::Response<crate::watch::Answered>;
-    type Error = std::convert::Infallible;
+    type Error = UnsupportedVersion;
     type Future = OwnAnswer;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-        tower_service::Service::<Request>::poll_ready(&mut self.router, cx)
+        tower_service::Service::<Request>::poll_ready(&mut self.router, cx).map_err(|never| match never {})
     }
 
     fn call(&mut self, mut req: Request) -> Self::Future {
@@ -2515,11 +2520,11 @@ impl tower_service::Service<Request> for Connection {
 
 impl tower_service::Service<hyper::Request<hyper::body::Incoming>> for Connection {
     type Response = http::Response<crate::watch::Answered>;
-    type Error = std::convert::Infallible;
+    type Error = UnsupportedVersion;
     type Future = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-        tower_service::Service::<Request>::poll_ready(&mut self.router, cx)
+        tower_service::Service::<Request>::poll_ready(&mut self.router, cx).map_err(|never| match never {})
     }
 
     fn call(&mut self, req: hyper::Request<hyper::body::Incoming>) -> Self::Future {

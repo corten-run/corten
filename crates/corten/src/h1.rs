@@ -129,7 +129,6 @@ mod handoff;
 pub(crate) mod head;
 
 use std::{
-    convert::Infallible,
     future::{poll_fn, Future},
     io,
     pin::{pin, Pin},
@@ -145,7 +144,10 @@ use body::{Asks, Broken, Feed, Step};
 pub(crate) use handoff::{Apart, Handed, Rewound};
 use head::{Asked, Coding, Head, Known, Refusal};
 
-use crate::{body::Body, watch::Answered};
+use crate::{
+    body::Body,
+    watch::{Answered, UnsupportedVersion},
+};
 
 /// The room a connection's first read is offered, and the read buffer it begins with: the head
 /// of most requests a browser sends fits, and so do forty short requests in a pipeline. A read
@@ -1061,9 +1063,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     ///
     /// A handler that waits for its request's body is given the next piece of it and polled
     /// again ([`Conn::poll_feed`]), [`TURN`] times at the most before other tasks run.
-    fn poll_answer<F>(&mut self, cx: &mut Context<'_>, mut answering: Pin<&mut F>) -> Poll<io::Result<http::Response<Answered>>>
+    fn poll_answer<F>(
+        &mut self,
+        cx: &mut Context<'_>,
+        mut answering: Pin<&mut F>,
+    ) -> Poll<io::Result<Option<http::Response<Answered>>>>
     where
-        F: Future<Output = Result<http::Response<Answered>, Infallible>>,
+        F: Future<Output = Result<http::Response<Answered>, UnsupportedVersion>>,
     {
         if let Err(left) = self.poll_left(cx) {
             ready!(self.poll_send(cx))?;
@@ -1071,8 +1077,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         }
         let mut turns = 0;
         loop {
-            if let Poll::Ready(Ok(answer)) = answering.as_mut().poll(cx) {
-                return Poll::Ready(Ok(answer));
+            if let Poll::Ready(answer) = answering.as_mut().poll(cx) {
+                return Poll::Ready(Ok(answer.ok()));
             }
             let written = self.out.len();
             if self.poll_feed(cx, true) != Fed::Again {
@@ -1364,7 +1370,7 @@ pub(crate) fn serve<'a, I, S>(
 ) -> impl Future<Output = Option<(I, Bytes, S)>> + 'a
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
+    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = UnsupportedVersion> + 'a,
 {
     let mut conn = Conn::new(io, head_limit);
     let serve = async move { serving(&mut conn, &mut service, closing).await.then(|| (conn.io, conn.inbox.rest(), service)) };
@@ -1377,7 +1383,7 @@ where
 async fn serving<I, S>(conn: &mut Conn<I>, service: &mut S, closing: &AtomicBool) -> bool
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible>,
+    S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = UnsupportedVersion>,
 {
     let mut first = true;
     // How many requests have been answered since the task last waited.
@@ -1457,7 +1463,13 @@ where
                 answer
             });
             match answer.await {
-                Ok(answer) => answer,
+                Ok(Some(answer)) => answer,
+                // An answer marked with a version HTTP/1.1 cannot say: none of it is sent, as with
+                // a head that cannot be sent (below), and the answers before it go out.
+                Ok(None) => {
+                    conn.close().await;
+                    return false;
+                }
                 // The client left, or a write failed: the handler is dropped with the connection.
                 Err(_) => return false,
             }

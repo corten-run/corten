@@ -13497,6 +13497,20 @@ rules something out.
     to flush: hyper's experimental `pipeline_flush` reports a flush complete without writing
     whenever unread input is buffered, even if all it holds is an incomplete head.
 
+    An answer marked with a version HTTP/1.1 cannot say (`Version::HTTP_09`, `Version::HTTP_3`)
+    is refused by both connections in one place, the future every answer comes back through
+    (`watch::Answer`), before either writes any of it: the answers before it go, its body is not
+    polled, an error is logged and the connection closes, as this connection did with such a
+    head before. hyper's encoder writes HTTP/1.1 for an answer marked HTTP/2 and panics at any
+    version but HTTP/1.0 and HTTP/1.1, so until then such an answer panicked the task of a
+    connection hyper served (the switch off, or a connection handed to it), and an answer to an
+    HTTP/1.0 request hyper wrote as HTTP/1.0 whatever it was marked, where this connection
+    refused it; `a_response_version_http1_cannot_say_is_refused_without_a_panic` read each on
+    both connections before the change
+    ([#2391 A handler's answer marked with a version HTTP/1.1 cannot carry (HTTP/3, HTTP/0.9) panics hyper's connection task on the default connection, where Corten's own connection refuses it](https://github.com/corten-run/corten/issues/2391)).
+    It costs every answer one comparison of its version, which on this connection replaces the
+    same comparison in the head's writer.
+
     **How far handlers run ahead.** For requests without a body, hyper flushes each answer
     before it parses the next head, so it runs one handler beyond what its transport takes.
     Corten counts the answers finished since the last successful drain and flush, including
@@ -14670,7 +14684,8 @@ rules something out.
     send today, each named by a review: an answer whose body fails, has trailers, or is cut by
     its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests on both
     connections cover a failing and a panicking body, an error between the two flush thresholds,
-    short and overlong bodies, trailers, a `101` nobody asked for, and a head with invalid framing);
+    short and overlong bodies, trailers, a `101` nobody asked for, a head with invalid framing,
+    and an answer marked HTTP/0.9 or HTTP/3, to HTTP/1.1, to HTTP/1.0 and at a handover);
     a request with a body over a pipe that holds little, except to a handler that reads all of
     it, and none changed at random (above); a request that asks to switch in such a stream
     (a fixed test holds hyper's cut there); a body its handler holds while the rest of it

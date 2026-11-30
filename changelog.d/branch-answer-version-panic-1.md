@@ -1,0 +1,3 @@
+- An answer marked HTTP/0.9 or HTTP/3 no longer panics hyper's connection and is not sent, to an
+  HTTP/1.0 request either: both connections log an error, send the answers before it and close.
+  See [#2391 A handler's answer marked with a version HTTP/1.1 cannot carry (HTTP/3, HTTP/0.9) panics hyper's connection task on the default connection, where Corten's own connection refuses it](https://github.com/corten-run/corten/issues/2391).

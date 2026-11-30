@@ -445,8 +445,7 @@ pub(crate) struct Asked {
     pub keep_alive: bool,
 }
 
-/// A head that cannot be sent (a `Content-Length` that is not a number, a version HTTP/1.1 cannot
-/// say): nothing of it is written and the connection closes, as with hyper.
+/// A head with invalid framing: nothing of it is written and the connection closes, as with hyper.
 #[derive(Debug)]
 pub(crate) struct Unsendable;
 
@@ -464,12 +463,10 @@ pub(crate) fn write(
     body: Known,
     asked: Asked,
 ) -> Result<(Coding, bool), Unsendable> {
-    // hyper writes HTTP/1.1 for an answer that says HTTP/2 and panics for any other.
-    if !matches!(version, Version::HTTP_10 | Version::HTTP_11 | Version::HTTP_2) {
-        return Err(Unsendable);
-    }
     let start = out.len();
     let mut keep_alive = asked.keep_alive;
+    // HTTP/1.0, HTTP/1.1 or HTTP/2: an answer marked with another version is refused before here
+    // (`crate::watch::Answer`).
     let mut version = version;
     // What hyper's `enforce_version` does to the head before it is written.
     if !asked.http11 {
