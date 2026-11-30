@@ -16,16 +16,19 @@ const held = () => keep(() => ({ timer: 0, pressed: /** @type {Map<number, HTMLB
 /**
  * When the field joins the page: the buttons match the value, after a form reset too (which
  * sends no `input`), and a hold ends wherever the pointer is released.
- * @param {HTMLButtonElement} decrease @param {HTMLInputElement} input @param {HTMLButtonElement} increase
- * @param {AbortSignal} signal @param {boolean} wide
+ * @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase
+ * @param {AbortSignal} signal
  */
-export function connect(decrease, input, increase, signal, wide) {
-  sync(decrease, input, increase, wide);
+export function connect(decrease, inputs, increase, signal) {
+  const pair = inputs.entries().next().value;
+  if (!pair) return;
+  const [input] = pair;
+  sync(decrease, inputs, increase);
   // `reset` comes before the form puts its values back.
   const form = input.form;
   if (form) {
     const add = form.addEventListener;
-    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(() => sync(decrease, input, increase, wide)), { signal });
+    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(() => sync(decrease, inputs, increase)), { signal });
   }
   const s = held();
   /** @param {Event} event */
@@ -45,9 +48,12 @@ export function connect(decrease, input, increase, signal, wide) {
 
 /**
  * Steps by `by` while the button is held.
- * @param {PointerEvent} event @param {HTMLButtonElement} button @param {HTMLInputElement} input @param {number} by @param {boolean} wide
+ * @param {PointerEvent} event @param {HTMLButtonElement} button @param {Map<HTMLInputElement, boolean>} inputs @param {number} by
  */
-export function press(event, button, input, by, wide) {
+export function press(event, button, inputs, by) {
+  const pair = inputs.entries().next().value;
+  if (!pair) return;
+  const [input, wide] = pair;
   if (event.button !== 0 || button.disabled) return;
   // Keeps focus where it was (usually the input) and selects no text.
   event.preventDefault();
@@ -64,17 +70,23 @@ export function press(event, button, input, by, wide) {
 /**
  * Enter or Space on a button, or an assistive technology's click; the click that ends a pointer's
  * press has stepped already, on the press. A key's click has `detail` 0, so it always steps.
- * @param {MouseEvent} event @param {HTMLButtonElement} button @param {HTMLInputElement} input @param {number} by @param {boolean} wide
+ * @param {MouseEvent} event @param {HTMLButtonElement} button @param {Map<HTMLInputElement, boolean>} inputs @param {number} by
  */
-export function click(event, button, input, by, wide) {
+export function click(event, button, inputs, by) {
+  const pair = inputs.entries().next().value;
+  if (!pair) return;
+  const [input, wide] = pair;
   const { pressed } = held();
   const pointer = event.detail > 0 ? [...pressed].find(([, pressing]) => pressing === button)?.[0] : undefined;
   if (pointer === undefined) step(input, by, wide);
   else pressed.delete(pointer);
 }
 
-/** @param {KeyboardEvent} event @param {HTMLInputElement} input @param {boolean} wide */
-export function key(event, input, wide) {
+/** @param {KeyboardEvent} event @param {Map<HTMLInputElement, boolean>} inputs */
+export function key(event, inputs) {
+  const pair = inputs.entries().next().value;
+  if (!pair) return;
+  const [input, wide] = pair;
   // With no step there is none to add ten of (`stepUp` throws), and Home and End move the caret,
   // as in a text field, rather than go to an endpoint. The arrow keys stay the browser's:
   // they can land on a hinted end, even if the handler refuses it.
@@ -88,9 +100,12 @@ export function key(event, input, wide) {
 
 /**
  * Disables each button at its bound, and both when there is no step to add.
- * @param {HTMLButtonElement} decrease @param {HTMLInputElement} input @param {HTMLButtonElement} increase @param {boolean} wide
+ * @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase
  */
-export function sync(decrease, input, increase, wide) {
+export function sync(decrease, inputs, increase) {
+  const pair = inputs.entries().next().value;
+  if (!pair) return;
+  const [input, wide] = pair;
   const value = input.valueAsNumber;
   const known = !Number.isNaN(value);
   const off = input.disabled || input.step === "any";
