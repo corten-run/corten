@@ -55,8 +55,9 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].phaseFrom` | The qualifying ordinary pilot record's SHA-256, lowercase hex. Required for a non-dry balanced-phase part; not used by ordinary workloads. |
 | `workloads[].expect` | Optional: the exact contents of `answers/diff.txt` when base and head differ by design. This is the system `diff` of the masked headers (empty when identical), then one line: `bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>` or `bodies same: <N> bytes, sha256 <its>`, with each SHA-256 in full. The check compares these files byte for byte, binding the header changes and both bodies. A `bodies same` line requires a header difference. Without `expect` the answers must match and `diff.txt` is empty. The kit creates that file once, refusing anything already at its path, and preserves header bytes that are not UTF-8. |
 
-With no method, body, chunk sizes or batch specified the original single GET is unchanged:
-timed turns use [`get.lua`](get.lua), and the answer check uses curl. To read a POST, for
+With no method, body, chunk sizes or batch specified, the single GET still uses curl for its
+answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exact refusal
+with [`refusal.lua`](refusal.lua). To read a POST, for
 example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
 To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
 The list must be nonempty and add up to the UTF-8 byte length of `body`. The kit prefixes each

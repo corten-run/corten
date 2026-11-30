@@ -543,14 +543,23 @@ const RESULT = "RESULT 100 0 0 0 0 0\n", PERF = "12345,,cycles:u,1000,100.00,,\n
 test("an error workload must bind its exact timed status; ordinary GET scripts stay byte-identical", () => {
   const plan = JSON.parse(readFileSync(join(here, "example/plan.json")));
   const w = plan.workloads[0], r = w.request, original = readFileSync(join(here, "get.lua"));
+  const dir = fresh(), saved = join(dir, "plan.json"), lua = join(dir, "request.lua");
+  const admit = (script, status) => {
+    writeFileSync(saved, JSON.stringify(plan));
+    writeFileSync(lua, script);
+    return spawnSync(process.execPath, [join(here, "answers.mjs"), "wire", "start", saved, w.name, lua, status], { encoding: "utf8" });
+  };
   assert.deepEqual(requestScript(r), original);
   w.status = 404;
   assert(problems(plan).some(x => x.includes("needs request.countStatus")));
   assert.deepEqual(problems(plan, { historical: true }), []);
+  assert.match(admit(original, "404").stderr, /needs request.countStatus/);
   r.countStatus = 404;
   assert.deepEqual(problems(plan), []);
   assert.throws(() => checkScript(r, original), /not the kit's script/);
   const exact = requestScript(r);
+  assert.equal(admit(exact, "404").status, 0);
+  assert.match(admit(exact, "200").stderr, /effective status differs/);
   assert.equal(checkScript(r, exact), null); // No change to the pre-turn single GET capture.
   r.countStatus = 500;
   assert(problems(plan).some(x => x.includes("must match")));

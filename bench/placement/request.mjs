@@ -13,7 +13,9 @@ const getScript = new URL("./get.lua", import.meta.url);
 export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.chunked !== undefined || r.batch !== undefined;
 
 const finalWithBody = (status) => Number.isInteger(status) && status >= 200 && status <= 599 && ![204, 205, 304].includes(status);
-export const wireStatusProblem = (r, status) => r.countStatus !== undefined && r.countStatus !== status
+export const wireStatusProblem = (r, status, timed = false) => timed && status >= 400 && status <= 599 && r.countStatus === undefined
+  ? "a timed refusal needs request.countStatus set to its exact status"
+  : r.countStatus !== undefined && r.countStatus !== status
   ? "request.countStatus must match the workload status"
   : declarative(r) && !finalWithBody(status)
   ? "a declarative request needs a final status that allows content; 1xx, 204, 205 and 304 are unsupported"

@@ -48,7 +48,7 @@ bad() { echo "SELFTEST FAILED: $*" >&2; exit 1; }
 for case in "$@"; do
     case $case in
     answers|failed|limit|zero)
-        wire=$(env -i PATH="$PATH" timeout -k 5 30 node "$KIT/answers.mjs" wire selftest "$PL/plan.json" "$W" "$PL/request.lua") \
+        wire=$(env -i PATH="$PATH" timeout -k 5 30 node "$KIT/answers.mjs" wire selftest "$PL/plan.json" "$W" "$PL/request.lua" "$STATUS") \
             || bad "cannot check the request script"
         [ -z "$wire" ] && cmp -s "$PL/request.lua" "$KIT/get.lua" || bad "answers, failed, limit and zero require the default GET request"
         break ;;

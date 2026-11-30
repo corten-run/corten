@@ -94,9 +94,7 @@ export function problems(plan, { historical = false } = {}) {
     // replay of a known GET. The report still refuses the selected workload if it used one.
     const { script, ...request } = r;
     why.push(...requestProblems(historical && relative(script) ? request : r).map((x) => `${at}: ${x}`));
-    const statusProblem = wireStatusProblem(r, w.status);
-    if (!historical && w.status >= 400 && w.status <= 599 && r.countStatus === undefined)
-      bad(`${at}: a timed refusal needs request.countStatus set to its exact status`);
+    const statusProblem = wireStatusProblem(r, w.status, !historical);
     if (!int(w.status, 100) || w.status > 599) bad(`${at}: status`);
     else if (statusProblem) bad(`${at}: status: ${statusProblem}`);
     if (w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot"`);
