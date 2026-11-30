@@ -609,6 +609,16 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
   assert.equal(selectKernel(undefined), true);
 });
 
+test("the Request Cost reader and its test need portable evidence, not a kernel fixture", () => {
+  const reader = "scripts/request-cost-record.mjs", unit = "scripts/contributor/request-cost-record.test.mjs";
+  for (const paths of [[reader], [unit], [reader, unit, "CONTRIBUTING.md"]]) {
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), false);
+    assert.equal(selectKernel([...paths, "scripts/benchmark-kernel-ci.sh"]), true);
+  }
+  assert.equal(selectKernel(["scripts/contributor/another-tool.test.mjs"]), true);
+});
+
 function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8")) {
   const steps = parse(read(".github/workflows/benchmark-evidence.yml")).jobs.kernel.steps;
   const commands = steps.map(step => step.run ?? "").join("\n");

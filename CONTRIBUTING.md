@@ -130,7 +130,9 @@ the full repository history and the integrity-checked npm cache used by `npm ci`
 The portable jobs use the existing Git-capable Playwright image and serial test files;
 they do not mount a Docker socket or qualify native framework images. A separate
 required native Linux job runs disposable kernel fixtures on the runner host, not
-an official campaign or framework performance test.
+an official campaign or framework performance test. Editing the author-side Request Cost
+reader or its unit test runs portable evidence checks, but does not by itself select this
+native job. The benchmark producer and kernel fixtures still select it.
 
 The portable core selection excludes only `host-lifetime-linux.test.mjs` and
 `host-participant-linux.test.mjs` under `bench/workloads/isolated/`. The native job
