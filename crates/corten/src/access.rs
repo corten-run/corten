@@ -92,7 +92,7 @@ pub(crate) fn answer(
         // The connection may still replace these; it writes the event with what it sends.
         let switching = res.status() == http::StatusCode::SWITCHING_PROTOCOLS;
         if (native_connect && (switching || res.status().is_success()))
-            || (switching && (native_offer || crate::upgrade::has_hyper_commit(&res)))
+            || (switching && (native_offer || crate::upgrade::has_commit(&res)))
         {
             res.extensions_mut().insert(Deferred(access, matched));
         } else {

@@ -283,6 +283,139 @@ async fn a_declined_or_replaced_switch_and_a_stale_marker_cannot_start_work() {
     }
 }
 
+/// Extensions kept from a helper's 101 on each connection (`false`: hyper's), whose work was
+/// never started: a layer answered 403 in its place.
+async fn kept_markers() -> Vec<(bool, ::http::Extensions)> {
+    let mut markers = Vec::new();
+    for own in [false, true] {
+        let saved = Arc::new(Mutex::new(None));
+        let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
+        let keep = {
+            let saved = saved.clone();
+            move |res: Response| {
+                if res.status() != StatusCode::SWITCHING_PROTOCOLS {
+                    return res;
+                }
+                *saved.lock().unwrap() = Some(res.extensions().clone());
+                (StatusCode::FORBIDDEN, "kept").into_response()
+            }
+        };
+        let server = Server::start(
+            routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(keep)),
+            own,
+            None,
+        );
+        let mut client = server.client();
+        client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
+        assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "));
+        drop(client);
+        server.stop().await;
+        let kept = saved.lock().unwrap().take().expect("the helper's 101 was seen");
+        markers.push((own, kept));
+    }
+    markers
+}
+
+/// A 101 carrying another request's helper marker, of either connection's kind, is the invalid
+/// 101 (an empty 500 that closes) on both connections, whether the request it answers offered a
+/// switch or not. Only a 101 with no marker at all is sent as before: as it is on hyper's
+/// connection (a raw hyper upgrade), and on the own connection as it is to a request that
+/// offered none and as an empty 500 to one that did.
+#[tokio::test]
+async fn a_101_with_another_requests_marker_of_either_kind_is_refused_on_both_connections() {
+    let markers = kept_markers().await;
+    for own in [false, true] {
+        for (from_own, marker) in markers.iter().map(|(from_own, marker)| (Some(*from_own), Some(marker.clone()))).chain([(None, None)]) {
+            let route = get(|| async { (StatusCode::SWITCHING_PROTOCOLS, [("connection", "upgrade"), ("upgrade", "echo")], "") });
+            let app =
+                routes(Table::new().route("/bare", route)).layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
+                    if let Some(marker) = &marker {
+                        *res.extensions_mut() = marker.clone();
+                    }
+                    res
+                }));
+            let server = Server::start(app, own, None);
+            for offers in [false, true] {
+                let mut client = server.client();
+                let request = if offers {
+                    ask("/bare", "echo", "")
+                } else {
+                    "GET /bare HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned()
+                };
+                client.write_all(request.as_bytes()).await.unwrap();
+                let answer = head(&mut client).await;
+                let refused = from_own.is_some() || (own && offers);
+                let case = format!("own={own}, marker from own={from_own:?}, offers={offers}: {answer}");
+                if refused {
+                    assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "{case}");
+                } else {
+                    assert!(answer.starts_with("HTTP/1.1 101 ") && answer.contains("upgrade: echo\r\n"), "{case}");
+                }
+                assert!(tail(&mut client).await.is_empty(), "{case}");
+            }
+            server.stop().await;
+        }
+    }
+}
+
+/// A marker says only which request's helper registered the work: a layer that builds a fresh
+/// 101 with the same lines and moves the whole extension map onto it keeps the helper's answer,
+/// and one that changes a line the rule names on the way does not.
+#[tokio::test]
+async fn a_rebuilt_101_commits_only_with_the_helpers_lines() {
+    for own in [false, true] {
+        for (protocol, changed) in [("echo", None), ("echo", Some((header::UPGRADE, "other"))), ("websocket", None)]
+            .into_iter()
+            .chain([("websocket", Some((header::SEC_WEBSOCKET_ACCEPT, "s3pPLMBiTxaQ9kYGzzhZRbK+xOk=")))])
+        {
+            let (started, mut runs) = mpsc::unbounded_channel();
+            let route = get(move |upgrade: Upgrade| {
+                let started = started.clone();
+                async move {
+                    let run = move |_: Stream, _: crate::Signal| async move { started.send(()).unwrap() };
+                    if upgrade.protocol() == "websocket" {
+                        upgrade.websocket(run)
+                    } else {
+                        Ok(upgrade.switch(HeaderMap::new(), run))
+                    }
+                }
+            });
+            let rebuild = {
+                let changed = changed.clone();
+                move |mut res: Response| {
+                    if res.status() != StatusCode::SWITCHING_PROTOCOLS {
+                        return res;
+                    }
+                    let mut fresh = Response::new(Body::empty());
+                    *fresh.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+                    *fresh.headers_mut() = res.headers().clone();
+                    *fresh.extensions_mut() = std::mem::take(res.extensions_mut());
+                    if let Some((name, value)) = &changed {
+                        fresh.headers_mut().insert(name.clone(), HeaderValue::from_static(value));
+                    }
+                    fresh
+                }
+            };
+            let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(rebuild));
+            let server = Server::start(app, own, None);
+            let mut client = server.client();
+            let fields = if protocol == "websocket" { KEY } else { "" };
+            client.write_all(ask("/switch", &format!("{protocol}, other"), fields).as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            let accepted = changed.is_none();
+            if accepted {
+                assert!(switching_to(&answer, protocol), "own={own}, {protocol}: {answer}");
+            } else {
+                assert!(answer.starts_with("HTTP/1.1 500 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
+            }
+            assert!(tail(&mut client).await.is_empty());
+            server.stop().await;
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), accepted.then_some(()), "own={own}, {protocol}");
+            assert_eq!(runs.recv().await, None);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_middleware_replaced_switch_stays_http_without_starting_work() {
     for own in [false, true] {

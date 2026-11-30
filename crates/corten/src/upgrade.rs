@@ -335,7 +335,13 @@ enum Registered {
     Hyper(HyperRequest),
 }
 
-/// Present only on the response that registered the work, not on any other 101.
+/// The marker a [`Switch`] adds when it is converted to a response: which request's helper
+/// registered the work, and what it selected, and nothing more. A layer that builds a fresh 101
+/// with the same lines and moves the whole extension map onto it has kept the helper's answer,
+/// since every line the rule names is compared on the final answer against the request as it
+/// came over the wire ([`Offer::accepts`]); one that changes any of them starts nothing. A 101
+/// with either connection's marker that does not commit its own request's switch is an empty
+/// 500 that closes, on both connections ([`has_commit`]).
 #[derive(Clone)]
 struct Commit(Native, Selection);
 
@@ -498,25 +504,31 @@ impl Drop for HyperOffer {
     }
 }
 
-/// Whether a 101 is a helper's on hyper's connection, whose access event waits for
-/// [`finish_hyper`].
-pub(crate) fn has_hyper_commit(res: &Response) -> bool {
-    res.extensions().get::<HyperCommit>().is_some()
+/// Whether a 101 carries a helper's marker of either connection: its access event waits for
+/// the connection, which sends it as this request's switch or replaces it ([`Commit`]).
+pub(crate) fn has_commit<B>(res: &http::Response<B>) -> bool {
+    res.extensions().get::<HyperCommit>().is_some() || res.extensions().get::<Commit>().is_some()
 }
 
 /// At the final 101 on hyper's connection, as Corten's service hands it to hyper: the one place
 /// the helper's work is started there. A 101 that carries this request's marker and still
 /// selects what the helper selected starts it, waiting on hyper's upgrade, which yields the
-/// socket once hyper has sent the 101. One with a marker that does not becomes an empty 500
-/// that closes, as on the own connection. A 101 with no marker (a raw hyper upgrade) is hyper's.
+/// socket once hyper has sent the 101. One with a marker of either connection that does not
+/// becomes an empty 500 that closes, as on the own connection. Only a 101 with no marker at all
+/// (a raw hyper upgrade) is hyper's.
 #[cold]
 pub(crate) fn finish_hyper<B>(offer: Option<&HyperOffer>, res: &mut http::Response<B>, empty: impl FnOnce(&mut B))
 where
     B: http_body::Body,
 {
-    let Some(HyperCommit(request, selected)) = res.extensions_mut().remove::<HyperCommit>() else { return };
+    let commit = res.extensions_mut().remove::<HyperCommit>();
+    if commit.is_none() && res.extensions().get::<Commit>().is_none() {
+        return;
+    }
     let access = res.extensions_mut().remove::<crate::access::Deferred>();
-    let work = offer.filter(|offer| Arc::ptr_eq(&offer.0 .0, &request.0) && request.0.accepts(res, &selected));
+    let work = commit.and_then(|HyperCommit(request, selected)| {
+        offer.filter(|offer| Arc::ptr_eq(&offer.0 .0, &request.0) && request.0.accepts(res, &selected))
+    });
     if let Some(offer) = work {
         if let Pending::Work((on, start)) = offer.0 .0.close() {
             start(on);
@@ -750,8 +762,16 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// response, after middleware, is this 101 and still selects what the helper selected:
 /// `websocket` alone for [`Upgrade::websocket`], and for [`Upgrade::switch`] the `Upgrade` the
 /// answer has when it is converted to a response (one set with [`Switch::header`] included). A
-/// 101 that selects anything else is answered with an empty 500 and starts nothing. Dropping
-/// the answer, or replacing it with another response, starts nothing either.
+/// WebSocket's 101 also needs its accept, and no `Sec-WebSocket-Protocol` or exactly one value
+/// the client offered. A 101 that selects anything else, or carries another request's
+/// `Switch`, is answered with an empty 500 and starts nothing. Dropping the answer, or
+/// replacing it with another response, starts nothing either. A rebuilt 101 that keeps every
+/// line and the extensions of this one is still this switch.
+///
+/// The own connection ([`crate::App::own_http1`]) starts the work only once the 101 has gone
+/// through the transport. hyper's connection does too, except after a chunked request body the
+/// handler dropped unread: then it can start the work while the 101 waits, and lose the 101
+/// if the transport's writes wait (`docs/design.md#limit-protocol-switch`).
 pub struct Switch {
     res: Response,
     registered: Option<Registered>,

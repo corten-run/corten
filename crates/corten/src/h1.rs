@@ -1180,30 +1180,34 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             let headers = answer.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);
-            let Some(SwitchRequest::Upgrade(offer)) = &self.switch else {
-                self.feed = None;
-                return;
-            };
-            if offer.expects {
-                refuse(StatusCode::BAD_REQUEST, None)
-            } else if !offer.selects(answer) {
-                refuse(StatusCode::INTERNAL_SERVER_ERROR, Some("a 101 did not carry a valid switch for its current request"))
-            } else {
-                if let Some(feed) = &self.feed {
-                    if let Asks::Dropped { ready, took } = feed.looks(cx) {
-                        self.pass(cx, ready, took);
+            const INVALID: Option<&str> = Some("a 101 did not carry a valid switch for its current request");
+            match &self.switch {
+                Some(SwitchRequest::Upgrade(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
+                Some(SwitchRequest::Upgrade(offer)) if !offer.selects(answer) => refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID),
+                Some(SwitchRequest::Upgrade(_)) => {
+                    if let Some(feed) = &self.feed {
+                        if let Asks::Dropped { ready, took } = feed.looks(cx) {
+                            self.pass(cx, ready, took);
+                        }
                     }
+                    if self.feed.is_none() && !self.ends {
+                        // Only a committed switch keeps its offer past the final response. It ends
+                        // HTTP without closing the transport, so do not add a `close` option.
+                        asked.keep_alive = true;
+                        if let Some(access) = access {
+                            access.write(answer);
+                        }
+                        return;
+                    }
+                    refuse(StatusCode::BAD_REQUEST, None)
                 }
-                if self.feed.is_none() && !self.ends {
-                    // Only a committed switch keeps its offer past the final response. It ends
-                    // HTTP without closing the transport, so do not add a `close` response option.
-                    asked.keep_alive = true;
-                    if let Some(access) = access {
-                        access.write(answer);
-                    }
+                // A 101 to a request that offered no switch goes as it is, unless it carries a
+                // helper's marker: that is another request's switch.
+                _ if crate::upgrade::has_commit(answer) => refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID),
+                _ => {
+                    self.feed = None;
                     return;
                 }
-                refuse(StatusCode::BAD_REQUEST, None)
             }
         };
         self.switch = None;
