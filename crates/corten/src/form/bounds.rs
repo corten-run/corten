@@ -635,7 +635,7 @@ macro_rules! float {
                         text.clear();
                         write!(text, "{self:.finer$}").unwrap();
                         // Keep the ordinary fixed spelling when it is already on the grid.
-                        if let Some(point) = Decimal::fixed_hint(&text, 18) {
+                        if let Some(point) = Decimal::fixed_hint(&text, usize::MAX) {
                             if text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits())
                                 && base.or_else(|| Decimal::of(min))
                                     .zip(gap.or_else(|| Decimal::of(step)))
@@ -861,11 +861,21 @@ impl Decimal {
 
     fn fixed_hint(text: &str, limit: usize) -> Option<Self> {
         let w = super::number::written(text)?;
-        if w.exponent != 0 || w.whole.len() + w.fraction.len() > limit.min(18) {
+        let width = w.whole.len() + w.fraction.len();
+        if w.exponent != 0 || width > limit {
             return None;
         }
-        let digits = w.whole.iter().chain(w.fraction).fold(0i64, |n, &b| n * 10 + i64::from(b - b'0'));
-        Some(Self { digits: i128::from(if w.negative { -digits } else { digits }), exponent: -(w.fraction.len() as i32) })
+        let mut bytes = w.whole.iter().chain(w.fraction);
+        let digits = if width <= 18 {
+            let n = bytes.fold(0i64, |n, &b| n * 10 + i64::from(b - b'0'));
+            i128::from(if w.negative { -n } else { n })
+        } else {
+            // A formatted prefill can have more digits than its bounds. Accumulate negatively
+            // so that i128::MIN itself fits, and refuse a coefficient outside the representation.
+            let n = bytes.try_fold(0i128, |n, &b| n.checked_mul(10)?.checked_sub(i128::from(b - b'0')))?;
+            if w.negative { n } else { n.checked_neg()? }
+        };
+        Some(Self { digits, exponent: -(w.fraction.len() as i32) })
     }
 
     fn fixed(self) -> Option<Buf> {
@@ -1306,9 +1316,13 @@ mod tests {
     }
 
     #[test]
-    fn large_exact_quarter_steps_render_as_the_value_the_handler_accepts() {
-        let bounds = Bounds::new(0.25_f64, 20_000_000_000_000.0);
-        for (value, expected) in [(9_999_999_999_999.25, "9999999999999.25"), (10_000_000_000_000.25, "10000000000000.25")] {
+    fn large_exact_fractional_steps_render_as_the_value_the_handler_accepts() {
+        for (minimum, value, expected) in [
+            (0.25_f64, 9_999_999_999_999.25, "9999999999999.25"),
+            (0.25, 10_000_000_000_000.25, "10000000000000.25"),
+            (0.0625, 100_000_000_000_000.0625, "100000000000000.0625"),
+        ] {
+            let bounds = Bounds::new(minimum, 200_000_000_000_000.0);
             let entry = Entry::from(value);
             assert_eq!(bounds.read(&Entry::typed(expected)), Some(value));
             let mut widget = String::new();
@@ -1317,8 +1331,8 @@ mod tests {
             let mut attr = String::new();
             bounds.input_value(&entry).write_attr(" value", &mut attr);
             assert_eq!(attr, format!(" value=\"{expected}\""));
+            assert_eq!(bounds.read(&Entry::typed(expected.split_once('.').unwrap().0)), None);
         }
-        assert_eq!(bounds.read(&Entry::typed("10000000000000")), None);
     }
 
     fn assert_f32_prefill(bounds: Bounds<f32>, value: f32, expected: &str) {
@@ -1342,6 +1356,7 @@ mod tests {
 
     #[test]
     fn f32_prefills_use_the_drawn_decimal_grid_even_when_fixed_rounding_misses() {
+        assert_f32_prefill(Bounds::new(2e-14, 20.0).step(1e-13), 10.0_f32.next_up(), "10.00000095367432");
         assert_f32_prefill(Bounds::new(0.25, 2e6), 1_234_567.0 + 0.25, "1234567.25");
         assert_f32_prefill(Bounds::new(0.025, 2e6).step(0.12), 1_000_000.0 + 0.125, "1000000.105");
     }
@@ -1440,7 +1455,12 @@ mod tests {
             assert_eq!(Decimal::fixed_hint(text, 18), Some(Decimal { digits: sign * 999_999_999_999_999_999, exponent: -1 }));
             assert_eq!(Decimal::fixed_hint(text, 15), None);
         }
-        assert_eq!(Decimal::fixed_hint("9999999999999999999", usize::MAX), None);
+        assert_eq!(Decimal::fixed_hint("9999999999999999999", 18), None);
+        for n in [i128::MIN, i128::MAX] {
+            assert_eq!(Decimal::fixed_hint(&n.to_string(), usize::MAX), Some(Decimal { digits: n, exponent: 0 }));
+        }
+        assert_eq!(Decimal::fixed_hint("170141183460469231731687303715884105728", usize::MAX), None);
+        assert_eq!(Decimal::fixed_hint("-170141183460469231731687303715884105729", usize::MAX), None);
     }
 
     #[test]

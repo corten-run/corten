@@ -37,6 +37,9 @@ server uses the finer minimum for an ordinary programmatic prefill when the resu
 decimal is on the grid and reads back as the same number. For a stored `f32`, two decimal
 spellings can denote the same float; on an ordinary fixed-decimal grid the server can draw
 the nearby step instead of an off-step rounded value. Submitted text is not reformatted.
+At large magnitudes, a browser can still refuse an exact server value: for example,
+Firefox reports a step mismatch for 100000000000000.0625 with a minimum of 0.0625
+and a step of 1. Corten keeps the fraction rather than drawing a different number.
 On these finer-minimum grids, the buttons and Page Up and Down keep the browser's valid
 native step and pad without rounding. Home selects the minimum. When the server can identify
 the last step on an ordinary fixed-decimal grid whose minimum or maximum is finer than the
