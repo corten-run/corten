@@ -14382,6 +14382,9 @@ rules something out.
     a stream out of the class (`a_431_sent_before_its_head_reached_the_limit_is_not_listed` and
     `a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed`, the two gaps of
     [#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446)).
+    The bytes are counted at the end of the exchange and not where the refusal begins, so a
+    431 begun below the limit while the rest of its head was still being accepted is not told
+    apart yet: that issue stays open for it.
     (Two reviews found the gate had
     compared the whole stream's length, which let a short head's refusal through behind requests
     that were long together, and had compared text read leniently, which lets bytes that only
@@ -15258,12 +15261,14 @@ rules something out.
     long release gates with the totals of `2a533ef91` class by class (14 and 738 listed, none
     failed), and the `bench/request-cost` comparison against `2a533ef91` and `main` as it was
     that day, above;
-    2026-11-30, at `675f71469`: both test defaults, the public `shutdown` test and the standard
-    gate with the totals of `2a533ef91` class by class (14 listed, none failed). The long
-    release gate, run with four CPUs, gave the same totals class by class at `6b161ae5e` and at
-    `675f71469` (701 listed: 229, 1 of them held by a replay, 8, 58, 290 and 116; none failed),
-    37 fewer than the canonical 738 in the class of a refusal behind an unused Upgrade, so the
-    canonical totals were not read again this round;
+    2026-11-30, at `157b5a63a` (`main` at `c9f3d7c90` merged): both test defaults, the public
+    `shutdown` test, and the standard and long release gates with the totals of `2a533ef91`
+    class by class (14 and 738 listed, none failed), in a container with eight CPUs. In one
+    held to four CPUs and 6 GiB the long release gate listed 701 at `6b161ae5e` and at
+    `675f71469` alike (229, 1 of them held by a replay, 8, 58, 290 and 116; none failed; 41
+    refusals replayed where the canonical run has 34): 37 fewer in the class of a refusal
+    behind an unused Upgrade, so that class's total depends on the machine the run is on
+    ([#2450 The long differential gate's pinned totals differ between machines: 37 refusals behind an unused Upgrade are listed on one and alike on another](https://github.com/corten-run/corten/issues/2450));
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
