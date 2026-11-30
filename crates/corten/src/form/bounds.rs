@@ -675,21 +675,26 @@ macro_rules! float {
                         drawn_grid = base.zip(gap);
                         let simple = |d: &Decimal| d.digits.unsigned_abs() < 10u128.pow(<$t>::DIGITS - 1);
                         // Keep the ordinary fixed spelling when it is already on the grid.
-                        let off_grid = <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS
-                            && base.filter(simple).zip(gap.filter(simple)).is_some_and(|(base, gap)| {
-                                exact_f32_point(self as f32, finer).is_some_and(|point| !point.on_fixed_grid(base, gap))
-                            });
-                        if !off_grid {
-                            text.clear();
+                        let exact = if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS {
+                            exact_f32_point(self as f32, finer)
+                        } else {
+                            None
+                        };
+                        text.clear();
+                        let point = exact.or_else(|| {
                             write!(text, "{self:.finer$}").unwrap();
-                        }
-                        if let Some(point) = (!off_grid).then(|| Decimal::fixed_hint(&text, usize::MAX)).flatten() {
-                            if text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits())
+                            Decimal::fixed_hint(&text, usize::MAX)
+                        });
+                        if let Some(point) = point {
+                            if (exact.is_some() || text.parse::<Self>().is_ok_and(|read| read.to_bits() == self.to_bits()))
                                 && base.filter(simple).or_else(|| Decimal::of(min))
                                     .zip(gap.filter(simple).or_else(|| Decimal::of(step)))
                                     .is_some_and(|(min, step)| point.on_fixed_grid(min, step))
                                 && (self < max || Decimal::of(max).is_some_and(|max| point.at_most(max)))
                             {
+                                if exact.is_some() {
+                                    write!(text, "{self:.finer$}").unwrap();
+                                }
                                 return text;
                             }
                         }
@@ -877,7 +882,7 @@ fn stored_f32_step(
     }
 
     let grid = FloatSteps::from_decimals(base, gap)?;
-    let decimal = Decimal::of(value)?;
+    let decimal = Decimal::shortest_f32(value)?;
     let near = grid.nearest(decimal)?;
     let point = [Some(near), near.checked_sub(1), near.checked_add(1)].into_iter().flatten().find_map(|k| {
         let point = grid.point(k)?;
@@ -902,16 +907,31 @@ struct Decimal {
     exponent: i32,
 }
 
-// A binary32 significand times 5^6 still fits exactly in binary64; the rest of 10^n
+const FIXED_UNITS: [f64; 13] = [1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12];
+
+// A binary32 significand times 5^12 still fits exactly in binary64; the rest of 10^n
 // is a power of two. Only accept an exact integer, so no rounding decision is made here.
 fn exact_f32_point(value: f32, places: usize) -> Option<Decimal> {
-    const UNITS: [f64; 7] = [1., 10., 100., 1000., 10_000., 100_000., 1_000_000.];
-    let scaled = f64::from(value) * UNITS.get(places)?;
+    let scaled = f64::from(value) * FIXED_UNITS.get(places)?;
     let n = scaled as i32;
     (f64::from(n) == scaled).then_some(Decimal { digits: i128::from(n), exponent: -(places as i32) })
 }
 
 impl Decimal {
+    fn shortest_f32(value: f32) -> Option<Self> {
+        let mut buf = zmij::Buffer::new();
+        if let Some(d) = Self::fixed_hint(buf.format(value), 15) {
+            // The two shortest-decimal writers break exact ties differently. At
+            // these scales multiplication is exact, so a half unit is detectable.
+            if (-12..0).contains(&d.exponent) && d.digits % 10 != 0
+                && (f64::from(value) * FIXED_UNITS[(-d.exponent) as usize]).fract().abs() != 0.5
+            {
+                return Some(d);
+            }
+        }
+        Self::of(value)
+    }
+
     fn canonical_f32(self, value: f32) -> Option<Self> {
         // Adjacent decimals of at most six significant digits are at least one
         // part per million apart, even across a power of ten. A normal binary32
@@ -1120,9 +1140,24 @@ mod tests {
     use crate::form::Entry;
 
     #[test]
+    fn shortest_fixed_f32_matches_lowerexp_including_ties_and_exponent_boundaries() {
+        let check = |v| assert_eq!(Decimal::shortest_f32(v), Decimal::of(v), "{v:?}");
+        for v in [0.0_f32, -0.0, 312985.125, -312985.125, 1000000.125, f32::MIN_POSITIVE, f32::MAX, f32::INFINITY, f32::NAN] {
+            check(v);
+            check(v.next_up());
+            check(v.next_down());
+        }
+        let mut bits = 1_u32;
+        for _ in 0..100_000 {
+            bits = bits.wrapping_mul(1664525).wrapping_add(1013904223);
+            check(f32::from_bits(bits));
+        }
+    }
+
+    #[test]
     fn a_fixed_point_shortcut_only_accepts_the_exact_formatted_coefficient() {
         for value in [1_000_000.125_f32, -0.25, -0.0, 2_147_483_520.0, -2_147_483_648.0] {
-            for places in 0..=6 {
+            for places in 0..=12 {
                 if let Some(point) = exact_f32_point(value, places) {
                     assert_eq!(Some(point), Decimal::fixed_hint(&format!("{value:.places$}"), 18));
                 }
@@ -1131,7 +1166,7 @@ mod tests {
         assert_eq!(exact_f32_point(1_000_000.125, 3), Some(Decimal { digits: 1_000_000_125, exponent: -3 }));
         assert_eq!(exact_f32_point(0.1, 1), None);
         assert_eq!(exact_f32_point(2_147_483_648.0, 0), None);
-        assert_eq!(exact_f32_point(-0.125, 7), None);
+        assert_eq!(exact_f32_point(-0.125, 13), None);
     }
 
     #[test]
