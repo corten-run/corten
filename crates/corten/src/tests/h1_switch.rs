@@ -564,9 +564,7 @@ async fn a_websocket_selection_cannot_be_replaced_by_middleware() {
 #[tokio::test]
 async fn a_websocket_switch_selects_websocket_whatever_its_own_headers() {
     for own in [false, true] {
-        for (name, value, accepted) in
-            [(header::UPGRADE, "echo", false), (header::SEC_WEBSOCKET_PROTOCOL, "chat", true)]
-        {
+        for (name, value, accepted) in [(header::UPGRADE, "echo", false), (header::SEC_WEBSOCKET_PROTOCOL, "chat", true)] {
             let (started, mut runs) = mpsc::unbounded_channel();
             let route = get(move |upgrade: Upgrade| {
                 let (started, name) = (started.clone(), name.clone());

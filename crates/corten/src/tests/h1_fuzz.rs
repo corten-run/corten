@@ -1767,7 +1767,9 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                         found.replayed_refusals += 1;
                     }
                     let long_and_malformed = match &replay {
-                        Some(replay) => limit_and_grammar((&replay.outcome, &replay.submitted), (&ours, own_sent), limit, &wide_hyper).await,
+                        Some(replay) => {
+                            limit_and_grammar((&replay.outcome, &replay.submitted), (&ours, own_sent), limit, &wide_hyper).await
+                        }
                         None => false,
                     };
                     let listed = candidate.listed(&theirs, replay_outcome, &ours, long_and_malformed);

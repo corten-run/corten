@@ -440,7 +440,8 @@ where
         }
     } else {
         let status = StatusCode::INTERNAL_SERVER_ERROR;
-        let headers = [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE), (header::CONNECTION, HeaderValue::from_static("close"))];
+        let headers =
+            [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE), (header::CONNECTION, HeaderValue::from_static("close"))];
         let (parts, _) = crate::cache::unshared((status, headers).into_response()).into_parts();
         *res.headers_mut() = parts.headers;
         *res.extensions_mut() = parts.extensions;
