@@ -218,6 +218,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn increase_is_disabled_at_the_last_integer_step_before_script_loads() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            qty: Entry<i32>,
+        }
+        #[derive(Id)]
+        struct QtyId;
+        for (limit, value, last, disabled) in [(-1, -6, -2, false), (-1, -2, -2, true), (2, -2, 2, false), (2, 2, 2, true)] {
+            let bounds = Bounds::new(-10, limit).step(4);
+            let field = Number { value: value.into(), ..Number::new(QtyId, Form::FIELDS.qty, bounds, "Less", "More") };
+            let html = NumberField { field: &field }.to_html();
+            assert!(html.contains(&format!(r#"min="-10" max="{last}" step="4""#)), "{html}");
+            let (_, button) = html.split_once(r#"data-ref="increase""#).unwrap();
+            assert_eq!(button.contains(" disabled"), disabled, "{html}");
+        }
+    }
+
+    #[test]
     fn values_keep_the_decimals_of_the_step() {
         #[derive(Fields)]
         #[allow(dead_code)]
