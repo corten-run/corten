@@ -43,7 +43,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].name` | Lowercase letters. A work directory runs one workload. |
 | `workloads[].declared` | What the plan says of the workload; the report prints it. |
 | `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
-| `workloads[].status` | The status every compared answer must have. |
+| `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
 | `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
@@ -55,8 +55,9 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].phaseFrom` | The qualifying ordinary pilot record's SHA-256, lowercase hex. Required for a non-dry balanced-phase part; not used by ordinary workloads. |
 | `workloads[].expect` | Optional: the exact contents of `answers/diff.txt` when base and head differ by design. This is the system `diff` of the masked headers (empty when identical), then one line: `bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>` or `bodies same: <N> bytes, sha256 <its>`, with each SHA-256 in full. The check compares these files byte for byte, binding the header changes and both bodies. A `bodies same` line requires a header difference. Without `expect` the answers must match and `diff.txt` is empty. The kit creates that file once, refusing anything already at its path, and preserves header bytes that are not UTF-8. |
 
-With no method, body, chunk sizes or batch specified the original single GET is unchanged:
-timed turns use [`get.lua`](get.lua), and the answer check uses curl. To read a POST, for
+With no method, body, chunk sizes or batch specified, the single GET still uses curl for its
+answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exact refusal
+with [`refusal.lua`](refusal.lua). To read a POST, for
 example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
 To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
 The list must be nonempty and add up to the UTF-8 byte length of `body`. The kit prefixes each
@@ -65,7 +66,9 @@ trailers. To read 16 requests written together, use `"batch":16`. With any of th
 [`request.mjs`](request.mjs) builds the HTTP/1.1 bytes both the generated `request.lua` and
 the answer check send. The plan can provide one `Host`; otherwise it is `127.0.0.1:<port>`.
 This mode takes no plan-supplied framing or connection headers and does not support HEAD or
-CONNECT. A batch is at most 1 MiB on send, including framing.
+CONNECT. A batch is at most 1 MiB on send, including framing. With `countStatus`, omit
+`batch` or set it to 1: if a server closes after the first refusal in a pipeline, `wrk`
+can reconnect without counting the unanswered requests as failures.
 
 For each capture, the checker makes one loopback connection, writes the complete batch at once
 and reads all its replies in order. It uses the request-cost kit's length-framed reader: each
@@ -237,11 +240,12 @@ for nothing, and then in the trend's first run, the first of the kit's runs that
 probe's own body under other headers, whose difference ends with its `bodies same` line), a
 failed request, a placement past its time limit, a second pad of a wrong size, files that are no
 longer what `plan.mjs` listed, a run `run.sh` must refuse and a counter that read zero each stop
-what they must. Name a case to run it alone (`answers`, `failed`, `limit`, `map`, `inputs`,
+what they must. Name a case to run it alone (`answers`, `failed`, `status`, `limit`, `map`, `inputs`,
 `refusals`, `zero`). `map`, `inputs` and `refusals` start no server; `answers`, `failed`, `limit`
 and `zero` start the base's first placement and require the default GET plan. In particular,
 `failed` substitutes its own path and expected 404; it does not change a generated wire
-request. The other cases can be selected independently with a declarative plan.
+request. The `status` case runs real `wrk` on loopback and checks that one wrong status fails
+the turn; it needs `wrk` on `PATH` but no performance counters. The other cases can be selected independently with a declarative plan.
 `inputs`, `refusals` and `zero` run `build.sh` and
 `run.sh` on copies of the plan under `<work dir>/selftest`, so they build nothing and leave the
 work directory's own build and results alone; `zero` puts a stand-in for `perf` that reports 0

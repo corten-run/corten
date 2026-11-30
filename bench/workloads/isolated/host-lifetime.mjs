@@ -9,7 +9,7 @@ import { durable, readRegular, syncDirectory, tree } from "./evidence.mjs";
 import { hostDurableWriter } from "./host-durable-writer.mjs";
 import { hostTerminalClock, processIdentity, processRecordKey, terminalClockPolicy } from "./host-observation.mjs";
 import { deploymentSha256 } from "../deployments.mjs";
-import { executableIdentity, executableProofFailure, executableProofFailureMessage, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
+import { ExecutableHelperUnsettled, executableIdentity, executableProofFailure, executableProofFailureMessage, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
 import { browserContainers } from "../../fullstack-browser/contract.mjs";
 import { commandCpuSet as boundCommandCpuSet, cpuRanges, cpuSetWithin, liveApplication, liveGroup, nativeControlPartition } from "./native-roles.mjs";
 import { browserSealRefusal, validBrowserSeal } from "./process.mjs";
@@ -1087,24 +1087,27 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       }
       catch (error) { finishFault(error); }
       finally { closeCaptureGate(); }
+      // Preserve the nonqualifying drain of an already-cancelled command, but
+      // don't let a new abort during asynchronous finish seal an earlier result.
+      const finalSignal = browser && !(signal?.aborted && (result.cancelled || result.forced)) ? signal : undefined;
+      const finishAborted = () => finalSignal?.aborted || abortContradictsResult();
       let stored;
       try { stored = await writer.finish(); assert.equal(stored.samples, samples); }
       catch (error) { pending?.close(); throw error; }
       if (pending) {
         sampleOperation = "executable-hash-helper";
         try {
-          const proof = pending.finish();
+          const proof = browser ? await pending.finishBrowser(finalSignal) : pending.finish();
           sampleOperation = "executable-proof-publish";
-          durable(join(directory, "executables.json"), serial(proof));
+          if (!browser || !finishAborted()) durable(join(directory, "executables.json"), serial(proof));
         } catch (error) {
+          if (error instanceof ExecutableHelperUnsettled) throw error;
+          assert.ok(!browser || !finishAborted(), "host observation cancelled during storage drain");
           observerError = "host-executable-proof-incomplete";
           failure("executables", executableProofFailure(error?.operation ?? sampleOperation, error, error?.executableRef));
         }
       }
-      // An already-cancelled, fully drained command keeps its old nonqualifying
-      // evidence contract. A new abort during asynchronous finish cannot seal
-      // an earlier, contradictorily clean command result.
-      assert.ok(!abortContradictsResult(), "host observation cancelled during storage drain");
+      assert.ok(!finishAborted(), "host observation cancelled during storage drain");
       const terminal = result.terminal && empty;
       const terminalClock = retainTerminalClock && terminal && !result.cancelled && !result.forced && observerError === null
         ? hostTerminalClock() : undefined;
