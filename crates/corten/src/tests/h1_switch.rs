@@ -737,6 +737,39 @@ async fn refuse_websocket_accept(values: &'static [&'static str]) {
 }
 
 #[tokio::test]
+async fn a_single_websocket_offer_does_not_start_after_replacement_or_an_altered_accept() {
+    for own in [false, true] {
+        for replace in [false, true] {
+            let (started, mut runs) = mpsc::unbounded_channel();
+            let route = get(move |upgrade: Upgrade| {
+                let started = started.clone();
+                async move { upgrade.websocket(move |_, _| async move { started.send(()).unwrap() }) }
+            });
+            let app = routes(Table::new().route("/switch", route)).layer(tower::util::MapResponseLayer::new(
+                move |mut res: Response| {
+                    if replace {
+                        StatusCode::NO_CONTENT.into_response()
+                    } else {
+                        res.headers_mut()
+                            .insert(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::from_static("not the wire key's accept"));
+                        res
+                    }
+                },
+            ));
+            let server = Server::start(app, own, None);
+            let mut client = server.client();
+            client.write_all(ask("/switch", "websocket", KEY).as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            let expected = if replace { "HTTP/1.1 204 " } else { "HTTP/1.1 500 " };
+            assert!(answer.starts_with(expected), "own={own}: {answer}");
+            drop(client);
+            server.stop().await;
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None);
+        }
+    }
+}
+
+#[tokio::test]
 async fn both_connections_check_the_wire_key_even_if_a_layer_changes_the_helpers_key() {
     for own in [false, true] {
         let route = get(|upgrade: Upgrade| async move { upgrade.websocket(|_, _| async {}) });

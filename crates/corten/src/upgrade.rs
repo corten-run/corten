@@ -333,10 +333,33 @@ struct HyperCommit(HyperRequest, Selection);
 /// The `Upgrade` the helper selected, in order, before middleware: a 101 that names anything
 /// else does not start the work registered for it.
 #[derive(Clone)]
-struct Selection(Vec<HeaderValue>);
+enum Selection {
+    WebSocket,
+    Lines(Vec<HeaderValue>),
+}
+
+impl Selection {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let lines = headers.get_all(header::UPGRADE);
+        let mut values = lines.iter();
+        if values.next().is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")) && values.next().is_none() {
+            Self::WebSocket
+        } else {
+            Self::Lines(lines.iter().cloned().collect())
+        }
+    }
+
+    fn lines(&self) -> &[HeaderValue] {
+        static WEBSOCKET: [HeaderValue; 1] = [HeaderValue::from_static("websocket")];
+        match self {
+            Self::WebSocket => &WEBSOCKET,
+            Self::Lines(values) => values,
+        }
+    }
+}
 
 struct Offer<W> {
-    protocols: Vec<HeaderValue>,
+    protocols: Selection,
     websocket_key: Option<WebSocketKey>,
     pending: Mutex<Pending<W>>,
 }
@@ -482,7 +505,7 @@ where
 impl<W> Offer<W> {
     fn new(headers: &HeaderMap) -> Self {
         Self {
-            protocols: headers.get_all(header::UPGRADE).iter().cloned().collect(),
+            protocols: Selection::from_headers(headers),
             websocket_key: websocket_key(headers).ok().map(|key| WebSocketKey { key: key.clone(), accepted: OnceLock::new() }),
             pending: Mutex::new(Pending::Open),
         }
@@ -506,16 +529,25 @@ impl<W> Offer<W> {
     /// option (RFC 9110 7.8, RFC 9112 9.6), and `Upgrade` naming the selected protocols in their
     /// order, each of them offered.
     fn accepts(&self, res: &http::Response<impl Sized>, selected: &Selection) -> bool {
-        if !matches!(res.version(), Version::HTTP_11 | Version::HTTP_2) || selected.0.iter().any(|v| v.to_str().is_err()) {
+        if !matches!(res.version(), Version::HTTP_11 | Version::HTTP_2) {
             return false;
         }
         let headers = res.headers();
-        if !connection_upgrades(headers)
+        // These are comparisons of the final headers, not a mark that middleware can leave
+        // behind. Other spellings and lists still go through the general selection check.
+        if matches!((&self.protocols, selected), (Selection::WebSocket, Selection::WebSocket))
+            && single_header(headers, header::CONNECTION).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"upgrade"))
+            && single_header(headers, header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
+        {
+            return self.accepts_websocket(headers);
+        }
+        if selected.lines().iter().any(|v| v.to_str().is_err())
+            || !connection_upgrades(headers)
             || headers.get_all(header::CONNECTION).iter().any(|v| crate::h1::head::has_token(v, "close"))
         {
             return false;
         }
-        let mut expected = selected.0.iter().filter_map(|v| v.to_str().ok()).flat_map(protocols).map(protocol);
+        let mut expected = selected.lines().iter().filter_map(|v| v.to_str().ok()).flat_map(protocols).map(protocol);
         let (mut any, mut websocket) = (false, false);
         for value in headers.get_all(header::UPGRADE) {
             let Ok(value) = value.to_str() else { return false };
@@ -523,7 +555,14 @@ impl<W> Offer<W> {
                 let Some((name, version)) = protocol(item) else { return false };
                 let same = |(n, v): (&str, Option<&str>)| name.eq_ignore_ascii_case(n) && version == v;
                 if !expected.next().flatten().is_some_and(same)
-                    || !self.protocols.iter().filter_map(|v| v.to_str().ok()).flat_map(protocols).filter_map(protocol).any(same)
+                    || !self
+                        .protocols
+                        .lines()
+                        .iter()
+                        .filter_map(|v| v.to_str().ok())
+                        .flat_map(protocols)
+                        .filter_map(protocol)
+                        .any(same)
                 {
                     return false;
                 }
@@ -674,11 +713,7 @@ impl IntoResponse for Switch {
     fn into_response(self) -> Response {
         let Switch { mut res, registered, websocket } = self;
         if let Some(registered) = registered {
-            let selected = Selection(if websocket {
-                vec![HeaderValue::from_static("websocket")]
-            } else {
-                res.headers().get_all(header::UPGRADE).iter().cloned().collect()
-            });
+            let selected = if websocket { Selection::WebSocket } else { Selection::from_headers(res.headers()) };
             match registered {
                 Registered::Native(native) => {
                     res.extensions_mut().insert(Commit(native, selected));
