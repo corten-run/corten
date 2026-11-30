@@ -1618,6 +1618,8 @@ async fn stalled_switch(own: bool, mode: u8, path: &str, fields: &str, body: &st
     flush.set(mode);
     client.write_all((ask(path, "echo", fields) + body).as_bytes()).await.unwrap();
     tokio::time::timeout(WAIT, flush.tried.notified()).await.unwrap();
+    // On the paused clock this returns only once no task can run (time moves only then), so the
+    // sample is taken when the connection, and any work it started, waits for the transport.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let early = runs.try_recv().is_ok();
     flush.set(0);
@@ -1635,7 +1637,7 @@ async fn stalled_switch(own: bool, mode: u8, path: &str, fields: &str, body: &st
 /// HTTP connection, and hands over the socket, while the 101 still waits: the work starts early,
 /// and over a transport whose writes waited, the 101 hyper still held is never sent
 /// (`docs/design.md#limit-protocol-switch`). This records hyper's connection as it is.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection() {
     let switched = |got: &[u8]| got.starts_with(b"HTTP/1.1 101 ") && got.ends_with(b"\r\n\r\nswitched");
     const CHUNKED: &str = "Transfer-Encoding: chunked\r\n";
