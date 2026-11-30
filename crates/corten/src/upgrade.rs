@@ -632,16 +632,22 @@ fn protocol(value: &str) -> Option<(&str, Option<&str>)> {
 }
 
 fn accept_value(key: &HeaderValue) -> HeaderValue {
-    HeaderValue::try_from(accept(key.as_bytes())).expect("base64 is a header value")
+    accept(key.as_bytes())
 }
 
 /// `Sec-WebSocket-Accept` for a key: SHA-1 of the key and the protocol's GUID, base64.
-fn accept(key: &[u8]) -> String {
+fn accept(key: &[u8]) -> HeaderValue {
     // The validated wire key is the 24 base64 characters, not their 16 decoded bytes.
     let mut text = [0; 60];
     text[..24].copy_from_slice(key);
     text[24..].copy_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    crate::security::base64(&sha1(&text))
+    let mut encoded = [0; 28];
+    for (out, group) in encoded.as_chunks_mut::<4>().0.iter_mut().zip(crate::security::base64_groups(&sha1(&text))) {
+        *out = group;
+    }
+    // The wire offer and the response share these bytes. Owning the array directly avoids
+    // promoting a String's allocation to shared storage at its first clone.
+    HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(encoded)).expect("base64 is a header value")
 }
 
 /// SHA-1 (FIPS 180-4), which the WebSocket handshake names; not used for anything secret.
