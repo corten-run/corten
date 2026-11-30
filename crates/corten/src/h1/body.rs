@@ -162,7 +162,12 @@ impl Decoder {
             }
             Decoder::Chunked { state, size, extensions, lines, trailers, limit } => {
                 // How many bytes of framing have been read from the front of what is held.
-                let mut at = 0;
+                let mut at = if *state == State::DataCr && inbox.data().starts_with(b"\r\n") {
+                    *state = State::Start;
+                    2
+                } else {
+                    0
+                };
                 loop {
                     // A size and its line end are usually in this read. Keep the number across
                     // reads, but don't dispatch a state for each digit and each byte of CRLF.

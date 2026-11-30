@@ -13759,8 +13759,9 @@ rules something out.
     `an_http_1_0_request_with_a_body_is_read_and_ends_its_connection`, and in each the two
     connections sent the same bytes.
 
-    Where a chunked body ends is found by hyper's states, state for state
-    (`body::Decoder::step`, hyper's `ChunkedState`). A chunk's size is hexadecimal digits and
+    Where a chunked body ends is found by hyper's states (`body::Decoder::step`, hyper's
+    `ChunkedState`). Digits of a size and a CRLF already in the buffer are read together; a
+    partial line resumes at the same state on the next read. A chunk's size is hexadecimal digits and
     begins with one: a sign, a space before it, `0x`, a letter that is no digit and an empty
     line are refused, and so is a size that does not fit 64 bits. Behind the size come spaces
     and tabs, then the line's end or `;` and an extension; a second number behind a space is
