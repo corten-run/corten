@@ -274,7 +274,10 @@ mod tests {
         let out = Shared::default();
         let sink = out.clone();
         let write = Box::new(move |l: &[u8]| sink.0.lock().unwrap().extend_from_slice(l));
-        tracing::subscriber::with_default(Stdout { color, write }, f);
+        {
+            let _logging = crate::tests::log_with(Stdout { color, write });
+            f();
+        }
         out.lines()
     }
 
@@ -283,7 +286,10 @@ mod tests {
         let writer = out.clone();
         let subscriber =
             tracing_subscriber::fmt().with_target(false).with_ansi(color).with_writer(move || writer.clone()).finish();
-        tracing::subscriber::with_default(subscriber, f);
+        {
+            let _logging = crate::tests::log_with(subscriber);
+            f();
+        }
         out.lines()
     }
 
@@ -731,13 +737,14 @@ mod tests {
     fn access_log_reaches_a_subscriber_that_filters_on_its_fields() {
         let subscriber = WithStatus::default();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        tracing::subscriber::with_default(subscriber.clone(), || {
+        {
+            let _logging = crate::tests::log_with(subscriber.clone());
             tracing::info!(target: "corten::access", status = 200u16, "an event with a status");
             assert_eq!(subscriber.taken(), 1, "the subscriber takes a corten::access event with a status");
             runtime.block_on(async {
                 access_call(access_app().router(), "GET", "/items/7", &[]).await;
             });
-        });
+        }
         assert_eq!(subscriber.taken(), 2, "the request's line reaches it too");
     }
 
@@ -811,7 +818,8 @@ mod tests {
             .with_max_level(tracing::Level::INFO)
             .with_writer(move || sink.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        {
+            let _logging = crate::tests::log_with(subscriber);
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(async {
                 let rewrite = tower::util::MapRequestLayer::new(|mut req: crate::http::Request| {
@@ -820,7 +828,7 @@ mod tests {
                 });
                 access_call(access_app().layer(rewrite).router(), "GET", "/old?token=secret", &[]).await;
             });
-        });
+        }
         let lines = out.lines();
         let line = lines.iter().find(|line| line.contains("corten: request ")).unwrap();
         assert!(line.contains("INFO corten::access:") && line.contains("path=\"/old\""), "{line}");

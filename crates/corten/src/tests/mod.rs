@@ -591,11 +591,11 @@ struct KeyedWrite {
 }
 
 /// Log lines written to memory, for a test that reads what was logged.
-#[cfg(feature = "log")]
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
 #[derive(Clone)]
-struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+pub(super) struct Lines(pub(super) std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
-#[cfg(feature = "log")]
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
 impl std::io::Write for Lines {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(bytes);
@@ -606,25 +606,29 @@ impl std::io::Write for Lines {
     }
 }
 
-/// What a test logs to [`Lines`] while it is held: the lines logged on this thread.
-#[cfg(feature = "log")]
-struct Logging {
+/// A test's scoped subscriber for the current thread.
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+pub(super) struct Logging {
     _logging: tracing::subscriber::DefaultGuard,
     _beside: tracing::Dispatch,
 }
 
 /// Logs what this thread logs to `lines`, without the time, until the [`Logging`] is dropped: a
-/// test matches what a line says, and a time's digits would match by chance. A second subscriber,
-/// which logs nothing, stays registered beside it for as long: while one subscriber alone is
-/// registered, `tracing` decides once for the whole process whether a log line is wanted, by the
-/// subscriber of the first thread to reach it, so a test running beside this one with none would
-/// have this one's lines dropped (`tracing_core::callsite`, 0.1.36). With two, it decides per
-/// line, by the subscriber of the thread that logs it.
-#[cfg(feature = "log")]
-fn log_to(lines: &Lines) -> Logging {
-    let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+/// test matches what a line says, and a time's digits would match by chance.
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+pub(super) fn log_to(lines: &Lines) -> Logging {
     let writer = lines.clone();
     let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time().with_writer(move || writer.clone()).finish();
+    log_with(subscriber)
+}
+
+/// Keep a silent subscriber registered beside the test's subscriber. With only one registered,
+/// `tracing` decides for the whole process whether a callsite is wanted based on the first thread
+/// to reach it, so a thread without a subscriber can cause this test to miss its lines
+/// (`tracing_core::callsite`, 0.1.36). With two, it decides by the thread that logs the line.
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+pub(super) fn log_with(subscriber: impl tracing::Subscriber + Send + Sync + 'static) -> Logging {
+    let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     Logging { _logging: tracing::subscriber::set_default(subscriber), _beside }
 }
 

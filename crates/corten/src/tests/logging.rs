@@ -31,9 +31,7 @@ async fn an_app_logs_a_slow_prefetch_and_not_a_slow_click() {
         router.clone().oneshot(req.body(Body::empty()).unwrap())
     };
     let lines = Lines(Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = log_to(&lines);
     let text = || String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
     assert!(ask(false).await.unwrap().status().is_success());
     assert!(!text().contains("ahead of a click"));
@@ -53,9 +51,7 @@ async fn an_unstaged_route_s_panic_is_logged_with_its_path() {
     use std::sync::Arc;
     let router = App::new(unstaged_url::router()).router();
     let lines = Lines(Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = log_to(&lines);
     let (status, _, _) = call_with(router, "GET", "/boom", None, None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
@@ -70,13 +66,12 @@ fn a_slow_hover_prefetch_is_logged_in_a_debug_build() {
     use std::sync::Arc;
     let logged = |took: u64, answered: bool| {
         let lines = Lines(Arc::default());
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-        tracing::subscriber::with_default(subscriber, || {
+        {
+            let _logging = log_to(&lines);
             let mut prefetched = crate::page::Prefetched::new(&"/export?step=pull".parse().unwrap());
             prefetched.began -= Duration::from_millis(took);
             prefetched.answered = answered;
-        });
+        }
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         text
     };
@@ -97,12 +92,11 @@ fn a_slow_hover_prefetch_is_logged_in_a_debug_build() {
 #[test]
 fn a_failure_is_logged_with_each_cause_under_it() {
     let lines = Lines(std::sync::Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let status = tracing::subscriber::with_default(subscriber, || {
+    let status = {
+        let _logging = log_to(&lines);
         let reset = Failed("client error (SendRequest)", Some(Box::new(Failed("connection reset", None))));
         Error::new(Failed("error sending request", Some(Box::new(reset)))).into_response().status()
-    });
+    };
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("error=error sending request"), "{text}");
@@ -134,10 +128,8 @@ impl std::error::Error for Failed {
 #[tokio::test]
 async fn a_failed_stream_is_logged_with_each_cause_under_it() {
     let lines = Lines(std::sync::Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
     // A test runs on one thread, so the stream is pulled, and logs, under this subscriber.
-    let _logged = tracing::subscriber::set_default(subscriber);
+    let _logged = log_to(&lines);
     let routes = Table::new()
         .route(
             "/error",
