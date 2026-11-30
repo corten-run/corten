@@ -1680,8 +1680,9 @@ three runs:
    Before the first scheduled invocation, the paired runner probes those same event sets on the
    count's CPUs in strict mode. A missing or unreadable counter stops the run before it tags an
    image or starts a count. For an unfamiliar name, capture the printed probe command's output
-   to check an alias, or use a host whose perf gives the required row. Retry a confirmed refusal
-   after correcting it. If the preflight's end is unknown, the ledger retains `probe.pending`;
+   to check an alias, or use a host whose perf gives the required row. After a confirmed refusal,
+   retry with the same prefix only if the recorded host, kit and settings are unchanged; use a
+   new prefix for a different host or perf version. If the preflight's end is unknown, the ledger retains `probe.pending`;
    use a fresh host and prefix rather than rerunning it. A fault that appears only at a later
    invocation still invalidates that invocation before load, with its own log, and the runner
    continues after a confirmed refusal. The probe checks names and counts only;

@@ -770,6 +770,7 @@ async function locked(/** @type {Parameters<typeof runPairs>[0]} */ o, /** @type
         unlinkSync(pending);
         const { refuse } = probeVerdict(names, result, true);
         if (refuse) throw new Error(`catalog counter preflight refused before the first invocation: ${refuse}`);
+        if (o.stop?.()) throw new Error(`stopped before ${inv.name}; run the command again to go on`);
       }
       needsProbe = false;
       stopIf(lost(), `after the counter preflight`);

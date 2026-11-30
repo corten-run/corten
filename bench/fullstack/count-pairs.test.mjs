@@ -139,6 +139,23 @@ test("the paired run refuses an unread counter before any tag or count", async (
   assert.ok(!existsSync(join(s.results, "t1", "report.json")));
 });
 
+test("a stop during a preflight probe starts no further probe or count", async (t) => {
+  const s = scratch(), h = host(s.results);
+  t.after(s.done);
+  let stopped = false, probes = 0;
+  const probe = async (cmd, args) => {
+    probes++;
+    await new Promise(resolve => setImmediate(resolve));
+    stopped = true;
+    return goodProbe(cmd, args);
+  };
+  await assert.rejects(runPairs(options(s, h, { probe, stop: () => stopped })), /stopped before/);
+  assert.equal(probes, 1);
+  assert.equal(counts(h), 0);
+  assert.ok(!existsSync(join(s.results, "t1", "invocations.jsonl")));
+  assert.ok(!existsSync(join(s.results, "t1", "probe.pending")));
+});
+
 test("a run whose preflight did not confirm perf's exit cannot resume before a Docker call", async (t) => {
   const s = scratch(), h = host(s.results);
   t.after(s.done);
@@ -449,8 +466,7 @@ test("a count.mjs stopped by a signal stops the run as an exit 4 does: no furthe
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 3 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 3 })), /stopped before/);
     const name = schedule(6, ["json"], "t1")[3].name;
     for (const row of [{ name, want: "sha256:base", started: 0 }, { name, dispatched: 0 }, { name, exited: 0, rc: null, signal: "SIGKILL" }, { name, want: "sha256:base", started: 0, ended: 0, fresh: true, tagRc: 0, rc: null, signal: "SIGKILL", before: "sha256:base", after: "sha256:base", artifacts: {} }]) {
       appendFileSync(join(s.results, "t1", "invocations.jsonl"), JSON.stringify(row) + "\n");
@@ -619,8 +635,7 @@ test("a count.mjs started with no end recorded stops the run when run again: its
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 3 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 3 })), /stopped before/);
     appendFileSync(join(s.results, "t1", "invocations.jsonl"), JSON.stringify({ name: schedule(6, ["json"], "t1")[3].name, want: "sha256:base", started: 0 }) + "\n");
     const { targets } = await runPairs(options(s, h));
     assert.equal(h.state.counted.length, 7 * 4 - 1);
@@ -662,8 +677,7 @@ test("an invocation started and never ended is not run again and leaves its comp
   try {
     const h = host(s.results);
     // A first run stopped after 12 invocations, the 13th started and never ended.
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { last: 100, targets: ["page"], stop: () => ++n > 12 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { last: 100, targets: ["page"], stop: () => h.state.counted.length >= 12 })), /stopped before/);
     const name = schedule(100, ["page"], "t1")[12].name;
     appendFileSync(join(s.results, "t1", "invocations.jsonl"), JSON.stringify({ name, want: "sha256:base", started: 0 }) + "\n");
     const { targets } = await runPairs(options(s, h, { last: 100, targets: ["page"] }));
@@ -682,8 +696,7 @@ test("a run going on refuses another experiment's ledger: other images, pairs, t
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 3 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 3 })), /stopped before/);
     const before = h.state.counted.length;
     const refused = [
       [{ last: 8 }, /pairs, schedule differ/],
@@ -892,8 +905,7 @@ test("a run going on refuses where what the count runs or the host it runs on is
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 3 })), /stopped before/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 3 })), /stopped before/);
     const before = counts(h);
     const ledger = JSON.parse(readFileSync(join(s.results, "t1", "run.json"), "utf8"));
     for (const file of ["count.mjs", "apps.mjs", "ssr-load.js", "fixtures/items.json"]) assert.match(ledger.kit[file]?.sha256 ?? "", /^[0-9a-f]{64}$/, file);
@@ -971,8 +983,7 @@ test("a stop asked for after the last invocation is honored before the report is
   const s = scratch();
   try {
     const h = host(s.results);
-    let n = 0;
-    await assert.rejects(runPairs(options(s, h, { stop: () => ++n > 7 * 4 })), /stopped before the report/);
+    await assert.rejects(runPairs(options(s, h, { stop: () => h.state.counted.length >= 7 * 4 })), /stopped before the report/);
     assert.equal(h.state.counted.length, 7 * 4);
     assert.ok(!existsSync(join(s.results, "t1", "report.json")));
     assert.equal(h.state.containers.size, 0);
