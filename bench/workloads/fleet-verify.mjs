@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { fleetCreateMode, retainedDownloadReplacement, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
-import { livePeerLease, requireOrphanedAuditMonitor, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
+import { livePeerLease, requireOrphanedAuditMonitor, requireStoppedJsonAuditWait, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
 import { digest, durable, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
@@ -769,15 +769,39 @@ export function recheckSetupAttempt(root, row, successor) {
 
 // An operator-reviewed external cleanup never changes the old launch's state
 // or grants result or deletion authority. The next create must prove absence.
-export function externalFailedHostBinding(fleet, { orphaned = false } = {}) {
-  return externalFailureBinding(fleet, orphaned);
+export function externalFailedHostBinding(fleet, { orphaned = false, stoppedAuditWait = false } = {}) {
+  assert.ok(!orphaned || !stoppedAuditWait, "choose one external failure scope");
+  return externalFailureBinding(fleet, { orphaned, stoppedAuditWait });
 }
 
-function externalFailureBinding(fleet, orphaned, historical) {
+function requireAuditWaitCollectionQuery(state) {
+  const { ledger, sealed } = state.control;
+  const prefix = ledger.slice(0, -1), seal = prefix.at(-1), last = ledger.at(-1);
+  const commandDigest = (command) => digest(`set -euo pipefail\n${command}\n`);
+  // readGroup already checks the union of invocation identities and the exact
+  // ordered invocation digests in every epoch seal against the saved ledger.
+  assert.ok(sealed.length === 1 && sealed[0] === "bootstrap"
+    && prefix.every((row, i) => row.localTerminal && row.request.epoch === "bootstrap"
+      && (i === prefix.length - 1) === (row.request.seal !== undefined))
+    && seal?.code === 0 && seal.request.invocation.requestSha256 === commandDigest(":")
+    && prefix.some(({ code, request }) => code === 0 && request.invocation.channel === "ssh"
+      && request.invocation.requestSha256 === commandDigest(`systemctl start ${state.unit}`)),
+  "external audit wait requires acknowledged start and sealed bootstrap");
+  // This is the original collection query, not whatever a future collector runs.
+  const query = `systemctl show ${state.unit} --property=Id --property=LoadState --property=FragmentPath`
+    + " --property=ActiveState --property=Restart --property=MainPID --property=ExecMainCode --property=ExecMainStartTimestamp"
+    + " --all --property=Job --property=SubState --property=ControlPID";
+  assert.ok(last?.localTerminal === false && last.request.epoch === "collection"
+    && last.request.invocation.channel === "ssh" && last.request.invocation.deadlineMs === 60000
+    && last.request.invocation.requestSha256 === commandDigest(query),
+  "external audit wait requires the one unacknowledged read-only unit query");
+}
+
+function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historical) {
   const { root, manifest, manifestSha256 } = fleet, { round, provider, single } = manifest;
   assert.ok(single && !single.offlineHandoff, "external failure requires a monitored independent attempt");
   const { group, local, state, stateSha256, outcome } = readGroup(fleet, single.group);
-  if (!orphaned && state?.status === "creating" && state.createPending) {
+  if (!orphaned && !stoppedAuditWait && state?.status === "creating" && state.createPending) {
     const monitor = state.control?.monitor;
     assert.ok(monitor?.phase === "pending" && monitor.registrationSha256 === undefined,
       "external posted create requires a pending unregistered monitor");
@@ -789,6 +813,15 @@ function externalFailureBinding(fleet, orphaned, historical) {
   assert.ok(outcome === "busy" && state?.status === "running" && state.control?.monitor?.phase === (orphaned ? "live" : "invalid")
     && !state.archiveSha256 && !state.evidence && !state.validation && !state.collectedAt && !state.deletionIntentAt && !state.destroyedAt,
     orphaned ? "external failure requires an uncollected live attempt" : "external failure requires an uncollected invalid attempt");
+  if (stoppedAuditWait) {
+    assert.ok(group === "json-api" && state.id && state.bootstrapReady && state.launchHostKeySha256,
+      "external audit wait requires a bound monitored JSON API attempt");
+    assert.ok(["auditIntent", "auditIntents", "archiveSha256", "evidence", "evidenceSha256", "extractionAttempts",
+      "validation", "evidenceOutcome", "exitCode", "collectedAt", "retirement", "pendingRetirement", "deletionIntentAt",
+      "destroyedAt", "createPending", "createErrored", "createContradicted"].every((key) => state[key] === undefined),
+    "external audit wait cannot supersede a delivery, collection or other custody");
+    requireAuditWaitCollectionQuery(state);
+  }
   const auditDir = `monitor-audit-${group}`, ready = `${auditDir}-ready.json`, delivery = `monitor-delivery-${group}.json`;
   const conflicts = ["results.tgz", "monitor-terminal.json", "audit-delivery.lock", "state.json.tmp"];
   if (orphaned) {
@@ -797,21 +830,30 @@ function externalFailureBinding(fleet, orphaned, historical) {
   }
   const hasConflict = () => conflicts.some((name) => present(join(local, name)))
     || readdirSync(local).some((name) => /^(?:failed-native-|failed-setup-|evidence-|results\.tgz\.)/i.test(name)
-      || (/^monitor-audit-/i.test(name) || orphaned && /^monitor-delivery-/i.test(name))
-        && !(orphaned && [auditDir, ready, delivery].includes(name)))
+      || /^monitor-audit-/i.test(name) && !((orphaned || stoppedAuditWait) && [auditDir, ready].includes(name))
+      || orphaned && /^monitor-delivery-/i.test(name) && name !== delivery
+      || stoppedAuditWait && /^(?:monitor-delivery-|(?:json|mixed)-audit-delivery\.|state\.json\.|monitor-terminal\.json|results\.tgz(?: |$))/i.test(name)
+      || stoppedAuditWait && /\.lock[. ]*$/i.test(name) && !["operation.lock", "stream-recovery.lock"].includes(name))
     || [createQuarantineFile, quarantineWitnessFile].some((name) => present(join(root, "receipts", name)));
   assert.ok(!hasConflict(), "external failure cannot supersede other evidence or custody");
   const capture = (name, max) => digest(regular(join(local, name), max));
   const journal = join(local, "monitor-journal.jsonl");
   const monitor = () => {
-    if (orphaned) physical(join(local, auditDir));
+    if (orphaned || stoppedAuditWait) physical(join(local, auditDir));
     const subject = join(auditDir, (group === "json-api" ? "json" : "mixed") + "-audit-subject.json");
-    return [...(orphaned ? [capture(ready, 8192), fileHash(join(local, delivery), streamLimits.deliveryBytes), capture(subject, streamLimits.deliveryBytes)]
-      : [capture("monitor-invalid.json", 8192), capture("monitor-local-closed.json", 8192)]),
-    capture("monitor-registration.json", 131072), fileHash(journal, streamLimits.journalBytes)];
+    const audit = orphaned ? [capture(ready, 8192), fileHash(join(local, delivery), streamLimits.deliveryBytes), capture(subject, streamLimits.deliveryBytes)]
+      : [capture("monitor-invalid.json", 8192), capture("monitor-local-closed.json", 8192)];
+    if (stoppedAuditWait) {
+      const key = regular(join(local, "known_hosts"), 1024 * 1024), knownHosts = digest(key);
+      assert.ok(key.length && knownHosts === state.launchHostKeySha256, "external audit wait launch host key differs");
+      audit.push(capture(ready, 8192), capture(subject, streamLimits.deliveryBytes), knownHosts);
+    }
+    return [...audit, capture("monitor-registration.json", 131072), fileHash(journal, streamLimits.journalBytes)];
   };
   const monitorFiles = monitor();
+  let recoverAfterMs;
   if (orphaned) requireOrphanedAuditMonitor(local, state);
+  else if (stoppedAuditWait) recoverAfterMs = requireStoppedJsonAuditWait(local, state);
   else {
     settledMonitor(local, state);
     requireUnfinishedJournal(journal, state.control.monitor.id);
@@ -832,16 +874,38 @@ function externalFailureBinding(fleet, orphaned, historical) {
   });
   assert.ok(owner.pid === pid && approvalSha256 === intent.approvalSha256 && Date.parse(owner.at) <= Date.parse(state.createIntentAt),
     "external failure requires original launch custody");
+  const recoveryPath = join(local, "stream-recovery.lock");
+  const recovery = stoppedAuditWait ? lockEvidence(recoveryPath) : undefined;
+  let stoppedAuditOwners;
+  if (recovery) {
+    const { pid: recoveryPid, at, ...rest } = quarantineJson(recovery.bytes) ?? {};
+    const time = Date.parse(at);
+    assert.ok(!Object.keys(rest).length && Number.isSafeInteger(recoveryPid) && recoveryPid > 0 && recoveryPid !== pid
+      && Number.isFinite(time) && new Date(time).toISOString() === at && time >= recoverAfterMs && time <= Date.now(),
+    "external audit wait requires distinct recovery custody after monitor close");
+    // Do not infer PID reuse for the two owners of this new receipt shape.
+    stoppedAuditOwners = () => reportOwner(recoveryPid, [], () => undefined) === "absent"
+      && reportOwner(pid, [], () => undefined) === "absent";
+    assert.ok(stoppedAuditOwners(), "external audit wait requires both controller owners stopped");
+    locks.push({ ...recovery, path: recoveryPath });
+  }
   // Only replay of an existing external receipt may recognize a reused PID.
   // The process must be newer than the receipt and every original lock.
-  const stopped = historical ? reportOwner(pid, [batch, ...locks, historical.receipt], historical.processStart, Date.parse(owner.at)) !== "busy"
-    : !retainedInvalidOwner(local, state);
+  const stopped = recovery || (historical
+    ? reportOwner(pid, [batch, ...locks, historical.receipt], historical.processStart, Date.parse(owner.at)) !== "busy"
+    : !retainedInvalidOwner(local, state));
   if (historical) assert.ok(stopped, "external failure requires the original stopped batch owner");
-  assert.ok(stopped && sameChildLocks(local, locks) && sameReportBatch(batch, readBatch())
+  assert.ok(stopped && (recovery ? locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) : sameChildLocks(local, locks))
+    && sameReportBatch(batch, readBatch())
     && isDeepStrictEqual(monitorFiles, monitor()) && stateSha256 === readGroup(fleet, group).stateSha256 && !hasConflict(),
     "external failure custody changed or recovery is active");
+  if (recovery) assert.ok(readLaunchIntent(fleet).sha256 === intent.sha256 && fileHash(fleet.path, 1024 * 1024) === manifestSha256
+    && locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) && sameReportBatch(batch, readBatch()) && stoppedAuditOwners(),
+  "external audit wait custody changed during replay");
   return { round, group, accountId: provider.accountId, id: state.id, manifestSha256, stateSha256, launch: intent.sha256,
     batchLockSha256: batch.sha256, operationLockSha256: locks[0].sha256, launchLockSha256: locks[1].sha256, monitorFiles,
+    ...(recovery ? { recoveryLockSha256: recovery.sha256,
+      lockIdentitiesSha256: digest(JSON.stringify([batch, ...locks].map(({ sha256, stamp }) => [sha256, stamp.map(String)]))) } : {}),
     nameSha256: digest(state.name), tagSha256: digest(state.tag) };
 }
 
@@ -851,14 +915,16 @@ export function readExternalFailedHost(fleet, { processStart = windowsProcessSta
   physical(dir);
   const receipt = lockEvidence(path, 8192), { bytes } = receipt, record = quarantineJson(bytes);
   const orphaned = record?.schema === "benchmark-external-failed-host/v2";
-  const schema = orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1";
+  const stoppedAuditWait = record?.schema === "benchmark-external-failed-host/v3";
+  const schema = stoppedAuditWait ? "benchmark-external-failed-host/v3"
+    : orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1";
   assert.ok(record?.schema === schema, "external failure schema differs");
-  const binding = externalFailureBinding(fleet, orphaned, { processStart, receipt });
+  const binding = externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, { processStart, receipt });
   const operatorProofSha256 = record?.operatorProofSha256;
   assert.ok(typeof operatorProofSha256 === "string" && /^[a-f0-9]{64}$/.test(operatorProofSha256), "external failure operator proof required");
   const archiveSha256 = record.archiveSha256;
-  if (orphaned) assert.ok(typeof archiveSha256 === "string" && /^[a-f0-9]{64}$/.test(archiveSha256), "external failure archive hash required");
-  assert.ok(isDeepStrictEqual(record, { schema, binding, operatorProofSha256, ...(orphaned ? { archiveSha256 } : {}) }),
+  if (orphaned || stoppedAuditWait) assert.ok(typeof archiveSha256 === "string" && /^[a-f0-9]{64}$/.test(archiveSha256), "external failure archive hash required");
+  assert.ok(isDeepStrictEqual(record, { schema, binding, operatorProofSha256, ...(orphaned || stoppedAuditWait ? { archiveSha256 } : {}) }),
     "external failure binding differs");
   assert.ok(stillSame(receipt, lockEvidence(path, 8192)), "external failure receipt changed during replay");
   const { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256 } = binding;
