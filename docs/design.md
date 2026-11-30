@@ -14032,7 +14032,7 @@ rules something out.
     kept the marker. The own connection does not expose `OnUpgrade`.
     That future costs a request on hyper's connection that switches nothing 27 to 29
     instructions in every switch-off case of the request-cost kit (`a6cb35394` against
-    `19b83fdcd`, which counts as `main` at `04cfdc13c` does; `get` 17,867 against 17,839): about
+    `19b83fdcd`, which counts as `main` did on 2026-11-29; `get` 17,867 against 17,839): about
     13 for the look for hyper's upgrade, the offer's place in the future and its drop, and about
     16 for the check for a 101, since a response a call that is not inlined borrows is copied on
     every request (builds made for the count, committed nowhere: one without the check, and four
@@ -14914,12 +14914,12 @@ rules something out.
     fixes kept the prior standard and canonical release totals, including the replay of stream
     28203 (seed 20261124, 14 and 738 listed respectively, none failed);
     2026-11-29, at `a6cb35394`: the switch started only where hyper is handed the final response,
-    hyper 1.12.0's `dispatch.rs` and `role.rs` read for when it gives a request an `OnUpgrade`;
-    both test defaults, the public `shutdown` test, and the standard and long release gates,
-    unchanged stream for stream from `19b83fdcd` (14 and 738 listed, none failed); the
-    head-limit judge's evidence from submitted bytes alone, with an unsent header shown to
-    have justified a 400 at `19b83fdcd`; and the `bench/request-cost` comparison against
-    `19b83fdcd`, and of its switch-off cases against `main` at `04cfdc13c`, above.
+    with hyper 1.12.0's `dispatch.rs` and `role.rs` read for when it gives a request an
+    `OnUpgrade`, both test defaults, the public `shutdown` test, the standard and long release
+    gates unchanged stream for stream from `19b83fdcd` (14 and 738 listed, none failed), the
+    head-limit judge's evidence from submitted bytes alone (an unsent header shown to have
+    justified a 400 at `19b83fdcd`), and the `bench/request-cost` comparison against `19b83fdcd`
+    and of its switch-off cases against `main` as it was that day, above.
 
 ## Rules
 
