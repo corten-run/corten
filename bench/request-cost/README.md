@@ -132,11 +132,13 @@ says `unstaged` cannot take `Option<Upgrade>`, so both answers carry the stages'
 headers, and the plain answer its `Content-Type` and `Vary`. With an upgrade it calls
 `Upgrade::websocket` and writes only an empty close frame before dropping the stream. The frame
 proves the upgraded task received the stream, not just that HTTP sent a 101. The fixed key is
-the RFC 6455 example (the base64 of `the sample nonce`), with version 13. Without an upgrade the
-handler returns `ok`. The client waits for server EOF in both cases; the plain close pair
+the RFC 6455 example (the base64 of `the sample nonce`), with version 13. The request offers no
+subprotocol or extension, so the client rejects either negotiation header in the answer
+([RFC 6455, section 4.1](https://www.rfc-editor.org/rfc/rfc6455#section-4.1)). Without an upgrade
+the handler returns `ok`. The client waits for server EOF in both cases; the plain close pair
 controls for connection turnover without a protocol switch. Each adds one answer capture, three
-depth-one instruction windows and one allocation window per build, under the same budgets as
-the kept-connection cases. There are no depth-16 or idle runs for them.
+depth-one instruction windows and one allocation window per build. There are no depth-16 or
+idle runs for them.
 
 A request that ends its connection also makes work for Corten's clock: it holds a weak
 reference to the connection's watch and frees it on its next tick. The turnover figures
@@ -231,6 +233,8 @@ reading with the switch on, not against the one with it off.
 
 1. `--answers` clears past captures and refusals for the selected cases, then writes each
    answer as sent, with its `Date` and `ETag` values replaced, or the probe's refusal.
+   A failed turnover capture leaves no file for that case; the kit still takes the remaining
+   captures and switch-on refusals before reporting the failure.
    Compare the two builds' directories (`diff -r`) before counting: item 2 asks that the answers
    be verified, and a count of two builds that answer differently compares two different jobs.
    Every reading also checks each answer against the case's own, as above.
@@ -239,11 +243,11 @@ reading with the switch on, not against the one with it off.
    columns to read a count by: `seconds`, how long the longest of the three windows lasted, and
    `other threads`, the most that threads other than the serving one ran in a window and how
    many they were (`243 in 1`). Turnover rows also show the serving and other threads' raw
-   instructions for each window. [How a number is read](#how-a-number-is-read) says what each
-   is for.
+   instructions and the warm-up and counted watch frees for each window.
+   [How a number is read](#how-a-number-is-read) says what each is for.
 3. `--allocations` prints allocations and frees a request, and the calls they are made of.
-   Turnover rows also show allocations and frees a request from the serving thread and from
-   the other threads separately.
+   Turnover rows show whole allocations a request and the leftover calls in the window,
+   the serving and other threads' rates separately, and the same watch-free counts.
 4. `idle.mjs` prints bytes a connection for 5,000 connections (`--connections`), the resident
    growth in bytes and the page size it is read from (Idle memory, below). One client
    address has ports for about 28,000: for more, `--addresses` spreads them over that many
@@ -308,9 +312,15 @@ dump and close after the second. At a depth of 16 they send whole batches, so th
 close. The kit waits 1.25 seconds after the last close of both warm-up and counted requests,
 before each dump. The probe's default header and send timeouts make `Clock::start` use its
 one-second maximum tick interval; the extra 250 ms gives the connection task and clock time
-to finish. Warm-up watches are forgotten before the window, and the counted connections'
-watches are forgotten inside it. The longer window also counts the clock's own idle ticks
-(a few hundred instructions per window, less than one a request), without subtracting them.
+to finish. The probe uses those fixed timeouts; the kit does not calibrate for another tick
+interval. The wait is not the proof. Both instruction and allocation runs read Callgrind's
+`calls=` records off the serving thread and require one clock call to `free` per warm-up request
+in the first dump and per counted request in the second. The first check also rules out a
+late warm-up free cancelling a missing counted free. The check depends on how the clock
+frees a watch today: a change to that path or a changed tick cap that moves cleanup across a
+dump makes the kit refuse until the proof holds again. A different tick interval that still
+fits both windows can pass, and the reading includes any extra idle ticks; the check does not
+measure the interval. The longer window counts idle tick work without subtracting it.
 Neither mode includes the probe's start, the first requests' one-time work or shutdown. Both
 include writing a dump (775 instructions measured on the serving thread over a window with no
 request, under one a request) and the serving thread's work by the clock, below.
@@ -321,7 +331,7 @@ once a second and ran 243 instructions a tick with one connection open. Callgrin
 `--separate-threads=yes`, so each dump has a file per thread. The kit reads them all and reports
 what the threads other than thread 1 ran and how many they were. Kept-connection cases count
 thread 1 alone. Turnover cases add every thread's work to the count and show the split for
-each window. The kit refuses a run in two cases:
+each window. Besides the turnover sweep proof, the kit refuses a run in two cases:
 
 1. The first thread ran less than one instruction a request: it did not serve them. The probe
    rebuilt on a multi-thread runtime with one worker is refused this way ("the probe's first
@@ -377,6 +387,17 @@ forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free
 `dallocx` are frees; calls the allocator makes to itself are left out. A dump with fewer
 allocations than requests is refused: every case allocates for each request, so it is not a
 profile of them.
+
+A turnover window also reads capacity growth whose timing depends on the sweep. In repeat
+`close-own` windows on one binary built against `fa9146420`, the serving thread made 21,000
+`malloc` and 2,000 `posix_memalign` calls each time, plus one or two `realloc` calls made when
+`Clock::watch` grew its watch vector. The clock itself only freed the watches in the counted
+window. The reallocation is work on the request path when the batch outgrows the capacity
+from warm-up, not a fixed cost of the first or last request, or of the dump. Which capacity
+is needed depends on how many watches accumulate before a tick. The kit keeps the raw calls
+but compares whole allocations a request for turnover (23 in both of these readings), and
+prints the remainder (one or two calls over 1,000). It does not resolve fractional increases
+within one whole value. Kept-connection cases still compare the exact totals.
 
 **Idle memory.** The probe is started without callgrind and warmed with 50 connections. The
 client then opens the connections one after another, sends what the case says on each and reads
@@ -462,8 +483,9 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
      with the same crates built one after the other in one directory gave the same binary, byte
      for byte. Build every commit of a comparison in one directory.
 2. Not time or cycles, and not the kernel's work: see the table above.
-3. Not HTTP/2, TLS, or a streamed or chunked answer: the client reads answers by their
-   `Content-Length` even when the request is chunked.
+3. Not HTTP/2, TLS, or a streamed or chunked HTTP answer: the client reads ordinary answers
+   by `Content-Length` even when the request is chunked. The switch reads the 101's head and
+   post-upgrade bytes through EOF instead.
 4. Not an app's runtime. The probe serves on one thread; the app `corten new` writes runs a
    runtime of several. Even turnover counts, which include all probe threads, do not measure
    what those threads cost each other. Kept-connection counts exclude work on other threads
@@ -551,8 +573,7 @@ validated case captures; `job.sh read` does not compare the directories. It appe
 `compare.mjs` holds the figures to the rule of
 [CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) (Pull requests, item 2.1, Counted): no
 case's instructions a request more than +0.5% over base's by the kit's medians, no case's
-allocations up (by the allocator's calls over the same requests, so 16,004 against 16,000 in
-1,000 requests is a rise, though both print as 16.00), and no idle reading that rises by
+allocations up, and no idle reading that rises by
 [`idleRise`](figures.mjs): head's median live growth exceeds base's median by more than
 the larger of base's three-run span and four pages ([The idle floor](#the-idle-floor)).
 At a 16,384-byte allowance, an increase of 16,384 live bytes passes and 16,385 fails,
@@ -561,9 +582,17 @@ requests and connections, complete allocator counters and sweep times, and resid
 after, growth and page size. Missing live bytes mean no figure. The job's connections stay 5,000: on a runner whose page
 has more bytes than that (65,536-byte pages), four pages are more than four bytes a connection
 (52), and `idleRise` refuses the reading; `compare.mjs` refuses six runs not all of one page size before
-asking `idleRise`. Either way the reading is not decided and cannot be counted. An answer is a capture that is one
-whole answer, by its `Content-Length`, with nothing after it, and the case's. Anything else
-is no figure or no answer, and a reading with no figure on either build, a case either build
+asking `idleRise`. Either way the reading is not decided and cannot be counted. Kept cases
+compare the allocator's exact calls over the same requests: 16,004 against 16,000 in 1,000
+requests is a rise even though both print as 16.00. Turnover compares whole allocations a
+request and shows the remainder. Both kinds of turnover reading must carry the sweep proof.
+
+An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
+after it, and must match the case. A switch capture instead contains the 101 head and exactly
+the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
+that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
+the complete saved bytes with the case oracle. Anything else is no figure or no answer, and a
+reading with no figure on either build, a case either build
 gave no answer to, an idle reading not decided, and a base that did not build are each a case
 that cannot be counted. The
 job fails when the head does not build, whatever is declared.

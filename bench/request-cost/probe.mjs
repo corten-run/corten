@@ -8,7 +8,7 @@ import net from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { instructions } from "./allocations.mjs";
+import { allocatorCalls, instructions } from "./allocations.mjs";
 import { COUNTED, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, masked, unexpected } from "./requests.mjs";
@@ -349,9 +349,9 @@ export async function sendEach(name, port, count, patience = 30_000) {
  * one its runtime serves on (`profile`, written without name compression: allocations.mjs reads
  * it), the instructions it holds (`serving`), what the other threads ran in the window together
  * (`others`, and how many `threads`), and how long the window lasted (`seconds`, from the first
- * dump asked for to the second written). Turnover cases also return `otherProfiles` for their
- * allocator calls. Fails when the first thread did not serve, or on a kept connection when
- * the other threads ran more than the clock's ticks explain (`alone` in figures.mjs).
+ * dump asked for to the second written). Turnover cases return `otherProfiles` and prove both
+ * dumps with `watchFrees`. Fails when the first thread did not serve, when the turnover sweep
+ * missed a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
  * @param {{ cpu: string, port: number, depth: number, scratch: string }} how `scratch`: a directory for the dumps
  */
@@ -367,6 +367,8 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
   const probe = await start(binary, configuration, { cpu, port, hosts, own, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
+  const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
+  const otherProfiles = (/** @type {number} */ part) => written(part).filter((file) => file !== `callgrind.${part}-01`).map(read);
   // callgrind_control exits 0 whether or not it reached the process: a dump is known by its files.
   const dump = (/** @type {number} */ part) => {
     execFileSync("callgrind_control", ["-d", String(probe.pid)], { stdio: "ignore" });
@@ -396,12 +398,29 @@ export async function counted(binary, name, { cpu, port, depth, scratch }) {
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
     await checkSplitReads(lines, [...splitCuts(length), length], WARM + COUNTED);
   }
-  const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
   const first = "callgrind.2-01";
-  const rest = written(2).filter((file) => file !== first).map(read);
+  const rest = otherProfiles(2);
   // A thread that ran nothing in the window may have no file: that is none of its instructions.
   const profile = existsSync(join(directory, first)) ? read(first) : "totals: 0\n";
   const window = { serving: instructions(profile), others: rest.reduce((sum, other) => sum + instructions(other), 0), threads: rest.length, seconds };
   alone(window, depth, Boolean(turnover));
-  return { profile, otherProfiles: turnover ? rest : [], ...window };
+  const watchFrees = turnover ? verifyWatchFrees(otherProfiles(1), rest) : undefined;
+  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees };
+}
+
+/** @param {string[]} warmProfiles @param {string[]} countedProfiles */
+function verifyWatchFrees(warmProfiles, countedProfiles) {
+  // The clock's weak reference is freed by its tick (inlined in the thread closure in the probe).
+  // Startup also frees on that thread, so count only calls from the clock, not all its frees.
+  const clock = (/** @type {string} */ fn) => /\bcorten::watch::Clock>?::(?:start|tick)\b/.test(fn);
+  const frees = (/** @type {string[]} */ profiles) => profiles.reduce((sum, profile) => sum + (allocatorCalls(profile, clock).calls.free ?? 0), 0);
+  const counted = frees(countedProfiles);
+  if (counted !== COUNTED) {
+    const why = counted > COUNTED ? "warm-up cleanup inside the counted window" : "counted cleanup outside the counted window";
+    throw new Error(`not a count: ${counted} watch frees for ${COUNTED} requests on other threads (${why})`);
+  }
+  // Matching the second dump is not enough: extra and missing frees there could cancel.
+  const warm = frees(warmProfiles);
+  if (warm !== WARM) throw new Error(`not a count: ${warm} watch frees for ${WARM} warm-up requests on other threads (warm-up sweep not established before the counted window)`);
+  return { warm, counted };
 }

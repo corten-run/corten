@@ -13,8 +13,8 @@
 // a file a thread, `<out>.<part>-01` and `-02`, and `<out>-01` and `-02` when the server is
 // stopped. The thread that serves "ran" 1,000 instructions a request and 600 more, a hundred
 // million for a connection opened and ten million for one closed; the other thread ran what the
-// clock runs in a tick. In the switch configuration it forgets closed connections after one
-// second without a response, doing work and freeing one watch per connection.
+// clock runs in a tick. In the switch configuration a separate sweep timer forgets closed
+// connections, doing work and freeing one watch per connection.
 //
 // The server's resident memory is what it writes in `$STAND_IN/proc/<pid>/status`, which
 // run.test.mjs has idle.mjs read in place of /proc (stand-in-status.mjs): 10,240 kB and a 4 kB
@@ -38,6 +38,8 @@
 //   STAND_IN_SWEEP_LOG=1         emit ordinary stdout lines before the allocator reply
 //   STAND_IN_BAD_SWEEP=<n>        write an invalid observer frame before the nth valid reply
 //   STAND_IN_SWEEP_FRAME         split, eof, cr, missing, or oversized final observer reply
+//   STAND_IN_DELAY_WATCHES       hold warm or counted watches past their dump
+//   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
 import { once } from "node:events";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
@@ -87,6 +89,16 @@ function serve() {
   /** Milliseconds from the last answer to each explicit dump. @type {number[]} */
   const waits = [];
   let lastAnswer = 0;
+  let pending = 0;
+  let forgotten = 0;
+  if (out && configuration === "switch") {
+    setInterval(() => {
+      const delay = process.env.STAND_IN_DELAY_WATCHES;
+      if (delay && delay === ["warm", "counted"][parts.length]) return;
+      forgotten += pending;
+      pending = 0;
+    }, 100).unref();
+  }
   /** Writes what was done since the last dump: a part's files, or the files of the server's end. */
   function dump(end = false) {
     const n = parts.length + 1;
@@ -94,7 +106,6 @@ function serve() {
     const serving = part.requests * 1000 + 600 + part.opened * 100_000_000 + part.closed * 10_000_000;
     const wait = performance.now() - lastAnswer;
     if (!end) waits.push(wait);
-    const forgotten = configuration === "switch" && wait >= 1_000 ? part.closed : 0;
     const others = Number(process.env.STAND_IN_OTHERS ?? 243) + forgotten * 100;
     const mallocs = process.env.STAND_IN_FEWER_MALLOCS ? part.requests - 1 : part.requests * 16;
     // Without --compress-strings=no callgrind names a function by a number after its first use.
@@ -103,7 +114,9 @@ function serve() {
       count > 0 ? `cob=/usr/lib/libjemalloc.so.2\ncfn=${name}\ncalls=${count} 0\n1 ${count}\n` : "";
     const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ allocations, frees = 0) =>
       `# callgrind format\nversion: 1\ncreator: stand-in\npart: ${n}\nthread: ${thread}\nevents: Ir\nsummary: ${total}\n\nob=/stand-in/probe\nfn=serve\n` +
-      call(malloc, allocations) + call("free", frees) + `\ntotals: ${total}\n`;
+      call(malloc, allocations) + (thread === 2 && configuration === "switch" && n === 1 ? call("free", 4) : "") +
+      (frees > 0 ? `\nfn=std::sys::backtrace::__rust_begin_short_backtrace::<<corten::watch::Clock>::start::{closure#1}, ()>\n` + call("free", frees) : "") +
+      `\ntotals: ${total}\n`;
     const serves = Number(process.env.STAND_IN_THREAD ?? 1);
     if (out && options.includes("--separate-threads=yes")) {
       writeFileSync(`${out}${named}-01`, serves === 1 ? profile(1, serving, mallocs) : profile(1, 0, 0));
@@ -114,6 +127,7 @@ function serve() {
     }
     parts.push(part);
     part = fresh();
+    forgotten = 0;
     writeFileSync(join(/** @type {string} */ (state), "parts.json"), JSON.stringify(parts));
     writeFileSync(join(/** @type {string} */ (state), "waits.json"), JSON.stringify(waits));
   }
@@ -178,8 +192,9 @@ function serve() {
             ? `HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n${date}\r\n\x88\x00`
             : `HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n${date}\r\nok`;
           part.closed += 1;
+          pending += 1;
           release();
-          socket.end(response, "latin1");
+          socket.end(process.env.STAND_IN_BAD_TURNOVER ? "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n" : response, "latin1");
           return;
         }
         let body = bodies[configuration]?.[line];

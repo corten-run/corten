@@ -137,6 +137,9 @@ test("turnover answers distinguish HTTP framing from the exact post-101 bytes", 
     assert.match(String(check(head.replace("s3pPL", "A3pPL") + "\r\n\x88\x00")), /Sec-WebSocket-Accept/);
     assert.match(String(check(head + "sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n\x88\x00")), /duplicate Sec-WebSocket-Accept/);
     assert.match(String(check(head + "Content-Length: 2\r\n\r\n\x88\x00")), /cannot frame HTTP content/);
+    assert.match(String(check(head + "sEc-WeBsOcKeT-pRoToCoL: chat\r\n\r\n\x88\x00")), /unsolicited Sec-WebSocket-Protocol/);
+    assert.match(String(check(head + "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n\x88\x00")), /unsolicited Sec-WebSocket-Extensions/);
+    assert.match(String(check(head + "Sec-WebSocket-Extensions:\r\n\r\n\x88\x00")), /unsolicited Sec-WebSocket-Extensions/);
     for (const bytes of ["", "\x88", "\x88\x01", "\x88\x00x"]) assert.match(String(check(head + "\r\n" + bytes)), /not the body/);
   }
   for (const name of ["close", "close-own"]) {

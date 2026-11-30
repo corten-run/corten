@@ -90,15 +90,15 @@ async function count() {
       continue;
     }
     const turnover = cases[name]?.turnover;
-    const readings = windows.map(({ serving, seconds, others, threads }) => ({
-      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving }),
+    const readings = windows.map(({ serving, seconds, others, threads, watchFrees }) => ({
+      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees }),
     }));
     const counts = readings.map(({ instructions }) => Math.round(each(instructions, depth)));
     // The longest window, and the most the other threads ran in one, with how many they were.
     const seconds = Math.max(...windows.map((window) => window.seconds)).toFixed(1);
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
     const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
-    const split = turnover ? ` (serving + others per window: ${windows.map(({ serving, others }) => `${serving} + ${others}`).join(", ")})` : "";
+    const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
     console.log(values.json ? JSON.stringify(measured) : row([name, median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
   }
 }
@@ -139,10 +139,12 @@ async function allocations() {
     // Every case allocates for each request: fewer means the profile is not of the requests.
     if (allocations < sent(COUNTED, depth)) throw new Error(`${name}: the profile holds ${allocations} allocations for ${sent(COUNTED, depth)} requests`);
     const turnover = cases[name]?.turnover;
-    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others }) };
+    const { watchFrees } = window;
+    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees }) };
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
-    const split = turnover ? ` (allocations/frees a request: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)})` : "";
-    console.log(values.json ? JSON.stringify(measured) : name.padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
+    const split = turnover ? ` (allocations/frees a request: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; ${allocations % measured.requests} allocation calls left over in ${measured.requests} requests; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
+    const rate = turnover ? String(Math.floor(allocations / measured.requests)) : two(allocations);
+    console.log(values.json ? JSON.stringify(measured) : name.padEnd(width) + rate.padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
   }
 }
 
@@ -152,32 +154,45 @@ async function answers(/** @type {string} */ directory) {
   for (const name of names) {
     for (const suffix of ["http", "unsupported"]) rmSync(join(directory, `${name}.${suffix}`), { force: true });
   }
+  const failed = [];
   for (const name of names) {
-    const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
-    let probe;
     try {
-      probe = await start(binary, configuration, { cpu, port, hosts, own });
+      await capture(directory, name);
     } catch (error) {
-      if (!(error instanceof WithoutOwnHttp1)) throw error;
-      writeFileSync(join(directory, `${name}.unsupported`), `${error.message}\n`);
-      continue;
+      if (!cases[name]?.turnover) throw error;
+      // Still capture the remaining answers and capability refusals, even on a legacy base.
+      failed.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    try {
-      const destination = join(directory, `${name}.http`);
-      if (turnover) {
-        writeFileSync(destination, await sendEach(name, port, 3));
-      } else {
-        const connection = await connect(name, port);
-        if (name === "screen-json") {
-          connection.write(screenDocument(port));
-          const wrong = unexpectedScreenDocument(await connection.answer());
-          if (wrong) throw new Error(`screen-json document control: ${wrong}`);
-        }
-        writeFileSync(destination, await send(connection, name, 3));
-        await connection.close();
+  }
+  if (failed.length) throw new Error(`turnover captures failed:\n${failed.join("\n")}`);
+}
+
+/** @param {string} directory @param {string} name */
+async function capture(directory, name) {
+  const { configuration, hosts, own, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+  let probe;
+  try {
+    probe = await start(binary, configuration, { cpu, port, hosts, own });
+  } catch (error) {
+    if (!(error instanceof WithoutOwnHttp1)) throw error;
+    writeFileSync(join(directory, `${name}.unsupported`), `${error.message}\n`);
+    return;
+  }
+  try {
+    const destination = join(directory, `${name}.http`);
+    if (turnover) {
+      writeFileSync(destination, await sendEach(name, port, 3));
+    } else {
+      const connection = await connect(name, port);
+      if (name === "screen-json") {
+        connection.write(screenDocument(port));
+        const wrong = unexpectedScreenDocument(await connection.answer());
+        if (wrong) throw new Error(`screen-json document control: ${wrong}`);
       }
-    } finally {
-      await probe.stop();
+      writeFileSync(destination, await send(connection, name, 3));
+      await connection.close();
     }
+  } finally {
+    await probe.stop();
   }
 }

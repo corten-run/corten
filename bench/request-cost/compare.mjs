@@ -30,7 +30,8 @@
 // Without both checksums, or with two, the builds are compared as below.
 //
 // The rule: no case's instructions a request rise by more than +0.5% of base's, by the medians
-// the kit gives; no case's allocations rise, by the calls themselves; and no idle reading rises,
+// the kit gives; no case's allocations rise, by exact calls for kept connections and whole
+// allocations a request for turnover; and no idle reading rises,
 // by `idleRise` (figures.mjs): the median of head's three growths of allocator live bytes
 // is not above base's by more than the larger of base's
 // three span and four pages, over at least as many connections as the page has bytes. The figures a
@@ -57,7 +58,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { COUNTED, FLOOR_WORD, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
+import { COUNTED, FLOOR_WORD, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { Answers, cases, unexpected } from "./requests.mjs";
 
@@ -146,11 +147,12 @@ export function figure(text, expect) {
   if (found === null || typeof found !== "object" || Object.hasOwn(found, "unsupported") || Object.entries(expect).some(([key, value]) => found[key] !== value)) return null;
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
   const turnover = cases[String(expect.case)]?.turnover;
+  const swept = (/** @type {any} */ reading) => reading.watchFrees?.warm === WARM && reading.watchFrees?.counted === found.requests;
   if (expect.kind === "allocations") {
     const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
-    return sound && found.allocations >= found.requests ? found : null;
+    return sound && found.allocations >= found.requests && (!turnover || (swept(found) && found.others.frees >= found.requests)) ? found : null;
   }
   // An idle run's growth is its after less its before, stated as `grown` too, with the page size
   // it was read in: a run printed before they were has no figure, its growth not guessed from its
@@ -173,7 +175,7 @@ export function figure(text, expect) {
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
   const sound = windows.every(
     (window, at) => window && whole(window.instructions) && window.instructions >= found.requests && counts[at] === Math.round(window.instructions / found.requests) && Number.isFinite(window.seconds) && window.seconds >= 0 && whole(window.others) && whole(window.threads) &&
-      (!turnover || (whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others)),
+      (!turnover || (whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others && window.threads > 0 && swept(window))),
   );
   return sound ? found : null;
 }
@@ -435,7 +437,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
       if (!side) return "none";
       const seconds = Math.max(...side.windows.map((/** @type {any} */ window) => window.seconds)).toFixed(1);
       const most = side.windows.reduce((/** @type {any} */ most, /** @type {any} */ window) => (window.others > most.others ? window : most));
-      const parts = cases[name]?.turnover ? `; serving + others per window: ${side.windows.map((/** @type {any} */ w) => `${w.serving} + ${w.others}`).join(", ")}` : "";
+      const parts = cases[name]?.turnover ? `; serving + others per window; warm/count watch frees: ${side.windows.map((/** @type {any} */ w) => `${w.serving} + ${w.others}; ${w.watchFrees.warm}/${w.watchFrees.counted}`).join(", ")}` : "";
       return `${side.counts.join(" ")} (${seconds} s; others ${most.others} in ${most.threads}${parts})`;
     };
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
@@ -448,17 +450,24 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const allocations = namesOfCases.map((name) => {
     const [b, h] = figuresFor(`allocations-${name}.json`, `${code(name)}'s allocations`);
     const waived = waiveComparison(name, h !== null);
-    const each = (/** @type {any} */ side) => (side ? (side.allocations / side.requests).toFixed(2) : "none");
+    const turnover = cases[name]?.turnover;
+    const perRequest = (/** @type {any} */ side) => Math.floor(side.allocations / side.requests);
+    const each = (/** @type {any} */ side) => !side ? "none" : turnover ?
+      `${whole(perRequest(side))} + ${whole(side.allocations % side.requests)}/${whole(side.requests)}` : (side.allocations / side.requests).toFixed(2);
     const calls = (/** @type {any} */ side) => {
       if (!side) return "none";
-      const parts = cases[name]?.turnover ? ` (allocations/frees: serving ${whole(side.serving.allocations)}/${whole(side.serving.frees)}, others ${whole(side.others.allocations)}/${whole(side.others.frees)})` : "";
+      const parts = turnover ? ` (allocations/frees: serving ${whole(side.serving.allocations)}/${whole(side.serving.frees)}, others ${whole(side.others.allocations)}/${whole(side.others.frees)}; warm/count watch frees ${side.watchFrees.warm}/${side.watchFrees.counted})` : "";
       return `${whole(side.allocations)} and ${whole(side.frees)} frees${parts}`;
     };
     if (!b || !h) return [code(name), each(b), each(h), "", "", calls(b), calls(h), waived ? "not compared" : "no figure"];
-    // By the calls themselves, over the same requests: a rise the two places of a rate hide is a rise.
-    const more = h.allocations - b.allocations;
-    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations in ${whole(h.requests)} requests (${whole(b.allocations)} to ${whole(h.allocations)})`);
-    return [code(name), each(b), each(h), `${signed(more)} in ${whole(h.requests)}`, percent(b.allocations, h.allocations), calls(b), calls(h), more > 0 ? "rose" : ""];
+    // Retain exact totals for kept connections. Turnover reports every call but decides at
+    // whole allocations a request, so incidental capacity growth cannot decide the observed tie.
+    const before = turnover ? perRequest(b) : b.allocations;
+    const after = turnover ? perRequest(h) : h.allocations;
+    const more = after - before;
+    const difference = turnover ? "a request" : `in ${whole(h.requests)}`;
+    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference}${turnover ? "" : " requests"} (${whole(before)} to ${whole(after)})`);
+    return [code(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
   });
 
   // An idle reading is decided by its growths in bytes, not by the figures a connection, which

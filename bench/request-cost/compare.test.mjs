@@ -73,19 +73,20 @@ const figures = () => ({
 function printed(file, measured, page = 4_096) {
   const of = /** @type {Record<string, any>} */ (expect[file]);
   const turnover = cases[of.case]?.turnover;
+  const watchFrees = { warm: 240, counted: of.requests };
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others }) };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees }) };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
   if (of.kind === "allocations") {
     const [allocations, frees] = /** @type {[number, number]} */ (measured);
     const otherFrees = Math.min(1000, frees);
-    const split = turnover && { serving: { allocations, frees: frees - otherFrees }, others: { allocations: 0, frees: otherFrees } };
+    const split = turnover && { serving: { allocations, frees: frees - otherFrees }, others: { allocations: 0, frees: otherFrees }, watchFrees };
     return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
@@ -201,12 +202,21 @@ test("a figure is a run's whole JSON, of the run asked for: cut short, of anothe
   const turnoverCount = "count-switch.json";
   const counted = JSON.parse(printed(turnoverCount, [20_000, 20_000, 20_000]));
   assert.ok(figure(JSON.stringify(counted), /** @type {any} */ (expect[turnoverCount])));
+  for (const watchFrees of [undefined, { warm: 0, counted: 1000 }, { warm: 240, counted: 999 }, { warm: 240, counted: 1240 }]) {
+    const [first, ...rest] = counted.windows;
+    const wrong = { ...counted, windows: [{ ...first, watchFrees }, ...rest] };
+    assert.equal(figure(JSON.stringify(wrong), /** @type {any} */ (expect[turnoverCount])), null);
+  }
   delete counted.windows[0].serving;
   assert.equal(figure(JSON.stringify(counted), /** @type {any} */ (expect[turnoverCount])), null);
   const turnoverCalls = "allocations-switch.json";
   const split = JSON.parse(printed(turnoverCalls, [16_000, 15_000]));
   assert.ok(figure(JSON.stringify(split), /** @type {any} */ (expect[turnoverCalls])));
+  const unproven = { ...split };
+  delete unproven.watchFrees;
+  assert.equal(figure(JSON.stringify(unproven), /** @type {any} */ (expect[turnoverCalls])), null);
   split.others.frees -= 1;
+  split.serving.frees += 1;
   assert.equal(figure(JSON.stringify(split), /** @type {any} */ (expect[turnoverCalls])), null);
   // An idle run of 40 connections, of 5,000 from two addresses (`--addresses 2`), of another
   // case, of requests where none were to be sent, and one whose bytes are not its own growth
@@ -491,6 +501,30 @@ test("one case over the budget does not pass as counted, and the verdict names i
   const at16 = compare(deep.base, deep.head, { description: counting });
   assert.equal(at16.status, 1);
   assert.match(at16.markdown, /`text`, 16 at a time runs 48 more instructions a request than base's 9,500, over the budget of 47 \(\+0\.5%\)\. Read from the description: `Request path: counted`, at line 1\. By /);
+});
+
+test("turnover compares whole allocations per request and shows the remainder", (t) => {
+  const { base, head } = builds(t, (b, h) => {
+    b.allocations["close-own"] = [23_001, 23_000];
+    h.allocations["close-own"] = [23_002, 23_000];
+  });
+  for (const [b, h] of [[base, head], [head, base]]) {
+    const report = compare(b, h, { description: counting });
+    assert.equal(report.status, 0, report.markdown);
+    assert.match(report.markdown, /\| `close-own` \| 23 \+ [12]\/1,000 \| 23 \+ [12]\/1,000 \| 0 a request \|/);
+  }
+  writeFileSync(join(head, "allocations-close-own.json"), printed("allocations-close-own.json", [24_000, 23_000]));
+  const rise = compare(base, head, { description: counting });
+  assert.equal(rise.status, 1, rise.markdown);
+  assert.match(verdict(rise.markdown), /`close-own` makes 1 more allocations a request \(23 to 24\)/);
+  // The same one-call difference in a kept case still fails.
+  const kept = builds(t, (b, h) => {
+    b.allocations.get = [23_001, 23_000];
+    h.allocations.get = [23_002, 23_000];
+  });
+  const exact = compare(kept.base, kept.head, { description: counting });
+  assert.equal(exact.status, 1, exact.markdown);
+  assert.match(verdict(exact.markdown), /`get` makes 1 more allocations in 1,000 requests \(23,001 to 23,002\)/);
 });
 
 test("an allocation more does not pass, however few they are among the requests and however the instructions read", (t) => {

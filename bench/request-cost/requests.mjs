@@ -197,6 +197,8 @@ function checkAnswer(name, { body, encoding, type, turnover }, answer) {
     if (!one("connection:", "upgrade", true)) return "expected a single Connection: upgrade";
     if (!one("upgrade:", "websocket", true)) return "expected a single Upgrade: websocket";
     if (!one("sec-websocket-accept:", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")) return "wrong or duplicate Sec-WebSocket-Accept";
+    if (fieldValues(head, "sec-websocket-protocol:").length) return "unsolicited Sec-WebSocket-Protocol";
+    if (fieldValues(head, "sec-websocket-extensions:").length) return "unsolicited Sec-WebSocket-Extensions";
     if (fieldValues(head, "content-length:").length || fieldValues(head, "transfer-encoding:").length) return "a 101 cannot frame HTTP content";
   } else if (turnover === "close") {
     if (!one("connection:", "close", true)) return "expected a single Connection: close";

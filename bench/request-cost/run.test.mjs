@@ -162,6 +162,23 @@ test("reusing an answers directory cannot keep selected captures after a failed 
   assert.equal(existsSync(file("screen-json")), false);
 });
 
+test("a failed turnover capture leaves fresh kept captures and switch-on refusals", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const at = (/** @type {string} */ file) => join(directory, file);
+  for (const file of ["switch.http", "get.http", "get-own.http", "switch-own.http"]) writeFileSync(at(file), "stale");
+  const run = await running("count.mjs", ["--answers", directory, "--cases", "switch,get,get-own,switch-own"],
+    { STAND_IN_BAD_TURNOVER: "1", STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /switch: not a 101/);
+  assert.equal(unexpected("get", readFileSync(at("get.http"))), null);
+  for (const name of ["get-own", "switch-own"]) {
+    assert.equal(readFileSync(at(`${name}.unsupported`), "utf8"),
+      "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1\n");
+  }
+  assert.deepEqual(readdirSync(directory).sort(), ["get-own.unsupported", "get.http", "switch-own.unsupported"]);
+});
+
 test("probe startup leaves no readiness timer after READY or an early child exit", { skip }, () => {
   const stand = standIns();
   try {
@@ -229,6 +246,7 @@ test("turnover counts one opened and closed connection per request and keeps war
   assert.equal(started.PROBE_OWN_HTTP1, "1");
   assert.equal(window.serving, 110_001_000_600);
   assert.deepEqual([window.others, window.threads], [100_243, 1]);
+  assert.deepEqual(window.watchFrees, { warm: 240, counted: 1000 });
   assert.equal(waits.length, 2);
   assert.ok(waits.every((wait) => wait >= 1_200), `turnover dump waits: ${waits} ms`);
   assert.deepEqual(parts, [
@@ -239,12 +257,27 @@ test("turnover counts one opened and closed connection per request and keeps war
   assert.deepEqual(connections, Array.from({ length: 1240 }, () => [sent("switch-own", Number(started.port))]));
 });
 
+for (const [phase, why] of /** @type {const} */ ([
+  ["warm", /1240 watch frees for 1000 requests.*warm-up cleanup inside the counted window/],
+  ["counted", /0 watch frees for 1000 requests.*counted cleanup outside the counted window/],
+])) {
+  test(`turnover refuses a late ${phase} sweep in either kind of reading`, { skip }, async () => {
+    for (const options of [["--reps", "1"], ["--allocations"]]) {
+      const run = await running("count.mjs", ["--cases", "close", "--json", ...options], { STAND_IN_DELAY_WATCHES: phase });
+      assert.equal(run.status, 1, run.stderr || run.stdout);
+      assert.match(run.stderr, why);
+      assert.equal(run.stdout, "");
+    }
+  });
+}
+
 test("turnover figures include the other threads' instructions, allocations and frees", { skip }, async () => {
   const asked = { STAND_IN_THIRD: "50000" };
   const run = await running("count.mjs", ["--cases", "close", "--json", "--reps", "1"], asked);
   assert.equal(run.status, 0, run.stderr);
-  const { windows: [{ instructions, serving, others, threads }], counts, median } = JSON.parse(run.stdout);
+  const { windows: [{ instructions, serving, others, threads, watchFrees }], counts, median } = JSON.parse(run.stdout);
   assert.deepEqual([instructions, serving, others, threads], [110_001_150_843, 110_001_000_600, 150_243, 2]);
+  assert.deepEqual(watchFrees, { warm: 240, counted: 1000 });
   assert.deepEqual([counts, median], [[110_001_151], 110_001_151]);
 
   const calls = await running("count.mjs", ["--cases", "close", "--json", "--allocations"], asked);
@@ -252,6 +285,7 @@ test("turnover figures include the other threads' instructions, allocations and 
   assert.deepEqual(JSON.parse(calls.stdout), {
     kind: "allocations", case: "close", depth: 1, requests: 1000, allocations: 17_000, frees: 1000,
     calls: { malloc: 17_000, free: 1000 }, serving: { allocations: 16_000, frees: 0 }, others: { allocations: 1000, frees: 1000 },
+    watchFrees: { warm: 240, counted: 1000 },
   });
 
   await assert.rejects(counting("get", 1, { ...asked, STAND_IN_OTHERS: "100243" }), /not a count: 2 other threads ran 150243 instructions/);
@@ -637,6 +671,9 @@ test("an option that would give a figure of something else is refused before any
   refused("count.mjs", ["--answers", "answers", "--depth", "2"], /--answers sends its requests one at a time/);
   refused("count.mjs", ["--answers", "answers", "--json"], /--json is of a count/);
   refused("count.mjs", ["--cases", "get,pages"], /no case "pages"/);
+  for (const name of ["switch", "close"]) {
+    refused("idle.mjs", ["--case", name], new RegExp(`${name} closes after one request; it cannot measure an idle connection`));
+  }
   refused("idle.mjs", ["--silent", "--requests", "3"], /--silent sends nothing/);
   refused("idle.mjs", ["--addresses", "255"], /--addresses takes at most 254/);
 });
