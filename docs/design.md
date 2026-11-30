@@ -12086,12 +12086,11 @@ rules something out.
     just over a quarter of the budget. The clock freed all watches in every window; the spread
     was in serving-thread work, including I/O readiness and timer polling. That met the
     condition below on repeats of one binary, and it is decided here: a turnover row keeps the
-    same budget, read on the median of its three windows as every row is. Those medians were at
-    most 12 instructions apart (0.05%) between separate runs of one binary, so a rise of 0.5%
-    is still not the count's own noise; what is given up is a single turnover window resolving
-    the budget, which
+    same budget, read on the median of its three windows as every row is. The same-binary
+    and separate-build readings under Stands on are observations, not bounds. What is given up
+    is a single turnover window resolving the budget, which
     [#2430 Single windows of the request-cost kit's turnover cases repeat to about 0.13%, wider than a quarter of the budget](https://github.com/corten-run/corten/issues/2430)
-    is for. These measurements do not bound turnover repeatability. The budget is not well over
+    is for. The budget is not well over
     what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
     the build directory (`get` 19,019 against 18,987, 0.17%), which building both sides in one
@@ -12451,7 +12450,16 @@ rules something out.
     12,288, given by two descriptions of another host and not read from a log; the
     default band and the estimate of a reading across placements, which are
     [design Choice 72](#choice-placement-runs)'s; and the trend's first run, one run under the
-    tag `evidence/trend-2026-11-26`, every workload read and both A/As resolved); reasoned (a bound inside the default band does
+    tag `evidence/trend-2026-11-26`, every workload read and both A/As resolved); measured
+    ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
+    one local run of the four turnover rows of the hosted plan, three instruction windows a row
+    on each side, one checksum on `fa9146420`. The two sides' medians differed by 8, 6, 2 and 10
+    instructions a request for `switch`, `switch-own`, `close` and `close-own`, respectively, at
+    most 0.039%. Five more `close-own` windows on that binary spanned 0.052%. The earlier two
+    separate builds of `304b5841d`, also three windows a row in each run, differed by up to 17
+    instructions in `switch-own` (0.04% in that row), within the build-directory differences
+    already observed above. The separate builds were not shown to be one binary. These are
+    observed repeats on those setups, not bounds); reasoned (a bound inside the default band does
     not decide, so for a change this small the only cycles reading was across placements; a
     kept-connection count of one binary repeated within 4 in 18,987, so a rise of 0.5% is not
     that repeat spread, which says nothing of two commits (the bet above); callgrind counts
@@ -12532,8 +12540,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-11-29, the turnover spread and clock cleanup with the kit at `11b3ad5d0`
-    in the local Linux runs above; 2026-11-28, the measured-way rules at `d3630d9d9` compared with
+    Last checked: 2026-11-29, the turnover repeatability and clock cleanup with the kit at
+    `0be36e6a8` in the local Linux runs above, and the separate-build evidence from the earlier
+    measurements with the kit at `11b3ad5d0`; 2026-11-28, the measured-way rules at `d3630d9d9` compared with
     the affected refusal and ordinary control evidence reported in
     [#2358 Drop a refused error page's ETag when the request observed a submit key](https://github.com/corten-run/corten/pull/2358)
     (not a cycle measurement); 2026-11-25, the kit's page read at `3eb752d8e` for its repeats and its builds
