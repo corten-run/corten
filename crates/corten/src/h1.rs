@@ -1495,7 +1495,7 @@ where
         let mut first = true;
         // How many requests have been answered since the task last waited.
         let mut turn = 0;
-        'requests: loop {
+        let next = 'requests: loop {
             // Asked before a head is read, as hyper asks, and not with the request in hand: what is
             // held across a wait is held by every connection, in this future.
             if poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
@@ -1516,7 +1516,7 @@ where
                             conn.close().await;
                             return None;
                         }
-                        break 'requests;
+                        break 'requests Next::Hyper(service);
                     }
                     Err(Instead::Refused(refusal)) => {
                         conn.refuse(refusal).await;
@@ -1568,7 +1568,9 @@ where
                 // Never poll the HTTP reader again after writing this head. Release the work only
                 // after the same watched IO has finished flushing it (and all earlier answers).
                 conn.send().await.ok()?;
-                break 'requests;
+                // Only a committed upgrade is left here: a CONNECT is answered 501 or as HTTP.
+                let Some(SwitchRequest::Upgrade(offer)) = conn.switch.take() else { return None };
+                break 'requests Next::Switch(offer);
             }
             if coding != Coding::Length(0) {
                 let mut ahead = None;
@@ -1643,13 +1645,6 @@ where
                 }
                 return None;
             }
-        }
-        let next = match conn.switch {
-            Some(SwitchRequest::Upgrade(offer)) => Next::Switch(offer),
-            // Answered 501 or as HTTP, a CONNECT never ends the loop here; were one to, the
-            // connection closes rather than the task panicking.
-            Some(SwitchRequest::Connect) => return None,
-            None => Next::Hyper(service),
         };
         Some((conn.io, conn.inbox.rest(), next))
     };
