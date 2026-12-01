@@ -116,6 +116,54 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
   return result;
 }
 
+// Only the registrations already observed on the initial document may follow
+// its destruction proof. A Marketplace scope change is a different retirement.
+function initialDocumentResources(rows, actions) {
+  const initial = rows[0].resources, first = rows[0];
+  if (!initial?.realm || !initial.scope || first.action.kind !== "initial" || first.dom?.scope !== initial.scope) return;
+  const replaced = rows.findIndex((row) => row.resources?.realm !== initial.realm);
+  if (replaced < 1 || !actions.includes(rows[replaced].action.id)
+    || rows.slice(replaced).some((row) => [row.resources, row.resourcesAtDOM].some((sample) => sample?.realm === initial.realm))) return;
+  const prefix = rows.slice(0, replaced);
+  if (prefix.some((row) => row.retired)) return;
+  const samples = prefix.flatMap((row) => [row.resourcesAtDOM, row.resources]);
+  const kinds = ["document", "window", "navigation", "document-element", "connected-element"];
+  const positiveId = (n) => Number.isSafeInteger(n) && n > 0;
+  const observers = new Set(), targets = new Map();
+  let active, previousAt = first.dispatchStartedAt;
+  for (const sample of samples) {
+    const counts = sample?.unattributed, details = sample?.unattributedDetails;
+    if (!sameScope(sample, initial) || sample.scriptExecutionEnabled !== true || !sample.observer || observers.has(sample.observer)
+      || !ordered(previousAt, sample.at) || sample.document?.path !== first.action.path || !isDeepStrictEqual(sample.document, initial.document)
+      || sample.unsupported?.length !== 0 || sample.scopes?.length !== 1
+      || sample.scopes[0].scope !== initial.scope || sample.scopes[0].connected !== true
+      || !counts || Object.keys(counts).length !== keys.length || keys.some((k) => !Number.isSafeInteger(counts[k]) || counts[k] < 0)
+      || counts.timers || counts.pendingTasks || counts.connections || !Array.isArray(details)
+      || details.length !== counts.listeners + counts.subscriptions) return;
+    previousAt = sample.at;
+    observers.add(sample.observer);
+    const registrations = new Map();
+    let listeners = 0;
+    for (const detail of details) {
+      if (!Array.isArray(detail?.documentTarget) || detail.documentTarget.length !== 3) return;
+      const [registration, target, type] = detail.documentTarget;
+      if (!positiveId(registration) || !positiveId(target) || registrations.has(registration)
+        || !kinds.includes(type) || (detail.kind !== "listeners" && !(detail.kind === "subscriptions" && type === "document-element"))
+        || (targets.has(target) && targets.get(target) !== type)) return;
+      if (type !== "connected-element" && !targets.has(target) && [...targets.values()].includes(type)) return;
+      targets.set(target, type);
+      const identity = [detail.kind, target, type];
+      if (active && !isDeepStrictEqual(active.get(registration), identity)) return;
+      registrations.set(registration, identity);
+      if (detail.kind === "listeners") listeners++;
+    }
+    if (listeners !== counts.listeners) return;
+    active = registrations;
+  }
+  const accepted = prefix.filter((row) => !empty(row.resources.unattributed)).map((row) => row.action.id);
+  if (accepted.length) return accepted;
+}
+
 // JS actions may replace only a root or may replace the whole document. Do not
 // classify their requests with the no-JS rules or claim zeros for dead realms.
 export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, actionTimeoutMs }) {
@@ -204,6 +252,8 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
     need(upstream.outcome === "reconciled", upstream.reasons.join("; "));
     need(ordered(b.endedAt, e.upstreamLedger.terminal.startedAt, e.upstreamLedger.terminal.finishedAt, e.requestLedgerEndedAt),
       "Final upstream observation does not cover JS replacement");
+    const initial = initialDocumentResources(rows, actions);
+    if (initial) proof.initialDocumentResources = initial;
     return proof;
   } catch (error) { return { ...unavailable, reason: error.message }; }
 }

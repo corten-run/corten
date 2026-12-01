@@ -232,7 +232,6 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       }
       if (row.retired?.owned === null && !row.platformRetirement) evidence.gaps.push(row.retired.reason);
       if (row.retired?.owned && Object.values(row.retired.owned).some(Boolean)) row.lifecycleFailures.push("Retired native page still owns browser resources");
-      if (Object.values(row.resources.unattributed).some(Boolean)) evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");
       if (row.resources.unsupported.length) evidence.gaps.push(...row.resources.unsupported);
       previousResources = row.resources;
       try { await network.settle(offset, deadline, Boolean(step.input)); }
@@ -350,6 +349,9 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
+  if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
+    && !evidence.jsDocumentNavigationProof?.initialDocumentResources?.includes(row.action.id)))
+    evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");
   evidence.gaps = [...new Set(evidence.gaps)];
   result.qualificationPassed = !evidence.failures.length && !evidence.gaps.length
     && cleanupObserved(evidence);
