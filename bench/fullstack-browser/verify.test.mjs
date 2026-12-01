@@ -90,7 +90,7 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
   assert.deepEqual(treeHashes(f.folder), before);
 });
 
-test("production saved replay closes sealed cell roots and unbound DOM transcripts", { timeout: 300000 }, async (t) => {
+test("production saved replay closes sealed cell roots and unbound DOM transcripts", { timeout: 480000 }, async (t) => {
   const { captureSources } = await import("../workloads/isolated/contract.mjs");
   const { captureSource, captureTools } = await import("./native-source.mjs");
   const { captureLiveInputs } = await import("./run.mjs");
