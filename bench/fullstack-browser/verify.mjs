@@ -50,7 +50,7 @@ function localPath(value) {
   return value;
 }
 
-export function savedFiles(folder, native = false) {
+function savedFiles(folder, native = false) {
   localPath(folder);
   const root = resolve(repo, folder), entries = new Map();
   const identity = (s) => [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs, s.nlink];
@@ -1118,7 +1118,7 @@ async function validateNativeV2(input) {
   return result;
 }
 
-export function replaySaved(input = {}, nativeProof = null) {
+function replaySaved(input = {}, nativeProof = null) {
   const result = { schema: "native-browser-saved-validation/v1", outcome: "invalid", qualificationPassed: false, readyForLoad: false, invalid: [], blocked: [], inventory: null, cells: [] };
   const block = (reason) => { if (!result.blocked.includes(reason)) result.blocked.push(reason); };
   try {

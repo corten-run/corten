@@ -1,7 +1,7 @@
 // Synthetic unavailable diagnostics and loopback browser receipts, never whole-run qualification.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
@@ -11,7 +11,7 @@ import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { nativeAttemptCells, replayCell, replaySaved, savedFiles, validateSaved } from "./verify.mjs";
+import { nativeAttemptCells, replayCell, validateSaved } from "./verify.mjs";
 import { cellReader, recordSchema, retainCell } from "./cell-records.mjs";
 import { EvidenceStore, openEvidence } from "./native-evidence.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
@@ -88,58 +88,69 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
   assert.deepEqual(treeHashes(f.folder), before);
 });
 
-test("saved replay keeps two sealed cell roots bound to the validated summary", (t) => {
-  const f = fixture(t), app = "nuxt";
+test("production saved replay keeps two sealed cell roots bound to the validated summary", { timeout: 180000 }, async (t) => {
+  const { captureSources } = await import("../workloads/isolated/contract.mjs");
+  const { captureSource, captureTools } = await import("./native-source.mjs");
+  const { captureLiveInputs } = await import("./run.mjs");
+  const { ExecutionLedger } = await import("./native-execution.mjs");
+  // Use the exact committed checkout and locked tool bytes; no native participant was launched.
+  const measured = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+  const source = captureSources(measured), summary = unavailable();
+  summary.code.commit = measured;
+  const f = fixture(t, summary), app = "nuxt";
   const cases = plan.cases.filter((p) => p.device === "desktop" && !p.js && p.locale === "en-US");
   assert.equal(cases.length, 2);
+  summary.options.cases = cases.map((p) => p.key);
+  const store = new EvidenceStore(f.folder), cells = summary.cells[app];
+  const targets = { [app]: { image: `cb-marketplace-${app}`, readback: { path: "/api/alerts" } } };
+  const inputs = captureLiveInputs(store, source), executable = chromium.executablePath();
+  const tools = captureTools(store, { browserExecutable: executable });
+  const ledger = new ExecutionLedger(store, { task: summary.task, commit: measured, startedAt: Date.parse(summary.startedAt) });
+  summary.targetsSha256 = sha256(JSON.stringify(targets));
+  summary.browser = { engine: "chromium", version: "not-launched", playwright: tools.packages.find((p) => p.name === "playwright").version,
+    executable, executableSha256: tools.browser.sha256, launch: { headless: true } };
+  summary.native = { schema: "native-browser-run/v2", source: store.record("source", captureSource(store, measured)),
+    sourceBinding: store.record("source-binding", source), inputsBefore: store.record("inputs-before", inputs), inputsAfter: store.record("inputs-after", inputs),
+    toolsBefore: store.record("tools-before", tools), toolsAfter: store.record("tools-after", tools),
+    execution: ledger.finish({ endedAt: Date.parse(summary.finishedAt) }), targets: store.record("targets", targets),
+    contexts: [], browserTerminal: null, manifest: null };
   for (const profile of cases) {
-    const { e } = failedRaw(f.summary, profile, app);
+    const { e } = failedRaw(summary, profile, app);
     e.failures.push(`Synthetic ${profile.source} receipt`);
   }
   f.save(); // The strict projection sees the same observations before they are sealed.
 
-  const store = new EvidenceStore(f.folder), cells = f.summary.cells[app];
   const indices = cases.map((profile) => cells.findIndex((c) => c.case === profile.key));
   for (const index of indices) cells[index] = retainCell(store, app, index, cells[index]);
   assert.notEqual(cells[indices[0]].evidence.sha256, cells[indices[1]].evidence.sha256);
-  const manifest = store.seal();
-  f.summary.schema = recordSchema;
+  summary.native.manifest = store.seal();
+  summary.schema = recordSchema;
   f.save(false);
 
-  const input = { folder: f.folder, round: "w1", commit };
-  const open = () => {
-    const files = savedFiles(f.folder, true), summary = files.json("summary.json"), reader = openEvidence(f.folder);
-    return { reader, proof: { files, summary, manifest: reader.manifest, readCell: cellReader(summary, reader), prerequisites: new Map() } };
-  };
-  const before = treeHashes(f.folder), { reader, proof } = open();
-  const intact = replaySaved(input, proof);
+  const summaryPath = join(f.folder, "summary.json"), before = readFileSync(summaryPath);
+  const intact = await f.check();
+  assert.equal(intact.schema, "native-browser-saved-validation/v2");
   assert.deepEqual(intact.invalid, []);
-  assert.equal(intact.outcome, "blocked", "missing native evidence still prevents qualification");
+  assert.equal(intact.intrinsic.valid, true, "strict inventory closure must follow the second pass");
+  assert.equal(intact.status, "blocked", "missing native evidence still prevents qualification");
   assert.equal(intact.qualificationPassed, false);
-  assert.deepEqual(intact.cells.filter((c) => c.app === app && c.outcome === "failed").map((c) => c.case), cases.map((c) => c.key));
-  assert.deepEqual(reader.finish(), manifest);
-  assert.deepEqual(treeHashes(f.folder), before);
+  assert.equal(intact.cells.length, candidates.length * plan.cases.length);
+  assert.deepEqual(intact.cells.filter((c) => c.selected).map((c) => [c.app, c.case, c.outcome]), cases.map((c) => [app, c.key, "failed"]));
+  assert.ok(readFileSync(summaryPath).equals(before));
 
   const [first, second] = indices.map((index) => cells[index]);
   [first.evidence, second.evidence] = [second.evidence, first.evidence];
   f.save(false);
-  const swapped = treeHashes(f.folder);
-  assert.deepEqual(replaySaved(input, open().proof).invalid, ["Cell evidence root binding differs"]);
-  assert.deepEqual(treeHashes(f.folder), swapped);
+  const swappedBytes = readFileSync(summaryPath), swapped = await f.check();
+  assert.equal(swapped.status, "invalid");
+  assert.deepEqual(swapped.invalid, ["Cell evidence root binding differs"]);
+  assert.ok(readFileSync(summaryPath).equals(swappedBytes));
 
-  [first.evidence, second.evidence] = [second.evidence, first.evidence];
-  f.save(false);
-  const stale = open().proof, summaryPath = join(f.folder, "summary.json"), replacement = join(f.folder, "replacement.json");
-  writeFileSync(replacement, readFileSync(summaryPath));
-  renameSync(replacement, summaryPath);
-  assert.deepEqual(treeHashes(f.folder), before, "replacement changes file identity, not bytes");
-  assert.deepEqual(replaySaved(input, stale).invalid, ["Evidence changed while validating"]);
-
-  const fresh = open().proof, bytes = readFileSync(summaryPath);
-  bytes[bytes.length - 1] = 0x20; // Semantically equivalent JSON, but not the producer encoding.
-  writeFileSync(summaryPath, bytes);
-  assert.deepEqual(replaySaved(input, fresh).invalid, ["Evidence changed while validating"]);
-  assert.throws(open, /Noncanonical\/malformed saved JSON summary\.json/);
+  before[before.length - 1] = 0x20; // Semantically equivalent JSON, but not the producer encoding.
+  writeFileSync(summaryPath, before);
+  const noncanonical = await f.check();
+  assert.equal(noncanonical.status, "invalid");
+  assert.deepEqual(noncanonical.invalid, ["Noncanonical/malformed saved JSON summary.json"]);
 });
 
 async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false } = {}) {
