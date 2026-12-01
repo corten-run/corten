@@ -2868,6 +2868,14 @@ fn equal_cuts_after_a_complete_refusal_date_survive_a_clock_tick() {
         assert!(!compare(&wire(&format!("{next}!")), true));
         assert!(!compare(&right.replace("content-length: 0", "content-length: 1"), true));
     }
+    let capture = |wire: &str| capture_refusal(wire.len(), wire.as_bytes(), true, true);
+    let (original, x) = capture(&wire(first));
+    let (longer, y) = capture(&wire(&format!("{next}\r")));
+    assert_eq!((x, y), (Some(29), Some(30)));
+    assert!(!same_dated_cut(&original, x, &longer, y));
+    let (changed, y) = capture(&wire(next).replacen("200 OK", "202 OK", 1));
+    assert_eq!(y, x);
+    assert!(!same_dated_cut(&original, x, &changed, y));
     let partial = wire(&next[..28]);
     assert_eq!(cut_refusal_date(partial.as_bytes()), None, "a partial value still needs an earlier witness");
 }
