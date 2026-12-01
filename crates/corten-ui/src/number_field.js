@@ -93,7 +93,7 @@ export function key(event, inputs) {
   if (input.step === "any") return;
   if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10, wide);
   else if (event.key === "Home" && input.min !== "") set(input, input.min, wide);
-  else if (event.key === "End" && input.max !== "") set(input, input.max, wide);
+  else if (event.key === "End" && input.max !== "") set(input, input.max, wide, true);
   else return;
   event.preventDefault();
 }
@@ -151,8 +151,11 @@ function step(input, by, wide) {
   return stepped(input, before);
 }
 
-/** @param {HTMLInputElement} input @param {string} value @param {boolean} wide */
-function set(input, value, wide) {
+/**
+ * @param {HTMLInputElement} input @param {string} value @param {boolean} wide
+ * @param {boolean} [roundToStep] End keeps its existing maximum formatting.
+ */
+function set(input, value, wide, roundToStep = false) {
   if (input.disabled || input.readOnly) return;
   const before = input.value;
   if (wide) {
@@ -160,6 +163,8 @@ function set(input, value, wide) {
     if (bound !== undefined) return selectWhole(input, before, whole(before), bound);
   }
   input.value = value;
+  // The minimum is the grid's origin, not a value to round to the step's precision.
+  if (!roundToStep) return stepped(input, before);
   if (input.value !== "" && input.step !== "any") {
     input.value = Number(input.value).toFixed((input.step.split(".")[1] ?? "").length);
   }

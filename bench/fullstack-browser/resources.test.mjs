@@ -7,6 +7,35 @@ import { chromium } from "@playwright/test";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { observeNetwork } from "./observe.mjs";
 
+test("only connected exact document targets carry identity at the next resource checkpoint", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
+    const page = await context.newPage();
+    await page.goto("data:text/html,<header></header><article class=marketplace></article>");
+    const read = () => page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+    await page.evaluate(() => {
+      window.shell = document.querySelector("header");
+      window.shell.addEventListener("shell-control", () => {});
+    });
+    const first = await read();
+    assert.equal(first.unattributed.listeners, 1);
+    assert.equal(first.unattributedDetails[0].documentTarget[2], "connected-element");
+    await page.evaluate(() => {
+      window.shell.remove(); // Held strongly; the live registration must not disappear.
+      document.addEventListener("new-document-control", () => {});
+    });
+    const later = await read();
+    assert.equal(later.realm, first.realm);
+    assert.equal(later.unattributed.listeners, 2);
+    assert.equal(later.unattributedDetails[0].documentTarget, undefined);
+    const [registration, target, kind] = later.unattributedDetails[1].documentTarget;
+    assert.notEqual(registration, first.unattributedDetails[0].documentTarget[0]);
+    assert.notEqual(target, first.unattributedDetails[0].documentTarget[1]);
+    assert.equal(kind, "document");
+  } finally { await browser.close(); }
+});
+
 test("cleanup snapshots the retired scope after observing native detachment", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
   try {
