@@ -151,8 +151,25 @@ test("built native routes: complete SSR, form POSTs, exact JSON, statuses and so
         assert.equal(rows(result.body, "data-listing-id").length, 0);
         assert.ok(section(result.body, "summary").includes("Noch keine Angebote"));
         assert.equal((await get("/marketplace/es-ES/item_1")).response.status, 400);
-        assert.equal((await get("/marketplace/en-US/missing")).response.status, 404);
-        assert.equal((await get("/api/marketplace/missing")).response.status, 404);
+        result = await get("/marketplace/es-ES/item_missing");
+        assert.equal(result.response.status, 400);
+        assert.equal(result.body, "Unsupported locale");
+        const missingPath = "/marketplace/en-US/item_missing";
+        result = await get(missingPath, {
+          method: "POST", headers: { Origin: base }, body: new URLSearchParams({ email: "person@example.test", target_price: "1" }),
+        });
+        assert.equal(result.response.status, 404);
+        assert.match(result.response.headers.get("content-type"), /^text\/plain\b/);
+        assert.equal(result.body, "Not found");
+        result = await get("/api/marketplace/item_missing");
+        assert.equal(result.response.status, 404);
+        assert.match(result.response.headers.get("content-type"), /^application\/json\b/);
+        assert.deepEqual(JSON.parse(result.body), { error: "not found" });
+        result = await get(missingPath);
+        assert.equal(result.response.status, 404);
+        assert.match(result.response.headers.get("content-type"), /^text\/html\b/, "missing item must render HTML");
+        assert.match(result.body, /<h1[^>]*>Not found<\/h1>/);
+        assert.doesNotMatch(result.body, /<article\b[^>]*class="marketplace"/);
         assert.equal((await get("/marketplace.css")).response.status, 200);
         result = await get("/catalog/record_1");
         assert.equal(result.response.status, 200);
