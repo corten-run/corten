@@ -409,7 +409,7 @@ for (const [mode, outcome] of [["prepare", "anchored"], ["prepare", "unanchored"
 
 for (const outcome of ["unchanged", "admitted", "parent", "unanchored", "wrong-prior-image", "wrong-next-image",
   "gone", "pid-changed", "start-changed", "cgroup-changed", "no-budget", "overslept", "late", "hash-overrun", "next-image-unreadable",
-  "parent-gone", "reparented", "mixed-open", "same-bytes", "old-mutated", "also-renamed"]) {
+  "parent-gone", "parent-deadline", "reparented", "retry-unavailable", "mixed-open", "same-bytes", "old-mutated", "also-renamed"]) {
   test(`JSON timing inline executable successor: ${outcome}`, async (t) => {
     let faults = 0, attempts = 0, switched = false;
     const f = await fixture(t, [], false, () => faults++, 0, false, "timing");
@@ -422,13 +422,13 @@ for (const outcome of ["unchanged", "admitted", "parent", "unanchored", "wrong-p
       });
       syncBuiltinESMExports();
     }
-    const leader = 4242, forked = ["parent", "parent-gone", "reparented", "unanchored"].includes(outcome);
+    const leader = 4242, forked = ["parent", "parent-gone", "parent-deadline", "reparented", "unanchored"].includes(outcome);
     const pid = forked ? 5000 : leader, at = `/proc/${pid}`, scope = `/sys/fs/cgroup${f.scope}`;
     if (forked) f.members.push(pid);
     if (outcome === "cgroup-changed") f.children = ["moving"];
     if (outcome === "wrong-prior-image") f.thirdExecutable = true;
     if (outcome === "same-bytes") f.mutateImage("new", "original executable");
-    if (outcome === "overslept") f.retryOversleep = 1000;
+    if (["overslept", "parent-deadline"].includes(outcome)) f.retryOversleep = 1000;
     f.clock += 100;
     f.override = (path, op) => {
       if (path === `${scope}/cpu.stat` && ++attempts === 2) {
@@ -444,22 +444,24 @@ for (const outcome of ["unchanged", "admitted", "parent", "unanchored", "wrong-p
       if (path === `${at}/stat`) {
         if (forked) return stat(pid, "node", pid * 10, outcome === "unanchored" || (attempts === 2 && outcome === "reparented") ? 1 : leader);
         if (attempts === 2 && outcome === "start-changed") return stat(pid, "node", 99999);
-        if (switched && outcome === "also-renamed") return stat(pid, "different-name");
+        if (switched && outcome === "also-renamed") return stat(pid, "PRIVATE_RENAMED_PROCESS");
       }
       if (path === `${at}/exe` && op === "open" && attempts === 2 && outcome === "next-image-unreadable") throw missing();
       if (path === `${at}/exe` && op === "stat" && outcome === "mixed-open" && !switched) {
         switched = true; f.nextPid = pid; // A hash from the opened file must not be paired with this stat.
       }
+      if (path === `${at}/cmdline` && attempts === 2 && outcome === "retry-unavailable") f.thirdExecutable = true;
       if (path === `${at}/cmdline` && !switched && outcome !== "unchanged") {
         switched = true; f.thirdExecutable = false; f.nextPid = pid;
         if (outcome === "no-budget") f.clock += 1000;
         if (outcome === "old-mutated") f.mutateImage("old", "mutated and longer");
+        return Buffer.from("/PRIVATE_EXECUTABLE_PATH\0PRIVATE_ARGUMENT\0");
       }
     };
     await f.tick();
     const accepted = ["unchanged", "admitted", "parent"].includes(outcome);
     assert.equal(faults, accepted ? 0 : 1);
-    assert.equal(attempts, ["unchanged", "unanchored", "wrong-prior-image", "no-budget", "overslept", "mixed-open",
+    assert.equal(attempts, ["unchanged", "unanchored", "wrong-prior-image", "no-budget", "overslept", "parent-deadline", "mixed-open",
       "same-bytes", "old-mutated", "also-renamed"].includes(outcome) ? 1 : 2);
     if (outcome === "late") assert.equal(retryReads, 0, "do not start hashing after the retry deadline");
     if (outcome === "hash-overrun") assert.equal(retryReads, 1, "do not start another read after one overruns");
@@ -468,10 +470,36 @@ for (const outcome of ["unchanged", "admitted", "parent", "unanchored", "wrong-p
       f.override = () => {}; f.members = [leader]; await f.tick();
       assert.equal(f.samples().length, 3, "a failed split lookup must not poison a later coherent read");
     }
-    const replay = await f.finish();
+    const faultAt = f.clock, replay = await f.finish();
     assert.equal(replay.status, accepted ? "verified" : "blocked");
     assert.equal(f.terminal.empty, true);
     assert.equal(f.terminal.observerFailures.count, accepted ? 0 : 1);
+    if (accepted) assert.deepEqual(f.terminal.observerFailures, { count: 0, first: null, last: null });
+    const diagnostic = {
+      unanchored: ["no-anchor", null, 0], "wrong-prior-image": ["no-anchor", null, 0],
+      "same-bytes": ["same-bytes", null, 0], "also-renamed": ["name-changed", null, 0],
+      "no-budget": ["retry-deadline", "process", 1000], overslept: ["retry-deadline", "process", 1001],
+      late: ["retry-deadline", "process", 1001], "hash-overrun": ["retry-deadline", "process", 1001],
+      "parent-deadline": ["retry-deadline", "parent", 1001], "retry-unavailable": ["retry-unavailable", null, 1],
+    }[outcome];
+    if (diagnostic) {
+      const [refusal, anchor, censusMs] = diagnostic;
+      const previous = replay.samples[1], row = previous.processes.find((p) => processIdentity(p.stat).pid === pid);
+      const digest = (value) => createHash("sha256").update(value).digest("hex");
+      const identity = row ? processIdentity(row.stat) : { pid, startTicks: String(pid * 10) };
+      const processKey = digest(JSON.stringify([identity.pid, identity.startTicks, row?.cgroup ?? `0::${f.scope}\n`]));
+      const oldDigest = outcome === "wrong-prior-image" ? digest("third executable")
+        : outcome === "retry-unavailable" ? digest("next executable") : previous.processes[0].executableSha256;
+      const newDigest = digest(outcome === "retry-unavailable" ? "third executable"
+        : outcome === "same-bytes" ? "original executable" : "next executable");
+      const entry = { phase: "interval", operation: "executable-recheck", code: "ERR_ASSERTION",
+        executableRecheckReason: "device-or-inode", at: faultAt, samples: 2, lastSampleAt: previous.at,
+        jsonExecutableRecheck: { refusal, anchor, processKey,
+          openingSha256: oldDigest, closingSha256: newDigest, attempts, censusMs } };
+      assert.deepEqual(f.terminal.observerFailures, { count: 1, first: entry, last: entry });
+      assert.equal(replay.checks.observer, false);
+      assert.doesNotMatch(JSON.stringify(f.terminal.observerFailures), /PRIVATE_|\/proc\/|corten-bench-groups/);
+    } else if (!accepted) assert.equal(f.terminal.observerFailures.first.jsonExecutableRecheck, undefined);
     const last = replay.samples.at(-2).processes.find((p) => processIdentity(p.stat).pid === pid);
     if (accepted || outcome === "mixed-open") {
       assert.equal(last.executableSha256, createHash("sha256").update(outcome === "unchanged" ? "original executable" : "next executable").digest("hex"));
