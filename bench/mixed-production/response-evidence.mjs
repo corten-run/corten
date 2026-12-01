@@ -247,10 +247,12 @@ export function replayResponseEvidence(value, request, readSource) {
     if (dom.failure === "credential-filter-blocked") { same(row.page, null); complete = false; }
     else same(replayDOMReads(dom), row.page);
   }
-  if (row.form) {
-    const descriptor = evidence.nativeForm;
+  const descriptor = evidence.nativeForm;
+  if (row.form || Object.hasOwn(evidence, "nativeForm")) {
     assert.ok(descriptor && typeof descriptor === "object" && !Array.isArray(descriptor)
       && !Object.hasOwn(descriptor, "transport"), "public native form descriptor required");
+  }
+  if (row.form) {
     // Reuse the live binder's descriptor checks without retaining or using its transport.
     same(bindNativeForm(request, { ...descriptor, transport: {} }).evidence, row.form);
   }

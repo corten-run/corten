@@ -89,6 +89,11 @@ test("saved native form evidence replays without retaining the live transport", 
   const wrongForm = structuredClone(saved);
   wrongForm.row.form.action = "/another-alert";
   assert.throws(() => replayResponseEvidence(wrongForm, request));
+  const unbound = structuredClone(saved);
+  unbound.row.form = null;
+  assert.equal(replayResponseEvidence(unbound, request), true);
+  unbound.evidence.nativeForm.transport = {};
+  assert.throws(() => replayResponseEvidence(unbound, request));
 });
 
 test("unknown or malformed JSON is not retained as credential-safe public record proof", () => {
