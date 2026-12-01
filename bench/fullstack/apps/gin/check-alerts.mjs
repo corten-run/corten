@@ -57,6 +57,11 @@ export async function checkAlerts({ app, image, profile = 'defaults', focus = 'a
   });
   await new Promise(resolve => upstream.listen(0, '0.0.0.0', resolve));
   let browser;
+  const closeBrowser = async () => {
+    if (!browser) return;
+    await browser.close();
+    browser = undefined;
+  };
   const moneyFailures = [];
   const moneyMessage = 'native money confirmation/readback regressions';
   // A cleanup failure is reported beside a check's own error and never replaces it. Recorded
@@ -64,7 +69,6 @@ export async function checkAlerts({ app, image, profile = 'defaults', focus = 'a
   const outcome = { failed: false };
   try {
     await writeFixtures(folder, { 'items.json': {}, 'catalog.json': catalogRecords(), 'marketplace.json': records });
-    browser = await browserType.launch({ headless: true });
     for (const source of ['fixture', 'api']) {
       const id = owned.run({ cpus: '1', memory: '512m',
         ...(process.platform === 'linux' ? { addHosts: ['host.docker.internal:host-gateway'] } : {}),
@@ -81,6 +85,8 @@ export async function checkAlerts({ app, image, profile = 'defaults', focus = 'a
         }
         throw startupFailure(byId, id);
       });
+      // Keep Docker's network setup and teardown outside Chromium's lifetime.
+      browser = await browserType.launch({ headless: true });
       // Pair the native confirmation with independent, exact JSON readback. JSON
       // numbers above 2^53 must not be rounded by the test client either.
       const moneyContext = await browser.newContext({ javaScriptEnabled: false });
@@ -236,13 +242,14 @@ export async function checkAlerts({ app, image, profile = 'defaults', focus = 'a
       }
       // Between sources the removal is a cleanup step too, so a failure is classified like one
       // and recorded money regressions still outrank it; the container stays owned for teardown.
+      await cleanUp({ failed: false }, [['browser.close', closeBrowser]], report);
       await cleanUp({ failed: false }, [['container.rm', () => owned.remove(id)]], report);
     }
     assert.deepEqual(moneyFailures, [], moneyMessage);
     log(`PASS ${app}: exact money confirmation and storage`);
   } catch (error) { outcome.failed = true; throw recordedFirst(error, moneyFailures, moneyMessage, report); } finally {
     await cleanUp(outcome, [
-      ['browser.close', async () => { if (browser) await browser.close(); }],
+      ['browser.close', closeBrowser],
       ['container.teardown', async () => {
         const record = await owned.teardown();
         if (!record.complete) {
