@@ -40,9 +40,11 @@ For a JS case that fails final same-realm cleanup, v2 replay can record an
 replays the retired DOM and bounded event observation, and finds the same nonzero
 resource counts at release and through the probe. All native preflight, process,
 independent observations and request/upstream reconciliation must still pass.
-The probe must have no saved or native traffic and cannot reuse another native
-observer. Earlier unattributed resources or retained resources on another retired
-root still block this disposition, even if the saved failure or gap is missing.
+The cleanup link permits only native GETs that finish by release. The probe
+must have no saved or native traffic and cannot reuse another native observer.
+Earlier unattributed resources or a second detached root with nonzero counts in
+any earlier or cleanup inventory block this disposition even if the saved gap
+is missing.
 Late or unassigned work and missing or contradictory cleanup receipts also block.
 The original counts and failure remain; this never qualifies a case or changes
 the strict capture.

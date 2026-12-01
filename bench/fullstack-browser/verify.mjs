@@ -424,7 +424,9 @@ function receiptChronology(e, windows, block, caseKey) {
 }
 
 const retainedResourcesFailure = "Retired native scope still owns browser resources";
-const unclearOwnership = (sample) => sample.unsupported.length > 0 || Object.values(sample.unattributed).some(Boolean);
+const resourceFailure = (sample, allowedDetachedScope = null) => sample.unsupported.length > 0
+  || Object.values(sample.unattributed).some(Boolean)
+  || sample.scopes.some((row) => !row.connected && row.scope !== allowedDetachedScope && Object.values(row.owned).some(Boolean));
 
 function retainedCleanupFailure(e, last, profile, records, domObservers) {
   const c = e.nativeCleanup;
@@ -444,7 +446,7 @@ function retainedCleanupFailure(e, last, profile, records, domObservers) {
     && text(after.scope) && after.scope !== before.scope && after.scope === released.scope
     && [after, released].every((s) => s.scopes.some((row) => row.scope === s.scope && row.connected)),
   "Retained cleanup root identity differs from the same-realm resource observations");
-  if (![before, after, released].every((r) => r.scriptExecutionEnabled === true && !unclearOwnership(r))) return false;
+  if (![before, after, released].every((r) => r.scriptExecutionEnabled === true && !resourceFailure(r, before.scope))) return false;
   need([prior, before, after, released, probe, dom].every((r) => text(r.observer))
     && new Set([prior, before, after, released, probe, dom].map((r) => r.observer)).size === 6
     && dom.scope === before.scope && probe.scope === before.scope && probe.kind === "retired-page-event"
@@ -483,8 +485,8 @@ function retainedCleanupFailure(e, last, profile, records, domObservers) {
     && (r.body?.receivedAt ?? r.terminal.receivedAt) > c.navigation.at)) return false;
   const settled = network.requests.filter((r) => r.dispatch.receivedAt >= c.navigation.at);
   const keysOf = (rows, select) => rows.map((r) => JSON.stringify(select(r))).sort();
-  // Native work must end in the landing phase, even if the saved probe slice is empty.
-  return settled.every((r) => r.dispatch.frame === frame && r.dispatch.loader === loader && r.dispatch.type !== "Document"
+  // Only native reads that finish in the landing phase can belong to the cleanup link.
+  return settled.every((r) => r.dispatch.method === "GET" && r.dispatch.frame === frame && r.dispatch.loader === loader && r.dispatch.type !== "Document"
     && r.dispatch.receivedAt < probe.at && (r.body?.receivedAt ?? r.terminal.receivedAt) <= released.at)
     && isDeepStrictEqual(keysOf(settled, (r) => r.phaseKey), keysOf(c.requests, semanticRequestKey));
 }
@@ -626,7 +628,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     nativeProof.domObservers?.add(c.probe.observer);
     nativeProof.domObservers?.add(c.dom.observer);
     const earlier = [e.resourceBaseline, ...e.steps.flatMap((row) => [row.resourcesAtDOM, row.resources])];
-    if (earlier.some((sample) => sample && unclearOwnership(sample))
+    if (earlier.some((sample) => sample && resourceFailure(sample))
       || e.steps.some((row) => row.lifecycleFailures.length || (row.retired?.owned
         ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !row.platformRetirement)))
       block("Final cleanup cannot cover an earlier native resource failure");

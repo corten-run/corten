@@ -101,11 +101,13 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
     const send = (status, type, body) => { res.writeHead(status, { "content-type": type }); res.end(body); };
     if (url.pathname === "/") landingServed = true;
     if (url.pathname === "/late-cleanup") return send(200, "text/plain", "Late work finished");
-    if (url.pathname === "/probe-post" && req.method === "POST") return send(200, "text/plain", "Probe work finished");
+    if (url.pathname === "/probe-post" && ["GET", "POST"].includes(req.method)) return send(200, "text/plain", "Cleanup work finished");
     if (url.pathname === "/fixture.css") return send(200, "text/css", "body{color:black}");
     if (url.pathname === "/fixture.js") return send(200, "text/javascript", `
       if (${profile.fixtureMeasuredFinalCleanup === true}) {
-        window.leaveWithListener = () => {
+        window.leaveWithListener = async () => {
+          const method = ${JSON.stringify(profile.fixtureLandingMethod ?? null)};
+          if (method) await (await fetch("/probe-post", { method })).text();
           const article = document.querySelector("article.marketplace");
           article.querySelector("input").addEventListener("invalid", () => {
             if (${profile.fixtureProbePost === true}) Promise.resolve().then(() =>
@@ -458,6 +460,10 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
     assert.equal(result.attemptComplete, true);
     assert.equal(result.qualificationPassed, false);
 
+    const extraDetached = (sample) => {
+      const { owned } = sample.scopes.find((row) => row.scope === sample.scope);
+      sample.scopes.push({ scope: sample.realm + ":9999", connected: false, owned: { ...owned, timers: 1 } });
+    };
     for (const [name, change, why, options] of [
       ["no retired DOM", (e) => delete e.nativeCleanup.dom, /cleanup proof unavailable/],
       ["no retirement probe", (e) => {
@@ -476,6 +482,12 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
         filter.retired.owned = { ...filter.retired.owned, listeners: 1 };
         filter.resources.scopes.find((row) => row.scope === filter.retired.scope).owned = { ...filter.retired.owned };
       }, /earlier native resource failure/],
+      ["earlier action DOM inventory hides another detached scope", (e) => extraDetached(e.steps[0].resourcesAtDOM), /earlier native resource failure/],
+      ["earlier action resource inventory hides another detached scope", (e) => extraDetached(e.steps[0].resources), /earlier native resource failure/],
+      ...["before", "after", "released"].map((key) => [
+        `cleanup ${key} inventory hides another detached scope`,
+        (e) => extraDetached(e.nativeCleanup[key]), /cleanup proof unavailable/,
+      ]),
       ["missing earlier replacement claim", (e) => delete e.jsDocumentNavigationProof, /JS document replacement proof unavailable/],
       ["unassigned request", (e) => {
         e.requestLedger.push({ ...e.requestLedger[0], id: "unassigned-during-cleanup" });
@@ -557,6 +569,31 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
           assert.ok(result.blocked.includes("Native closed-scope DOM/probe cleanup proof unavailable"),
             JSON.stringify({ reassign, disposition: result.disposition, blocked: result.blocked, gaps: e.gaps }));
         }
+      }, { app });
+    });
+    for (const method of ["POST", "GET"]) await t.test(`same-realm cleanup landing with a native ${method}`, async (t) => {
+      await documentFixture({ ...profile, fixtureMeasuredFinalCleanup: true, fixtureLandingMethod: method }, async (raw) => {
+        const e = raw.evidence, c = e.nativeCleanup;
+        e.provenance = cell.evidence.provenance;
+        const network = reconcileNativeNetwork(e, false);
+        assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
+        const request = network.requests.find((r) => r.dispatch.path === "/probe-post");
+        assert.equal(request?.dispatch.method, method);
+        assert.equal(request.response.status, 200);
+        assert.ok(c.navigation.at <= request.dispatch.receivedAt && request.body.receivedAt <= c.released.at);
+        assert.deepEqual(c.requests.map((r) => [r.path, r.method]), [["/probe-post", method]]);
+        assert.deepEqual(c.probe.requests, []);
+        assert.deepEqual(c.probe.owned, c.probe.afterResources);
+        const result = read(t, raw);
+        const detail = JSON.stringify({ disposition: result.disposition, attemptComplete: result.attemptComplete, blocked: result.blocked });
+        if (method === "POST") {
+          assert.equal(result.attemptComplete, false, detail);
+          assert.ok(result.blocked.includes("Native closed-scope DOM/probe cleanup proof unavailable"), detail);
+        } else {
+          assert.equal(result.disposition, "observed-target-failure", detail);
+          assert.equal(result.attemptComplete, true, detail);
+        }
+        assert.equal(result.qualificationPassed, false);
       }, { app });
     });
   }, { app: "corten" });
