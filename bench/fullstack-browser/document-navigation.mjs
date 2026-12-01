@@ -176,7 +176,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       && b.endedAt - b.terminalStartedAt >= observationMs, "JS replacement native observation is unbounded");
     const network = reconcileNativeNetwork(e, false);
     need(network.outcome === "reconciled", network.reasons.join("; "));
-    const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers);
+    const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers, network);
     need(workers.status === "verified" && peer.status === "verified" && peer.applicability === "empty-set",
       `JS replacement worker/long-lived peer absence unproved: ${peer.blocked.join("; ")}`);
     function replacement({ before, after, observer, retirement, at, end, path, method, requests, statuses, landing = false }) {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
+import { encodedSha256 } from "./json-records.mjs";
 
 const hash = /^[a-f0-9]{64}$/;
 const text = (v) => typeof v === "string" && v.length > 0;
@@ -10,6 +11,14 @@ const integer = (v) => Number.isSafeInteger(v) && v >= 0;
 const need = (ok, message) => assert.ok(ok, message);
 const same = (a, b, message) => need(isDeepStrictEqual(a, b), message);
 const exactKeys = (v, names, message) => same(Object.keys(v).sort(), [...names].sort(), message);
+const reconciledRoutes = new WeakMap();
+
+// Only the exact in-process result of successful reconciliation can name an
+// original Document for a changed parser URL. Do not serialize this binding.
+export function reconciledRouteOrigins(network, journal, journalSha256) {
+  const proof = reconciledRoutes.get(network);
+  return proof && proof.journal === journal && proof.journalSha256 === journalSha256 ? new Map(proof.origins) : null;
+}
 
 export function semanticRequestKey(r) {
   return [r.scheme, r.path, r.urlSha256, r.method, r.resource, r.status, r.completed, r.failure ?? null, r.bodySha256 ?? null, r.bytes?.decodedBody ?? null];
@@ -182,6 +191,10 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       if (dates.every(text) && browser.get(key).every(text)) same([...dates].sort(), [...browser.get(key)].sort(), "Native/semantic response date consistency differs");
     }
     bindSameDocumentReads(evidence, network);
+    if (network.routeReads.length) reconciledRoutes.set(result, {
+      journal: j, journalSha256: encodedSha256(j),
+      origins: network.routeReads.map(({ doc, document }) => [doc, document.dispatch]),
+    });
     result.namespace = ns; result.requests = network.requests; result.outcome = "reconciled";
   } catch (error) { result.reasons.push(error.message); }
   return result;

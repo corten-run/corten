@@ -188,6 +188,9 @@ Document response reference. Native retirement uses this check only for parser c
 The Browser ledger independently binds that Fetch to the named action, expected public query,
 DOM checkpoint and matching final browser response. Missing, duplicate, late or unrelated
 route evidence refuses. Script-disabled actions and actual replacements still need native Documents.
+The JS peer check reuses those action-bound matches only for that exact journal, including
+its original completed Documents. It still checks workers, sockets, streams and unfinished
+requests independently. A saved match or a match from another journal is not proof.
 
 Read-only r163 evidence at measured source `6bb99172405e13fead92709ad4ceb729dd4babe3`
 showed these four reads in each of 12 Corten JS cells. This is evidence for the route check,

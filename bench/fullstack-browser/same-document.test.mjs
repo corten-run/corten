@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nativeOriginId } from "./cancellations.mjs";
+import { replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileNativeNetwork } from "./ledger.mjs";
-import { classifyNoJSRequests, validatePlatformRetirement } from "./lifecycle.mjs";
+import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
+import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "http://example.test";
@@ -97,7 +99,11 @@ test("same-document HTML GETs reconcile without changing native transport or ori
 test("full Document replay still proves an ordinary no-JS replacement", () => {
   const { evidence, journal, retirement } = fixture({ sameDocument: false, js: false });
   assert.equal(classifyNoJSRequests(journal).outcome, "classified");
-  assert.equal(reconcileNativeNetwork(evidence, true).outcome, "reconciled");
+  const network = reconcileNativeNetwork(evidence, true);
+  assert.equal(network.outcome, "reconciled");
+  const workers = replayWorkerAbsence(journal), peer = replayPeerApplicability(journal, workers);
+  assert.equal(peer.applicability, "empty-set");
+  assert.deepEqual(replayPeerApplicability(journal, workers, network), peer);
   assert.equal(validatePlatformRetirement(journal, retirement).outcome, "proved");
 });
 
@@ -181,4 +187,98 @@ test("script-disabled journals cannot borrow the same-document route proof", () 
   assert.equal(reconcileNativeNetwork(evidence, true).outcome, "unknown");
   assert.equal(reconcileNativeNetwork(evidence, false).outcome, "unknown");
   assert.equal(validatePlatformRetirement(journal, retirement).outcome, "unknown");
+});
+
+function productionReplay() {
+  const { evidence, journal, retirement } = fixture();
+  const reset = evidence.steps.at(-1), before = evidence.steps.at(-2).resources;
+  reset.resources.document = { path: reset.action.path };
+  reset.retired = replacedRealm(before, reset.resources);
+  reset.platformRetirement = retirement;
+  evidence.nativeCleanup = { outcome: "observed", requests: [], probe: { requests: [] } };
+  evidence.runtimeErrors = evidence.networkFailures = [];
+  const end = journal.boundaries.endedAt;
+  evidence.requestLedgerEndedAt = end + 3;
+  const profile = { js: true, source: "fixture", steps: evidence.steps.map((step) => structuredClone(step.action)) };
+  const snapshot = { schema: "native-browser-upstream-counters/v1", ledger: "source", events: [] };
+  const sample = (at) => ({ startedAt: at, finishedAt: at, snapshot });
+  evidence.upstreamLedger = { schema: "native-browser-upstream-ledger/v1", baseline: sample(11),
+    phases: ["initial-store", ...profile.steps.map((step) => step.id), "mutation-probes", "cleanup"]
+      .map((phase, i) => ({ phase, before: sample(12 + i), after: sample(12 + i) })),
+    terminal: sample(end + 2) };
+  return { evidence, journal, retirement, profile, settings: { observationMs: 250, maxCleanupMs: 1000, actionTimeoutMs: 1000 } };
+}
+
+test("production JS replacement proves peer absence across four same-document route reads", () => {
+  const { evidence, journal, retirement, profile, settings } = productionReplay();
+  const network = reconcileNativeNetwork(evidence, false);
+  assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
+  const retired = validatePlatformRetirement(journal, retirement);
+  assert.equal(retired.outcome, "proved", retired.reasons.join("; "));
+  const workers = replayWorkerAbsence(journal);
+  assert.equal(workers.status, "verified", workers.blocked.join("; "));
+  const proof = replayJSReplacement(evidence, profile, settings);
+  assert.equal(proof.outcome, "proved", proof.reason);
+  assert.deepEqual(proof.actions, ["reset"]);
+  assert.equal(proof.cleanup, false);
+  const peer = replayPeerApplicability(journal, workers, network);
+  assert.equal(peer.applicability, "empty-set", peer.blocked.join("; "));
+});
+
+test("peer parser coverage refuses absent, forged, foreign or stale reconciliation", async (t) => {
+  const { evidence, journal } = productionReplay();
+  const network = reconcileNativeNetwork(evidence, false);
+  assert.equal(network.outcome, "reconciled");
+  function blocked(current, proof) {
+    const peer = replayPeerApplicability(current, replayWorkerAbsence(current), proof);
+    assert.equal(peer.status, "blocked");
+    assert.ok(peer.blocked.includes("native-parser-document-network-unmatched"));
+  }
+  await t.test("no action reconciliation", () => blocked(journal, undefined));
+  await t.test("copied result carrying a forged route match", () => blocked(journal, {
+    ...network, routeReads: [{ doc: journal.documents[1], document: network.requests[0] }],
+  }));
+  await t.test("byte-identical other journal", () => blocked(structuredClone(journal), network));
+  await t.test("same object changed after reconciliation", () => {
+    journal.events.find((e) => e.request === "request-2" && e.event === "Network.requestWillBeSent").sameDocumentOrigin = false;
+    blocked(journal, network);
+  });
+});
+
+test("production gates reject wrong-origin or unbound native route evidence", async (t) => {
+  for (const [name, change] of [
+    ["wrong origin", ({ journal }) => { requestEvents(journal)[0].sameDocumentOrigin = false; }],
+    ["native read without action assignment", ({ evidence }) => { evidence.steps[1].requests = []; }],
+  ]) await t.test(name, () => {
+    const run = productionReplay();
+    change(run);
+    const network = reconcileNativeNetwork(run.evidence, false);
+    assert.equal(network.outcome, "unknown");
+    const peer = replayPeerApplicability(run.journal, replayWorkerAbsence(run.journal), network);
+    assert.ok(peer.blocked.includes("native-parser-document-network-unmatched"));
+    const proof = replayJSReplacement(run.evidence, run.profile, run.settings);
+    assert.equal(proof.outcome, "unknown");
+    assert.equal(proof.reason, network.reasons.join("; "));
+  });
+});
+
+test("proved parser routes do not cover workers, sockets or unfinished requests", async (t) => {
+  for (const [name, reason, rows] of [
+    ["worker", "worker-present-proof-missing", [{ event: "Target.targetCreated", target: "worker", type: "worker", context: "browser-context" }]],
+    ["closed socket", "matched-pre-teardown-peer-observations-missing", [
+      { event: "Network.webSocketCreated", request: "socket" }, { event: "Network.webSocketClosed", request: "socket" },
+    ]],
+    ["unfinished request", "request-or-stream-still-open", [{
+      event: "Network.requestWillBeSent", request: "unfinished", frame: "page", loader: "loader-6", type: "Fetch", scheme: "http:", at: 1.295,
+    }]],
+  ]) await t.test(name, () => {
+    const { journal, evidence } = productionReplay();
+    journal.events.push(...rows.map((row, i) => ({ ...row, receivedAt: 300 + i })));
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    const network = reconcileNativeNetwork(evidence, false);
+    assert.equal(network.outcome, name === "unfinished request" ? "unknown" : "reconciled");
+    const peer = replayPeerApplicability(journal, replayWorkerAbsence(journal), network);
+    assert.equal(peer.applicability, "unknown");
+    assert.ok(peer.blocked.includes(reason));
+  });
 });
