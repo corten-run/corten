@@ -375,7 +375,7 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
           const value = await evaluate(fn, ...args);
           if (fn === snapshotArticle && visits === 1) {
             const requested = page.waitForRequest(asset, { timeout: 5000 });
-            await evaluate(() => { void import("/held.js"); });
+            await evaluate((url) => { void import(url); }, asset);
             await requested;
             const route = await opened.promise;
             // Give checkApp its next turn before releasing the held response.
