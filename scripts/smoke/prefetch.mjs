@@ -1,5 +1,53 @@
 import { base, skip, check, precommits } from "./helpers.mjs";
 
+export async function abandonedPrefetch(browser) {
+  const name = "a visit superseded before it starts aborts its held prefetch";
+  const page = await browser.newPage();
+  const held = Promise.withResolvers();
+  try {
+    await page.addInitScript(() => {
+      if (!("NavigationPrecommitController" in window)) return;
+      window.navigation.addEventListener("navigate", (raw) => {
+        const event = /** @type {NavigateEvent} */ (raw);
+        if (new URL(event.destination.url).search !== "?superseded-prefetch") return;
+        event.intercept({ precommitHandler: () => {
+          window.navigation.navigate("/news?replaced-prefetch").finished.catch(() => {});
+        } });
+      });
+    });
+    const abandoned = `${base}/news?superseded-prefetch`;
+    await page.goto(`${base}/news`);
+    if (!(await page.evaluate(precommits))) {
+      skip(name, "no precommitHandler");
+      return;
+    }
+    await page.route(abandoned, async (route) => {
+      await held.promise;
+      await route.continue().catch(() => {});
+    });
+    await page.evaluate(() => {
+      const link = document.createElement("a");
+      link.id = "superseded-prefetch";
+      link.href = "/news?superseded-prefetch";
+      link.textContent = "Abandoned";
+      document.querySelector("main")?.append(link);
+    });
+    const isPrefetch = (/** @type {import("@playwright/test").Request} */ request) =>
+      request.url() === abandoned && request.headers()["purpose"] === "prefetch";
+    await Promise.all([
+      page.waitForRequest(isPrefetch, { timeout: 5000 }),
+      page.hover("#superseded-prefetch"),
+    ]);
+    const aborted = page.waitForEvent("requestfailed", { predicate: isPrefetch, timeout: 5000 }).then(() => true, () => false);
+    await page.evaluate(() => window.navigation.navigate("/news?superseded-prefetch").finished.catch(() => {}));
+    await page.waitForURL(`${base}/news?replaced-prefetch`, { timeout: 5000 });
+    check(name, await aborted);
+  } finally {
+    held.resolve();
+    await page.context().close();
+  }
+}
+
 export async function prefetch(swaps, page, navRequests, browser, errors, noteBorder, noSwaps) {
   // Swaps only: these links live in the shell, which a full page load replaces.
   if (swaps) {
@@ -194,6 +242,7 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
     release();
     await page.unroute("**/news?q=0");
     await page.evaluate(() => document.querySelectorAll("header a.hovered").forEach((a) => a.remove()));
+    await abandonedPrefetch(browser);
 
     // A hover's request says it is a prefetch (`purpose: prefetch`), so a debug build can name a
     // page too costly to fetch on a hover; the click it is used for is a swap.
@@ -324,6 +373,7 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
       "prefetch keeps the 8 newest pages",
       "a link followed during its hover's dwell is fetched once, with no prefetch of its page",
       "a prefetch dropped before it answers is aborted",
+      "a visit superseded before it starts aborts its held prefetch",
       "a hover's prefetch says so (purpose: prefetch), and the click uses it",
       "a prefetch answered with no page is not asked for again on a hover, is fetched again on the click, and swapped in",
       "a prefetch answered with Corten's redirect is followed on the click with no further request",

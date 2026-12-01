@@ -313,15 +313,25 @@ export async function guardedNavigation(page, browser, bug) {
   await page.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("afterbegin", __html('<a id="to-account" href="/account">Account</a>')));
   const entriesBefore = await page.evaluate(entriesWhileRecordingAddresses);
   const waitsForAnswer = await page.evaluate(precommits);
-  if (waitsForAnswer) {
-    // Exercise the prefetched-answer abort listener as well as the address wait.
-    await Promise.all([
-      page.waitForRequest((request) => new URL(request.url()).pathname === "/account" && request.headers()["purpose"] === "prefetch", { timeout: 5000 }),
-      page.hover("#to-account"),
-    ]);
+  /** @type {string[]} */
+  const accountRequests = [];
+  const countAccount = (/** @type {import("@playwright/test").Request} */ request) => {
+    if (new URL(request.url()).pathname === "/account") accountRequests.push(request.headers()["purpose"] ?? "visit");
+  };
+  if (waitsForAnswer) page.on("request", countAccount);
+  try {
+    if (waitsForAnswer) {
+      // Exercise the prefetched-answer abort listener as well as the address wait.
+      await Promise.all([
+        page.waitForRequest((request) => new URL(request.url()).pathname === "/account" && request.headers()["purpose"] === "prefetch", { timeout: 5000 }),
+        page.hover("#to-account"),
+      ]);
+    }
+    await page.click("#to-account");
+    await page.waitForFunction(() => document.title === "Stocks | Watchlist", null, { timeout: 5000 }).catch(() => {});
+  } finally {
+    page.off("request", countAccount);
   }
-  await page.click("#to-account");
-  await page.waitForFunction(() => document.title === "Stocks | Watchlist", null, { timeout: 5000 }).catch(() => {});
   check(
     "a guarded page sends someone signed out to sign in",
     (await page.title()) === "Stocks | Watchlist" && new URL(page.url()).pathname === "/",
@@ -331,7 +341,7 @@ export async function guardedNavigation(page, browser, bug) {
   // gives, in one new history entry, as a full load's redirect is (#992).
   if (waitsForAnswer) {
     const listeners = await page.evaluate(() => (/** @type {any} */ (window)).__visitAbortListeners);
-    check("a committed visit removes its navigation abort listener", listeners === 0, `${listeners} abort listeners`);
+    check("a committed visit removes both abort listeners from a reused prefetch", accountRequests.join() === "prefetch" && listeners === 0, `${accountRequests.join()}, ${listeners} abort listeners`);
     // A page loaded in full in its place has no record: none, which fails the check.
     const [addresses, entries] = await page.evaluate(() => [/** @type {any} */ (window).__addresses ?? [], /** @type {any} */ (window).navigation.entries().length]);
     check(
@@ -371,7 +381,7 @@ export async function guardedNavigation(page, browser, bug) {
     await placed.context().close();
   } else {
     const why = "no precommitHandler: the address changes at the click";
-    skip("a committed visit removes its navigation abort listener", why);
+    skip("a committed visit removes both abort listeners from a reused prefetch", why);
     skip("a link the server redirects shows only the redirect's address, in one history entry", why);
     skip("a link the server sends to a place shows only the place's address, in one history entry", why);
   }

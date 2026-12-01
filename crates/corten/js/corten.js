@@ -2486,7 +2486,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   // A redirected visit has its answer already, so a prefetch of the same page goes unused.
   // A visit left before its prefetched answer is used stops that request too.
   const stopPrefetch = fresh && !redirected ? () => discard(hit) : undefined;
-  if (stopPrefetch) signal.addEventListener("abort", stopPrefetch, { once: true });
+  if (stopPrefetch && !signal.aborted) signal.addEventListener("abort", stopPrefetch, { once: true });
   else discard(hit);
   // Marked busy as this visit's (past a form control named setAttribute): a newer visit's mark
   // is not cleared when this one ends. A form's navigation marks the form and the button that
@@ -2515,6 +2515,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   // One abandoned before it started gets no abort event.
   if (signal.aborted) done();
   try {
+    signal.throwIfAborted();
     /** @type {Response} */
     let res;
     try {
