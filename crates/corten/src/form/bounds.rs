@@ -259,10 +259,10 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
 
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
     /// stays as typed. A programmatic value uses the step's decimals unless a finer minimum
-    /// needs a more precise spelling of the same value on the grid within native precision.
-    /// With any step, it uses exponent notation if writing it out would take more than 18 digits. This avoids
-    /// native validation problems with long fixed spellings. Like [`super::Entry`], this leaves
-    /// out an unset value.
+    /// needs a more precise fixed spelling of the same value on the grid within native decimal
+    /// precision. With any step, it uses exponent notation if writing it out would take more
+    /// than 18 digits. This avoids native validation problems with long fixed spellings.
+    /// Like [`super::Entry`], this leaves out an unset value.
     #[inline]
     pub fn input_value<'a>(&self, entry: &'a super::Entry<T>) -> impl AttrValue + use<'a, T, S> {
         InputValue { entry, bounds: *self }
@@ -599,11 +599,19 @@ macro_rules! float {
                 if min != step && min.fract() != 0.0 && min <= self && self <= max && step > 0.0 && !min_uses_step_places() {
                     min.render(out);
                     let min_end = out.len();
-                    if fraction_places(&out[step_end..min_end]) > places {
+                    let min_places = fraction_places(&out[step_end..min_end]);
+                    // Native decimal validators can truncate long fixed spellings and
+                    // disagree on the equivalent exponent spelling. Do not synthesize
+                    // a point if the drawn minimum cannot be used at full precision.
+                    if places < min_places && min_places <= NATIVE_DECIMAL_PLACES {
                         if self == max { max.render(out); }
                         let point = (|| {
                             let from = Decimal::from_display(&out[step_end..min_end])?;
                             let gap = Decimal::from_display(&out[start..step_end])?;
+                            let step_digits = gap.at(from.exponent)?;
+                            if from.digits.unsigned_abs() >= NATIVE_DECIMAL_LIMIT as u128 || step_digits >= NATIVE_DECIMAL_LIMIT {
+                                return None;
+                            }
                             let cap = if self == max { Some(Decimal::from_display(&out[min_end..])?) } else { None };
                             // With a spare decimal digit there is no shortest-spelling tie with
                             // the handler's LowerExp operands. Otherwise also check its grid.
@@ -611,16 +619,17 @@ macro_rules! float {
                             let check_handler = from.digits.unsigned_abs() >= limit || gap.digits.unsigned_abs() >= limit;
                             let witness = |k| {
                                 if k < 0 { return None; }
-                                let (digits, exponent) = from.plus_steps(gap, k)?;
-                                // The shortest drawn minimum has more places than the gap,
-                                // so a point keeps its nonzero last digit. Chromium and WebKit
-                                // can reject a coefficient longer than 18 digits even in
-                                // exponent notation. Leave the ordinary spelling in that case.
-                                if digits.unsigned_abs() >= 1_000_000_000_000_000_000 { return None; }
-                                let point = Decimal { digits, exponent };
+                                let distance = step_digits.checked_mul(k)?;
+                                let digits = from.digits.checked_add(distance)?;
+                                // The browser subtracts min before checking the step. Both
+                                // the point and this distance must fit its decimal arithmetic.
+                                if distance >= NATIVE_DECIMAL_LIMIT || digits.unsigned_abs() >= NATIVE_DECIMAL_LIMIT as u128 {
+                                    return None;
+                                }
+                                let point = Decimal { digits, exponent: from.exponent };
                                 if cap.is_some_and(|cap| !point.at_most(cap)) { return None; }
                                 let mut text = Buf { bytes: [0; 64], len: 0 };
-                                point.write_input(&mut text, self.is_sign_negative()).ok()?;
+                                point.write_fixed(&mut text).ok()?;
                                 let shown = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
                                 shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits()).then_some(text)
                             };
@@ -629,8 +638,7 @@ macro_rules! float {
                                     return Some(text);
                                 }
                             }
-                            let near = Decimal::of(self)?.steps_from(from, gap)
-                                .or_else(|| estimate_step_index(self as f64, min as f64, step as f64))?;
+                            let near = Decimal::of(self)?.steps_from(from, gap)?;
                             let text = [near, near.checked_sub(1)?, near.checked_add(1)?].into_iter().find_map(witness)?;
                             (!check_handler || self.on_step(min, step)).then_some(text)
                         })();
@@ -656,6 +664,10 @@ struct Decimal {
     digits: i128,
     exponent: i32,
 }
+
+// The number of decimal digits Blink keeps in fixed fractional input and arithmetic.
+const NATIVE_DECIMAL_PLACES: usize = 18;
+const NATIVE_DECIMAL_LIMIT: i128 = 1_000_000_000_000_000_000;
 
 fn fraction_places(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
@@ -709,16 +721,10 @@ impl Decimal {
         self.at(scale).zip(cap.at(scale)).is_some_and(|(value, max)| value <= max)
     }
 
-    fn write_input(self, out: &mut impl std::fmt::Write, negative: bool) -> std::fmt::Result {
+    /// Write a point already checked against the native fixed-width limits.
+    fn write_fixed(self, out: &mut impl std::fmt::Write) -> std::fmt::Result {
         let magnitude = self.digits.unsigned_abs();
-        // Switch to exponent notation at the same fixed width as any-step fields.
-        if !(-17..=0).contains(&self.exponent) {
-            if magnitude == 0 && negative {
-                out.write_char('-')?;
-            }
-            return write!(out, "{}e{}", self.digits, self.exponent);
-        }
-        if self.digits < 0 || (magnitude == 0 && negative) {
+        if self.digits < 0 {
             out.write_char('-')?;
         }
         let mut buffer = [0; 20];
@@ -1156,16 +1162,51 @@ mod tests {
     }
 
     #[test]
-    fn a_prefill_can_use_an_exponent_without_exceeding_browser_precision() {
+    fn a_prefill_does_not_replace_a_fixed_spelling_with_an_exponent() {
+        let bounds = Bounds::new(1e-19f64, 2.0).step(1e-18);
+        let value = 0.009007199254740991f64;
+        assert_eq!("90071992547409911e-19".parse::<f64>().unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="0.009007199254740991""#);
+        assert_eq!(bounds.read(&Entry::typed("0.009007199254740991")).unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn a_prefill_at_a_tiny_minimum_outside_fixed_precision_keeps_step_formatting() {
         let bounds = Bounds::new(1e-20f64, 2.0).step(1e-19);
         let mut out = String::new();
         bounds.input_value(&Entry::from(1e-20)).write_attr(" value", &mut out);
-        assert_eq!(out, r#" value="1e-20""#);
+        assert_eq!(out, r#" value="0.0000000000000000000""#);
         assert_eq!(bounds.read(&Entry::typed("1e-20")), Some(1e-20));
     }
 
     #[test]
-    fn a_prefill_does_not_use_an_overwide_point_found_by_estimation() {
+    fn a_prefill_can_reach_the_fixed_precision_boundary_or_cross_zero() {
+        for (bounds, value, expected) in [
+            (Bounds::new(1e-18f64, 2.0).step(1e-17), 11e-18f64, "0.000000000000000011"),
+            (Bounds::new(-0.5, 2.0).step(1.0), 0.5, "0.5"),
+            (Bounds::new(-1.5, 2.0).step(1.0), -0.5, "-0.5"),
+        ] {
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, format!(r#" value="{expected}""#));
+            assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
+        }
+    }
+
+    #[test]
+    fn a_prefill_checks_native_precision_of_the_distance_as_well_as_the_point() {
+        let bounds = Bounds::new(-500.00000000000006f64, 10_000.0).step(1e-13);
+        let value = 9_501.0f64;
+        assert_eq!("9500.99999999999994".parse::<f64>().unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="9501.0000000000000""#);
+    }
+
+    #[test]
+    fn a_prefill_does_not_search_a_grid_outside_fixed_precision() {
         let value = "17.014118346046924".parse::<f64>().unwrap();
         let bounds = Bounds::new(1e-37, 20.0).step(1e-15);
         let from = Decimal::of(1e-37f64).unwrap();
