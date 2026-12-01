@@ -167,8 +167,9 @@ app builds. This includes the listed cloud controller tests, which still run in
 [Catalog guide](bench/catalog/README.md) have the same scope; the counter tests run in
 `npm run check`. Unlisted workload files can be shared parity inputs. Other files
 beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
-Leptos and Topcoat's standalone Live `Cargo.lock` files do not select Catalog jobs;
-their separate `bench/fullstack/apps` locks still select the respective adapters.
+The standalone Leptos and Topcoat Live `Cargo.lock` files do not select Catalog harness,
+parity or JSON jobs; the scope job still runs. Their separate `bench/fullstack/apps` locks
+still select the respective adapters.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
 also select everything. An `aspnet-aot` change runs the JSON jobs.

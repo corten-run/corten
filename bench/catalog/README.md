@@ -706,9 +706,11 @@ a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 
 The Leptos and Topcoat `Cargo.lock` files under `bench/live/apps` belong to separate
-Live builds. They do not select Catalog jobs; the corresponding locks under
-`bench/fullstack/apps` still select their adapters. Benchmark Evidence and the kernel
-checks still see the Live locks. Other files under `bench/live` keep the shared-input rule.
+Live builds. They do not select the Catalog harness, parity or JSON jobs; the scope
+job still runs. The corresponding locks under `bench/fullstack/apps` still select
+their adapters. Benchmark Evidence and the kernel checks still see the Live locks.
+Other files under `bench/live` use the shared-input rule except the Corten lock
+listed above.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute
