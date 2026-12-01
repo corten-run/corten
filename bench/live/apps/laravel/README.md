@@ -75,6 +75,9 @@ node bench/live/apps/laravel/test/browser.mjs BASE native-feed normal,expired-cu
 
 Run `php test/store.php` and `php test/broker.php` inside the production image
 (mount the local `test/` directory when testing an already-built image).
+The recipe pins the [Composer 2.11.3 security release](https://github.com/composer/composer/releases/tag/2.11.3)
+by image digest. This changes the build tool for new images, not the app's
+package lock or the inputs recorded by earlier runs.
 Test-only Event faking is confined to the store unit suite. The broker unit suite
 uses the installed native channel manager/server with a low-level socket double
 and checks actual pre-allocation bounds; the browser cap probe uses real sockets.
