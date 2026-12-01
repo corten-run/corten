@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { allApps, jsonPeers } from "../fullstack/inventory.mjs";
 import { contractSha256, definition, registrySchema, selectedApps } from "../workloads/registry.mjs";
 import { aggregate, cpuSettings as catalogCpus, phases, readLoad } from "../catalog/contract.mjs";
@@ -11,6 +12,12 @@ export { aggregate, phases };
 export const schema = "json-api-results/v1";
 export const timedSchema = "json-api-results/v2";
 export const scheduledProducerSchema = "json-api-producer/v3";
+export const appUpstreamSocketPolicy = "wide-ports-tcp-tw-reuse-v1";
+const clientSocketSysctls = Object.freeze({
+  "net.ipv4.ip_local_port_range": "1024 65535",
+  "net.ipv4.tcp_tw_reuse": "1",
+});
+export const clientSocketArgs = Object.freeze(Object.entries(clientSocketSysctls).flatMap(([key, value]) => ["--sysctl", `${key}=${value}`]));
 export const apiWarmupMinIterationMs = 214;
 export const scheduledProducerMarker = "bench/json-api/load-resource-capture.mjs";
 export const timedReceiptSchema = "json-api-native-audit/v2";
@@ -113,7 +120,8 @@ export function appArgs({ name, profile, imageId, network, upstream, fixtures, c
   const p = payloads[profile.payload], prefix = p.path.toUpperCase();
   return ["--network", network, ...cpus.app.args, "--memory", "1g", "-p", "127.0.0.1::8080",
     "-v", `${fixtures}:/fixtures:ro`, "-e", `${prefix}_SOURCE=${profile.source}`, "-e", `${prefix}_FIXTURE_PATH=/fixtures/${p.path}.json`,
-    "-e", `API_BASE=${upstream}`, "-e", "PROFILE=", "-e", "PORT=8080", "-e", `HOSTS=${name},localhost,127.0.0.1`, imageId];
+    "-e", `API_BASE=${upstream}`, "-e", "PROFILE=", "-e", "PORT=8080", "-e", `HOSTS=${name},localhost,127.0.0.1`,
+    ...(profile.source === "api" ? clientSocketArgs : []), imageId];
 }
 export function runtimeContext(summary, profile) {
   const checkout = summary.host?.checkout;
@@ -128,6 +136,8 @@ export function runtimeContext(summary, profile) {
     ...(summary.measurement?.generatorPlacement === undefined ? {} : { coldProbe: summary.measurement.generatorPlacement.coldProbe }),
     ...(summary.schema === timedSchema ? { timed: true,
       runStartedAt: summary.startedAt, runFinishedAt: summary.finishedAt, producerSchema: summary.producer?.schema } : {}),
+    ...(summary.schema === timedSchema && summary.producer?.schema === scheduledProducerSchema
+      && summary.producer.appUpstreamSockets === appUpstreamSocketPolicy ? { checkAppSysctls: true } : {}),
     appExecutions: Object.fromEntries(Object.entries(summary.apps ?? {}).map(([app, entry]) => [app, entry.images?.[profile.payload]?.execution])) };
 }
 function observedConfiguration(info, expected, context, role) {
@@ -146,6 +156,7 @@ function observedConfiguration(info, expected, context, role) {
     .sort((a, b) => a.destination.localeCompare(b.destination));
   return { name: info.Name, network: Object.keys(info.NetworkSettings?.Networks ?? {}).sort(),
     owner: info.Config?.Labels?.["run.corten.json-api"], mounts, ...(["app", "load"].includes(role) || role === "upstream" && context.timed && (context.cold || context.load) ? { env } : {}),
+    ...(role === "app" && context.checkAppSysctls ? { sysctls: info.HostConfig?.Sysctls ?? {} } : {}),
     entrypoint: info.Config?.Entrypoint ?? null, command: info.Config?.Cmd ?? null, path: info.Path, args: info.Args };
 }
 function expectedConfiguration(expected, context, role) {
@@ -168,6 +179,7 @@ function expectedConfiguration(expected, context, role) {
         ...(context.load.minIterationDuration === undefined ? {} : { K6_MIN_ITERATION_DURATION: context.load.minIterationDuration }),
         ...(context.timed && context.load.mode === "fixed" ? { JSON_PROTOTYPE_OUTPUT: "/tmp" } : {}) } }
       : role === "upstream" && context.timed && (context.cold || context.load) ? { env: { NODE_OPTIONS: "--import=/bench/json-api/upstream-observer.mjs" } } : {}),
+    ...(role === "app" && context.checkAppSysctls ? { sysctls: expected.source === "api" ? clientSocketSysctls : {} } : {}),
     entrypoint: image.Entrypoint, command, path: argv[0], args: argv.slice(1) };
 }
 export function runtimeReceipt(info, expected, context) {
@@ -178,9 +190,12 @@ export function runtimeReceipt(info, expected, context) {
 }
 export function verifyRuntime(observed, expected, context) {
   assert.match(observed?.containerId ?? "", /^[0-9a-f]{64}$/, "missing runtime container identity");
+  const configuration = expectedConfiguration(expected, context, "app");
+  if (context.checkAppSysctls) assert.ok(isDeepStrictEqual(observed.configuration?.sysctls, configuration.sysctls),
+    "runtime app namespace sysctls differ");
   assert.deepEqual(observed, { containerId: observed.containerId, imageId: expected.imageId, source: expected.source, payload: expected.payload,
     memoryBytes: 2 ** 30, quota: expected.cpus.app.quota, cpuset: expected.cpus.app.cpuset,
-    configuration: expectedConfiguration(expected, context, "app") }, "runtime source/image/CPU/memory/mount/profile/routing differs");
+    configuration }, "runtime source/image/CPU/memory/mount/profile/routing differs");
 }
 export function participantReceipt(info, expected, context, role) {
   const observed = { role, containerId: info.Id, imageId: info.Image, memoryBytes: info.HostConfig?.Memory,

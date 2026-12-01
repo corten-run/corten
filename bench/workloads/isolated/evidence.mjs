@@ -10,7 +10,7 @@ import { inspectCatalog } from "../../catalog/report.mjs";
 import { groupDescriptor } from "../../catalog/group.mjs";
 import { reader } from "../../json-api/artifacts.mjs";
 import { inspectBoundJson } from "../../json-api/report.mjs";
-import { producerSourceNames } from "../../json-api/production.mjs";
+import { verifyProducerSources } from "../../json-api/production.mjs";
 import { scheduledProducerMarker, scheduledProducerSchema } from "../../json-api/contract.mjs";
 import { timedSummarySchema } from "../../json-api/timed-outcomes.mjs";
 import { validateSummary } from "../../marketplace/report.mjs";
@@ -156,22 +156,18 @@ export function copyEvidence(source, destination) {
 
 export function verifyJsonProducer(binding, summary) {
   assert.ok(summary.schema === timedSummarySchema, "current JSON campaign requires v2 evidence");
-  const names = producerSourceNames(summary.producer?.schema);
-  assert.ok(isDeepStrictEqual(Object.keys(summary.producer.sources).sort(), [...names].sort()), "JSON producer inventory differs");
   assert.ok(binding.sources?.commit === binding.request.commit, "JSON producer commit differs");
   const files = binding.sources.files;
   assert.ok(Array.isArray(files), "JSON bound sources missing");
   const sources = new Map(files.map((row) => [row.path, row.sha256]));
   assert.equal(sources.size, files.length, "duplicate bound source");
-  if (sources.has(scheduledProducerMarker)) assert.ok(summary.producer.schema === scheduledProducerSchema,
+  if (sources.has(scheduledProducerMarker)) assert.ok(summary.producer?.schema === scheduledProducerSchema,
     "JSON producer cannot downgrade the bound load-resource capture");
-  for (const name of names) {
+  verifyProducerSources(summary.producer, (name) => {
     const path = `bench/json-api/${name}`;
     assert.ok(sources.has(path), "JSON producer missing from bound commit");
-    const sha256 = summary.producer.sources[name];
-    assert.ok(typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256), `invalid JSON producer digest: ${name}`);
-    assert.ok(sha256 === sources.get(path), `JSON producer differs from bound commit: ${name}`);
-  }
+    return sources.get(path);
+  }, "bound");
 }
 
 // The native reader can replay both matrices. The selected group, not the

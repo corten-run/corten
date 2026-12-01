@@ -377,8 +377,11 @@ canonical summary and keeps each sealed cell record bound to its exact manifest 
 It re-derives native DOM/request, resource retirement, no-JS/platform lifecycle and final
 browser/upstream conservation using the current proof functions and unchanged strict oracle. Stored derived summaries must
 match exactly. Independent SSR parser status, response hash and public path/query must
-agree with an unambiguous native browser document response. Missing receipts or ambiguous
-document identities remain blocked; malformed fields and conflicting receipts are invalid.
+agree with an unambiguous native browser document response. Replay decodes the typed DOM
+transcripts retained for each step and checks them against the saved row even when it cannot
+link them to a native document.
+Missing receipts or ambiguous document identities remain blocked; malformed fields,
+conflicting receipts and unread evidence blobs are invalid.
 Supplied action/readiness durations must be finite, nonnegative and chronologically
 consistent. The final browser ledger boundary must follow the retained action, resource,
 readiness, lifecycle, cleanup and upstream terminal observations. Action durations use the
