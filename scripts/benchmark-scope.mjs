@@ -21,6 +21,7 @@ const fullstackCounterFiles = new Set(["README.md", "count-pairs.mjs", "count-pe
 const liveOnlyFiles = new Set([
   "bench/live/apps/leptos/Cargo.lock", "bench/live/apps/topcoat/Cargo.lock",
   "bench/live/apps/rails/Gemfile.lock", "bench/live/apps/rails/README.md",
+  "bench/live/apps/laravel/composer.lock",
 ]);
 const catalogShared = [...tooling, ".github/workflows/catalog.yml", "bench/load-tool.mjs",
   // The classic TypeScript compiler native replay's binding parser loads, and its package.
