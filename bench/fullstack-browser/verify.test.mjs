@@ -660,6 +660,7 @@ test("Corten action replay accounts for exact live history and a released hover 
   };
   const rows = [row("initial", "realm:1", 10, [], []), row("filter", "realm:2", 30, [history, hover], [history])];
   const after = rows.at(-1).resources;
+  rows[1].resourcesAtDOM.scopes.push({ scope: "realm:1", connected: false, owned: { ...zero } });
   after.scopes.push({ scope: "realm:1", connected: false, owned: { ...zero } });
   const journal = { realms: [{ ...binding, observedAt: 11 }], boundaries: { terminalStartedAt: 70 },
     documents: rows.map((r) => ({ ...binding, path, scope: r.resources.scope, observer: r.dom.observer, observedAt: r.resources.at + 1,
@@ -667,10 +668,20 @@ test("Corten action replay accounts for exact live history and a released hover 
   const before = { ...structuredClone(after), observer: "before", at: 55 };
   const cleanup = { before, navigation: { at: 60 } };
   const network = [{ dispatch: { type: "Script", ...binding, urlSha256, sameDocumentOrigin: true },
-    body: { bodySha256: runtime, receivedAt: 9 }, terminal: { event: "Network.loadingFinished" } }];
+    response: { status: 200 }, body: { bodySha256: runtime, receivedAt: 9 }, terminal: { event: "Network.loadingFinished" } }];
   const read = (x) => replayCortenActionResources(x.journal, x.cleanup, x.rows, x.network, []);
   const fixture = { journal, cleanup, rows, network };
   assert.deepEqual(read(fixture), ["initial", "filter"]);
+  for (const [name, alter] of [
+    ["HTTP 404 runtime", (x) => { x.network[0].response.status = 404; }],
+    ["missing runtime response", (x) => { delete x.network[0].response; }],
+    ["prior scope missing at DOM", (x) => { x.rows[1].resourcesAtDOM.scopes.pop(); }],
+    ["prior scope missing when settled", (x) => { x.rows[1].resources.scopes.pop(); }],
+    ["prior scope missing before cleanup", (x) => { x.cleanup.before.scopes.pop(); }],
+    ["duplicate retired scope", (x) => { x.rows[1].resourcesAtDOM.scopes.push(x.rows[1].resourcesAtDOM.scopes[1]); }],
+  ]) {
+    const copy = structuredClone(fixture); alter(copy); assert.equal(read(copy), undefined, name);
+  }
   for (const [name, alter] of [
     ["different script response", (x) => { x.network[0].body.bodySha256 = "a".repeat(64); }],
     ["different context", (x) => { x.rows[1].cortenRuntimeAtDOM.uniqueId = "wrong"; }],

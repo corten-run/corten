@@ -236,9 +236,19 @@ export function replayCortenActionResources(journal, cleanup, rows, network, act
   const observers = new Set(), seenRealms = new Set();
   const positive = (n) => Number.isSafeInteger(n) && n > 0;
   const details = (sample) => sample.unattributedDetails?.map(({ kind, documentTarget }) => [kind, documentTarget]);
-  const scopesAreClean = (sample) => sample.scopes?.filter((s) => s.scope === sample.scope).length === 1
-    && sample.scopes.every((s) => s.scope === sample.scope ? s.connected === true : s.connected === false && empty(s.owned));
-  let realm, staticRows, live, past, timeouts, targetKinds, historyIds;
+  let realm, staticRows, live, past, timeouts, targetKinds, historyIds, observedScopes;
+  const scopesAreClean = (sample) => {
+    const current = new Set();
+    if (!Array.isArray(sample.scopes)) return false;
+    for (const { scope, connected, owned } of sample.scopes) {
+      if (typeof scope !== "string" || !scope || current.has(scope)
+        || (scope === sample.scope ? connected !== true : connected !== false || !empty(owned))) return false;
+      current.add(scope);
+    }
+    if (!current.has(sample.scope) || [...observedScopes].some((scope) => !current.has(scope))) return false;
+    observedScopes = current;
+    return true;
+  };
   try {
     for (const [i, row] of rows.entries()) {
       const dom = row.resourcesAtDOM, settled = row.resources, next = rows[i + 1]?.dispatchStartedAt ?? cleanup.before.at;
@@ -248,6 +258,7 @@ export function replayCortenActionResources(journal, cleanup, rows, network, act
         need(!seenRealms.has(settled.realm) && (i === 0 || actions.includes(row.action.id)), "Unproved Corten document change");
         realm = settled.realm; seenRealms.add(realm); staticRows = null;
         live = new Map(); past = new Set(); timeouts = new Set(); targetKinds = new Map(); historyIds = new Map();
+        observedScopes = new Set();
       }
       const bindings = journal.realms.filter((r) => r.realm === realm);
       const [binding] = bindings;
@@ -262,7 +273,8 @@ export function replayCortenActionResources(journal, cleanup, rows, network, act
       const scripts = network.filter(({ dispatch: d }) => d.type === "Script" && d.frame === binding.frame
         && d.loader === binding.loader && d.urlSha256 === a?.urlSha256);
       need(scripts.length === 1 && scripts[0].dispatch.sameDocumentOrigin === true && scripts[0].terminal.event === "Network.loadingFinished"
-        && scripts[0].body?.bodySha256 === cortenRuntime && ordered(scripts[0].body.receivedAt, dom.at), "Unmatched Corten runtime response");
+        && scripts[0].response?.status === 200 && scripts[0].body?.bodySha256 === cortenRuntime
+        && ordered(scripts[0].body.receivedAt, dom.at), "Unmatched Corten runtime response");
       let domHistory;
       for (const [sample, receipt, atDOM] of [[dom, a, true], [settled, b, false]]) {
         need(receipt && Object.keys(receipt).sort().join(",") === "context,frame,loader,observedAt,observer,realm,registrations,scope,scriptSha256,uniqueId,urlSha256"
