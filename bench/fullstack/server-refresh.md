@@ -191,6 +191,16 @@ all 13 catalog, marketplace and alert unit checks passed, as did the marketplace
 HTTP suite (three checks, including both fixture and HTTP sources). These are
 local build and behavior checks, not a new timed result.
 
+## Phoenix locale library refresh
+
+The standalone Phoenix item-page app moves from `ex_cldr` 2.47.5 to
+[2.47.6](https://hex.pm/api/packages/ex_cldr/releases/2.47.6). The
+[upstream patch](https://github.com/elixir-cldr/cldr/blob/v2.47.6/CHANGELOG.md)
+fixes parsing a rule-based number format with a grouping separator and allows
+Elixir's built-in JSON module as the CLDR default. Phoenix's separate Jason setting,
+other lock entries and the separate Live Phoenix app stay unchanged. This changes
+an input for new builds, not saved results; it does not imply a speedup.
+
 ## Python adapter refresh (2026-11-30)
 
 This slice of [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
