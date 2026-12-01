@@ -2997,8 +2997,10 @@ function interceptVisit(event, run, after, options, early = true) {
   // The commit's handler runs once the address is the page's; an abandoned navigation never gets
   // there, so its abort lets the visit stop waiting.
   const ready = new Promise((resolve) => {
-    committed = () => resolve(undefined);
-    event.signal.addEventListener("abort", committed, { once: true });
+    committed = () => {
+      event.signal.removeEventListener("abort", committed);
+      resolve(undefined);
+    };
   });
   /** @type {Promise<void>} */
   let visiting = Promise.resolve();
@@ -3023,17 +3025,27 @@ function interceptVisit(event, run, after, options, early = true) {
           await ready;
           return took;
         };
-        visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        try {
+          visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        } catch (error) {
+          committed();
+          throw error;
+        }
         // A visit that ends before its answer (a full load) lets the navigation end too. One left
         // for another (back, or a second link) ends quietly: the browser does not handle a
         // precommit handler's failure once its navigation is aborted, and would log it.
-        visiting.then(answered, (error) => (event.signal.aborted ? answered(undefined) : failed(error)));
+        visiting.then(answered, (error) => {
+          committed();
+          return event.signal.aborted ? answered(undefined) : failed(error);
+        });
       }),
     handler: () => {
       committed();
       return visiting.then(after);
     },
   });
+  if (event.signal.aborted) committed();
+  else event.signal.addEventListener("abort", committed, { once: true });
 }
 
 /**

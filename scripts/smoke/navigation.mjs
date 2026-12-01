@@ -291,6 +291,26 @@ export async function guardedNavigation(page, browser, bug) {
   // A visitor's header has no account link (the sign-in button is in its place), so the page gets one.
   await page.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("afterbegin", __html('<a id="to-account" href="/account">Account</a>')));
   const entriesBefore = await page.evaluate(entriesWhileRecordingAddresses);
+  const waitsForAnswer = await page.evaluate(precommits);
+  if (waitsForAnswer) await page.evaluate(() => {
+    window.navigation.addEventListener("navigate", (event) => {
+      const signal = /** @type {NavigateEvent} */ (event).signal;
+      const active = new Set();
+      const observe = () => ((/** @type {any} */ (window)).__visitAbortListeners = active.size);
+      const add = signal.addEventListener.bind(signal);
+      const remove = signal.removeEventListener.bind(signal);
+      signal.addEventListener = (type, listener, options) => {
+        add(type, listener, options);
+        if (type === "abort") active.add(listener);
+        observe();
+      };
+      signal.removeEventListener = (type, listener, options) => {
+        remove(type, listener, options);
+        if (type === "abort") active.delete(listener);
+        observe();
+      };
+    }, { capture: true, once: true });
+  });
   await page.click("#to-account");
   await page.waitForFunction(() => document.title === "Stocks | Watchlist", null, { timeout: 5000 }).catch(() => {});
   check(
@@ -300,7 +320,9 @@ export async function guardedNavigation(page, browser, bug) {
   );
   // Where the address waits for the answer, a redirect's target is the only address the link
   // gives, in one new history entry, as a full load's redirect is (#992).
-  if (await page.evaluate(precommits)) {
+  if (waitsForAnswer) {
+    const listeners = await page.evaluate(() => (/** @type {any} */ (window)).__visitAbortListeners);
+    check("a committed visit removes its navigation abort listener", listeners === 0, `${listeners} abort listeners`);
     // A page loaded in full in its place has no record: none, which fails the check.
     const [addresses, entries] = await page.evaluate(() => [/** @type {any} */ (window).__addresses ?? [], /** @type {any} */ (window).navigation.entries().length]);
     check(
@@ -340,6 +362,7 @@ export async function guardedNavigation(page, browser, bug) {
     await placed.context().close();
   } else {
     const why = "no precommitHandler: the address changes at the click";
+    skip("a committed visit removes its navigation abort listener", why);
     skip("a link the server redirects shows only the redirect's address, in one history entry", why);
     skip("a link the server sends to a place shows only the place's address, in one history entry", why);
   }
