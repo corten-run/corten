@@ -941,7 +941,7 @@ test("a real pageerror after the request ledger snapshot leaves no saved Home ta
     const e = cell.evidence;
     assert.deepEqual(e.runtimeErrors, [], "The original request ledger predates the uncaught error");
     assert.equal(e.cleanup.contextClosed, true);
-    assert.equal(e.lateHomeTail, undefined);
+    assert.equal(Object.hasOwn(e, "lateHomeTail"), false, "The uncaught error did not withhold the tail");
     assert.equal(cell.qualificationPassed, false);
   }, { lateLanding: true, afterCutoff: "pageerror", owner: t });
 });

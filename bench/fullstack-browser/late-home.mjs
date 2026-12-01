@@ -40,7 +40,7 @@ export function replayLateHomeTail(e, maxCleanupMs) {
       && suffix.every((r) => order(sealedAt, r.receivedAt) && (
         r.event === "Target.targetDestroyed" && r.target === j.target.target
         || r.event === "Target.targetInfoChanged" && r.target === j.target.target && r.context === j.target.context && r.type === "page"
-        || r.event === "Page.frameDetached" && r.frame === j.target.target
+        || r.event === "Page.frameDetached" && r.frame === j.target.target && r.reason === "remove"
         || ["Runtime.executionContextDestroyed", "Runtime.executionContextsCleared"].includes(r.event))),
     "Late Home journal has work after its seal");
     const [oldClock, ...clocks] = original.filter((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
@@ -48,6 +48,11 @@ export function replayLateHomeTail(e, maxCleanupMs) {
     need(oldClock && oldCensus && !clocks.length && !inventories.length && order(oldClock.at, clock.at)
       && order(oldClock.startedAt + (clock.at - oldClock.at) * 1000, clock.receivedAt)
       && order(clock.startedAt, oldClock.receivedAt + (clock.at - oldClock.at) * 1000), "Late Home native clock drifted");
+    // Retirement replay checks the terminal census against the original Runtime
+    // journal. With no later Runtime context events, every live entry must be unchanged.
+    need(Array.isArray(oldCensus.observedContexts) && isDeepStrictEqual(census.observedContexts, oldCensus.observedContexts)
+      && !prefix.slice(original.indexOf(oldCensus) + 1).some((r) => r.event.startsWith("Runtime.executionContext")),
+    "Late Home execution-context census differs from the continuous journal");
     const bindings = j.realms.filter((r) => r.realm === c.landingResources?.realm);
     const [binding] = bindings;
     const docs = j.documents.filter((r) => r.observer === c.landingResources?.observer);
@@ -56,6 +61,7 @@ export function replayLateHomeTail(e, maxCleanupMs) {
       && home.scope === c.landingResources.scope && home.frame === j.target.target && home.frame === binding.frame
       && home.loader === binding.loader && home.identityObservation?.uniqueId === binding.uniqueId
       && /^[a-f0-9]{64}$/.test(home.identityObservation.documentSha256)
+      && census.observedContexts.every((r) => r.frame === home.frame)
       && [oldCensus, census].every((sample) => {
         const pages = sample.targets.filter((r) => r.context === j.target.context && r.type === "page");
         const contexts = sample.observedContexts.filter((r) => r.frame === home.frame && r.default);

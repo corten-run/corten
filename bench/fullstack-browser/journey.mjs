@@ -382,6 +382,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
     if (lateHomeTail && evidence.cleanup.contextClosed
       && !evidence.harnessClosedLifecycle.events.slice(lateHomeTail.eventCount).some(nativeNetworkEvent)
+      && isDeepStrictEqual(evidence.runtimeErrors, runtimeErrors)
       && isDeepStrictEqual(evidence.requestLedger, evidence.harnessClosedRequestLedger)) evidence.lateHomeTail = lateHomeTail;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }

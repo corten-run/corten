@@ -15,12 +15,15 @@ the runner may retain a separate `lateHomeTail` receipt. It uses one native cloc
 sample and one target census after the final request ledger and upstream read, within
 the remaining final network budget. The receipt names a prefix length in the
 closure journal; it does not copy the journal, move the cleanup window or replace
-the original resource checkpoint. A changed Home target or new network evidence
-through harness close leaves the receipt absent. Native v2 replay may use it to
-report an observed target failure, never to qualify. Replay matches the original
-and extended network views against the final ledger, checks the original resource
-and action proofs unchanged, and independently checks context/target identity and
-the native clocks. Only the extra same-origin GET fetches from that Home can explain
+the original resource checkpoint. A changed Home target, new network evidence
+or an uncaught page error after the request ledger snapshot leaves the receipt
+absent. Native v2 replay may use it to report an observed target failure, never
+to qualify. Replay matches the original and extended network views against the
+final ledger, checks the original resource and action proofs unchanged, and checks
+the native clocks. The whole live execution-context census must match the original
+terminal census with no intervening context events. A frame detach after the seal
+must be removal in the existing teardown window, not a swap. Only the extra
+same-origin GET fetches from that Home can explain
 the failure. Their network terminals must precede the final upstream sample,
 which must still account for all upstream work. Missing or ambiguous evidence,
 including unrelated resources or late upstream work, still blocks the cell.
