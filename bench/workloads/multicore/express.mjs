@@ -12,8 +12,15 @@ cluster.schedulingPolicy = cluster.SCHED_RR;
 cluster.setupPrimary({ exec: resolve("server.mjs"), args: [], execArgv: [] });
 
 const workers = new Set(), listening = new Set();
+const terminated = new Set(), killed = new Set();
 let stopping = false, escalation;
 const startup = setTimeout(() => stop(1, "Express cluster startup deadline expired"), 30_000);
+
+function signalWorkers(signal, sent) {
+  for (const worker of workers) {
+    if (worker.process.kill(signal)) sent.add(worker);
+  }
+}
 
 function stop(code, message) {
   if (stopping) return;
@@ -22,17 +29,27 @@ function stop(code, message) {
   process.exitCode = code;
   if (message) console.error(message);
   if (workers.size === 0) return;
-  for (const worker of workers) worker.process.kill("SIGTERM");
-  escalation = setTimeout(() => {
-    for (const worker of workers) worker.process.kill("SIGKILL");
-  }, 2_000);
+  signalWorkers("SIGTERM", terminated);
+  escalation = setTimeout(() => signalWorkers("SIGKILL", killed), 2_000);
+}
+
+function fail(message) {
+  if (!stopping) stop(1, message);
+  else if (process.exitCode === 0) {
+    process.exitCode = 1;
+    console.error(message);
+  }
 }
 
 process.once("SIGTERM", () => stop(0));
 process.once("SIGINT", () => stop(0));
-cluster.on("exit", (worker) => {
+cluster.on("exit", (worker, code, signal) => {
   workers.delete(worker);
-  if (!stopping) stop(1, "Express cluster worker exited");
+  const termSent = terminated.delete(worker), killSent = killed.delete(worker);
+  // A racing crash may be reaped after stop() ran. Only a matching signal we sent is expected.
+  if (!(code === null && ((signal === "SIGTERM" && termSent) || (signal === "SIGKILL" && killSent)))) {
+    fail("Express cluster worker exited");
+  }
   if (workers.size === 0) clearTimeout(escalation);
 });
 cluster.on("listening", (worker) => {
@@ -48,8 +65,8 @@ try {
   for (let i = 0; i < count; i++) {
     const worker = cluster.fork();
     workers.add(worker);
-    worker.on("error", () => stop(1, "Express cluster worker could not start"));
+    worker.on("error", () => fail("Express cluster worker could not start"));
   }
 } catch {
-  stop(1, "Express cluster worker could not start");
+  fail("Express cluster worker could not start");
 }

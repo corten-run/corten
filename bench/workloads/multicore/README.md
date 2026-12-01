@@ -16,7 +16,7 @@ In an isolated local control, mount this directory's `express.mjs` read-only at
 `/opt/express-cluster.mjs` and invoke it from the image's `/app` working directory:
 
 ```sh
-node /opt/express-cluster.mjs catalog-page 2
+PROFILE=catalog-lean node /opt/express-cluster.mjs catalog-page 2
 ```
 
 Set the container quota and affinity independently to the same profile (1, 2, 4 or 8 vCPUs).
@@ -29,10 +29,12 @@ cross-worker behavior.
 The checked-in Express image currently pins Node 26.13.1. See the
 [Express production guide on clustering](https://expressjs.com/en/advanced/best-practice-performance.html#run-your-app-in-a-cluster)
 and [Node cluster documentation](https://nodejs.org/docs/latest-v26.x/api/cluster.html)
-(checked 2026-12-01). The launcher reports when all workers have reported listening, but that
-is only a startup checkpoint. Qualification still needs the exact app image, same-run kernel
-quota, process affinity and topology observations, Catalog and JSON API native parity for each
-deployment under both sources, and the companion workers' resource and parity evidence. No
-scaling comparison or workload timing is recorded here.
+(checked 2026-12-01). Use an empty `PROFILE` for JSON API and retain the ordinary source,
+fixture and upstream settings for the selected workload. The launcher's marker names the
+requested group and counts listening workers; it does not verify the app profile. Qualification
+still needs the exact app image, same-run kernel quota, process affinity and topology
+observations, Catalog and JSON API native parity for each deployment under both sources, and
+the companion workers' resource and parity evidence. No scaling comparison or workload timing
+is recorded here.
 
 Tracked by [#1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445).

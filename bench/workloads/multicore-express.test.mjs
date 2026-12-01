@@ -20,9 +20,10 @@ test("Express multicore only admits the two stateless workload groups and exact 
   }
 });
 
-test("Express candidate starts the whole cohort and refuses a lost worker", { timeout: 15_000 }, async () => {
+async function checkCohort(mode) {
   const dir = await mkdtemp(join(tmpdir(), "express-multicore-"));
   const fixture = join(dir, "server.mjs");
+  const preload = join(dir, "shutdown.mjs");
   let child, exit;
   try {
     await writeFile(fixture, `
@@ -34,7 +35,17 @@ test("Express candidate starts the whole cohort and refuses a lost worker", { ti
       server.listen(0, "127.0.0.1", () => console.log(JSON.stringify({ port: server.address().port })));
       setTimeout(() => process.exit(18), 6500).unref();
     `);
-    child = spawn(process.execPath, [launcher, "json-api", "2"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"], timeout: 9000 });
+    const hooks = [];
+    if (mode !== "crash") {
+      const stop = 'process.emit("SIGTERM")';
+      const trigger = mode === "clean-shutdown"
+        ? 'let listening = 0; cluster.on("listening", () => { if (++listening === 2) setImmediate(() => ' + stop + '); });'
+        : 'cluster.once("disconnect", () => ' + stop + ');';
+      await writeFile(preload, 'import cluster from "node:cluster";\n' + trigger);
+      hooks.push("--import", "./shutdown.mjs");
+    }
+    child = spawn(process.execPath, [...hooks, launcher, "json-api", "2"],
+      { cwd: dir, stdio: ["ignore", "pipe", "pipe"], timeout: 9000 });
     exit = once(child, "close");
     let errors = "";
     child.stderr.on("data", data => { errors += data; });
@@ -46,6 +57,11 @@ test("Express candidate starts the whole cohort and refuses a lost worker", { ti
       if (port && ready) break;
     }
     assert.deepEqual(ready, { group: "json-api", workers: 2 });
+    if (mode === "clean-shutdown") {
+      assert.deepEqual(await exit, [0, null]);
+      assert.equal(errors, "");
+      return;
+    }
     const request = path => new Promise((resolve, reject) => {
       const req = get({ host: "127.0.0.1", port, path, agent: false, signal: AbortSignal.timeout(1500) }, res => {
         let body = "";
@@ -69,8 +85,15 @@ test("Express candidate starts the whole cohort and refuses a lost worker", { ti
     if (child?.exitCode === null && child.signalCode === null) child.kill();
     try { if (exit) await exit; }
     finally {
-      await unlink(fixture).catch(error => { if (error.code !== "ENOENT") throw error; });
+      for (const path of [fixture, preload]) {
+        await unlink(path).catch(error => { if (error.code !== "ENOENT") throw error; });
+      }
       await rmdir(dir);
     }
   }
-});
+}
+
+test("Express candidate starts the whole cohort and refuses a lost worker", { timeout: 15_000 }, () => checkCohort("crash"));
+test("Express worker crash remains a failure when shutdown starts before the exit callback",
+  { timeout: 15_000 }, () => checkCohort("crash-during-shutdown"));
+test("Express candidate accepts requested shutdown of the whole cohort", { timeout: 15_000 }, () => checkCohort("clean-shutdown"));
