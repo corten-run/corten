@@ -12033,8 +12033,9 @@ rules something out.
     `Connection: close`: it was written before the connection knew, as hyper's was.
 
     RFC 9112 section 7.1.2 requires CR and LF at a trailer line's end. **A bare LF among a
-    body's trailers fails the body** on either connection. Hyper 1.12 could read beyond the
-    malformed trailers; [Hyper 1.13 refuses them](https://github.com/hyperium/hyper/pull/4282).
+    body's trailers fails the body** on Corten's connection and on Hyper 1.13, the workspace
+    pin. Apps may still resolve Hyper 1.12, which could read beyond the malformed trailers;
+    [Hyper 1.13 refuses them](https://github.com/hyperium/hyper/pull/4282).
     `a_bare_lf_among_the_trailers_fails_the_body_on_both_connections` tests that the read
     fails and the connection ends without an answer to the next request on either transport.
     `a_bare_lf_fails_the_trailer_without_waiting_for_more` still holds Corten's decoder to
@@ -12440,6 +12441,15 @@ rules something out.
     app; none failed the judge. The only listed differences were 209 for a head at the limit
     and 54 for both framing fields. All six formerly listed trailer cases matched. The
     generator is unchanged, and the comparison now pins the two remaining counts separately.
+
+    Two response outcomes of Hyper 1.13 outside that generated comparison have fixed tests.
+    If a handler's final frame ends before its declared `Content-Length`, either connection
+    closes without dispatching the next request. In the fixed test with nothing flushed yet,
+    Hyper discards the reply, while Corten sends its header and short prefix without padding.
+    On a `101` returned without a switch to a request that asks to close, Corten emits
+    `Connection: close` and Hyper omits it; both close without dispatching the next request.
+    These tests pin each observed outcome without treating either as a new gate exception
+    or changing the response encoder.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on

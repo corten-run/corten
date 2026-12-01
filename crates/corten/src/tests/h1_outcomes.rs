@@ -185,6 +185,57 @@ async fn a_long_response_is_cut_at_its_declared_length_and_the_connection_is_reu
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_short_final_frame_does_not_dispatch_the_request_behind_it() {
+    struct Final(Option<Bytes>);
+
+    impl http_body::Body for Final {
+        type Data = Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<io::Result<http_body::Frame<Bytes>>>> {
+            Poll::Ready(self.0.take().map(|bytes| Ok(http_body::Frame::data(bytes))))
+        }
+
+        fn is_end_stream(&self) -> bool {
+            self.0.is_none()
+        }
+    }
+
+    for own in BOTH {
+        let ran = Ledger::default();
+        let app = app(&ran, || sized(Body::new(Final(Some(Bytes::from_static(b"short")))), "8"));
+        let mut client = connect(app, own, PIPE);
+        client.write_all([CASE, AFTER].concat().as_bytes()).await.unwrap();
+        let wire = eof(&mut client).await;
+        if own {
+            assert_eq!(framed(&wire, "case", ("content-length", b"8")), b"short");
+        } else {
+            assert!(wire.is_empty(), "hyper refuses before flushing the answer");
+        }
+        assert_eq!(*ran.lock().unwrap(), ["case"], "own: {own}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_101_without_a_switch_closes_even_if_hyper_omits_the_close_header() {
+    for own in BOTH {
+        let ran = Ledger::default();
+        let app = app(&ran, || Response::builder().status(StatusCode::SWITCHING_PROTOCOLS).body(Body::empty()).unwrap());
+        let mut client = connect(app, own, PIPE);
+        client.write_all(b"GET /case HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await.unwrap();
+        client.write_all(AFTER.as_bytes()).await.unwrap();
+        let wire = eof(&mut client).await;
+        let mut headers = [httparse::EMPTY_HEADER; 16];
+        let mut head = httparse::Response::new(&mut headers);
+        assert_eq!(head.parse(&wire), Ok(httparse::Status::Complete(wire.len())));
+        assert_eq!((head.version, head.code), (Some(1), Some(101)));
+        let connection = head.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("connection"));
+        assert!(connection.map(|field| field.value).eq(own.then_some(b"close".as_slice())));
+        assert_eq!(*ran.lock().unwrap(), ["case"], "own: {own}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unsendable_response_head_leaves_the_previous_reply_whole() {
     count_panics();
     for (name, headers) in [

@@ -272,8 +272,9 @@ compares what comes back byte for byte, `Date` aside; what it sends and what it 
 the Choice. Every limit above holds as it
 does with hyper: the header and send timeouts, the size of a head and its 100 headers, the cap on
 connections, the deadline, and shutdown's grace. The host check answers these requests as it
-answers any other ([below](#host-names)). Both connections fail the body's read and close if
-a trailer contains a line feed without a preceding carriage return. What differs:
+answers any other ([below](#host-names)). Corten's connection fails the body's read and closes
+if a trailer contains a line feed without a preceding carriage return. Hyper does the same
+when the app resolves Hyper 1.13 or later; the workspace is locked to 1.13. What differs:
 
 1. Small answers to requests that arrived together (a pipeline) can share one write, where hyper
    writes each as it is made. No answer waits for a request that has not come: the connection
@@ -397,6 +398,11 @@ a trailer contains a line feed without a preceding carriage return. What differs
 13. A request without a body that Corten answers arrives with `Body::empty()`, where hyper gives
     the handler a body that has already ended. Both hold nothing and report that they have ended
     with length 0; only the body's `Debug` text differs for the handler.
+14. With Hyper 1.13, an answer whose final frame ends short of its declared `Content-Length`
+    may be discarded if it has not flushed yet. Corten sends the short prefix without padding.
+    Neither handles the next request on that connection. If a route returns a `101` without
+    switching and the request asked to close, Corten sends `Connection: close` and Hyper 1.13
+    omits it; both close.
 
 In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
 the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`

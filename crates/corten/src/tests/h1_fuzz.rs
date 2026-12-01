@@ -617,7 +617,6 @@ fn judge(hyper: &Outcome, own: &Outcome, reaches_limit: bool, both_framings: Opt
 }
 
 /// Compare the ordinary outcomes and the one allowed head-limit difference.
-
 fn differs(hyper: &Outcome, own: &Outcome, reaches_limit: bool) -> Verdict {
     if hyper == own {
         return Verdict::Same;
@@ -1612,8 +1611,10 @@ fn the_judge_names_each_kind_of_difference() {
     assert!(matches!(stricter(&outcome(&one, false, &one), &outcome(&failed, false, ""), Some(0)), Verdict::Unlisted(_)));
     assert_eq!(stricter(&outcome(&one, true, ""), &outcome(&one, true, ""), Some(0)), Verdict::Same);
     let hyper = outcome(&one, false, &two);
+    let own = |prefix: &str| outcome(&(prefix.to_owned() + &refusal), true, "");
+    assert_eq!(stricter(&hyper, &own(&one), Some(1)), Verdict::Listed(BOTH_FRAMINGS));
     for earlier in [app(404, ""), app(200, "ho"), one.replace("date: -", "x-other: yes\r\n")] {
-        let own = outcome(&(earlier + &failed), true, "");
+        let own = own(&earlier);
         assert!(matches!(stricter(&hyper, &own, Some(1)), Verdict::Unlisted(_)), "{hyper:?} against {own:?}");
     }
     // A trailer refusal that changes the reply is no longer allowed through the gate.
