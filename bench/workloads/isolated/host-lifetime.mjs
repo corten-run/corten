@@ -24,6 +24,7 @@ const browserDockerCaptureReserveMs = 50;
 const observationOperations = new WeakMap();
 const executableRecheckReasons = new WeakMap();
 const executableSuccessors = new WeakMap();
+const jsonExecutableMismatches = new WeakMap();
 const inlineImages = new WeakMap();
 const dockerExecutableOwners = new WeakMap();
 const censusImage = (record) => record.executableRef ?? inlineImages.get(record);
@@ -259,7 +260,8 @@ function captureCensusProcess(pid, current, executables, pending, inline, previo
         closing.check();
         if (closing.image === opening.image) return;
         const inodeChanged = differentInode(opening, closing), error = executableMismatch(inodeChanged ? "device-or-inode" : "metadata");
-        if (allowSuccessor && previousProcesses && !censusRename && inodeChanged && opening.hash !== closing.hash && String(identity.pid) === pid)
+        const eligible = allowSuccessor && previousProcesses && !censusRename && inodeChanged && opening.hash !== closing.hash && String(identity.pid) === pid;
+        if (eligible)
           anchorSuccessor(error, previousProcesses, stat, closingStat, identity, cgroup, opening.image, closing.image, () => {
             opening.checkHash();
             closing.checkHash();
@@ -270,6 +272,10 @@ function captureCensusProcess(pid, current, executables, pending, inline, previo
                 "executable successor process changed");
             });
           });
+        if (inodeChanged) jsonExecutableMismatches.set(error, { identity, cgroup,
+          openingSha256: opening.hash, closingSha256: closing.hash,
+          refusal: censusRename ? "name-changed" : opening.hash === closing.hash ? "same-bytes"
+            : eligible ? "no-anchor" : "retry-unavailable" });
         throw error;
       } finally { closing.close(); }
     });
@@ -307,7 +313,13 @@ function snapshot(path, executables, pending, lastSampleAt = null, timing, previ
   for (;;) {
     if (gateDeadline !== Infinity) checkBrowserSampleDeadline(gateDeadline);
     const inlineRetry = inline && successor;
-    if (inlineRetry && performance.now() >= deadline) throw race;
+    if (inlineRetry) {
+      const now = performance.now();
+      if (now >= deadline) {
+        Object.assign(timing, { censusMs: Math.round(now - started), attempts, retryDeadline: true });
+        throw race;
+      }
+    }
     inline?.attempt.clear(); // Nothing from a refused census can seed its successor's lookup.
     attempts++;
     try {
@@ -332,10 +344,12 @@ function snapshot(path, executables, pending, lastSampleAt = null, timing, previ
       const missing = ["ENOENT", "ESRCH"].includes(error.code) && processReads.has(operation);
       const ended = performance.now(), left = deadline - ended;
       const next = executableSuccessors.get(error);
-      if (inlineRetry && left <= 0) throw race;
       if (successor || (!changed && !missing && !next) || left <= 0) {
-        if (timing) Object.assign(timing, { censusMs: Math.round(ended - started), attempts });
-        throw error;
+        if (timing) {
+          Object.assign(timing, { censusMs: Math.round(ended - started), attempts });
+          if (inline && (inlineRetry || next) && left <= 0) timing.retryDeadline = true;
+        }
+        throw inlineRetry && left <= 0 ? race : error;
       }
       race = error; successor = next;
       Atomics.wait(retryPause, 0, 0, Math.min(1, left));
@@ -890,8 +904,18 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     const proofFailure = phase === "executables" ? error : null;
     const code = proofFailure?.code ?? (["ENOENT", "ESRCH", "EACCES", "EPERM", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "ERR_ASSERTION"].includes(error?.code) ? error.code : "unknown");
     const executableRecheckReason = executableRecheckReasons.get(error);
+    const mismatch = phase === "interval" && timing?.attempts && jsonExecutableMismatches.get(error);
+    let jsonExecutableRecheck;
+    if (mismatch) {
+      const { identity, cgroup, openingSha256, closingSha256, refusal } = mismatch, anchor = executableSuccessors.get(error);
+      jsonExecutableRecheck = { refusal: timing.retryDeadline ? "retry-deadline" : refusal,
+        anchor: anchor ? anchor.parent ? "parent" : "process" : null,
+        processKey: sha(JSON.stringify([identity.pid, identity.startTicks, cgroup])), openingSha256, closingSha256,
+        attempts: timing.attempts, censusMs: timing.censusMs };
+    }
     const entry = { phase, operation: proofFailure?.operation ?? observationOperations.get(error) ?? sampleOperation, code,
       ...(executableRecheckReason ? { executableRecheckReason } : {}),
+      ...(jsonExecutableRecheck ? { jsonExecutableRecheck } : {}),
       ...(proofFailure?.executableRef ? { executableRef: proofFailure.executableRef } : {}),
       at: Date.now(), samples, lastSampleAt, ...(catalog && timing?.attempts ? { catalogCensus: timing } : {}) };
     observerFailures.count++; observerFailures.first ??= entry; observerFailures.last = entry;
