@@ -92,14 +92,30 @@ fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn runtime_size_agrees(readme: &str, site: &str) -> bool {
+    readme.match_indices(" KB (gzip) runtime").any(|(i, _)| {
+        let Some((lead, kb)) = readme[..i].rsplit_once(' ') else { return false };
+        let Some((whole, tenth)) = kb.split_once('.') else { return false };
+        let Some(before) = lead.strip_suffix("An").or_else(|| lead.strip_suffix('A')) else { return false };
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && !whole.is_empty()
+            && whole.bytes().all(|b| b.is_ascii_digit())
+            && tenth.len() == 1
+            && tenth.as_bytes()[0].is_ascii_digit()
+            && site.contains(&format!("Corten's runtime, {kb} KB gzipped"))
+    })
+}
+
+#[test]
+fn the_runtime_claim_is_not_a_historical_size_or_part_of_another_word() {
+    let readme = "An old build had a 9.9 KB (gzip) runtime. DATA 9.9 KB (gzip) runtime. An 11.0 KB (gzip) runtime;";
+    assert!(runtime_size_agrees(readme, "Corten's runtime, described below. Corten's runtime, 11.0 KB gzipped"));
+    assert!(!runtime_size_agrees(readme, "Corten's runtime, 9.9 KB gzipped"));
+}
+
 #[test]
 fn what_the_page_says_is_what_the_documents_say() {
-    let (_, claim) = SURFACE.split_once("Corten's runtime, ").expect("site runtime size");
-    let (kb, _) = claim.split_once(" KB gzipped").expect("site runtime size in KB");
-    assert!(
-        ["A", "An"].iter().any(|a| README.contains(&format!("{a} {kb} KB (gzip) runtime"))),
-        "site runtime size differs from README"
-    );
+    assert!(runtime_size_agrees(README, SURFACE), "site runtime size differs from README");
     for (file, said, document, source) in HELD {
         assert!(flat(file).contains(said), "the page no longer says: {said}");
         assert!(flat(document).contains(source), "no document says: {source}");
