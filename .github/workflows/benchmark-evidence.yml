@@ -118,7 +118,8 @@ jobs:
           if [[ "$SUITE" == "browser" ]]; then
             docker run --rm --init --ipc host --network host \
               --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src \
-              corten-evidence-tools node --test bench/client-heavy/dependency-smoke.test.mjs
+              corten-evidence-tools node --test --test-concurrency=1 \
+              bench/client-heavy/dependency-smoke.test.mjs bench/client-heavy/retention.test.mjs
           fi
 
   kernel:
