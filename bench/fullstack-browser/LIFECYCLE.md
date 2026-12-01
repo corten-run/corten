@@ -176,6 +176,14 @@ binds each replacement to its native document request, matched context destructi
 replacement loader, and terminal unique-context probe. It uses strict JS request
 reconciliation, not the no-JS parser or disabled-preload exceptions.
 
+An initial document listener can use the existing connected-element identity for a target
+in one native ShadowRoot when its connected host is in the same light document outside
+Marketplace articles and tracked article scopes. The observer checks the exact original
+target, root and host at each checkpoint. A nested root, a missing or disconnected target
+or host, or movement to a different root or between light and shadow trees does not carry
+that identity. Live landing counts still have to be empty; the identity is not a cleanup
+exemption or a change to the DOM proof.
+
 ### Corten same-document routes
 
 Corten's contents link, filter and sort GET forms, and show-all link can fetch HTML and

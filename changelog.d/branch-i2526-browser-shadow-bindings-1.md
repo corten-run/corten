@@ -1,0 +1,1 @@
+- Fullstack Browser can bind a listener inside one native shadow root to its original target and host outside the Marketplace article. Live landing work and unproved ownership still block qualification. [#2526 Fullstack Browser r163 cannot attribute initial Corten and Next.js runtime resources](https://github.com/corten-run/corten/issues/2526).

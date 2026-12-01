@@ -37,6 +37,73 @@ test("only connected exact document targets carry identity at the next resource 
   } finally { await browser.close(); }
 });
 
+test("shadow listeners bind only through their original light-document host outside Marketplace", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
+    const page = await context.newPage();
+    await page.goto("data:text/html,<header></header><article class=marketplace></article>");
+    const read = () => page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+    await page.evaluate(() => {
+      const article = document.querySelector("article"), shell = document.querySelector("header");
+      const element = (parent) => parent.appendChild(document.createElement("div"));
+      const host = element(shell), root = host.attachShadow({ mode: "closed" });
+      const other = element(shell).attachShadow({ mode: "open" });
+      const inside = element(article).attachShadow({ mode: "open" });
+      const nested = element(root).attachShadow({ mode: "open" });
+      const shadow = element(root), light = element(shell), detached = document.createElement("div");
+      for (const target of [shadow, light, element(inside), element(nested), detached])
+        target.addEventListener("ownership-control", () => {});
+      // Keep the exact objects alive when testing detachment and reattachment.
+      window.control = { article, shell, host, root, other, shadow, light, detached };
+    });
+    const first = await read();
+    assert.equal(first.unattributed.listeners, 5);
+    const tuples = (sample) => sample.unattributedDetails.map((d) => d.documentTarget);
+    const [shadow, light] = tuples(first);
+    assert.equal(shadow?.[2], "connected-element", "exact native shadow and light host should bind");
+    assert.equal(light?.[2], "connected-element");
+    assert.notEqual(shadow[1], light[1]);
+    const expectTargets = async (shadowTarget, lightTarget) => {
+      const sample = await read();
+      assert.equal(sample.realm, first.realm);
+      assert.equal(sample.unattributed.listeners, 5);
+      assert.deepEqual(tuples(sample), [shadowTarget, lightTarget, undefined, undefined, undefined]);
+      assert.ok(sample.scopes.every((scope) => scope.owned.listeners === 0), "no listener reclassified as case-owned");
+    };
+    await expectTargets(shadow, light);
+    await page.evaluate(() => {
+      const { other, root, shadow, light, detached } = window.control;
+      other.append(shadow); root.append(light, detached);
+    });
+    await expectTargets(undefined, undefined);
+    await page.evaluate(() => {
+      const { shell, shadow, light } = window.control;
+      shell.append(shadow, light);
+    });
+    await expectTargets(undefined, light);
+    await page.evaluate(() => {
+      const { root, shadow } = window.control;
+      root.append(shadow); shadow.remove();
+    });
+    await expectTargets(undefined, light);
+    await page.evaluate(() => {
+      const { host, root, shadow } = window.control;
+      root.append(shadow); host.remove();
+    });
+    await expectTargets(undefined, light);
+    await page.evaluate(() => {
+      const { article, host } = window.control;
+      const next = document.createElement("article"); next.className = "marketplace";
+      article.after(next); // Do not switch the current scope to the body fallback.
+      article.append(host); article.classList.remove("marketplace");
+    });
+    await expectTargets(undefined, light);
+    await page.evaluate(() => window.control.shell.append(window.control.host));
+    await expectTargets(shadow, light);
+  } finally { await browser.close(); }
+});
+
 test("cleanup snapshots the retired scope after observing native detachment", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
   try {

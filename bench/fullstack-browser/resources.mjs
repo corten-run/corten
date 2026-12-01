@@ -19,6 +19,11 @@ export function installResourceObserver() {
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
   const closest = Element.prototype.closest, getRoot = Node.prototype.getRootNode;
   const documentElement = Object.getOwnPropertyDescriptor(Document.prototype, "documentElement").get;
+  const NativeElement = Element, NativeShadowRoot = globalThis.ShadowRoot;
+  const shadowHost = NativeShadowRoot && Object.getOwnPropertyDescriptor(NativeShadowRoot.prototype, "host")?.get;
+  const ownerDocument = Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get;
+  const isConnected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected").get;
+  const contains = Node.prototype.contains, matches = Element.prototype.matches;
   let targetSequence = 0;
   const documentTarget = (target, kind) => {
     if (kind === "listeners") {
@@ -29,6 +34,31 @@ export function installResourceObserver() {
     if (!(target instanceof Element) || getRoot.call(target) !== doc || closest.call(target, "article.marketplace")) return null;
     if (target === documentElement.call(doc)) return "document-element";
     return kind === "listeners" ? "connected-element" : null;
+  };
+  const documentShadow = (target) => {
+    if (!shadowHost || !(target instanceof NativeElement)) return null;
+    try {
+      const root = getRoot.call(target);
+      if (!(root instanceof NativeShadowRoot)) return null;
+      const host = shadowHost.call(root);
+      if (!(host instanceof NativeElement) || !isConnected.call(target) || !isConnected.call(host)
+        || ownerDocument.call(target) !== doc || ownerDocument.call(root) !== doc || ownerDocument.call(host) !== doc
+        || getRoot.call(target, { composed: true }) !== doc || getRoot.call(host) !== doc
+        || closest.call(host, "article.marketplace") || closest.call(target, "article.marketplace")) return null;
+      // A known Marketplace scope can still own the host after losing its class.
+      for (const ref of roots.values()) {
+        const scope = ref.deref();
+        if (scope && matches.call(scope, "article") && contains.call(scope, host)) return null;
+      }
+      return [root, host];
+    } catch { return null; } // A failed native brand/ownership read is not a binding.
+  };
+  const matchesDocumentTarget = (entry) => {
+    if (!entry.documentTarget) return false;
+    const target = entry.target.deref();
+    if (!entry.documentShadow) return documentTarget(target, entry.kind) === entry.documentTarget[2];
+    const [root, host] = entry.documentShadow, current = documentShadow(target);
+    return current !== null && current[0] === root.deref() && current[1] === host.deref();
   };
   let activeScope = null, sequence = 0;
   const capture = (options) => typeof options === "boolean" ? options : Boolean(options?.capture);
@@ -53,9 +83,11 @@ export function installResourceObserver() {
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
     if (!tooling && !value.scope && (kind === "listeners" || kind === "subscriptions")) {
       const type = documentTarget(target, kind);
-      if (type) {
+      const shadow = !type && kind === "listeners" ? documentShadow(target) : null;
+      if (type || shadow) {
         if (!targetIds.has(target)) targetIds.set(target, ++targetSequence);
-        value.documentTarget = [entries.length + 1, targetIds.get(target), type];
+        value.documentTarget = [entries.length + 1, targetIds.get(target), type ?? "connected-element"];
+        if (shadow) value.documentShadow = shadow.map((node) => new WeakRef(node));
       }
     }
     entries.push(value); return value;
@@ -204,8 +236,7 @@ export function installResourceObserver() {
       const unattributed = counts(null);
       const unattributedDetails = entries.filter((e) => e.active && !e.scope && !e.tooling).map((e) => {
         const detail = { kind: e.kind, source: e.source };
-        if (e.documentTarget && documentTarget(e.target.deref(), e.kind) === e.documentTarget[2])
-          detail.documentTarget = [...e.documentTarget];
+        if (matchesDocumentTarget(e)) detail.documentTarget = [...e.documentTarget];
         return detail;
       });
       return { realm, scope, document: { path: location.pathname, locale: html.lang }, scopes, tooling,
