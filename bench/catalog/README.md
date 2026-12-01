@@ -710,6 +710,11 @@ the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence withou
 rebuilding other adapters. The harness runs that test against real Docker on Linux.
 Shared Catalog source and other Catalog test files still select every adapter.
 
+The Fullstack Browser guide and `native-responses.test.mjs` keep the Catalog harness,
+Corten parity and both JSON jobs. `native-browser-dom.mjs` additionally selects Next.js
+parity, which imports it. Benchmark Evidence and the kernel checks still run for all
+three paths. Other Fullstack Browser files use the shared-input rule.
+
 The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
 Laravel `composer.lock` under `bench/live/apps` belong to separate Live builds.
 They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
