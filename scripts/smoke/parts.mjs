@@ -1,4 +1,5 @@
-import { base, engine, skip, check, steps, within, driverStep, openOwnedContext, withPage } from "./helpers.mjs";
+import { randomUUID } from "node:crypto";
+import { base, engine, skip, check, steps, within, driverStep, openOwnedContext, reportChecksAfter, withCleanup, withPage } from "./helpers.mjs";
 
 /** @param {unknown} error */
 const firstLine = (error) => (error instanceof Error ? error.message : String(error)).split("\n")[0];
@@ -96,6 +97,106 @@ export async function failedPartLink(browser) {
   return failure;
 }
 
+/** @param {import("@playwright/test").Page} page @param {boolean} swaps @param {string} noSwaps @param {typeof check} record */
+export async function heldSlowPart(page, swaps, noSwaps, record) {
+  const home = new URL("/", base).href;
+  const id = randomUUID();
+  const draws = ["load", "return", "empty", "abort"].map((draw) => ({
+    draw, url: new URL(`/?smoke-picks=${id}-${draw}`, home).href, asked: Promise.withResolvers(), reads: 0,
+  }));
+  const [load, returned, empty, aborted] = draws;
+  let documentDraw = load;
+  const held = Promise.withResolvers();
+  let documents = 0;
+  /** @param {import("@playwright/test").Request} request */
+  const countDocuments = (request) => { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++; };
+  /** @param {URL} url */
+  const match = (url) => url.href === home || draws.some((draw) => draw.url === url.href);
+  /** @param {import("@playwright/test").Route} route */
+  const handle = async (route) => {
+    const request = route.request();
+    const mode = request.headers().corten;
+    if (request.method() !== "GET") return route.fallback();
+    const part = draws.find((draw) => draw.url === request.url());
+    if (part && mode === "action") {
+      part.reads++;
+      part.asked.resolve(undefined);
+      if (part === empty) return route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: "" });
+      if (part !== aborted) await held.promise;
+      return route.abort("internetdisconnected").catch(() => {});
+    }
+    if (request.url() !== home || !(request.isNavigationRequest() || mode === "nav" || mode === "page")) return route.fallback();
+    // The return fragment may be prefetched. Its tag still names the return draw, never the
+    // original document's read, even if that earlier request reaches Playwright late.
+    const draw = request.isNavigationRequest() ? documentDraw : returned;
+    const response = await route.fetch({ headers: { ...request.headers(), "accept-encoding": "identity" } });
+    const headers = response.headers();
+    delete headers["content-encoding"];
+    delete headers["content-length"];
+    const html = await response.text();
+    await route.fulfill({
+      response, headers,
+      body: html.replace('data-corten-read-now data-from="/"', `data-corten-read-now data-from="${draw.url}"`),
+    });
+  };
+  const placeholder = (draw, waiting) => waiting.step(() => page.evaluate(() => {
+    const part = document.getElementById("picks");
+    const visible = (selector) => {
+      const el = part?.querySelector(selector);
+      if (!el || getComputedStyle(el).visibility !== "visible") return false;
+      const box = el.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
+    };
+    return {
+      from: part?.querySelector("template[data-corten-read-now]")?.getAttribute("data-from"),
+      busy: part?.getAttribute("aria-busy"),
+      failed: part?.getAttribute("data-corten-read-failed"),
+      line: visible("span"),
+      link: visible("a"),
+    };
+  })).then((shown) => ({ ...shown, reads: draw.reads }));
+  const busyDraw = async (draw) => {
+    const waiting = steps(5000, `no matching picks read and placeholder for the ${draw.draw} draw within 5 s`);
+    await waiting.step(() => draw.asked.promise);
+    await waiting.step(() => page.waitForFunction((from) => location.pathname === "/" &&
+      document.querySelector('#picks[aria-busy="true"] template[data-corten-read-now]')?.getAttribute("data-from") === from,
+    draw.url, { timeout: 5000 }));
+    return placeholder(draw, waiting);
+  };
+  const busy = (shown, draw) => shown.from === draw.url && shown.line && !shown.link && shown.busy === "true" && shown.failed === null && shown.reads === 1;
+  await withCleanup(async () => {
+    await driverStep("held slow part: install draw routes", page.route(match, handle));
+    await page.goto(home, { timeout: 10_000 });
+    const loaded = await busyDraw(load);
+    record("with JavaScript a slow part waiting says it is on its way and is busy, with no link for it", busy(loaded, load), JSON.stringify(loaded));
+    if (swaps) {
+      page.on("request", countDocuments);
+      await page.click('header nav a[href="/news"]', { timeout: 5000 });
+      await page.waitForFunction(() => document.title === "News | Watchlist", null, { timeout: 5000 });
+      await page.click('header nav a[href="/"]', { timeout: 5000 });
+      const drawn = await busyDraw(returned);
+      record("and so does it in a page a client navigation drew", busy(drawn, returned) && documents === 0, JSON.stringify({ ...drawn, documents }));
+      page.off("request", countDocuments);
+    } else skip("and so does it in a page a client navigation drew", noSwaps);
+    for (const [draw, name] of [
+      [empty, "a read whose patch leaves the part as it was marks it failed, as it did not bring it"],
+      [aborted, "a slow part whose read failed links to the page with it read in, in place of its line"],
+    ]) {
+      documentDraw = draw;
+      await page.goto(home, { timeout: 10_000 });
+      const waiting = steps(5000, `the ${draw.draw} picks read was not marked failed within 5 s`);
+      await waiting.step(() => draw.asked.promise);
+      await waiting.step(() => page.waitForSelector("#picks[data-corten-read-failed]:not([aria-busy])", { state: "attached", timeout: 5000 }));
+      const shown = await placeholder(draw, waiting);
+      record(name, shown.from === draw.url && shown.reads === 1 && shown.busy === null && shown.failed === "" && !shown.line && shown.link, JSON.stringify(shown));
+    }
+  }, async () => {
+    held.resolve(undefined);
+    page.off("request", countDocuments);
+    await driverStep("held slow part: remove draw routes", page.unroute(match, handle));
+  });
+}
+
 export async function partReads(page, browser, swaps, noSwaps) {
   // A slow part (the picks): drawn waiting, and read from the page's own route as a patch once the
   // page is on the screen (`ReadAgain::now`, answered by `req.patch_or_with`, #1400).
@@ -125,57 +226,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
   // Held, so the waiting part is what is drawn. A read whose patch leaves the part as it was did not
   // bring it, and neither did one that fails (offline): the part shows the link instead, and the
   // page it opens has the part read in (#1264).
-  await withPage(browser, "held slow part", async (held) => {
-    /** @type {"hold" | "empty" | "abort"} */
-    let answer = "hold";
-    let reads = 0;
-    // The runtime's read of the part is the page's own address, asked with `corten: action`.
-    await driverStep("held slow part: install home route", held.route(`${base}/`, (route) => {
-      if (route.request().headers().corten !== "action") return route.continue();
-      reads++;
-      if (answer === "hold") return new Promise(() => {});
-      if (answer === "abort") return route.abort("internetdisconnected");
-      return route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: "" });
-    }));
-    const read = () => held.waitForResponse((r) => r.request().headers().corten === "action", { timeout: 5000 }).catch(() => {});
-    const placeholder = async () => ({
-      reads,
-      busy: await held.getAttribute("#picks", "aria-busy"),
-      failed: await held.getAttribute("#picks", "data-corten-read-failed"),
-      line: await held.isVisible("#picks span"),
-      link: await held.isVisible("#picks a"),
-    });
-    await held.goto(`${base}/`);
-    await held.waitForSelector('#picks[aria-busy="true"]', { state: "attached", timeout: 5000 }).catch(() => {});
-    const loaded = await placeholder();
-    // Busy: the runtime ran and sent the read, which the route holds unanswered.
-    check("with JavaScript a slow part waiting says it is on its way and is busy, with no link for it", loaded.line && !loaded.link && loaded.busy === "true" && loaded.failed === null && loaded.reads === 1, JSON.stringify(loaded));
-    if (swaps) {
-      let documents = 0;
-      held.on("request", (r) => r.resourceType() === "document" && documents++);
-      await held.click('header nav a[href="/news"]');
-      await held.waitForFunction(() => document.title === "News | Watchlist");
-      await held.click('header nav a[href="/"]');
-      await held.waitForFunction(() => location.pathname === "/" && !!document.querySelector('#picks[aria-busy="true"]'), null, { timeout: 5000 }).catch(() => {});
-      // The part is busy once its fetch starts, which in Firefox can be before the route sees it.
-      for (let waited = 0; reads < 2 && waited < 5000; waited += 100) await held.waitForTimeout(100);
-      const drawn = { ...(await placeholder()), documents };
-      check("and so does it in a page a client navigation drew", drawn.line && !drawn.link && drawn.busy === "true" && drawn.reads === 2 && documents === 0, JSON.stringify(drawn));
-    } else skip("and so does it in a page a client navigation drew", noSwaps);
-    answer = "empty";
-    const emptyRead = read();
-    await held.goto(`${base}/`);
-    await emptyRead;
-    await held.waitForFunction(() => !document.querySelector("#picks[aria-busy]"), null, { timeout: 5000 }).catch(() => {});
-    const kept = await placeholder();
-    check("a read whose patch leaves the part as it was marks it failed, as it did not bring it", kept.busy === null && kept.failed === "" && !kept.line && kept.link, JSON.stringify(kept));
-    answer = "abort";
-    await held.goto(`${base}/`);
-    await held.waitForSelector("#picks[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
-    const failed = await placeholder();
-    check("a slow part whose read failed links to the page with it read in, in place of its line", failed.failed === "" && failed.busy === null && !failed.line && failed.link, JSON.stringify(failed));
-    await driverStep("held slow part: remove routes", held.unrouteAll({ behavior: "ignoreErrors" }));
-  });
+  await reportChecksAfter((record) => withPage(browser, "held slow part", (held) => heldSlowPart(held, swaps, noSwaps, record), 5000));
   const followed = await failedPartLink(browser);
   check("the page it links to has the slow part read in, with JavaScript too", followed === "", followed);
 

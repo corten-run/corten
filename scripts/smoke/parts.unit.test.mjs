@@ -2,9 +2,107 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { failedPartLink } from "./parts.mjs";
-import { driverStep, reportChecksAfter, withCleanup, withPage, withSmokeBrowser } from "./helpers.mjs";
-import { pageWrites } from "./page-writes.mjs";
+import { failedPartLink, heldSlowPart } from "./parts.mjs";
+import { base, driverStep, reportChecksAfter, withCleanup, withPage, withSmokeBrowser } from "./helpers.mjs";
+import { pageWrites, withHeldWriteModule } from "./page-writes.mjs";
+
+test("a late read from the initial home draw cannot open the returned home draw's check", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const home = new URL("/", base);
+  let match, handle, from, initial, removed = 0, closed = 0, aborted = 0, loads = 0;
+  const requests = [];
+  const observations = [];
+  const deliver = (url, corten, isNavigationRequest = false) => {
+    if (!match(url)) return Promise.resolve();
+    return handle({
+      request: () => ({ url: () => url.href, headers: () => ({ corten }), method: () => "GET", isNavigationRequest: () => isNavigationRequest }),
+      async fetch() {
+        return { headers: () => ({}), text: async () => '<template data-corten-read-now data-from="/"></template>' };
+      },
+      async fulfill({ body }) { from = new URL(body.match(/data-from="([^"]+)"/)[1], home); },
+      async abort() { aborted++; },
+    });
+  };
+  const page = Object.assign(new EventEmitter(), {
+    async route(pattern, handler) { match = pattern; handle = handler; },
+    async unroute(pattern, handler) {
+      assert.equal(pattern, match);
+      assert.equal(handler, handle);
+      removed++;
+    },
+    async goto() {
+      assert.equal(++loads, 1, "a missing return read must stop before the next draw");
+      await deliver(home, undefined, true);
+      initial = from;
+      requests.push(deliver(initial, "action"));
+    },
+    async click(selector) {
+      if (!selector.includes('href="/"')) return;
+      await deliver(home, "nav");
+      // The new placeholder can be busy even though only another request from the first draw
+      // has reached the route. The new draw's read is still missing.
+      requests.push(deliver(initial, "action"));
+    },
+    async waitForFunction() {},
+    async evaluate() { return { from: from.href, busy: "true", failed: null, line: true, link: false }; },
+  });
+  const browser = { async newContext() { return { async newPage() { return page; }, async close() { closed++; } }; } };
+  const done = withPage(browser, "late picks read control", (page) =>
+    heldSlowPart(page, true, "", (...observation) => observations.push(observation)));
+  const refused = assert.rejects(done, /no matching picks read and placeholder for the return draw within 5 s/);
+  await nextTurn();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(observations.map(([, ok]) => ok), [true]);
+  assert.equal(aborted, 0);
+  assert.equal(closed, 0);
+  t.mock.timers.tick(5000);
+  await refused;
+  await Promise.all(requests);
+  assert.equal(aborted, 2, "finally releases both held routes");
+  assert.equal(removed, 1);
+  assert.equal(closed, 1);
+  assert.equal(page.listenerCount("request"), 0);
+  assert.equal(observations.length, 1, "no return check is reported from the stale request");
+});
+
+test("an early quoted import heard after the press cannot open the write-answer hold", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const early = new URL("/assets/scripts/quoted.js", base);
+  const module = new URL("/assets/scripts/smoke_write_control.js", base);
+  let match, handle, seen = 0, removed = 0, closed = 0, left = 0;
+  const page = {
+    async evaluate() { return module.href; },
+    async route(pattern, handler) { match = pattern; handle = handler; },
+    async unroute(pattern, handler) {
+      assert.equal(pattern, match);
+      assert.equal(handler, handle);
+      removed++;
+    },
+  };
+  const browser = { async newContext() { return { async newPage() { return page; }, async close() { closed++; } }; } };
+  const done = withPage(browser, "early script control", (page) =>
+    withHeldWriteModule(page, "smoke_write_control", async (waitForModule) => {
+      await waitForModule(async () => {
+        // Deliver the pre-press request only now, as a late driver notification. No import from
+        // the pressed write's answer reaches this route.
+        seen++;
+        if (match(early)) void handle({
+          request: () => ({ method: () => "GET", resourceType: () => "script", url: () => early.href }),
+          async fulfill() {},
+        });
+      });
+      left++;
+    }));
+  const refused = assert.rejects(done, /the pressed write did not request its answer's module within 5 s/);
+  await nextTurn();
+  assert.equal(seen, 1);
+  assert.equal(closed, 0);
+  t.mock.timers.tick(5000);
+  await refused;
+  assert.equal(left, 0, "no navigation starts without the actual write module");
+  assert.equal(removed, 1);
+  assert.equal(closed, 1);
+});
 
 for (const stuck of ["route", "close"]) {
   test(`whole-place write names its stuck ${stuck} and starts cleanup within the bound`, async (t) => {
