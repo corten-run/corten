@@ -258,7 +258,15 @@ already admitted sample and pretending earlier evidence alone is complete.
 These are sampled observations, not an event trace of every short-lived process.
 Cumulative cgroup accounting is reread even when exited members are absent from
 the accepted census. Nothing reconstructs an unobserved executable or repairs old
-evidence. The r21 process-read ENOENT records identify failed operations, not every
+evidence. If otherwise valid `memory.current` and `memory.peak` counts disagree
+because peak is below current, a new census reads only `memory.peak` once more.
+The directory must retain its device and inode across that read, which must fit
+the existing census deadline. Only a valid peak at least as large as the original
+current is retained. An unreadable or still inconsistent reread refuses the
+census. Consistent pairs take no extra reads. The saved-evidence checks are
+unchanged; this does not repair an earlier sample.
+
+The r21 process-read ENOENT records identify failed operations, not every
 native runner failure or the cause of an exception-free accounting gap.
 
 ## Catalog Build Startup

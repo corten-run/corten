@@ -52,15 +52,33 @@ function groupPath(text) {
   const path = /^0::([^\n]+)\n?$/.exec(text)?.[1];
   assert.ok(path && posix.isAbsolute(path) && !path.split("/").includes("..")); return path;
 }
-function readGroup(path, keys = fields, directories) {
+function readGroup(path, keys = fields, directories, deadline) {
   const actual = join(root, path);
   const directory = lstatSync(actual);
   assert.ok(!directory.isSymbolicLink());
   directories?.push([actual, directory.dev, directory.ino]);
-  return { path, files: Object.fromEntries(keys.map((key) => {
+  const files = Object.fromEntries(keys.map((key) => {
     try { return [key, readFileSync(join(actual, key), "utf8")]; }
     catch (error) { if (error.code === "ENOENT") return [key, null]; throw error; }
-  })) };
+  }));
+  const current = files["memory.current"], peak = files["memory.peak"], count = /^\d+\n?$/;
+  if (deadline !== undefined && typeof current === "string" && typeof peak === "string"
+    && count.test(current) && count.test(peak) && BigInt(peak) < BigInt(current)) {
+    // These kernel counters are not read atomically. Keep the original
+    // current and allow only a fresh peak from the same directory.
+    const checkDirectory = () => {
+      // A late disappearance is not an opening scope miss.
+      const observed = lstatSync(actual, { throwIfNoEntry: false });
+      assert.ok(observed?.isDirectory() && !differentInode(directory, observed), "cgroup changed during memory peak read");
+      assert.ok(performance.now() < deadline, "cgroup memory peak read exceeded the census deadline");
+    };
+    checkDirectory();
+    const readback = readFileSync(join(actual, "memory.peak"), "utf8");
+    checkDirectory();
+    assert.ok(count.test(readback) && BigInt(readback) >= BigInt(current), "cgroup memory peak is invalid or below current");
+    files["memory.peak"] = readback;
+  }
+  return { path, files };
 }
 const cpusetField = "cpuset.cpus.effective";
 const effectiveCpuSet = (path) => readGroup(path, [cpusetField]).files[cpusetField]?.trim();
@@ -169,10 +187,10 @@ function openInlineExecutable(at, inline, fresh = false) {
   }
 }
 const openingScopeMisses = new WeakSet();
-function scopeGroups(path, keys = fields, firstOpening = false) {
+function scopeGroups(path, keys = fields, firstOpening = false, deadline) {
   const groups = [];
   function walk(current) {
-    try { groups.push(observing("cgroup-read", () => readGroup(current, keys))); }
+    try { groups.push(observing("cgroup-read", () => readGroup(current, keys, undefined, deadline))); }
     catch (error) {
       if (firstOpening && current === path && error?.code === "ENOENT" && error.path === join(root, path))
         openingScopeMisses.add(error);
@@ -280,8 +298,8 @@ function captureCensusProcess(pid, current, executables, pending, inline, previo
     return record;
   } finally { openingInline?.close(); }
 }
-function snapshotOnce(path, executables, pending, previousProcesses, allowSuccessor, successor, firstOpening, inline) {
-  const groups = scopeGroups(path, fields, firstOpening), processes = [];
+function snapshotOnce(path, executables, pending, previousProcesses, allowSuccessor, successor, firstOpening, inline, deadline) {
+  const groups = scopeGroups(path, fields, firstOpening, deadline), processes = [];
   const before = observing("snapshot-membership", () => membership(groups));
   for (const group of groups) {
     const current = group.path;
@@ -313,7 +331,7 @@ function snapshot(path, executables, pending, lastSampleAt = null, timing, previ
     try {
       const attempt = () => {
         const observed = snapshotOnce(path, executables, pending, previousProcesses, timing && !successor, successor, attempts === 1,
-          inlineRetry ? { ...inline, checkDeadline() { if (performance.now() >= deadline) throw race; } } : inline);
+          inlineRetry ? { ...inline, checkDeadline() { if (performance.now() >= deadline) throw race; } } : inline, deadline);
         if (successor) observing("executable-recheck-successor", () => {
           assert.ok(observed.processes.some((p) => censusImage(p) === successor.ref && sameProcess(p, successor.identity, successor.cgroup)));
           if (successor.parent) assert.ok(observed.processes.some((p) =>
