@@ -453,6 +453,7 @@ public sealed class MarketplaceTests
     [InlineData("/api/marketplace/item_1", "eof")]
     [InlineData("/api/catalog/record_1", "reuse")]
     [InlineData("/api/marketplace/item_1", "reuse")]
+    [InlineData("/api/catalog/record_1", "cancel")]
     public async Task NativeJsonKeepsOneReadPerGet(string path, string mode)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -460,6 +461,8 @@ public sealed class MarketplaceTests
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(15));
         var seen = new List<(string Line, int Socket)>();
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var body = path.StartsWith("/api/catalog/")
             ? """{"id":"record_1","title":"Title","subtitle":"Subtitle","description":"Description","tags":[],"fields":[],"related":[]}"""
             : JsonSerializer.Serialize(Sample(), MarketplaceSource.Json);
@@ -476,6 +479,12 @@ public sealed class MarketplaceTests
                     {
                         while (!string.IsNullOrEmpty(await reader.ReadLineAsync(stop.Token))) { }
                         seen.Add((start, socket));
+                        if (mode == "cancel")
+                        {
+                            received.TrySetResult();
+                            closed.TrySetResult(await reader.ReadLineAsync(stop.Token) is null);
+                            break;
+                        }
                         if (seen.Count == 1 && mode == "eof") break; // Close after receiving the full GET.
                         var reply = mode == "reuse"
                             ? $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\n\r\n{body}"
@@ -497,12 +506,25 @@ public sealed class MarketplaceTests
             using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(
                 builder => builder.UseContentRoot(Directory.GetCurrentDirectory()));
             using var client = app.CreateClient();
-            using var response = await client.GetAsync(path, stop.Token);
-            Assert.Equal(mode == "reuse" ? HttpStatusCode.OK : HttpStatusCode.InternalServerError, response.StatusCode);
-            if (mode == "reuse")
+            if (mode == "cancel")
             {
-                using var next = await client.GetAsync(path, stop.Token);
-                Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+                using var caller = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                var pending = client.GetAsync(path, caller.Token);
+                await received.Task.WaitAsync(stop.Token);
+                await caller.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+                Assert.True(await closed.Task.WaitAsync(TimeSpan.FromSeconds(3), stop.Token),
+                    "caller cancellation must close the stalled upstream socket");
+            }
+            else
+            {
+                using var response = await client.GetAsync(path, stop.Token);
+                Assert.Equal(mode == "reuse" ? HttpStatusCode.OK : HttpStatusCode.InternalServerError, response.StatusCode);
+                if (mode == "reuse")
+                {
+                    using var next = await client.GetAsync(path, stop.Token);
+                    Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+                }
             }
         }
         finally
