@@ -2777,14 +2777,25 @@ async fn a_refusal_behind_a_switch_is_cut_by_hyper_where_the_socket_was_full() {
     }
 }
 
-/// In this fixed fixture the final empty refusal follows a complete response. Corroborate a
-/// truncated Date against that same writer's complete date, never another clock or just a date's
-/// shape. Return the length as well: stopping one byte later is a real difference.
+fn canonical_refusal_date(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|date| httpdate::parse_http_date(date).ok())
+        .is_some_and(|date| httpdate::fmt_http_date(date).as_bytes() == bytes)
+}
+
+/// Only the Date at the end of this exact refusal can differ with the clock. A complete
+/// canonical value is sufficient even when the writer ticked since its previous response.
+/// For an incomplete value require that writer's preceding complete Date. Keep the cut
+/// length: stopping one byte later is a real difference.
 fn cut_refusal_date(wire: &[u8]) -> Option<usize> {
     let last = wire.windows(9).rposition(|s| s == b"HTTP/1.1 ")?;
     let (earlier, refusal) = wire.split_at(last);
     let tail = refusal.strip_prefix(b"HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: ")?;
-    if tail.is_empty() || tail.len() > 30 {
+    if let Some((value, end)) = tail.split_at_checked(29) {
+        return (matches!(end, b"" | b"\r") && canonical_refusal_date(value)).then_some(tail.len());
+    }
+    if tail.is_empty() {
         return None;
     }
     // Only a field of the preceding complete head can witness the date; never its body.
@@ -2792,9 +2803,7 @@ fn cut_refusal_date(wire: &[u8]) -> Option<usize> {
     let head = &prev[..find(prev, b"\r\n\r\n")? + 2];
     let at = find(head, b"\r\ndate: ")? + 8;
     let date = head.get(at..at + 31)?;
-    let parsed = httpdate::parse_http_date(std::str::from_utf8(&date[..29]).ok()?).ok()?;
-    (date.ends_with(b"\r\n") && httpdate::fmt_http_date(parsed).as_bytes() == &date[..29] && date.starts_with(tail))
-        .then_some(tail.len())
+    (date.ends_with(b"\r\n") && canonical_refusal_date(&date[..29]) && date.starts_with(tail)).then_some(tail.len())
 }
 
 fn capture_refusal(cut: usize, wire: &[u8], closed: bool, closed_after: bool) -> (Outcome, Option<usize>) {
@@ -2835,4 +2844,38 @@ fn only_equal_cuts_inside_each_writers_own_date_compare_alike() {
     assert!(!compare(&b, b.len() - 1, true, true));
     assert!(!compare(&b, b.len(), false, true));
     assert!(!compare(&b, b.len(), true, false));
+}
+
+#[test]
+fn equal_cuts_after_a_complete_refusal_date_survive_a_clock_tick() {
+    let first = "Mon, 30 Nov 2026 18:52:52 GMT";
+    let next = "Mon, 30 Nov 2026 18:52:53 GMT";
+    let wire = |tail: &str| {
+        format!("HTTP/1.1 200 OK\r\ndate: {first}\r\n\r\nHTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: {tail}")
+    };
+    for end in ["", "\r"] {
+        let left = wire(&format!("{first}{end}"));
+        let right = wire(&format!("{next}{end}"));
+        let (original, x) = capture_refusal(left.len(), left.as_bytes(), true, true);
+        let compare = |candidate: &str, closed| {
+            let (reply, y) = capture_refusal(candidate.len(), candidate.as_bytes(), closed, true);
+            same_dated_cut(&original, x, &reply, y)
+        };
+        assert!(compare(&right, true), "the complete date is its own witness");
+        assert!(!compare(&right, false));
+        assert!(!compare(&wire(&next[..28]), true));
+        assert!(!compare(&wire(&next.replace("Mon", "Sun")), true));
+        assert!(!compare(&wire(&format!("{next}!")), true));
+        assert!(!compare(&right.replace("content-length: 0", "content-length: 1"), true));
+    }
+    let capture = |wire: &str| capture_refusal(wire.len(), wire.as_bytes(), true, true);
+    let (original, x) = capture(&wire(first));
+    let (longer, y) = capture(&wire(&format!("{next}\r")));
+    assert_eq!((x, y), (Some(29), Some(30)));
+    assert!(!same_dated_cut(&original, x, &longer, y));
+    let (changed, y) = capture(&wire(next).replacen("200 OK", "202 OK", 1));
+    assert_eq!(y, x);
+    assert!(!same_dated_cut(&original, x, &changed, y));
+    let partial = wire(&next[..28]);
+    assert_eq!(cut_refusal_date(partial.as_bytes()), None, "a partial value still needs an earlier witness");
 }
