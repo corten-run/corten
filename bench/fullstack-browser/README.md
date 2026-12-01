@@ -564,12 +564,16 @@ the ledger. `normalizeReactRouterCase` provides a clone-only oracle hook and ref
 or unfinished requests. A 404 status is captured independently from the visible error page;
 an empty native 404 body still fails the visible-error check.
 
-Next's mounted React handler is read independently before submission. Nuxt's mounted Vue
-invoker and TanStack's mounted React handler are followed through bounded CDP lexical-scope
-reads, not called. The supported native URL expressions or public native server-function
-URL must bind the destination before the observed POST. Only source hashes, selected route
-fields and endpoint receipts are saved; raw scopes, handler source and tokens are not.
-Unsupported bindings fail closed instead of guessing from the subsequent POST.
+Next's mounted React handler is read independently before submission. For Nuxt, Chromium
+must report exactly one native submit listener on the mounted alert form. The reader
+recognizes the resource observer's exact wrapper, then follows the application's callback
+only if its captured form is that same element. It checks that the form and registration
+are still current before accepting the endpoint. Nuxt's callback and TanStack's mounted
+React handler are followed through bounded CDP lexical-scope reads, not called. The
+supported native URL expression or public native server-function URL must bind the
+destination before the observed POST. Receipts retain source hashes and the supported
+endpoint, not raw scopes, handler source or tokens. Unsupported bindings fail closed
+instead of guessing from the subsequent POST. Without JavaScript, the HTML action is unchanged.
 
 Actions wait for actual observed request completion and, with JS enabled, a real animation
 frame within the original action deadline. An interim cleared status message is not a settled
