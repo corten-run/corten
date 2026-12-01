@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "@playwright/test";
-import { observeSave, replaceProbeSource, watchDevStream, withProbeLock, withProbePage } from "./reload-probe.mjs";
+import { observeSave, probeHeadings, replaceProbeSource, watchDevStream, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 test("stalled page creation closes the browser and releases source custody", { timeout: 1000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
@@ -229,5 +229,19 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
       timeoutMs: 350,
     }), { name: "TimeoutError" });
     assert.equal(readFileSync(file, "utf8"), "Before save");
+  });
+
+  await t.test("another checkout's rebuild cannot satisfy this probe", async (child) => {
+    const before = "Before save";
+    const expected = probeHeadings(before)(1);
+    const foreign = probeHeadings(before)(1);
+    writeFileSync(file, before);
+    const page = await browser.newPage();
+    child.after(() => page.close());
+    await page.goto(`http://127.0.0.1:${address.port}/reload`);
+    await assert.rejects(observeSave(page, {
+      before, after: expected, timeoutMs: 750, save: () => writeFileSync(file, foreign),
+    }), { name: "TimeoutError" });
+    assert.equal(await page.getByRole("heading").textContent(), foreign);
   });
 });

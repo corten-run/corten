@@ -2788,12 +2788,19 @@ node bench/fullstack/watchlist-reload.mjs 18483 3
 ```
 
 Use a free loopback port, no other editor or dev server in that checkout, and stop the server
-afterward. The diagnostic saves distinct headings to the Rust source file and watches for each to
-replace the old heading in the same tab without forcing a reload. It waits for the new document's
-dev event stream before the next edit and restores the original file on normal exit or handled
+afterward. The diagnostic saves headings unique to each invocation so another checkout's rebuild
+cannot satisfy this probe. It watches for each heading to replace the old one in the same tab
+without forcing a reload. It waits for the new document's dev event stream before the next edit
+and restores the original file on normal exit or handled
 failure when the probe still owns the bytes. It refuses a dirty source file, detected outside
 edits and a second probe in the same checkout. The lock does not stop a separate editor, and
 the last comparison and the replacement are not atomic with respect to an unrelated write.
+
+Ctrl+C or abrupt process termination can leave the edited source and `.watchlist-reload` lock.
+Stop the dev server and confirm no probe is running before inspecting the checkout. Check
+`git diff -- examples/watchlist/src/home.rs` and the worktree's other changes. If nothing else
+needs to be kept, discard the disposable checkout and start with a fresh one. Do not remove a
+lock to bypass a probe that might still be running.
 
 The output retains individual host-clock samples and the checkout and browser identifiers.
 Each sample includes the file write, development rebuild and browser observation. It includes

@@ -1,6 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+
+/** @param {string} heading */
+export function probeHeadings(heading) {
+  const marker = randomUUID();
+  return (/** @type {number} */ run) => `${heading} reload sample ${run} ${marker}`;
+}
 
 /** Stage in a hidden directory that the dev watcher skips, on the same filesystem. */
 export function replaceProbeSource(/** @type {string} */ stageDir, /** @type {string} */ file, /** @type {Buffer} */ expected,
