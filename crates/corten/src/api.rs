@@ -677,7 +677,7 @@ pub(crate) fn shown(status: StatusCode, detail: Option<&str>, dev: bool) -> &str
 }
 
 /// `res` with its failure as the JSON error body (in `shape`, when the API gave one); a success,
-/// or a failure with a body of the handler's own that is not plain text, is returned unchanged.
+/// or a failure with a body of the handler's own that is not unencoded plain text, is returned unchanged.
 pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorShape>) -> Response {
     let status = res.status();
     if !(status.is_client_error() || status.is_server_error())
@@ -687,7 +687,7 @@ pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorS
         return res;
     }
     let failed = res.extensions().get::<crate::Failed>().map(|f| f.0.clone());
-    let text = failed.is_none() && is_plain_text(res.headers());
+    let text = failed.is_none() && is_unencoded_plain_text(res.headers());
     if failed.is_none() && !text && res.body().size_hint().exact() != Some(0) {
         return res;
     }
@@ -713,6 +713,7 @@ pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorS
         None => problem(status, detail.as_deref().filter(|_| dev || !status.is_server_error()).unwrap_or(""), "").into_bytes(),
     };
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(if shape.is_some() { JSON } else { PROBLEM }));
+    parts.headers.remove(header::CONTENT_ENCODING);
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(HeaderName::from_static("corten-page"));
     Response::from_parts(parts, Body::from(body))
@@ -727,17 +728,20 @@ pub(crate) const PROBLEM: &str = "application/problem+json";
 /// `text/html` of `text/html; charset=utf-8`, with ASCII whitespace (the space and tab a header
 /// may have around it) trimmed. A header's text is ASCII, so no other whitespace can be there.
 pub(crate) fn media_type(value: &str) -> &str {
-    // Byte by byte: a media type is a few bytes long, and `split_once` starts a search made for
-    // long text.
-    let end = value.bytes().position(|b| b == b';').unwrap_or(value.len());
-    value[..end].trim_ascii()
+    value[..media_type_end(value.as_bytes())].trim_ascii()
 }
 
-pub(crate) fn is_plain_text(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| media_type(v).eq_ignore_ascii_case("text/plain"))
+fn media_type_end(value: &[u8]) -> usize {
+    // Byte by byte: a media type is a few bytes long, and `split_once` starts a search made for
+    // long text.
+    value.iter().position(|&b| b == b';').unwrap_or(value.len())
+}
+
+pub(crate) fn is_unencoded_plain_text(headers: &HeaderMap) -> bool {
+    headers.get(header::CONTENT_TYPE).is_some_and(|v| {
+        let value = v.as_bytes();
+        value[..media_type_end(value)].trim_ascii().eq_ignore_ascii_case(b"text/plain")
+    }) && !headers.contains_key(header::CONTENT_ENCODING)
 }
 
 #[cfg(test)]
@@ -747,7 +751,7 @@ mod tests {
     #[test]
     fn failure_media_type_matches_plain_text_without_its_parameters() {
         let mut headers = HeaderMap::new();
-        assert!(!is_plain_text(&headers));
+        assert!(!is_unencoded_plain_text(&headers));
         for (value, plain) in [
             ("text/plain", true),
             ("Text/Plain; charset=utf-8", true),
@@ -757,8 +761,23 @@ mod tests {
             ("application/example; note=text/plain", false),
         ] {
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(value));
-            assert_eq!(is_plain_text(&headers), plain, "{value}");
+            assert_eq!(is_unencoded_plain_text(&headers), plain, "{value}");
         }
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_bytes(b"Text/Plain; note=\"\xe9\"").unwrap());
+        assert!(is_unencoded_plain_text(&headers), "opaque bytes in parameters do not change the type");
+    }
+
+    #[tokio::test]
+    async fn replacing_an_empty_failure_removes_its_content_encoding() {
+        let res = Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header(header::CONTENT_TYPE, "text/plain")
+            .header(header::CONTENT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let res = json_failure(res, false, None).await;
+        assert_eq!(res.headers()[header::CONTENT_TYPE], PROBLEM);
+        assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
     }
 
     #[derive(crate::Route)]

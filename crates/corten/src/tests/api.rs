@@ -642,6 +642,34 @@ async fn api_failure_media_type_uses_the_whole_type_without_case() {
 }
 
 #[tokio::test]
+async fn encoded_plain_text_failure_media_type_keeps_the_encoded_bytes() {
+    // gzip("bad input").
+    const GZIP: &[u8] =
+        &[31, 139, 8, 0, 0, 0, 0, 0, 0, 10, 75, 74, 76, 81, 200, 204, 43, 40, 45, 1, 0, 163, 181, 130, 238, 9, 0, 0, 0];
+    let failure = || async {
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "Text/Plain")
+            .header("content-encoding", "gzip")
+            .body(Body::from(GZIP))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for uri in ["/api/slow", "/failure"] {
+        let req = Request::get(uri).header("accept", "text/html").header("accept-encoding", "gzip").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(res.headers()["content-type"], "Text/Plain", "{uri}");
+        assert_eq!(res.headers()["content-encoding"], "gzip", "{uri}");
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), GZIP, "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn api_routes_have_their_own_csp_and_pages_get_a_nonce_only_when_they_use_one() {
     let router = api_app(|api| api);
     let (_, headers, _) = call_with(router.clone(), "GET", "/api/items/1", None, None).await;

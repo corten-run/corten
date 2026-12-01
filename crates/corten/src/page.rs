@@ -4267,10 +4267,10 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // An extractor's rejection (a form field missing, a path segment that does not parse) is
     // plain text written for a developer. A browser gets the error page instead, with the text
     // under it in dev mode; any other client (probes, webhooks) still gets the text.
-    let rejection = failed.is_none() && cause.is_none() && browser && crate::api::is_plain_text(res.headers());
+    let rejection = failed.is_none() && cause.is_none() && browser && crate::api::is_unencoded_plain_text(res.headers());
     if failed.is_none() && cause.is_none() && !empty_error && !rejection {
         // A failure sent as it is: to a client that does not ask for HTML, or with a body that is
-        // not plain text. Its marks go out with it.
+        // not unencoded plain text. Its marks go out with it.
         return res;
     }
     // What the handler and the app's middleware said besides the body (a request id,
