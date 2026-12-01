@@ -4,13 +4,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
 import { readStore, semanticSignature, waitForSemanticChange, observedFrame } from "./journey.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
+import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
+import { nuxtWriteEndpoint } from "./navigation.mjs";
 import { performance } from "node:perf_hooks";
 import { mutationProbes } from "./probes.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { marketplaceFixture } from "../fullstack/apps/nuxt/marketplace.fixture.mjs";
 
 test("independent cookie readback and CSP-safe semantic observation", { timeout: 30000 }, async () => {
   const stores = new Map();
@@ -119,7 +127,7 @@ test("resource audit observes real retirement, leaked callbacks/timers, and dest
   } finally { if (browser) await browser.close(); server.closeAllConnections(); await new Promise((r) => server.close(r)); }
 });
 
-test("CDP reads mounted lexical bindings without submitting or persisting native scope contents", { timeout: 30000 }, async () => {
+test("CDP reads TanStack's mounted lexical binding without submitting or saving scope contents", { timeout: 30000 }, async () => {
   const server = createServer((req, res) => {
     res.setHeader("content-type", "text/html");
     res.end('<!doctype html><div class="marketplace__alert"><form></form></div>');
@@ -136,41 +144,205 @@ test("CDP reads mounted lexical bindings without submitting or persisting native
       const audited = { send: async (method, args) => { if (method === "Runtime.releaseObjectGroup") released.push(args.objectGroup); return cdp.send(method, args); } };
       await page.evaluate(() => {
         globalThis.submissions = 0;
-        const form = document.querySelector("form"), route = { params: { id: "item_2", locale: "fr-FR" } };
+        const form = document.querySelector("form");
         const secret = "SECRET-NOT-A-RECEIPT";
-        const rpc = async () => { globalThis.submissions++; return secret; };
-        const submit = async (event) => rpc(`/api/marketplace/${encodeURIComponent(String(route.params.id))}`, { method: `POST`, body: event });
-        const e = submit, t = [], bc = {};
-        const wrapper = (n, ...r) => { for (let e = 0; e < t.length; e++) { let r = bc[t[e]]; if (r && r(n, t)) return; } return e(n, ...r); };
-        form[Symbol("_vei")] = { onSubmit: { value: wrapper } };
         const server = Object.assign(() => { globalThis.submissions++; return secret; }, { url: "/_serverFn/" + "b".repeat(64) });
         const nativeSubmit = (event) => server({ data: event });
         form.__reactProps$apparatus = { onSubmit: (event) => nativeSubmit(event) };
       });
-      const nuxt = await inspectScopedBinding(audited, "nuxt", base, "/marketplace/fr-FR/item_2");
-      assert.equal(nuxt.binding.path, "/api/marketplace/item_2"); assert.ok(nuxt.trace.length >= 2);
       const tanstack = await inspectScopedBinding(audited, "tanstack-start", base, "/marketplace/fr-FR/item_2");
       assert.equal(tanstack.binding.path, "/_serverFn/" + "b".repeat(64));
       assert.equal(await page.evaluate(() => globalThis.submissions), 0);
-      assert.ok(!JSON.stringify({ nuxt, tanstack }).includes("SECRET")); assert.equal(released.length, 2);
-      assert.equal((await inspectScopedBinding(audited, "nuxt", base, "/marketplace/fr-FR/item_1")).binding, null);
-      await page.evaluate(() => {
-        const form = document.querySelector("form"), key = Object.getOwnPropertySymbols(form)[0];
-        // The similarly named outer function must not stand in for a local parameter.
-        const rpc = () => {};
-        const route = { params: { id: "item_2", locale: "fr-FR" } };
-        form[key].onSubmit.value = (rpc) => { void route; return rpc("/api/marketplace/item_2", { method: "POST" }); };
-        void rpc;
-      });
-      assert.equal((await inspectScopedBinding(audited, "nuxt", base, "/marketplace/fr-FR/item_2")).binding, null);
-      await page.evaluate(() => {
-        const form = document.querySelector("form"), key = Object.getOwnPropertySymbols(form)[0], rpc = () => {};
-        form[key].onSubmit.value = () => { const neverCalled = () => rpc("/api/marketplace/item_2", { method: "POST" }); void neverCalled; };
-      });
-      assert.equal((await inspectScopedBinding(audited, "nuxt", base, "/marketplace/fr-FR/item_2")).binding, null);
+      assert.ok(!JSON.stringify(tanstack).includes("SECRET")); assert.equal(released.length, 1);
       await page.evaluate(() => { document.querySelector("form").remove(); });
       assert.equal((await inspectScopedBinding(audited, "tanstack-start", base, "/marketplace/fr-FR/item_2")).binding, null);
-      assert.equal(released.length, 6);
+      assert.equal(released.length, 2);
     } finally { await context.close(); }
   } finally { if (browser) await browser.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
 });
+
+test("Chromium refuses unproved Nuxt native submit lookalikes without dispatch", { timeout: 30000 }, async () => {
+  const action = "/marketplace/fr-FR/item_2";
+  let posts = 0;
+  const server = createServer((req, res) => {
+    if (req.method === "POST") posts++;
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><article class="marketplace"><section class="marketplace__alert">
+      <form method="post" action="${action}"><button>Submit</button></form>
+      </section><form id="other" method="post" action="${action}"></form></article>`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+    for (const audited of [true, false]) {
+      const context = await browser.newContext();
+      try {
+        if (audited) await context.addInitScript(installResourceObserver);
+        const page = await context.newPage(), cdp = await context.newCDPSession(page);
+        await page.goto(base + action);
+        const mount = (mode) => page.evaluate((mode) => {
+          const mounted = document.querySelector(".marketplace__alert form"), other = document.querySelector("#other");
+          const form = mode === "foreign" ? other : mounted;
+          const target = mode === "other" ? other : mounted;
+          const route = { params: { id: mode === "wrong-path" ? "item_1" : "item_2", locale: "fr-FR" } };
+          const lifetime = new AbortController(), request = fetch;
+          async function privateScopeCanary(element, signal) {
+            document.body.dataset.called = "PRIVATE-CALLBACK-TEXT";
+            const body = new FormData(element);
+            return request(`/api/marketplace/${encodeURIComponent(String(route.params.id))}`, { method: "POST", body, signal });
+          }
+          const helper = mode === "shadowed" ? (element, request) => {
+            void route; return request("/api/marketplace/item_2", { method: "POST" });
+          } : mode === "uncalled" ? () => {
+            const neverCalled = () => request("/api/marketplace/item_2", { method: "POST" }); void neverCalled;
+          } : mode === "two-posts" ? async () => {
+            await request("/api/marketplace/item_2", { method: "POST" });
+            await request("/api/marketplace/item_1", { method: "POST" });
+          } : mode === "dead-post" ? () => {
+            if (false) request("/api/marketplace/item_2", { method: "POST" });
+          } : mode === "noop" ? (() => {
+            const noop = () => {};
+            return () => noop("/api/marketplace/item_2", { method: "POST" });
+          })() : privateScopeCanary;
+          const handler = mode === "dead-listener" ? (event) => {
+            if (false) { event.preventDefault(); void helper(form, lifetime.signal); }
+          } : mode === "minified" ? e => (e.preventDefault(), void helper(form, lifetime.signal)) : (event) => {
+            event.preventDefault();
+            void helper(form, lifetime.signal);
+          };
+          if (mode === "probe") mounted[Symbol("_vei")] = { onSubmit: { value: handler } };
+          else target.addEventListener("submit", handler, { signal: lifetime.signal });
+          if (mode === "competing") target.addEventListener("submit", () => {});
+          if (mode === "two-forms") mounted.after(other);
+          if (mode === "aborted") lifetime.abort();
+        }, mode);
+        const read = async (js = true) => nativeForm(page, await page.evaluate(nativeDOM), "nuxt", js, cdp);
+        for (const mode of ["mounted", "minified", "absent", "probe", "other", "foreign", "competing", "two-forms",
+          "wrong-path", "shadowed", "uncalled", "two-posts", "dead-post", "noop", "dead-listener", "aborted"]) {
+          await page.reload();
+          if (mode !== "absent") await mount(mode);
+          const form = await read();
+          assert.equal(form.action, action);
+          assert.equal(form.enhancement, null, `${mode}, audited=${audited}`);
+          const fallback = await read(false);
+          assert.equal(fallback.method, "POST");
+          assert.equal(fallback.action, action);
+          assert.equal(fallback.enhancement, undefined);
+          assert.doesNotMatch(JSON.stringify(form), /PRIVATE-CALLBACK-TEXT|privateScopeCanary/);
+          assert.equal(await page.locator("body").getAttribute("data-called"), null);
+        }
+      } finally { await context.close(); }
+    }
+    assert.equal(posts, 0);
+    const fallback = await browser.newContext({ javaScriptEnabled: false });
+    try {
+      const page = await fallback.newPage(); await page.goto(base + action);
+      const form = await nativeForm(page, await page.evaluate(nativeDOM), "nuxt", false, null);
+      assert.equal(form.action, action); assert.equal(form.enhancement, undefined);
+      const sent = page.waitForRequest((req) => req.method() === "POST");
+      await page.getByRole("button", { name: "Submit" }).click();
+      assert.equal((await sent).url(), base + action); assert.equal(posts, 1);
+    } finally { await fallback.close(); }
+  } finally { if (browser) await browser.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
+});
+
+test("pinned Nuxt 4.6.4 production form binds before its real fetch and independent readback",
+  { timeout: 30_000, skip: process.env.BROWSER_NUXT_PRODUCTION !== "1" }, async (t) => {
+    const app = new URL("../fullstack/apps/nuxt/", import.meta.url);
+    const manifest = (path) => JSON.parse(readFileSync(new URL(path, app), "utf8"));
+    for (const version of [manifest("package.json").dependencies.nuxt,
+      manifest("package-lock.json").packages["node_modules/nuxt"].version, manifest("node_modules/nuxt/package.json").version]) {
+      assert.equal(version, "4.6.4");
+    }
+    const fixtureDir = mkdtempSync(join(tmpdir(), "corten-nuxt-listener-")), fixture = join(fixtureDir, "marketplace.json");
+    t.after(() => rmSync(fixtureDir, { recursive: true, force: true }));
+    writeFileSync(fixture, JSON.stringify(marketplaceFixture()));
+    const server = spawn(process.execPath, [".output/server/index.mjs"], {
+      cwd: fileURLToPath(app), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, NODE_ENV: "production", NITRO_HOST: "127.0.0.1", NITRO_PORT: "0", NITRO_UNIX_SOCKET: "",
+        MARKETPLACE_SOURCE: "fixture", MARKETPLACE_FIXTURE_PATH: fixture },
+    });
+    const closed = once(server, "close");
+    server.stderr.resume();
+    let browser, startupDeadline;
+    try {
+      const base = await Promise.race([new Promise((resolve) => {
+        let prefix = "";
+        server.stdout.on("data", (chunk) => {
+          prefix = (prefix + chunk).slice(-1024);
+          const url = /Listening on (http:\/\/127\.0\.0\.1:\d+)\s/.exec(prefix)?.[1];
+          if (url) resolve(url);
+        });
+      }), new Promise((_, reject) => {
+        startupDeadline = setTimeout(() => reject(new Error("Pinned Nuxt production server did not listen within 5 seconds")), 5000);
+      }), closed.then(() => { throw new Error("Pinned Nuxt production server exited before listening"); })]);
+      clearTimeout(startupDeadline);
+      browser = await chromium.launch();
+      const context = await browser.newContext();
+      await context.addInitScript(installResourceObserver);
+      const page = await context.newPage(), cdp = await context.newCDPSession(page);
+      const action = "/marketplace/fr-FR/item_1", path = "/api/marketplace/item_1";
+      const network = observeNetwork(page), posts = () => network.rows.filter((request) => request.method === "POST");
+      assert.equal((await page.goto(base + action)).status(), 200);
+      await page.waitForFunction(() => window.__hydratedAt !== undefined, undefined, { timeout: 5000 });
+      const read = async (protocol = cdp) => nativeForm(page, await page.evaluate(nativeDOM), "nuxt", true, protocol);
+      await page.evaluate(() => { globalThis.originalFixtureFetch = globalThis.fetch; globalThis.fetch = () => {}; });
+      const changed = await read();
+      assert.equal(changed.enhancement, null);
+      assert.equal(changed.bindingObservation.trace.length, 1, "the authentic listener was found, but its request bridge changed");
+      await page.evaluate(() => { globalThis.fetch = globalThis.originalFixtureFetch; delete globalThis.originalFixtureFetch; });
+      let changedInventory = false;
+      const raced = await read({ send: async (method, args) => {
+        const result = await cdp.send(method, args);
+        if (!changedInventory && method === "DOMDebugger.getEventListeners") {
+          changedInventory = true;
+          await page.evaluate(() => {
+            const lifetime = new AbortController();
+            document.querySelector(".marketplace__alert form").addEventListener("submit", () => {}, { signal: lifetime.signal });
+            globalThis.removeCompetitor = () => { lifetime.abort(); delete globalThis.removeCompetitor; };
+          });
+        }
+        return result;
+      } });
+      assert.equal(raced.enhancement, null);
+      assert.ok(changedInventory && raced.bindingObservation.trace.length === 2);
+      await page.evaluate(() => globalThis.removeCompetitor());
+      await page.evaluate(() => {
+        const mounted = document.querySelector(".marketplace__alert form");
+        const foreign = mounted.cloneNode(true);
+        mounted.replaceWith(foreign);
+        document.body.append(mounted);
+        globalThis.restoreMounted = () => { foreign.replaceWith(mounted); delete globalThis.restoreMounted; };
+      });
+      assert.equal((await read()).enhancement, null, "the old listener is still attached, but not to the current form");
+      await page.evaluate(() => globalThis.restoreMounted());
+      const form = await read();
+      assert.equal(form.enhancement?.path, path, JSON.stringify(form.bindingObservation));
+      assert.deepEqual(posts(), []);
+      assert.deepEqual((await readStore(base, { path: "/api/alerts" }, context.request)).alerts, []);
+      await page.locator(".marketplace__alert [name=email]").fill("browser@example.test");
+      await page.locator(".marketplace__alert [name=target_price]").fill("1,25");
+      const finished = page.waitForEvent("requestfinished", (request) => request.method() === "POST");
+      await page.locator(".marketplace__alert button[type=submit]").click();
+      assert.equal((await (await finished).response()).status(), 200);
+      await network.drain();
+      const [post] = posts();
+      assert.equal(posts().length, 1);
+      assert.equal(nuxtWriteEndpoint(form, post, action), path);
+      assert.equal(nuxtWriteEndpoint({ ...form, enhancement: { path, transport: "fetch" } }, post, action), null);
+      assert.equal(nuxtWriteEndpoint({ ...form, bindingObservation: { ...form.bindingObservation, trace: [] } }, post, action), null);
+      assert.equal(nuxtWriteEndpoint(form, { ...post, path: "/api/marketplace/item_2" }, action), null);
+      assert.equal(nuxtWriteEndpoint(form, { ...post, resource: "document" }, action), null);
+      for (const url of [`${base}${path}?hidden=fixture`, `http://localhost${path}`]) {
+        assert.equal(nuxtWriteEndpoint(form, { ...post, urlSha256: createHash("sha256").update(url).digest("hex") }, action), null);
+      }
+      assert.deepEqual((await readStore(base, { path: "/api/alerts" }, context.request)).alerts,
+        [{ item_id: "item_1", email: "browser@example.test", target_minor: 125 }]);
+    } finally {
+      clearTimeout(startupDeadline);
+      try { if (browser) await browser.close(); }
+      finally { server.kill(); await closed; }
+    }
+  });
