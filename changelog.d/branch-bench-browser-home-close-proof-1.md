@@ -1,1 +1,1 @@
-- [Fullstack Browser](../bench/fullstack-browser/README.md) can report a canceled Corten Home request as a complete failure when the exact browser context closes without additional work or errors. A canceled request still cannot qualify.
+- [Fullstack Browser](https://github.com/corten-run/corten/tree/main/bench/fullstack-browser) can report a canceled Corten Home request as a complete failure when the exact browser context closes without additional work or errors. A canceled request still cannot qualify.
