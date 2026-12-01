@@ -15,29 +15,50 @@ export const captureLimits = Object.freeze({ ...streamLimits, stderrBytes: 4 * 2
 export const producerSources = Object.freeze(["load.js", "load-outcome.js", "timed-load.js", "fixed-prototype-load.js", "upstream-observer.mjs"]);
 export const legacyProducerSchema = "json-api-producer/v2";
 const scheduledSources = Object.freeze([...producerSources, "run.mjs", "phase.mjs", "process.mjs", "load-resource-capture.mjs", "load-resource-proof.mjs"]);
-// Keep the exact previously readable scheduled runner (including r164), not
-// an optional field a current runner can drop. Strict replay also binds this
-// digest to the measured commit.
-const beforeAppSocketPolicy = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
-export function producerSourceNames(schema) {
-  if (schema === scheduledProducerSchema) return scheduledSources;
+// Exact previously readable scheduled source pair (including r164). The old
+// receipt did not carry contract.mjs, so strict replay checks its pinned blob
+// directly rather than requiring a new field in historical evidence.
+const beforeAppSocketPolicy = {
+  "run.mjs": "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8",
+  "contract.mjs": "76027a3624cb3db7ea9fcac1537b0338686ac293b87b8e4248dc37f1dc9b2ab4",
+};
+function producerSourceNames(schema, marked) {
+  if (schema === scheduledProducerSchema) return marked ? [...scheduledSources, "contract.mjs"] : scheduledSources;
   assert.ok(schema === legacyProducerSchema, "unknown timed producer schema");
   return producerSources;
 }
 export function producerProvenance(schema = legacyProducerSchema) {
-  const names = producerSourceNames(schema);
+  const marked = schema === scheduledProducerSchema, names = producerSourceNames(schema, marked);
   return { schema, fixedOutput: "full-stock-json-stdout", changedGeneratorIO: true, gzip: false,
-    ...(schema === scheduledProducerSchema ? { appUpstreamSockets: appUpstreamSocketPolicy } : {}),
+    ...(marked ? { appUpstreamSockets: appUpstreamSocketPolicy } : {}),
     limits: captureLimits, sources: Object.fromEntries(names.map((name) => [name, sha256(readFileSync(new URL(name, import.meta.url)))])) };
 }
 export function verifyProducer(value) {
   const expected = producerProvenance(value?.schema ?? null);
   if (expected.schema === scheduledProducerSchema && !Object.hasOwn(value, "appUpstreamSockets")
-      && value.sources?.["run.mjs"] === beforeAppSocketPolicy) {
+      && value.sources?.["run.mjs"] === beforeAppSocketPolicy["run.mjs"]) {
     delete expected.appUpstreamSockets;
-    expected.sources["run.mjs"] = beforeAppSocketPolicy;
+    delete expected.sources["contract.mjs"];
+    expected.sources["run.mjs"] = beforeAppSocketPolicy["run.mjs"];
   }
   same(value, expected, "timed producer source/I/O/caps differ from verifier");
+}
+
+export function verifyProducerSources(producer, measuredDigest, source) {
+  const scheduled = producer?.schema === scheduledProducerSchema;
+  const marked = producer != null && Object.hasOwn(producer, "appUpstreamSockets");
+  assert.ok(!marked || scheduled && producer.appUpstreamSockets === appUpstreamSocketPolicy, "JSON app socket policy differs");
+  const names = producerSourceNames(producer?.schema, marked);
+  same(Object.keys(producer.sources ?? {}).sort(), [...names].sort(), "JSON producer inventory differs");
+  const check = (name, digest) => {
+    assert.ok(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest), `invalid JSON producer digest: ${name}`);
+    assert.ok(digest === measuredDigest(name), `JSON producer differs from ${source} commit: ${name}`);
+  };
+  for (const name of names) check(name, producer.sources[name]);
+  if (scheduled && !marked) {
+    assert.ok(producer.sources["run.mjs"] === beforeAppSocketPolicy["run.mjs"], "JSON unmarked scheduled runner differs from predecessor");
+    check("contract.mjs", beforeAppSocketPolicy["contract.mjs"]);
+  }
 }
 
 export function verifyLife(state, receipt, { before, load, code, at }) {

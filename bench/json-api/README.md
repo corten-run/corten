@@ -419,12 +419,13 @@ For HTTP-upstream profiles, the current producer also sets the same two client
 socket overrides already used by k6: `net.ipv4.ip_local_port_range=1024 65535`
 and `net.ipv4.tcp_tw_reuse=1`. It sets them only in each app container's Docker
 network namespace, for every adapter and payload, including functional and cold runs.
-Fixture app containers get no overrides. The `appUpstreamSockets` producer marker
-is required by the current runner's source digest. The verifier requires the
-exact Docker-inspected sysctl map in the functional, cold and timed app receipts;
-the exact predecessor runner can still replay without that field, and older
-producers can replay on their measured checkout. The host settings, request
-schedules and HTTP client behavior do not change.
+Fixture app containers get no overrides. Strict replay binds the
+`appUpstreamSockets` policy to the measured runner and app contract digests.
+The verifier requires the exact Docker-inspected sysctl map in the functional,
+cold and timed app receipts. The predecessor can still replay without new
+fields, but only on its exact runner and app contract pair. Older producers can
+replay on their measured checkout. The host settings, request schedules and
+HTTP client behavior do not change.
 
 The range offers at most 64,512 candidate local ports for one local address and
 upstream address/port, before reservations and other sockets. TIME_WAIT reuse is

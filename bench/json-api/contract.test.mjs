@@ -90,6 +90,7 @@ test("scheduled app inspect and replay require exactly the marked socket policy"
 test("producer provenance cannot omit or change the app socket policy at the same scheduled source", () => {
   const producer = producerProvenance(scheduledProducerSchema);
   assert.equal(producer.appUpstreamSockets, socketPolicy);
+  assert.match(producer.sources["contract.mjs"], /^[0-9a-f]{64}$/);
   verifyProducer(producer);
   const { appUpstreamSockets, ...unmarked } = producer;
   assert.throws(() => verifyProducer(unmarked), /timed producer/);
@@ -102,6 +103,7 @@ test("producer provenance cannot omit or change the app socket policy at the sam
 test("the previously readable unmarked scheduled runner keeps its stock receipt shape", () => {
   const producer = producerProvenance(scheduledProducerSchema);
   delete producer.appUpstreamSockets;
+  delete producer.sources["contract.mjs"];
   const previous = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
   producer.sources["run.mjs"] = previous;
   verifyProducer(producer);
