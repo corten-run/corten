@@ -270,6 +270,7 @@ export async function numberField(page) {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     };
     const read = () => [input.value, input.validity.stepMismatch];
+    const home = () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
     try {
       set("0.5", "1", "0.5");
       more.click();
@@ -283,16 +284,37 @@ export async function numberField(page) {
       set("0", "0.10", "0.9");
       more.click();
       const padded = read();
+      set("0.5", "1", "1.5");
+      /** @type {string[]} */
+      const events = [];
+      /** @param {Event} event */
+      const count = event => events.push(event.type);
+      input.addEventListener("input", count);
+      input.addEventListener("change", count);
+      try {
+        home();
+        home(); // Already at the minimum: no second input/change pair.
+      } finally {
+        input.removeEventListener("input", count);
+        input.removeEventListener("change", count);
+      }
+      const atMinimum = read();
+      set("-0.5", "0.10", "0.2");
+      home();
+      const paddedMinimum = read();
       set("0", "0.1", "0.1", "0.34");
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-      return [afterButton, afterKey, afterDecimal, padded, read()];
+      return [afterButton, afterKey, afterDecimal, padded, atMinimum, paddedMinimum, events, read()];
     } finally {
       Object.assign(input, saved);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     }
   });
-  check("steps preserve fractional offsets and trailing zeroes without changing End",
-    JSON.stringify(offsetSteps) === JSON.stringify([["1.5", false], ["10.5", false], ["0.625", false], ["1.00", false], ["0.3", false]]),
+  check("steps and Home preserve fractional offsets and trailing zeroes without changing End",
+    JSON.stringify(offsetSteps) === JSON.stringify([
+      ["1.5", false], ["10.5", false], ["0.625", false], ["1.00", false],
+      ["0.5", false], ["-0.50", false], ["input", "change"], ["0.3", false],
+    ]),
     JSON.stringify(offsetSteps));
   await discount.fill("");
   return { qty, qtyButtons };
