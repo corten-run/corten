@@ -35,20 +35,29 @@ async function checkCohort(mode) {
       server.listen(0, "127.0.0.1", () => console.log(JSON.stringify({ port: server.address().port })));
       setTimeout(() => process.exit(18), 6500).unref();
     `);
-    const hooks = [];
-    if (mode !== "crash") {
-      const stop = 'process.emit("SIGTERM")';
-      const trigger = mode === "clean-shutdown"
-        ? 'let listening = 0; cluster.on("listening", () => { if (++listening === 2) setImmediate(() => ' + stop + '); });'
-        : 'cluster.once("disconnect", () => ' + stop + ');';
+    const hooks = [], ownGroup = mode === "interrupt" && process.platform !== "win32";
+    let trigger;
+    if (mode === "clean-shutdown" || (mode === "interrupt" && !ownGroup)) {
+      const signal = mode === "clean-shutdown" ? "SIGTERM" : "SIGINT";
+      trigger = `let listening = 0; cluster.on("listening", () => {
+        if (++listening === 2) setImmediate(() => process.emit("${signal}"));
+      });`;
+    } else if (mode === "crash-during-shutdown") {
+      trigger = `cluster.prependOnceListener("exit", () => {
+        if (!process.emit("SIGTERM")) throw new Error("shutdown was not handled");
+        console.log(JSON.stringify({ shutdownDelivered: true }));
+      });`;
+    }
+    if (trigger) {
       await writeFile(preload, 'import cluster from "node:cluster";\n' + trigger);
       hooks.push("--import", "./shutdown.mjs");
     }
     child = spawn(process.execPath, [...hooks, launcher, "json-api", "2"],
-      { cwd: dir, stdio: ["ignore", "pipe", "pipe"], timeout: 9000 });
+      { cwd: dir, stdio: ["ignore", "pipe", "pipe"], timeout: 9000, detached: ownGroup });
     exit = once(child, "close");
-    let errors = "";
+    let errors = "", output = "";
     child.stderr.on("data", data => { errors += data; });
+    child.stdout.on("data", data => { output += data; });
     let ready, port;
     for await (const line of createInterface({ input: child.stdout })) {
       const row = JSON.parse(line);
@@ -60,6 +69,16 @@ async function checkCohort(mode) {
     if (mode === "clean-shutdown") {
       assert.deepEqual(await exit, [0, null]);
       assert.equal(errors, "");
+      return;
+    }
+    if (mode === "interrupt") {
+      if (ownGroup) {
+        assert.equal(child.exitCode, null);
+        assert.equal(child.signalCode, null);
+        process.kill(-child.pid, "SIGINT");
+      }
+      assert.deepEqual(await exit, [130, null]);
+      assert.equal(errors.trim(), "Express cluster interrupted");
       return;
     }
     const request = path => new Promise((resolve, reject) => {
@@ -80,6 +99,7 @@ async function checkCohort(mode) {
     assert.equal(served.size, 2);
     await assert.rejects(request("/exit"), { code: "ECONNRESET" });
     assert.deepEqual(await exit, [1, null]);
+    if (mode === "crash-during-shutdown") assert.match(output, /"shutdownDelivered":true/);
     assert.match(errors, /Express cluster worker exited/);
   } finally {
     if (child?.exitCode === null && child.signalCode === null) child.kill();
@@ -97,3 +117,5 @@ test("Express candidate starts the whole cohort and refuses a lost worker", { ti
 test("Express worker crash remains a failure when shutdown starts before the exit callback",
   { timeout: 15_000 }, () => checkCohort("crash-during-shutdown"));
 test("Express candidate accepts requested shutdown of the whole cohort", { timeout: 15_000 }, () => checkCohort("clean-shutdown"));
+test("Express candidate reports interruption as cancellation, not a worker crash",
+  { timeout: 15_000 }, () => checkCohort("interrupt"));

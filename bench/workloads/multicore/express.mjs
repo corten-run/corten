@@ -42,7 +42,7 @@ function fail(message) {
 }
 
 process.once("SIGTERM", () => stop(0));
-process.once("SIGINT", () => stop(0));
+process.once("SIGINT", () => stop(130, "Express cluster interrupted"));
 cluster.on("exit", (worker, code, signal) => {
   workers.delete(worker);
   const termSent = terminated.delete(worker), killSent = killed.delete(worker);

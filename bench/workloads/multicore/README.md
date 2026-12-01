@@ -11,6 +11,8 @@ environment, and use the benchmark's `express.mjs` launcher instead of the image
 using Node's round-robin connection distribution. Use that topology at **every** point, including
 one vCPU. A worker exiting invalidates the candidate process rather than starting a replacement.
 Ordinary single-process results are not the one-vCPU baseline for this series.
+For a clean shutdown, send SIGTERM to the primary only (the normal container stop).
+A foreground Ctrl-C cancels the candidate; it is not a successful run.
 
 In an isolated local control, mount this directory's `express.mjs` read-only at
 `/opt/express-cluster.mjs` and invoke it from the image's `/app` working directory:
