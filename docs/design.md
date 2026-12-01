@@ -13450,6 +13450,26 @@ rules something out.
     other CPU models or the switch on against off. No workload of either plan asks to switch
     protocols, and cycles for switching protocols here are still owed.
 
+    On a Xeon Platinum 8168, the change that moved protocol switches here was compared with
+    `c9f3d7c90` in two placement runs, the switch on in both builds unless said
+    ([declared](https://github.com/corten-run/corten/pull/2394#issuecomment-7277896049),
+    [with the switch off](https://github.com/corten-run/corten/pull/2394#issuecomment-7277896899),
+    [the rerun declared](https://github.com/corten-run/corten/pull/2394#issuecomment-7302643486)).
+    At `66beb9449` the bodyless `get` read +0.38%, bound +0.71%, at K = 51; `post` +0.40%, bound
+    +0.81%, at K = 49; and `get` with the switch off -0.36%, bound +0.14%, at K = 44: all three
+    meet +1%. Sixteen pipelined `GET`s (`pipeline`) read +1.55%, bound +1.98%, at K = 42, a miss,
+    with user instructions 0.39% fewer and user cycles 2.40% more: forcing `head::build` inline
+    had grown the serving loop's poll from 14,451 to 24,282 bytes and its stack from 1,288 to
+    2,104 bytes (the release probe). Without the attribute, at `f370cc06f`, `pipeline` read
+    +1.20%, bound +1.69%, still a miss, now with user instructions 0.63% more and user L1
+    instruction-cache misses 10.06% more; `get` read +0.31%, bound +0.76%, and `post` -0.07%,
+    bound +0.25%, at the same K. Every A/A resolved. The maintainer
+    [accepted the `pipeline` miss on the pull request](https://github.com/corten-run/corten/pull/2394#issuecomment-7311858452)
+    on 2026-12-01, and
+    [#2557 Sixteen pipelined GETs cost about 1.2% more cycles on Corten's own connection since protocol switches moved there: win it back](https://github.com/corten-run/corten/issues/2557)
+    follows it. These workloads ask for no switch either: a switch itself is counted
+    (`switch-own`), not read in cycles. The records are under `evidence/own-http1-switches-2394`.
+
     **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
     request's head, calls the connection's service with it, writes the answer into one buffer and
     goes on to the next request. A head is read by `httparse`, the parser hyper reads requests
@@ -15279,7 +15299,10 @@ rules something out.
     and `own-http1-bodies` at `ace12e5c2` and `659be93f1`, records under
     `evidence/own-http1-bodies-2277`;
     2026-11-30, the placement plans `own-http1-ahead` and `own-http1-ahead-2` at `dfc2ea497`
-    and `91d438cab`, records under `evidence/own-http1-ahead-2387`.
+    and `91d438cab`, records under `evidence/own-http1-ahead-2387`;
+    2026-12-01, the protocol-switch placement runs, `66beb9449` and `f370cc06f` each against
+    `c9f3d7c90`, begun on 2026-11-30 and ended on 2026-12-01, with the maintainer's acceptance
+    of the `pipeline` miss that day, records under `evidence/own-http1-switches-2394`.
 
 ## Rules
 
