@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { chromium, firefox } from "@playwright/test";
 import { retrying } from "../steady.mjs";
-import { alertsReadFixture, askingInPlace, captureAlertsDraw, pageRefresh } from "./page-refresh.mjs";
+import { alertsReadFixture, askingInPlace, captureAlertsDraw, pageRefresh, wholeAlertsNavigation } from "./page-refresh.mjs";
 import { base, within } from "./helpers.mjs";
 
 for (const [name, wrong] of [
@@ -232,6 +232,135 @@ test("a cleanup failure does not replace the original alerts failure", async (t)
   };
   await assert.rejects(pageRefresh(page, false, false, [], false), (error) => error === first);
   assert.ok(logged.mock.calls.some(({ arguments: args }) => args.includes(cleanup)));
+});
+
+test("a late alerts visit is seeded once and its real reread must stay in the document", { timeout: 50_000 }, async (t) => {
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const runtime = readFileSync(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
+  for (const mode of ["delayed", "no reread", "no Saved draw", "document fallback", "driver refusal", "draw driver refusal", "teardown refusal"]) await t.test(mode, async (t) => {
+    const hits = [];
+    let wrote = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/corten.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(runtime);
+      res.setHeader("content-type", "text/html");
+      if (req.url === "/start") return res.end('<!doctype html><head><script type="module" src="/corten.js"></script></head><main>Start</main>');
+      const saving = req.url === "/smoke/alerts/saving?saved=1";
+      if (!saving && req.url !== "/alerts?saved=1") return res.writeHead(404).end();
+      const kind = saving ? "seed" : req.headers.purpose === "prefetch" ? "prefetch" : req.headers.corten ?? "document";
+      hits.push({ kind, ms: performance.now() - wrote });
+      const status = saving || performance.now() - wrote < 1500 ? "Saving..." : mode === "no Saved draw" ? "Still saving." : "Saved.";
+      const tag = saving && mode !== "no reread" && mode !== "driver refusal" ? '<noscript data-corten-read-again="1" data-corten-head></noscript>' : "";
+      const main = `<p id="alert-status">${status}</p>`;
+      if (req.headers.corten === "nav") {
+        if (saving || mode !== "document fallback") res.setHeader("corten-page", "1");
+        return res.end(`${tag}${main}`);
+      }
+      res.end(`<!doctype html><main>${main}</main>`);
+    });
+    await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+    let page;
+    try {
+      page = await browser.newPage();
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const url = `${origin}/alerts?saved=1`;
+      await page.goto(`${origin}/start`);
+      if (mode === "delayed") await page.evaluate((target) => {
+        const fetchPage = window.fetch;
+        let first = true;
+        window.fetch = async (input, init) => {
+          if (first && String(input) === target && new Headers(init?.headers).get("corten") === "nav") {
+            first = false;
+            const prefetch = await fetchPage(input, { headers: { corten: "nav", purpose: "prefetch" } });
+            await prefetch.text();
+            await new Promise(resolve => setTimeout(resolve, 2500));
+          }
+          return fetchPage(input, init);
+        };
+      }, url);
+      wrote = performance.now() - (mode === "delayed" ? 0 : 1500);
+      const listeners = page.listenerCount("response");
+      const unroute = page.unroute.bind(page);
+      const refusal = new Error(mode);
+      const removed = t.mock.method(page, "unroute", async (...args) => {
+        await unroute(...args);
+        if (mode === "teardown refusal") throw refusal;
+      });
+      if (mode === "driver refusal") {
+        const evaluate = page.evaluate.bind(page);
+        t.mock.method(page, "evaluate", (fn, ...args) => args.length ? evaluate(fn, ...args) : Promise.reject(refusal));
+      }
+      if (mode === "draw driver refusal") t.mock.method(page, "waitForFunction", async () => { throw refusal; });
+      if (mode.endsWith("refusal")) {
+        await assert.rejects(wholeAlertsNavigation(page, url), error => error === refusal);
+        assert.equal(removed.mock.calls.length, 1);
+        assert.equal(page.listenerCount("response"), listeners);
+        return;
+      }
+      const { initial, final, read, drawn } = await wholeAlertsNavigation(page, url);
+      assert.equal(page.listenerCount("response"), listeners);
+      assert.equal(removed.mock.calls.length, 1);
+      assert.equal(removed.mock.calls[0].arguments[0], url);
+      assert.equal(initial.status, "Saving...");
+      if (mode === "no reread" || mode === "no Saved draw") {
+        const reread = mode === "no Saved draw";
+        assert.equal(read, reread);
+        assert.equal(drawn, false);
+        assert.equal(final.status, reread ? "Still saving." : "Saving...");
+        assert.deepEqual(hits.map(hit => hit.kind), reread ? ["seed", "nav"] : ["seed"]);
+        await page.goto(`${origin}/start`);
+        assert.equal(await page.locator("main").textContent(), "Start");
+        return;
+      }
+      assert.equal(read, true);
+      assert.equal(drawn, true);
+      assert.equal(final.status, "Saved.");
+      assert.equal(final.at, url);
+      assert.deepEqual(hits.map(hit => hit.kind), mode === "delayed" ? ["prefetch", "seed", "nav"] : ["seed", "nav", "document"]);
+      assert.equal(final.sameDocument, mode === "delayed");
+      if (mode === "delayed") {
+        assert.ok(hits[1].ms > 1500, "navigation must reach the renderer after the write lag");
+        assert.ok(initial.key);
+        assert.equal(final.key, initial.key);
+        assert.equal(final.entries, initial.before + 1);
+      }
+    } finally {
+      try { await page?.close(); } finally { await new Promise((closed) => server.close(closed)); }
+    }
+  });
+});
+
+test("a refused alerts precommit rejects finished without an unhandled committed rejection", { timeout: 30_000 }, async (t) => {
+  for (const engine of [chromium, firefox]) await t.test(engine.name(), async () => {
+    const browser = await engine.launch();
+    try {
+      const page = await browser.newPage();
+      await page.route("http://localhost/**", (route) => route.fulfill({ contentType: "text/html", body: "<main>Start</main>" }));
+      await page.goto("http://localhost/start");
+      await page.evaluate(() => {
+        navigation.addEventListener("navigate", event => event.preventDefault(), { once: true });
+        window.rejections = [];
+        window.addEventListener("unhandledrejection", event => {
+          event.preventDefault();
+          window.rejections.push(event.reason?.name);
+        });
+      });
+      await assert.rejects(wholeAlertsNavigation(page, "http://localhost/alerts?saved=1"), /AbortError|The operation was aborted/);
+      // Deliver a deliberate test rejection as a checkpoint after both navigation promises settled.
+      assert.deepEqual(await within(3000, "missing rejection checkpoint", page.evaluate(() => new Promise((resolve) => {
+        const checkpoint = new Error("checkpoint");
+        window.addEventListener("unhandledrejection", function done(event) {
+          if (event.reason !== checkpoint) return;
+          window.removeEventListener("unhandledrejection", done);
+          resolve(window.rejections);
+        });
+        Promise.reject(checkpoint);
+      }))), ["Error"]);
+      assert.equal(await page.locator("main").textContent(), "Start");
+    } finally {
+      await browser.close();
+    }
+  });
 });
 
 test("only the asking tag drawn into the original slot counts", { timeout: 30_000 }, async (t) => {

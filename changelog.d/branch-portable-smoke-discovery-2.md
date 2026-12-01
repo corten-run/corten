@@ -1,0 +1,1 @@
+- The server dependency refresh note no longer sends unrelated adapters through Catalog parity. The apps whose pins change still run. See [#2483 A dependency refresh note turns a two-adapter Catalog check into all 20 adapters](https://github.com/corten-run/corten/issues/2483).
