@@ -1,1 +1,1 @@
-Pace monitored benchmark source-audit transfers so queued data does not starve lease renewals ([#2558 Mixed Production r165 loses its monitor lease during the source audit transfer](https://github.com/corten-run/corten/issues/2558)).
+- Pace monitored benchmark source-audit transfers so queued data does not starve lease renewals ([#2558 Mixed Production r165 loses its monitor lease during the source audit transfer](https://github.com/corten-run/corten/issues/2558)).
