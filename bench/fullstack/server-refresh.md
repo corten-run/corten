@@ -242,6 +242,23 @@ This changes the dependency input for new builds, not the saved versions or resu
 Run the existing FastAPI native HTTP and Django Live ASGI checks before measuring those
 new builds. Do not infer a speedup for either adapter from the upstream release.
 
+## Laravel package refresh (2026-12-01)
+
+Both Laravel benchmark locks move to [Laravel 13.45.0](https://github.com/laravel/framework/releases/tag/v13.45.0),
+[Octane 2.26.0](https://github.com/laravel/octane/releases/tag/v2.26.0),
+[Reverb 1.14.0](https://github.com/laravel/reverb/releases/tag/v1.14.0),
+[Tinker 3.2.0](https://github.com/laravel/tinker/releases/tag/v3.2.0) and
+[Livewire 4.4.10](https://github.com/livewire/livewire/releases/tag/v4.4.10).
+Composer also updates HttpFoundation, HttpKernel, Mailer and Routing and adds
+the Symfony DeepClone polyfill. Neither recipe's base image, app code or
+JavaScript lock changes in this refresh.
+
+Reverb changes connection and channel accounting, and the Live app bundles
+the installed Livewire client. Verify the native socket limits and browser
+recovery as well as the HTTP parity checks before measuring these builds.
+Saved results remain on their original dependency inputs; these updates do
+not establish a speedup or full workload qualification.
+
 ## Rust pin-projection refresh
 
 The workspace and the two Leptos apps take `pin-project` and
