@@ -12032,29 +12032,16 @@ rules something out.
     to come than is read past, ends the connection behind the answer without that head saying
     `Connection: close`: it was written before the connection knew, as hyper's was.
 
-    Two rules are stricter here than hyper's, on purpose. The first: **an LF with no CR before
-    it among a body's trailers fails the body.** hyper reads a trailer to the next CR, so an LF inside
-    one is a byte of it, and hands what it gathered to `httparse`, which takes a bare LF for a
-    line's end. So `0\r\na: b\n\r\n` is not a whole body to hyper: it reads on through
-    whatever is sent next, to the next empty line that ends in CR and LF, and gives the app
-    the first trailer alone. A proxy in front that takes a bare LF for a line's end, as many
-    parsers do, has the body end at that `\n\r\n` and sends the next client's request behind
-    it. hyper reads that request as trailers of this one and answers the request after it in
-    its place, so from there on each client behind the proxy is sent the answer to another's
-    request. This is the case the rule for this change was written for (be as strict as the
-    RFC wherever a proxy in front could disagree about where a request ends), and RFC 9112
-    7.1.2 has a trailer's line end in CR and LF. Here the body fails at the LF, the app's read
-    fails, and the connection ends with its answer, with nothing behind the body read.
-    `a_bare_lf_among_the_trailers_fails_the_body_where_hyper_reads_on` sends four such bodies
-    with a `GET` behind each and holds both sides of it: this connection's refusal, and that
-    hyper answers one of the two requests at the most and gives the app `a=b` as the body's
-    one trailer. `a_bare_lf_fails_the_trailer_without_waiting_for_more` holds the decoder to
-    refusing as soon as it reads the LF. It is the gate's second listed class (below). What hyper does there it does
-    on every connection of an app that has not asked for the switch, and on one handed to
-    hyper; it is recorded here and has not been reported to hyper.
+    RFC 9112 section 7.1.2 requires CR and LF at a trailer line's end. **A bare LF among a
+    body's trailers fails the body** on either connection. Hyper 1.12 could read beyond the
+    malformed trailers; [Hyper 1.13 refuses them](https://github.com/hyperium/hyper/pull/4282).
+    `a_bare_lf_among_the_trailers_fails_the_body_on_both_connections` tests that the read
+    fails and the connection ends without an answer to the next request on either transport.
+    `a_bare_lf_fails_the_trailer_without_waiting_for_more` still holds Corten's decoder to
+    refusing as soon as it reads the LF. The comparison gate no longer lists this difference.
 
-    The second: **a head with both a `Content-Length` and a `Transfer-Encoding` line is a
-    400**, in either order and whatever either says, and the connection is closed with nothing
+    One rule remains stricter here than hyper's: **a head with both a `Content-Length` and a
+    `Transfer-Encoding` line is a 400**, in either order and whatever either says. The connection is closed with nothing
     behind the head read (`head::build`). hyper reads such a body by its chunks, takes the
     length out of the headers the app is given and closes the connection behind the answer.
     RFC 9112 6.3 allows both: a server may refuse such a request, or frame it by the chunks
@@ -12075,7 +12062,7 @@ rules something out.
     `0x34`, and this connection refuses each with 400 (written first and run against the code
     before the change, where it failed at this connection's answer). A head whose
     `Content-Length` before the `Transfer-Encoding` is no number is a 400 from both, for the
-    length. It is the gate's third listed class (below). The head is refused so on the path
+    length. It is the gate's second listed class (below). The head is refused so on the path
     that hands a connection over as well: one that asks to switch protocols (`Upgrade`) or is a
     `CONNECT`, which this connection gives to hyper unread, is looked at by its lines' names
     first and refused the same way (`head::hand_over`, on that path alone).
@@ -12402,23 +12389,18 @@ rules something out.
     every byte. A twelfth, a head with a length and chunks, is cut the same way in a test of
     its own, `a_head_with_a_length_and_chunks_differs_by_its_class_alone_wherever_it_is_cut`,
     which holds each of its streams that ends before the head does to an answer alike and each
-    other to the third class alone: its listed streams would swamp the class's bound if they
+    other to the second class alone: its listed streams would swamp the class's bound if they
     were counted in the general run. It fails on any stream where
     Corten's connection is laxer than hyper's (it answers more requests, or the app answers one
     hyper refused), on a difference in any byte that is not on the list, on a panic and
     on a hang, which the test's own thread tells by the clock when no stream has finished in two
     minutes (time on a run's thread is paused, and a server that never stops working would keep
-    it from passing). The list has three classes. The second and third are the two rules a
-    request is read by more strictly here: a stream in which Corten's connection refused a
-    body for an LF with no CR before it among its trailers, or a head for a `Content-Length`
-    and a `Transfer-Encoding` together, by the bytes of the refused request and the connection's
-    own count of each, and then closed. The judge compares the response bytes before that
-    request, other than `Date`. For bare LF it permits no final response, but requires a
-    complete head if one started: a streaming body may fail after the head has gone out. For
-    both framing fields it requires a complete server 400 with a zero-length body. A stream
-    in which Corten is laxer is never of either class (`the_judge_names_each_kind_of_difference`
-    holds the judge to both, including differences in earlier headers and bodies and partial
-    refusals). The first class also requires complete server refusals with zero-length bodies:
+    it from passing). The list has two classes. The second is a stream in which Corten's
+    connection refused a head with both framing fields and then closed. The judge requires
+    the connection's own refusal count and checks the bytes of that refused head. It compares
+    the preceding responses, other than `Date`, and requires a complete server 400 with a
+    zero-length body. A stream in which Corten is laxer is never of either class. The first
+    class also requires complete server refusals with zero-length bodies:
     a head that reaches the app's limit unfinished and is malformed further on is refused by
     both, with 400 by one and 431 by the other. Which refusal is seen depends on where the reads end. Corten refuses an unfinished head at the
     limit; bytes already in the buffer may include more than the limit, for instance from the
@@ -12439,7 +12421,7 @@ rules something out.
     only by a change to this Choice. The suite runs 3,000 streams made at random behind the fixed
     ones on every `cargo test`. The required `rust` check uses `rust-release` to run the ignored
     test with the fixed streams and 250,000 made at random. In that canonical run the test
-    checks the seed, generated stream count and listed-difference total against its recorded
+    checks the seed, generated stream count and both listed class totals against its recorded
     expectations. A pull request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. With bodies read here,
     the run at `17b71e898`, seed 20261124, sent 255,174 streams: 254,905 alike, the app answering
@@ -12452,6 +12434,12 @@ rules something out.
     the earlier class and 60 in the two body classes; the three class totals equal those on the
     branch before this merge (`d2b44049d`). Neither the search nor this merge changes the branch's
     generator, judge, or per-class bounds.
+
+    On 2026-12-01, the lock-only update to Hyper 1.13 on `3813bcafd7` ran the same 255,174
+    streams in a local Linux debug build. 254,911 matched, including 182,406 answered by the
+    app; none failed the judge. The only listed differences were 209 for a head at the limit
+    and 54 for both framing fields. All six formerly listed trailer cases matched. The
+    generator is unchanged, and the comparison now pins the two remaining counts separately.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -13138,9 +13126,9 @@ rules something out.
     is fixed or argued here before the list grows;
     hyper changes how it reads a head, writes one, frames or reads a body, answers an `Expect`,
     cuts an unread body or flushes (a new hyper is read against `crates/corten/src/h1/head.rs`
-    and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a bare LF among
-    a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
-    takes the gate's second or third class off its list; `httparse` in hyper's
+    and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a head with
+    both a `Content-Length` and a `Transfer-Encoding`, which takes the gate's second class
+    off its list; `httparse` in hyper's
     tree and Corten's part versions; a switch of protocols or another change to what stays on
     this connection is proposed, or hyper offers a constructor for `Upgraded`, which reopens
     the handoff; reading a body ahead of the app is proposed, which reopens what a connection
@@ -13253,7 +13241,8 @@ rules something out.
     both connections, failing with hyper's panic on `main` at `85fbfbac5` in its first case (a
     lone HTTP/1.1 request; the test stops there, so the other cases were not run on `main`) and
     passing in every case with the change at `2314d8da1`, against hyper 1.12.0's `role.rs`,
-    `conn.rs` and `dispatch.rs`.
+    `conn.rs` and `dispatch.rs`; 2026-12-01, Hyper 1.13.0's trailer refusal against Corten's
+    decoder and the local Linux comparison on the lock-only update to `3813bcafd7`.
 
 ## Rules
 

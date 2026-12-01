@@ -235,7 +235,7 @@ A request's body is read as hyper reads one. A `Content-Length` is that many byt
 their trailers given to the handler as a frame of their own. A head is refused with 400 for
 two lengths that differ, a length that is anything but digits (a sign, a space, a list), a
 coding that does not end in `chunked`, any `Transfer-Encoding` on HTTP/1.0, or both a
-`Content-Length` and a `Transfer-Encoding`, which hyper reads as chunks (item 13 below).
+`Content-Length` and a `Transfer-Encoding`, which hyper reads as chunks (item 12 below).
 A body that is not framed as its head said (a chunk size that is not hexadecimal or does not
 fit 64 bits, a line that does not end in CR and LF, extensions of 16 KiB or more together,
 trailers as long together as `max_request_head` or more than 100 of them), or whose client
@@ -272,7 +272,8 @@ compares what comes back byte for byte, `Date` aside; what it sends and what it 
 the Choice. Every limit above holds as it
 does with hyper: the header and send timeouts, the size of a head and its 100 headers, the cap on
 connections, the deadline, and shutdown's grace. The host check answers these requests as it
-answers any other ([below](#host-names)). What differs:
+answers any other ([below](#host-names)). Both connections fail the body's read and close if
+a trailer contains a line feed without a preceding carriage return. What differs:
 
 1. Small answers to requests that arrived together (a pipeline) can share one write, where hyper
    writes each as it is made. No answer waits for a request that has not come: the connection
@@ -356,24 +357,12 @@ answers any other ([below](#host-names)). What differs:
    the answer by then: of 41 MB in 20 KiB pieces a run read all from hyper and 2.6 MB from
    Corten's connection, and of 20 MB in 512-byte pieces 1.1 MB from hyper and 2.1 MB from
    Corten's.
-9. A chunked body with a line feed that has no carriage return before it among its trailers.
-   Corten's connection fails the body there, so the handler's read fails and the connection is
-   closed behind its answer. hyper takes that line feed for a byte of a trailer and goes on
-   reading trailers, through whatever the client sends next, to the next empty line that ends
-   in CR and LF: the request sent behind the body is read as trailers and never answered. This
-   is one of the two places where Corten's connection is stricter than hyper's in what it takes
-   for a body (the other is item 13), and it is so on purpose. A proxy in front that takes a
-   bare line feed for a line's
-   end, as many parsers do, sees the body end where hyper does not, and would send another
-   client's request where hyper is still reading trailers. No client that follows HTTP sends
-   such a body. On a connection already handed to hyper (item 13) the body is read as hyper
-   reads it.
-10. How far ahead of the handler a body is read. hyper keeps one piece of a body ready beyond
+9. How far ahead of the handler a body is read. hyper keeps one piece of a body ready beyond
     what the handler has taken, read as soon as it arrives, unless the client waits to be told
     to send. Corten's connection reads when the handler asks. A handler sees the same bytes
     either way, in pieces that end where each connection's reads did, which no reader should
     count on with either.
-11. A body its handler holds and does not read while the rest of it arrives. By the time the
+10. A body its handler holds and does not read while the rest of it arrives. By the time the
     handler drops it hyper has read one piece of it ahead and Corten's connection none (item
     10), so the two know different things then. Where the rest came in more than one write,
     hyper finds a piece that is not the body's end and closes the connection behind the
@@ -382,14 +371,14 @@ answers any other ([below](#host-names)). What differs:
     looked for its client's, sends the answer, and Corten's connection sends none to a client
     that has left. With either, a body is read to the end its framing gives it or its
     connection is closed.
-12. Where an answer is cut for a client that has left, over a socket that takes little. An
+11. Where an answer is cut for a client that has left, over a socket that takes little. An
     answer made from its request's body that waits behind another answer: hyper may have sent
     part of its head when it finds the client gone, and Corten's connection sends none of it.
     And behind a request that asked to switch protocols, which hyper answers with the switch
     on or off, hyper may cut its refusal of the next head short, and at another byte where
     requests with bodies were answered before it, since Corten's connection had sent those
     answers sooner. What one sends is the beginning of what the other sends.
-13. A head with both a `Content-Length` and a `Transfer-Encoding` line. Corten's connection
+12. A head with both a `Content-Length` and a `Transfer-Encoding` line. Corten's connection
     refuses it with 400 and closes the connection, reading nothing behind the head. hyper reads
     the body by its chunks, takes the `Content-Length` out of the headers the handler is given
     and closes the connection behind the answer. HTTP allows either, and closing keeps a proxy
@@ -402,10 +391,10 @@ answers any other ([below](#host-names)). What differs:
     called, where with the switch off the handler is given the body its chunks frame. That
     holds too for a head that asks to switch protocols or is a `CONNECT`, which Corten's
     connection would hand to hyper: it is refused before it is handed over. A connection
-    already handed to hyper keeps hyper's rules, this item's and item 9's: behind a request
+    already handed to hyper keeps hyper's rule: behind a request
     with an `Upgrade` line that was not answered with the switch, a head with both is read by
-    its chunks and a bare line feed among trailers is read on, as with the switch off.
-14. A request without a body that Corten answers arrives with `Body::empty()`, where hyper gives
+    its chunks, as with the switch off.
+13. A request without a body that Corten answers arrives with `Body::empty()`, where hyper gives
     the handler a body that has already ended. Both hold nothing and report that they have ended
     with length 0; only the body's `Debug` text differs for the handler.
 
