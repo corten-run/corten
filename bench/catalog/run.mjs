@@ -166,15 +166,18 @@ function recordStartCleanup(resource, e) {
   summary.cleanupFailures.push({ resource, error: e instanceof CleanupUnconfirmed ? e.message : "failed app start: cleanup unconfirmed" });
 }
 async function probeRuntimeImage(name, cidfile, { image, argv, ...opts }) {
+  checkInterrupted(); // No create was sent, so there is nothing to reconcile.
   const [entrypoint, ...args] = argv;
   const unbound = () => Object.assign(new Error("runtime probe container not bound"), { code: "CATALOG_PROBE_UNBOUND" });
   try {
     let output, failure;
     try {
       output = await docker(["run", "--name", name, "--label", `${label}=${runId}`, "--cidfile", cidfile,
-        "--pull=never", "--network=none", "--log-driver=none", "--cap-drop=ALL",
+        "--pull=never", "--network=none", "--no-healthcheck", "--log-driver=none", "--cap-drop=ALL",
         // FrankenPHP's executable carries this file capability, even for its version command.
         ...(entrypoint === "frankenphp" ? ["--cap-add=NET_BIND_SERVICE"] : []), "--security-opt=no-new-privileges",
+        // Docker can inject client-configured proxies even into a container with no network.
+        ...["HTTP", "HTTPS", "NO", "FTP", "ALL"].flatMap(prefix => ["--env", `${prefix}_PROXY=`, "--env", `${prefix.toLowerCase()}_proxy=`]),
         "--cpus=1", "--memory=256m", "--pids-limit=256", "--entrypoint", entrypoint, image, ...args], opts);
     } catch (error) { failure = error; }
     let id;

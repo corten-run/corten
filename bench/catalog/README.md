@@ -350,7 +350,8 @@ node bench/catalog/run.mjs c1 --build --check-only
 For a standalone parity run, add `--runtime-versions` to `--check-only` to record app runtime
 observations in each app's `runtimeObservation` in `summary.json`. After fixture parity succeeds,
 the runner launches one version command in a new container, without networking, checkout mounts
-or image pulls.
+or image pulls. It disables image health checks and blanks Docker's standard proxy variables
+instead of inheriting the client's proxy configuration.
 It checks the acknowledged container ID, run label and image ID before recording the result.
 This checks what shipped in the image, not which executable the parity process loaded. Without
 `--build`, the observation describes the reused image, not the current recipe. A missing probe,

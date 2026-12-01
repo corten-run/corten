@@ -34,6 +34,7 @@ test("opt-in runtime observation adds only its isolated image probe and cleanup"
 for (const [index, scenario] of ["wrong image", "oversized output", "missing acknowledgement", "hex name fallback"].entries()) {
   test("runtime observation refuses " + scenario, () => run("success", 87 + index, scenario));
 }
+test("interrupt before runtime probe dispatch does not reconcile an unstarted container", () => run("success", 91, "interrupt before probe"));
 for (const [i, mode] of ["interrupt before parity", "interrupt during parity start"].entries()) {
   test(mode, () => run(mode, 81 + i));
 }
@@ -101,7 +102,8 @@ const late = ${late}, variation = mode.slice('late app create'.length).trim();
 const fullId = /^[0-9a-f]{64}$/;
 const now = performance.now.bind(performance);
 let matched = 0, stallTimer = false, lateName, lookups = 0, dockerCommand, advance = 0, stallLookup = false;
-if (late || mode.startsWith('interrupt')) Object.defineProperty(performance, 'now', { value: () => now() + advance });
+if (late || mode.startsWith('interrupt') || runtimeVersions === 'interrupt before probe')
+  Object.defineProperty(performance, 'now', { value: () => now() + advance });
 // A replaced container keeps its name but gets a new immutable ID.
 const idOf = name => createHash('sha256').update(name + (containers.get(name)?.replaced ? '#replaced' : '')).digest('hex');
 // Docker resolves a container by its name or its ID.
@@ -130,7 +132,13 @@ if (mode === 'interrupt before parity') fs.writeFileSync = (path, ...args) => {
   if (String(path).endsWith('tools.json')) process.emit('SIGINT');
   return result;
 };
-fs.readFileSync = (path, ...args) => String(path).replaceAll('\\\\', '/').endsWith('/bench/catalog/fixtures/catalog.json') ? Buffer.from(JSON.stringify(records())) : read(path, ...args);
+fs.readFileSync = (path, ...args) => {
+  const normalized = String(path).replaceAll('\\\\', '/');
+  if (normalized.endsWith('/bench/catalog/fixtures/catalog.json')) return Buffer.from(JSON.stringify(records()));
+  const result = read(path, ...args);
+  if (runtimeVersions === 'interrupt before probe' && normalized.endsWith('/fixture/nextjs/checks.json')) process.emit('SIGINT');
+  return result;
+};
 if (stall?.unwritable) {
   const denied = () => Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' });
   fs.writeFileSync = (path, ...args) => { if (String(path).endsWith('.failure.json')) throw denied(); return write(path, ...args); };
@@ -248,7 +256,8 @@ cp.spawn = (binary, args, options) => {
     else if (args[0] === 'ps') {
       const filter = args.find(a => a.startsWith('name='));
       // Expose any reconciliation of an unstarted app without waiting ten real seconds for it.
-      if (mode.startsWith('interrupt') && filter && ![...containers.keys()].some(n => filter === 'name=^/' + n + '$')) advance += 10001;
+      if ((mode.startsWith('interrupt') || runtimeVersions === 'interrupt before probe') && filter
+          && ![...containers.keys()].some(n => filter === 'name=^/' + n + '$')) advance += 10001;
       const owned = args.includes('label=run.corten.catalog=' + runId);
       const attempt = lateName && filter === 'name=^/' + lateName + '$';
       if (attempt && ++lookups === 1 && ['absent', 'foreign name', 'stalled lookup'].includes(variation))
@@ -293,10 +302,22 @@ syncBuiltinESMExports();
       cwd: repo, encoding: "utf8", windowsHide: true, timeout: 15000, env: { ...process.env, DOCKER_DEFAULT_PLATFORM: "linux/amd64" },
     });
     const fallback = runtimeVersions === "hex name fallback";
-    assert.equal(result.status, mode === "success" && !fallback ? 0 : 1, result.stderr + result.stdout);
+    const probeInterrupted = runtimeVersions === "interrupt before probe";
+    assert.equal(result.status, mode === "success" && !fallback && !probeInterrupted ? 0 : 1, result.stderr + result.stdout);
     const summary = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
     const trace = JSON.parse(readFileSync(journal, "utf8"));
     if (mode.startsWith("interrupt")) return verifyInterrupt(mode, summary, folder, trace.journal);
+    if (probeInterrupted) {
+      assert.equal(summary.complete, false);
+      assert.ok(summary.failures.some(({ error }) => /interrupt/i.test(error)));
+      assert.equal(summary.apps.nextjs.checks.fixture.jsonRecords, 500, "fixture parity reached the probe");
+      assert.deepEqual(summary.apps.nextjs.runtimeObservation, { status: "unavailable", reason: "probe-failed" });
+      assert.ok(!trace.journal.some(args => args.includes("--cidfile")), "probe did not dispatch");
+      assert.deepEqual(summary.cleanupFailures, []);
+      assert.ok(!trace.journal.some(args => args[0] === "ps" && args.some(arg => /^name=.*-version\$$/.test(arg))),
+        "pre-dispatch interrupt must not reconcile an unstarted name");
+      return;
+    }
     if (mode === "success") {
       assert.equal(summary.complete, !fallback);
       if (fallback) assert.match(summary.cleanupFailures[0]?.error, /ownership|not owned/);
@@ -318,7 +339,9 @@ syncBuiltinESMExports();
         assert.deepEqual(summary.apps.nextjs.runtimeObservation, { status: "observed", imageId: image, engine: "node", version: "26.13.1" });
         assert.deepEqual(trace.journal.slice(index, index + 4), [
           ["run", "--name", name, "--label", "run.corten.catalog=" + summary.runId, "--cidfile", join(folder, "fixture", "nextjs", ".runtime-version.cid"),
-            "--pull=never", "--network=none", "--log-driver=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--pull=never", "--network=none", "--no-healthcheck", "--log-driver=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--env", "HTTP_PROXY=", "--env", "http_proxy=", "--env", "HTTPS_PROXY=", "--env", "https_proxy=",
+            "--env", "NO_PROXY=", "--env", "no_proxy=", "--env", "FTP_PROXY=", "--env", "ftp_proxy=", "--env", "ALL_PROXY=", "--env", "all_proxy=",
             "--cpus=1", "--memory=256m", "--pids-limit=256", "--entrypoint", "node", image, "--version"],
           ["inspect", "--type", "container", containerId], ["inspect", "--type", "container", containerId], ["rm", "-f", "-v", containerId],
         ]);
