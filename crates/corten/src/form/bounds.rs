@@ -557,8 +557,16 @@ macro_rules! float {
                 // The nearest step exactly, in decimal, where the digits line up in an `i128`;
                 // else estimated in f64, whose error grows with the number of steps, so this path
                 // mostly refuses: no step near the estimate reads as the value.
-                let Some(near) = value.steps_from(from_at, step_at)
-                    .or_else(|| estimate_step_index(self as f64, from as f64, step as f64)) else { return false };
+                let near = match value.steps_from(from_at, step_at) {
+                    Some(near) => near,
+                    None => {
+                        let near = ((self as f64 - from as f64) / step as f64).round();
+                        if near.is_nan() || near.abs() >= 1e30 {
+                            return false;
+                        }
+                        near as i128
+                    }
+                };
                 let (from, step) = (from_at, step_at);
                 [near - 1, near, near + 1].into_iter().any(|k| {
                     let mut text = Buf { bytes: [0; 64], len: 0 };
@@ -1083,6 +1091,16 @@ mod tests {
         for value in [0.0, -0.0, f32::from_bits(1), 1e8] {
             assert_eq!(unique_f32_index(value, 0.75, from, quarter_short), None);
         }
+    }
+
+    #[test]
+    fn a_prefill_does_not_choose_a_grid_point_with_different_bits() {
+        let bounds = Bounds::new(0.025f32, 2e6).step(0.12);
+        let value = 1_000_000.0_f32 + 0.0625;
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        // The two nearest grid points are 999999.985 and 1000000.105. Neither rounds to value.
+        assert_eq!(out, r#" value="1000000.06""#);
     }
 
     #[test]

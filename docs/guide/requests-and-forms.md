@@ -521,7 +521,7 @@ Bounds with a step stay off an end by starting a step inside it: above 0 in tent
 `Bounds::new(0.1, 16.0).step(0.1)`. A stepped float normally shows the step's decimals.
 If the minimum has more decimal places, `Bounds::input_value` can show the same stored value
 at a point on that finer grid. If it cannot find such a point within the drawn bounds, it uses
-the ordinary step formatting, which may round the displayed value.
+the ordinary step formatting, which may round the displayed value or leave it off the grid.
 Integers cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the
