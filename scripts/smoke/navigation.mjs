@@ -279,21 +279,10 @@ export async function redirects(browser, bug, page, live, sectors, swaps, styleL
 export async function guardedNavigation(page, browser, bug) {
   // /account is guarded (Area::guard): signed out, a navigation there follows the redirect to the
   // watchlist, where the sign-in button is.
-  await page.goto(`${base}/news`);
-  // The formatter is a module of its own: the news page's handlers take no format, so it is not loaded.
-  const formatLoaded = () => page.evaluate(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/corten-format.js")));
-  check("a page whose handlers take no format does not load the format module", !(await formatLoaded()));
-  // Nor the field module: none of its handlers takes a form field.
-  check(
-    "a page whose handlers take no form field does not load the field module",
-    !(await page.evaluate(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/corten-field.js")))),
-  );
-  // A visitor's header has no account link (the sign-in button is in its place), so the page gets one.
-  await page.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("afterbegin", __html('<a id="to-account" href="/account">Account</a>')));
-  const entriesBefore = await page.evaluate(entriesWhileRecordingAddresses);
-  const waitsForAnswer = await page.evaluate(precommits);
-  if (waitsForAnswer) await page.evaluate(() => {
+  await page.addInitScript(() => {
+    if (location.pathname !== "/news" || !("NavigationPrecommitController" in window)) return;
     window.navigation.addEventListener("navigate", (event) => {
+      if (new URL(/** @type {NavigateEvent} */ (event).destination.url).pathname !== "/account") return;
       const signal = /** @type {NavigateEvent} */ (event).signal;
       const active = new Set();
       const observe = () => ((/** @type {any} */ (window)).__visitAbortListeners = active.size);
@@ -309,8 +298,20 @@ export async function guardedNavigation(page, browser, bug) {
         if (type === "abort") active.delete(listener);
         observe();
       };
-    }, { capture: true, once: true });
+    }, { once: true });
   });
+  await page.goto(`${base}/news`);
+  // The formatter is a module of its own: the news page's handlers take no format, so it is not loaded.
+  const formatLoaded = () => page.evaluate(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/corten-format.js")));
+  check("a page whose handlers take no format does not load the format module", !(await formatLoaded()));
+  // Nor the field module: none of its handlers takes a form field.
+  check(
+    "a page whose handlers take no form field does not load the field module",
+    !(await page.evaluate(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/corten-field.js")))),
+  );
+  // A visitor's header has no account link (the sign-in button is in its place), so the page gets one.
+  await page.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("afterbegin", __html('<a id="to-account" href="/account">Account</a>')));
+  const entriesBefore = await page.evaluate(entriesWhileRecordingAddresses);
   await page.click("#to-account");
   await page.waitForFunction(() => document.title === "Stocks | Watchlist", null, { timeout: 5000 }).catch(() => {});
   check(
@@ -320,7 +321,7 @@ export async function guardedNavigation(page, browser, bug) {
   );
   // Where the address waits for the answer, a redirect's target is the only address the link
   // gives, in one new history entry, as a full load's redirect is (#992).
-  if (waitsForAnswer) {
+  if (await page.evaluate(precommits)) {
     const listeners = await page.evaluate(() => (/** @type {any} */ (window)).__visitAbortListeners);
     check("a committed visit removes its navigation abort listener", listeners === 0, `${listeners} abort listeners`);
     // A page loaded in full in its place has no record: none, which fails the check.
