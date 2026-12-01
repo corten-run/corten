@@ -118,6 +118,10 @@ which the helper writes the arguments itself, ending with `--` and the image, so
 set a label or change the image Docker runs. Every Docker command has a deadline. JS and no-JS contexts use their own browser cookie jars for real
 readback, including locale validation, isolation, cross-site rejection and concurrent writes.
 This driver is test code only; no adapter imports it or uses a common alert store.
+For each source the driver launches a fresh Chromium only after the app answers
+its readiness request, and closes Chromium before removing that app container.
+This keeps the check's own Docker network setup and teardown outside the browser's
+lifetime. The driver does not retry navigation or ignore script failures.
 
 When a script-enabled page's `goto` fails or its readiness mark never appears, the driver
 writes `compiled-alerts-APP-SOURCE-PROFILE-PID-hydration.json` under
