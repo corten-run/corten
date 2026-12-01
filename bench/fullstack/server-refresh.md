@@ -226,3 +226,14 @@ plus 120 page checks and eight browser profiles for Catalog and 264 page checks 
 profiles for Marketplace. Django's matched WSGI image also passed its bounded Marketplace
 qualification and browser gate in both source modes. These are local correctness checks,
 not grouped qualification or evidence about resistance to a connection flood.
+
+## Rust pin-projection refresh
+
+The workspace and the two Leptos apps take `pin-project` and
+`pin-project-internal` 1.2.0; the macro uses the Syn 3 version already in each
+lock. The workspace and nine standalone app locks move `pin-project-lite`
+from 0.2.17 to 0.2.18. The HTTP/2 probe keeps the lock that goes with its
+recorded results. The locks that already used the new versions are unchanged.
+
+New builds from these locks have different dependency inputs. This refresh
+does not change workload definitions, update old results, or imply a speedup.
