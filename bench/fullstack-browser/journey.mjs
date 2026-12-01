@@ -394,6 +394,9 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     } catch (e) { evidence.cleanup = { contextClosed: false, error: e.message, nativePageScope: null }; evidence.failures.push("Browser context cleanup failed"); }
     if (network) { await network.drain(); network.annotate(); evidence.harnessClosedRequestLedger = structuredClone(network.rows); }
     evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
+    if (network && lifecycle && evidence.cleanup.contextClosed && profile.js && evidence.architecture === "corten"
+      && evidence.nativeCleanup?.outcome === "unsupported")
+      evidence.harnessClosedErrors = { at: performance.now(), runtime: runtimeErrors.length, network: network.failures.length };
     if (lateHomeTail && evidence.cleanup.contextClosed
       && !evidence.harnessClosedLifecycle.events.slice(lateHomeTail.eventCount).some(nativeNetworkEvent)
       && isDeepStrictEqual(evidence.runtimeErrors, runtimeErrors)

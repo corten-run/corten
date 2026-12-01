@@ -1544,17 +1544,23 @@ async function sealedLandingFailure(t, { app, scenario, retirement, failure, com
   return { check, selected };
 }
 
-test("sealed Chromium retired Corten Home cancellation is diagnosed without completing the cell", { timeout: 600000 }, async (t) => {
+test("sealed Chromium retired Corten Home cancellation completes only through exact context close", { timeout: 600000 }, async (t) => {
   const { check, selected } = await sealedLandingFailure(t, {
-    app: "corten", scenario: { runtimeLanding: "abort" }, retirement: "proved", failure: oldHomeCancellation, complete: false,
+    app: "corten", scenario: { runtimeLanding: "abort" }, retirement: "proved", failure: oldHomeCancellation,
   });
-  const refused = await check((e) => {
-    e.nativeCleanup.after.unsupported.push("Unknown independent resource");
-    e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
-  });
-  assert.equal(refused.selectedComplete, false);
-  assert.equal(selected(refused)?.disposition, "proof-missing");
-  assert.equal(selected(refused)?.qualificationPassed, false);
+  for (const change of [
+    (e) => { delete e.harnessClosedErrors; },
+    (e) => { e.harnessClosedErrors.runtime = 1; },
+    (e) => {
+      e.nativeCleanup.after.unsupported.push("Unknown independent resource");
+      e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
+    },
+  ]) {
+    const refused = await check(change);
+    assert.equal(refused.selectedComplete, false);
+    assert.equal(selected(refused)?.disposition, "proof-missing");
+    assert.equal(selected(refused)?.qualificationPassed, false);
+  }
 });
 
 test("sealed Chromium late Home cannot reuse an independent readback observer", { timeout: 600000 }, async (t) => {

@@ -9,6 +9,34 @@ const order = (...times) => times.every((at, i) => Number.isFinite(at) && at >= 
 const exact = (row, fields) => need(row && isDeepStrictEqual(Object.keys(row).sort(), fields.split(" ").sort()), "Malformed late Home anchor");
 const networkEvent = (r) => r.event.startsWith("Network.") || ["native-response-body", "native-document-body"].includes(r.event);
 
+// For an already observed cancellation, closing the context must add no work.
+// Older captures did not retain counts through close and cannot use this proof.
+export function replayCanceledHomeClose(e, context, window) {
+  const { platformLifecycle: j, harnessClosedLifecycle: h, harnessClosedErrors: errors, clock } = e;
+  if (!j || !h || !context || !window || !errors || !clock || e.cleanup?.contextClosed !== true
+    || !Number.isFinite(clock.timeOrigin) || e.networkFailures?.length !== 0 || e.runtimeErrors?.length !== 0
+    || errors.runtime !== 0 || errors.network !== 0 || !isDeepStrictEqual(Object.keys(errors).sort(), ["at", "network", "runtime"])
+    || !Array.isArray(e.requestLedger) || !isDeepStrictEqual(e.requestLedger, e.harnessClosedRequestLedger)
+    || !Array.isArray(j.events) || !Array.isArray(h.events) || h.events.length > 100000
+    || !isDeepStrictEqual(h.events.slice(0, j.events.length), j.events)
+    || !["schema", "target", "boundaries", "coverage", "contextConfiguration", "documents", "realms", "limits"].every((k) => isDeepStrictEqual(j[k], h[k]))
+    || j.observationFailures?.length !== 0 || h.observationFailures?.length !== 1
+    || !j.target?.target || !j.target.context || context.id !== e.context) return false;
+  const epoch = (at) => clock.timeOrigin + at;
+  const { closeStartedAt: start, closeCompletedAt: finish } = context;
+  if (!order(window.startedAt, context.createdAt, start, finish, window.endedAt)
+    || !order(j.boundaries?.endedAt, e.requestLedgerEndedAt, errors.at)
+    || epoch(e.requestLedgerEndedAt) > start + 1 || epoch(errors.at) + 1 < finish || epoch(errors.at) > window.endedAt + 1) return false;
+  const inClose = (at) => order(e.requestLedgerEndedAt, at, errors.at) && start <= epoch(at) + 1;
+  const [close] = h.observationFailures, suffix = h.events.slice(j.events.length);
+  if (close?.phase !== "page-session-closed" || !inClose(close.at) || epoch(close.at) > finish + 1) return false;
+  return suffix.filter((r) => r?.event === "Target.targetDestroyed").length === 1
+    && suffix.every((r, i) => r && inClose(r.receivedAt) && order(suffix[i - 1]?.receivedAt ?? 0, r.receivedAt)
+      && (r.event === "Target.targetDestroyed" && r.target === j.target.target
+        || r.event === "Target.targetInfoChanged" && r.target === j.target.target && r.context === j.target.context && r.type === "page"
+        || r.event === "Page.frameDetached" && r.frame === j.target.target && r.reason === "remove"));
+}
+
 // The extended view is used only for transport and population checks. The app
 // journal, parser observations and resource/cleanup checkpoints stay original.
 export function replayLateHomeTail(e, maxCleanupMs) {
