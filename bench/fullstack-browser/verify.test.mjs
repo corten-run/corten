@@ -26,6 +26,7 @@ import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { beginBindingWindow, finishBindingWindow } from "./binding-window.mjs";
 import { runJourney } from "./journey.mjs";
 import { replayJSReplacement } from "./document-navigation.mjs";
+import { nuxtSubmitMissing } from "./navigation.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../.."), script = join(repo, "bench/fullstack-browser/verify.mjs");
 const commit = "a".repeat(40), records = fixtureRecords(), plan = createBrowserPlan({ records });
@@ -84,10 +85,10 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
   assert.deepEqual(treeHashes(f.folder), before);
 });
 
-async function documentFixture(profile, check, { busyLanding = false, lateLanding = false } = {}) {
-  const app = "react-router";
+async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false } = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
-  const assets = '<link rel="stylesheet" href="/fixture.css"><script>window.__reactRouter = {};</script>'
+  const assets = '<link rel="stylesheet" href="/fixture.css">'
+    + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>' : '<script>window.__reactRouter = {};</script>')
     + (profile.js ? '<script defer src="/fixture.js"></script>' : '<link rel="modulepreload" href="/disabled.mjs">');
   let base, landingServed = false, lateSent = false;
   // Loopback conformance apparatus, not a contender or an authenticated image.
@@ -190,6 +191,41 @@ function savedDocumentFixture(t, cell, app, profile) {
   const report = JSON.parse(readFileSync(join(f.folder, "captures", "manifest.json"))).reports[app];
   return { f, projected, report };
 }
+
+test("Nuxt document writes cannot pass live or saved JS checks, with or without a naked endpoint claim",
+  { timeout: 60000 }, async (t) => {
+    const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+    assert.ok(profile);
+    await documentFixture(profile, async (cell, app) => {
+      const writes = cell.evidence.steps.filter((row, i) => profile.steps[i].input);
+      assert.equal(writes.length, 3);
+      for (const row of writes) {
+        const posts = row.requests.filter(({ method }) => method === "POST");
+        assert.equal(posts.length, 1);
+        assert.equal(posts[0].transport, "document");
+        assert.equal(posts[0].completed, true);
+        assert.equal(row.readback.outcome, "read");
+        assert.ok(row.failures.includes(nuxtSubmitMissing), row.failures.join("; "));
+      }
+      assert.equal(cell.evidence.functionalChecksPassed, false);
+      const { f } = savedDocumentFixture(t, cell, app, profile);
+      for (const naked of [false, true]) {
+        cell.evidence.functionalChecksPassed = true;
+        if (naked) for (const row of writes) row.formBefore.enhancement = { path: row.formBefore.action, transport: "document" };
+        f.save();
+        const checked = await f.check();
+        assert.equal(checked.outcome, "invalid");
+        assert.ok(checked.invalid.some((line) => line.includes(nuxtSubmitMissing)), checked.invalid.join("; "));
+      }
+    }, { app: "nuxt" });
+    const noJS = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
+    await documentFixture(noJS, async (cell, app) => {
+      assert.equal(cell.evidence.functionalChecksPassed, true, cell.evidence.failures.join("; "));
+      const { f } = savedDocumentFixture(t, cell, app, noJS);
+      const checked = await f.check();
+      assert.deepEqual(checked.invalid, []);
+    }, { app: "nuxt" });
+  });
 
 test("complete native no-JS document journey survives strict export and independent saved replay", { timeout: 60000 }, async (t) => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
