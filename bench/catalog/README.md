@@ -705,6 +705,11 @@ them in `npm run check` without selecting an app. A manual run or a push without
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 
+Editing only the Catalog Docker cleanup test, `bench/catalog/cleanup.test.mjs`, keeps
+the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence without
+rebuilding other adapters. The harness runs that test against real Docker on Linux.
+Shared Catalog source and other Catalog test files still select every adapter.
+
 The Leptos and Topcoat `Cargo.lock` files under `bench/live/apps` belong to separate
 Live builds. They do not select the Catalog harness, parity or JSON jobs; the scope
 job still runs. The corresponding locks under `bench/fullstack/apps` still select
@@ -724,7 +729,8 @@ that Linux cleanup regression locally, run `CATALOG_DOCKER_TESTS=1 node --test
 bench/catalog/cleanup.test.mjs` in a shell that supports this environment-variable syntax (or
 set the variable separately in PowerShell). The same variable runs the failure receipt's probes
 against a real container in `bench/catalog/output.test.mjs`. The ordinary harness tests do not
-require Docker.
+require Docker. If the cleanup regression fails before teardown and teardown also fails, the
+test reports the first failure as the cause and reports the cleanup failure separately.
 
 The opt-in native Gin permission regression builds the real Dockerfile from a Linux
 0700-directory/0600-file context and generates fixtures under umask 0077. It retains the

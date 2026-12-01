@@ -96,6 +96,26 @@ test("the Catalog guide keeps its evidence checks and cannot hide a shared check
     { apps: allApps.filter(app => app === "corten" || app === "gin"), json: true });
 });
 
+test("the Catalog Docker cleanup test stays in the harness without unrelated adapter builds", () => {
+  const fixture = "bench/catalog/cleanup.test.mjs";
+  const paths = [fixture, "bench/catalog/README.md", "changelog.d/branch-catalog-fixture-failure-1.md"];
+  assert.deepEqual(selectScope(allApps, [fixture]), { apps: ["corten"], json: true });
+  assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence([fixture]), true);
+  assert.equal(selectKernel([fixture]), true);
+  assert.ok(workflow.jobs.harness.steps.some(step => step.env?.CATALOG_DOCKER_TESTS === "1"
+    && step.run?.endsWith("node --test bench/catalog/*.test.mjs")));
+  assert.ok(globSync("bench/catalog/*.test.mjs", { cwd: fileURLToPath(root) })
+    .some(path => path.replaceAll("\\", "/") === fixture));
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]),
+    { apps: ["corten", "rails"], json: true });
+  for (const shared of ["bench/catalog/run.mjs", fixture + ".bak", "bench/catalog/new.test.mjs"]) {
+    for (const order of [[...paths, shared], [shared, ...paths]]) {
+      assert.deepEqual(selectScope(allApps, order), { apps: allApps, json: true }, shared);
+    }
+  }
+});
+
 test("the workload overview keeps Corten and JSON checks without hiding shared input changes", () => {
   const overview = "bench/workloads/README.md";
   assert.deepEqual(selectScope(allApps, [overview]), { apps: ["corten"], json: true });
