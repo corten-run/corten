@@ -127,8 +127,22 @@ function recordBrowserDOM(identity, makeSnapshot, missing, publicURL, phrases) {
       }
     }
     const urls = ["action", "formaction", "href", "src", "data-src"];
+    let livewireScriptSeen = false;
     for (const el of document.querySelectorAll("[action],[formaction],[href],[src],[data-src]")) for (const key of urls) {
-      if (el.hasAttribute(key)) publicURL(el.getAttribute(key), location.href);
+      if (!el.hasAttribute(key)) continue;
+      const value = el.getAttribute(key);
+      if (!livewireScriptSeen && key === "src" && el instanceof HTMLScriptElement && !el.hasAttribute("type") && el.hasAttribute("data-csrf")) {
+        // Livewire v4.4.8 dist/manifest.json pins the version marker; its production
+        // script, module and update URLs share one installation-specific prefix.
+        const prefix = el.getAttribute("data-module-url"), origin = location.origin;
+        if (prefix?.startsWith(origin) && /^\/livewire-[a-f0-9]{8}$/.test(prefix.slice(origin.length))
+          && value === `${prefix}/livewire.min.js?id=a964a3c8` && el.getAttribute("data-update-uri") === `${prefix}/update`) {
+          privateValue(el.getAttribute("data-csrf"));
+          livewireScriptSeen = true;
+          continue;
+        }
+      }
+      publicURL(value, location.href);
     }
     const safe = (value, key) => {
       if (typeof value === "string") {
