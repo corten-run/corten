@@ -11,7 +11,7 @@ import { exportBrowserCaptures } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayLateHomeTail } from "./late-home.mjs";
-import { cleanupObserved, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -629,19 +629,24 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (e.cleanup?.nativePageScope !== undefined) same(e.cleanup.nativePageScope, c ?? null, "Harness/native cleanup sidecars differ");
   const retainedFailure = nativeProof?.allowObservedCleanupFailure === true && profile.js && cell.outcome === "failed"
     && retainedCleanupFailure(e, e.steps.at(-1), profile, records, nativeProof.domObservers);
-  const homeTail = nativeProof?.allowObservedCleanupFailure === true && profile.js && cell.outcome === "unsupported"
+  const observedLandingFailure = nativeProof?.allowObservedCleanupFailure === true && profile.js && cell.outcome === "unsupported"
     && cell.qualificationPassed === false && jsNavigation?.outcome === "unknown" && e.functionalChecksPassed === true
-    && e.domChecksPassed === true && !e.failures.length && nativeProof.lateHomes?.has(`${app}/${profile.key}`)
-    && replayLateHomeTail(e, settings.maxCleanupMs);
+    && e.domChecksPassed === true && !e.failures.length && e.cleanup?.contextClosed === true;
+  const homeTail = observedLandingFailure && nativeProof.lateHomes?.has(`${app}/${profile.key}`) && replayLateHomeTail(e, settings.maxCleanupMs);
   const home = homeTail?.network && replayJSReplacement(e, profile, settings, { lateHome: homeTail });
   const lateFailure = home?.outcome === "proved" && home.cleanup;
-  if (lateFailure) {
-    provedActions = home;
-    const earlier = [e.resourceBaseline, ...e.steps.flatMap((row) => [row.resourcesAtDOM, row.resources])];
-    if (earlier.some((sample) => !sample || resourceFailure(sample))
+  const canceledHome = observedLandingFailure && app === "corten" && !e.lateHomeTail
+    && replayJSReplacement(e, profile, settings, { observedLandingCancellation: true });
+  const canceledFailure = canceledHome?.outcome === "proved" && canceledHome.cleanup && Boolean(canceledHome.landingCancellation);
+  if (lateFailure || canceledFailure) {
+    provedActions = lateFailure ? home : canceledHome;
+    const earlyFailure = (sample, boundInitial = false) => !sample
+      || resourceFailure(boundInitial ? { ...sample, unattributed: {} } : sample);
+    if (earlyFailure(e.resourceBaseline) || e.steps.some((row) => [row.resourcesAtDOM, row.resources].some((sample) =>
+      earlyFailure(sample, canceledFailure && provedActions.initialDocumentResources?.includes(row.action.id))))
       || e.steps.some((row) => row.lifecycleFailures.length || (row.retired?.owned
-        ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !home.actions.includes(row.action.id))))
-      block("Late Home work cannot cover an earlier native resource failure");
+        ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !provedActions.actions.includes(row.action.id))))
+      block("Observed landing failure cannot cover an earlier native resource failure");
   }
   if (retainedFailure) {
     nativeProof.domObservers?.add(c.probe.observer);
@@ -658,7 +663,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (retainedFailure && jsNavigation?.outcome === "unknown")
     provedActions = replayJSReplacement(e, profile, settings, { observedCleanupFailure: true });
   if (jsNavigation && provedActions.outcome !== "proved") block(`Native JS document replacement unproved: ${jsNavigation.reason}`);
-  if ((!replaced && !retainedFailure && !lateFailure && (c?.outcome !== "observed" || !c?.probe || !c?.dom)) || e.cleanup?.contextClosed !== true)
+  if ((!replaced && !retainedFailure && !lateFailure && !canceledFailure && (c?.outcome !== "observed" || !c?.probe || !c?.dom)) || e.cleanup?.contextClosed !== true)
     block("Native closed-scope DOM/probe cleanup proof unavailable");
   if (c?.outcome === "observed") {
     need(c.probe && c.dom && c.retired?.probeAvailable && c.retired.owned, "Claimed native cleanup lacks fresh observations");
@@ -678,7 +683,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   else need(finite(e.requestLedgerEndedAt) && e.requestLedgerEndedAt >= latestObservation, "Final browser request boundary predates retained observations or is malformed");
   if (e.requestReconciliation !== undefined) same(e.requestReconciliation, requestProof, "Stored final request reconciliation differs from raw ledger");
   else block("Final request reconciliation not retained by producer");
-  if (!lateFailure && requestProof.outcome !== "reconciled") block(`Final request coverage unknown: ${requestProof.reasons.join("; ")}`);
+  if (!lateFailure && !canceledFailure && requestProof.outcome !== "reconciled") block(`Final request coverage unknown: ${requestProof.reasons.join("; ")}`);
   const upstream = reconcileUpstream(e.upstreamLedger, { source: profile.source, actions: profile.steps.map((s) => s.id),
     steps: profile.steps.map((action) => ({ action, requests: e.steps.find((s) => s.action.id === action.id)?.requests ?? [] })), observationMs: settings.observationMs });
   if (e.upstreamLedger !== undefined) {
@@ -741,10 +746,12 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   // Runner can downgrade a captured case when clean image labels are unavailable.
   same(cell.qualificationPassed, qualified && image?.imageSourceVerified === true, "Cell qualification flag differs from raw outcome/image");
   const explained = new Set();
-  if (lateFailure) {
-    semanticFailures.push(lateHomeFailure);
+  if (lateFailure || canceledFailure) {
+    semanticFailures.push(lateFailure ? lateHomeFailure : oldHomeCancellation);
     for (const reason of [...c.failures, ...requestProof.reasons, jsNavigation.reason]) explained.add(reason);
-    for (const row of e.steps) if (row.retired?.owned === null && home.actions.includes(row.action.id)) explained.add(row.retired.reason);
+    for (const row of e.steps) if (row.retired?.owned === null && provedActions.actions.includes(row.action.id)) explained.add(row.retired.reason);
+    if (canceledFailure && provedActions.initialDocumentResources?.length)
+      explained.add("Native resources without provable marketplace ownership remain in the document-start ledger");
   }
   if (retainedFailure) {
     semanticFailures.push(retainedResourcesFailure);
@@ -756,7 +763,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   }
   if (e.gaps.some((gap) => !explained.has(gap)) || e.failures.length && (!nativeProof || !semanticFailures.length))
     block("Native case retains failures or evidence gaps");
-  return { requestOutcome: lateFailure ? "reconciled" : requestProof.outcome, upstreamOutcome: upstream.outcome, retirement: retirement.map((r) => ({ action: r.action, outcome: r.proof.outcome })), noJS: noJS?.outcome ?? null,
+  return { requestOutcome: lateFailure || canceledFailure ? "reconciled" : requestProof.outcome, upstreamOutcome: upstream.outcome, retirement: retirement.map((r) => ({ action: r.action, outcome: r.proof.outcome })), noJS: noJS?.outcome ?? null,
     ...(nativeProof ? { semanticFailures, completeActions: e.steps.length === profile.steps.length } : {}) };
 }
 

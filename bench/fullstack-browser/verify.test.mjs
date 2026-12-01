@@ -31,7 +31,7 @@ import { PlatformLifecycle } from "./lifecycle.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { beginBindingWindow, finishBindingWindow } from "./binding-window.mjs";
 import { runJourney } from "./journey.mjs";
-import { replayJSReplacement } from "./document-navigation.mjs";
+import { oldHomeCancellation, replayJSReplacement } from "./document-navigation.mjs";
 import { nuxtSubmitMissing } from "./navigation.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../.."), script = join(repo, "bench/fullstack-browser/verify.mjs");
@@ -634,9 +634,10 @@ test("Corten landing refuses different executing bytes at the same runtime sites
   }, { app: "corten", runtimeLanding: "wrong-body" });
 });
 
-test("Corten landing attribution does not settle an aborted old-loader Fetch", { timeout: 60000 }, async () => {
+test("an exact aborted old-loader Home Fetch remains a measured Corten failure", { timeout: 90000 }, async (t) => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
-  await documentFixture(profile, async ({ evidence: e, qualificationPassed }) => {
+  await documentFixture(profile, async (cell, app) => {
+    const { evidence: e, qualificationPassed } = cell;
     const receipt = e.nativeCleanup.cortenRuntimeLanding, network = reconcileNativeNetwork(e, false);
     assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
     assert.ok(receipt?.registrations.length, "The landing still has the measured runtime's registrations");
@@ -649,6 +650,44 @@ test("Corten landing attribution does not settle an aborted old-loader Fetch", {
     assert.equal(qualificationPassed, false);
     assert.equal(e.jsDocumentNavigationProof.outcome, "unknown");
     assert.match(e.jsDocumentNavigationProof.reason, /unrelated ownership/);
+    const replay = replayJSReplacement(e, profile, settings, { observedLandingCancellation: true });
+    assert.equal(replay.outcome, "proved", replay.reason);
+    assert.equal(replay.landingCancellation, e.nativeCleanup.requests.find((r) => r.failure === "net::ERR_ABORTED").id);
+    assert.equal(replay.cleanup, true);
+    const changed = structuredClone(e);
+    changed.platformLifecycle.events.find((r) => r.event === "Network.requestWillBeSent" && r.request === old[0].dispatch.request)
+      .sameDocumentOrigin = false;
+    assert.equal(replayJSReplacement(changed, profile, settings, { observedLandingCancellation: true }).outcome, "unknown");
+    const outside = structuredClone(e);
+    outside.nativeCleanup.requests = outside.nativeCleanup.requests.filter((r) => r.id !== replay.landingCancellation);
+    assert.equal(replayJSReplacement(outside, profile, settings, { observedLandingCancellation: true }).outcome, "unknown");
+    const { f } = savedDocumentFixture(t, cell, app, profile);
+    const folder = mkdtempSync(join(tmpdir(), "browser-old-home-control-"));
+    t.after(() => { assert.equal(dirname(resolve(folder)), resolve(tmpdir())); rmSync(folder, { recursive: true, force: true }); });
+    const store = new EvidenceStore(folder);
+    const summary = { ...f.summary, schema: recordSchema, cells: structuredClone(f.summary.cells) };
+    const saved = summary.cells[app][plan.cases.indexOf(profile)] = retainCell(store, app, plan.cases.indexOf(profile), cell);
+    const manifest = store.seal(), reader = openEvidence(folder), unpacked = cellReader(summary, reader)(saved, app);
+    assert.deepEqual(reader.finish(), manifest);
+    const journal = unpacked.evidence.platformLifecycle, workers = replayWorkerAbsence(journal);
+    const peer = replayPeerApplicability(journal, workers, reconcileNativeNetwork(unpacked.evidence, false));
+    const proof = { readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(),
+      lifetimes: new Map([[`${app}/${profile.key}`, { workers, peer }]]) };
+    const dispose = (raw, native) => {
+      const blocked = [], derived = replayCell(raw, profile, app, summary, records, (reason) => blocked.push(reason), new Map(), native);
+      const [result] = nativeAttemptCells([{ app, case: profile.key, outcome: raw.outcome, blocked, derived }], summary);
+      assert.equal(result.qualificationPassed, false);
+      return { result, derived };
+    };
+    const { result, derived } = dispose(unpacked, proof);
+    assert.deepEqual(result.blocked, []);
+    assert.equal(result.disposition, "observed-target-failure");
+    assert.equal(result.attemptComplete, true);
+    assert.deepEqual(derived.semanticFailures, [oldHomeCancellation]);
+    assert.equal(dispose(unpacked, { ...proof, allowObservedCleanupFailure: false }).result.disposition, "proof-missing");
+    const unrelated = structuredClone(unpacked);
+    unrelated.evidence.gaps.push("Unrelated resource evidence missing");
+    assert.equal(dispose(unrelated, proof).result.disposition, "proof-missing");
   }, { app: "corten", runtimeLanding: "abort" });
 });
 

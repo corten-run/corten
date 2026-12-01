@@ -232,7 +232,12 @@ and its successful ordinary same-origin parser scripts, stylesheets and images o
 settled and terminal landing checkpoints must both be free of retained Marketplace work.
 Worker and long-lived peer absence and the final upstream ledger must be proved. A native request dispatched after
 landing settlement blocks cleanup even if the summary assigns it to an earlier action.
-An aborted Fetch in the old loader is not a parser asset and still refuses.
+An aborted Fetch in the old loader is not a parser asset and still refuses
+qualification. For sealed native failure evidence, the reader can record one
+Corten same-origin Home GET that received HTTP 200 headers and was canceled
+before the observed destruction of that old realm. The request remains in the
+native and semantic ledgers; other missing request or resource evidence still
+refuses a complete failure result.
 
 For the measured Corten runtime only, the live landing can retain its document-global
 registrations. A fresh receipt binds the native registration stacks to the exact init

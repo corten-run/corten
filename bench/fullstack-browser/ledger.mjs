@@ -75,7 +75,7 @@ function bindSameDocumentReads(evidence, network) {
 }
 
 // Recompute from raw rows, never from an earlier positive qualification flag.
-export function reconcileRequests(evidence, navigation = null, jsNavigation = null, lateHome = []) {
+export function reconcileRequests(evidence, navigation = null, jsNavigation = null, lateHome = [], failedCleanupRequest = null) {
   const result = { outcome: "unknown", reasons: [], assignments: [] };
   try {
     const alternate = navigation?.outcome === "proved";
@@ -86,6 +86,8 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
       assert.ok(typeof row?.id === "string" && row.id && !final.has(row.id), "Missing/duplicate final request ID");
       assert.ok(!row.captureError && (disabled.has(row.id)
         ? row.completed === false && row.status === null && Boolean(row.failure)
+        : row.id === failedCleanupRequest
+          ? row.completed === false && row.status === 200 && row.failure === "net::ERR_ABORTED"
         : row.completed === true && !row.failure && Number.isInteger(row.status) && row.status >= 100 && row.status <= 599), `Failed/unfinished final request ${row.id}`);
       final.set(row.id, row);
     }
@@ -94,6 +96,7 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
       assert.ok(Array.isArray(rows), `Native request ledger unavailable for ${phase}`);
       for (const row of rows) {
         assert.ok(row?.id && final.has(row.id) && !assigned.has(row.id), `Unmatched/duplicate assigned request ${row?.id}`);
+        if (row.id === failedCleanupRequest) need(phase === "cleanup-navigation", "Observed cancellation is outside cleanup");
         // This classification is local to the step snapshot, not an outcome waiver.
         const { intentionallyDisabledPreload, ...native } = row;
         const { intentionallyDisabledPreload: finalClassification, ...terminal } = final.get(row.id);
@@ -112,6 +115,7 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
     if (!alternate && !(jsNavigation?.outcome === "proved" && jsNavigation.cleanup))
       include(evidence.nativeCleanup?.probe?.requests, "retired-event-probe");
     include(lateHome, "late-home");
+    if (failedCleanupRequest !== null) need(assigned.has(failedCleanupRequest), "Observed cleanup cancellation is missing");
     for (const id of final.keys()) assert.ok(assigned.has(id), `Unassigned final native request ${id}`);
     assert.deepEqual(evidence.networkFailures, [], "Final network observer errors remain or were not retained");
     assert.deepEqual(evidence.runtimeErrors, [], "Final browser errors remain or were not retained");

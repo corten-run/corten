@@ -12,6 +12,16 @@ const same = (a, b, reason) => need(isDeepStrictEqual(a, b), reason);
 const ordered = (...times) => times.every((t, i) => Number.isFinite(t) && t >= 0 && (!i || t >= times[i - 1]));
 const sameScope = (a, b) => a?.realm === b?.realm && a?.scope === b?.scope;
 
+export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
+
+function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop }, old, destroyedAt, start) {
+  return old && d.frame === old.frame && d.loader === old.loader && d.type === "Fetch" && d.method === "GET" && d.path === "/"
+    && d.sameDocumentOrigin === true && d.initiator?.type === "script" && d.redirectStatus === null && hop === 0 && body === null
+    && r?.status === 200 && t?.event === "Network.loadingFailed" && t.errorText === "net::ERR_ABORTED"
+    && t.canceled === true && t.blockedReason === null
+    && ordered(start, d.receivedAt, r.receivedAt, t.receivedAt, destroyedAt);
+}
+
 // Native (zero-based) call sites of the stable registrations in this exact
 // Corten runtime body. A new body is unknown until its own sites are reviewed.
 const cortenRuntime = "9f3fb77249dfcef18ed8e8f4cdb63b1df5a961398730dcb5e5cac3c67dc9087d";
@@ -215,7 +225,8 @@ function initialDocumentResources(rows, actions) {
 
 // JS actions may replace only a root or may replace the whole document. Do not
 // classify their requests with the no-JS rules or claim zeros for dead realms.
-export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, actionTimeoutMs }, { observedCleanupFailure = false, lateHome = null } = {}) {
+export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, actionTimeoutMs },
+  { observedCleanupFailure = false, lateHome = null, observedLandingCancellation = false } = {}) {
   const unavailable = { outcome: "unknown", reason: null, actions: [], cleanup: false };
   try {
     const j = e.platformLifecycle, b = j?.boundaries, c = e.nativeCleanup, rows = e.steps;
@@ -228,7 +239,8 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
     const workers = lateHome?.workers ?? replayWorkerAbsence(j), peer = lateHome?.peer ?? replayPeerApplicability(j, workers, network);
     need(workers.status === "verified" && peer.status === "verified" && peer.applicability === "empty-set",
       `JS replacement worker/long-lived peer absence unproved: ${peer.blocked.join("; ")}`);
-    function replacement({ before, after, observer, retirement, at, end, path, method, requests, statuses, landing = false }) {
+    let landingCancellation;
+    function replacement({ before, after, observer, retirement, at, end, path, method, requests, statuses, landing = false, cortenLanding = false }) {
       const actual = replacedRealm(before, after);
       need(actual && before.scriptExecutionEnabled === true && after.scriptExecutionEnabled === true, "JS replacement is not a new default realm");
       same(retirement, actual, "JS replacement reports unavailable old scope observations inconsistently");
@@ -247,16 +259,27 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && docs[0]?.dispatch.method === method && final.terminal.event === "Network.loadingFinished"
         && statuses.includes(final.response?.status) && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
-      need(native.every((r) => r.dispatch.frame === binding.frame && r.dispatch.loader === binding.loader
+      let canceled;
+      if (observedLandingCancellation && cortenLanding && !lateHome) {
+        const candidates = native.filter((r) => canceledHomeRequest(r, proof.binding, proof.destruction.receivedAt, at));
+        need(candidates.length === 1, "One exact retired Corten Home cancellation is required");
+        [canceled] = candidates;
+        const semantic = requests.filter((r) => isDeepStrictEqual(semanticRequestKey(r), canceled.phaseKey));
+        need(semantic.length === 1 && typeof semantic[0].id === "string" && semantic[0].id,
+          "Retired Corten Home cancellation lacks a unique cleanup request");
+        landingCancellation = semantic[0].id;
+      }
+      const current = native.filter((r) => r !== canceled);
+      need(current.every((r) => r.dispatch.frame === binding.frame && r.dispatch.loader === binding.loader
         && ordered(r.dispatch.receivedAt, r.terminal.receivedAt, r.body?.receivedAt ?? r.terminal.receivedAt, end)),
       "JS replacement work has unrelated ownership or did not finish within the boundary");
       same(native.map((r) => JSON.stringify(r.phaseKey)).sort(), requests.map((r) => JSON.stringify(semanticRequestKey(r))).sort(),
         "JS replacement native and semantic request assignments differ");
-      if (landing) need(docs.length === 1 && native.every((r) => r === final || ["Script", "Stylesheet", "Image"].includes(r.dispatch.type)
+      if (landing) need(docs.length === 1 && current.every((r) => r === final || ["Script", "Stylesheet", "Image"].includes(r.dispatch.type)
         && r.dispatch.method === "GET" && r.dispatch.sameDocumentOrigin === true && r.dispatch.initiator?.type === "parser"
         && r.dispatch.initiator.urlSha256 === final.dispatch.urlSha256 && r.response?.status >= 200 && r.response.status < 300),
       "JS landing has work other than the successful document and its ordinary parser assets");
-      return { binding, native };
+      return { binding, native: current };
     }
     const actions = [];
     for (const [i, row] of rows.entries()) {
@@ -293,13 +316,14 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
           && s.scopes?.length === 1 && s.scopes[0].scope === s.scope && s.scopes[0].connected === true && empty(s.scopes[0].owned),
         "Live JS landing retains resources or has unknown ownership");
       const landing = replacement({ before: c.before, after: c.after, observer: c.landingResources.observer, retirement: c.retired,
-        at: c.navigation.at, end: c.landingSettledAt, path: "/", method: "GET", requests: c.requests, statuses: [200], landing: true });
+        at: c.navigation.at, end: c.landingSettledAt, path: "/", method: "GET", requests: c.requests, statuses: [200], landing: true, cortenLanding });
       if (cortenLanding) verifyCortenLanding(j, c, landing);
     } else need(c?.outcome === "observed" || observedCleanupFailure && c?.outcome === "failed",
       "JS cleanup lacks a live same-document probe or a proved replacement");
     need(actions.length > 0 || cleanup, "No JS document replacement observed");
     const proof = { outcome: "proved", reason: null, actions, cleanup };
-    const assigned = reconcileRequests(e, null, proof, lateHome?.rows);
+    need(!observedLandingCancellation || landingCancellation, "Retired Corten Home cancellation unproved");
+    const assigned = reconcileRequests(e, null, proof, lateHome?.rows, landingCancellation);
     need(assigned.outcome === "reconciled", assigned.reasons.join("; "));
     const upstream = reconcileUpstream(e.upstreamLedger, { source: profile.source, actions: profile.steps.map((s) => s.id), steps: rows, observationMs });
     need(upstream.outcome === "reconciled", upstream.reasons.join("; "));
@@ -307,6 +331,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       "Final upstream observation does not cover JS replacement");
     const initial = initialDocumentResources(rows, actions);
     if (initial) proof.initialDocumentResources = initial;
+    if (landingCancellation) proof.landingCancellation = landingCancellation;
     return proof;
   } catch (error) { return { ...unavailable, reason: error.message }; }
 }
