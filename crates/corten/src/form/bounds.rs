@@ -634,7 +634,7 @@ macro_rules! float {
                                 shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits()).then_some(text)
                             };
                             if !check_handler {
-                                if let Some(text) = drawn_step_index(self as f64, from, gap).and_then(witness) {
+                                if let Some(text) = estimate_step_index(self as f64, min_places, from.digits as i64, step_digits as i64).and_then(witness) {
                                     return Some(text);
                                 }
                             }
@@ -673,32 +673,16 @@ fn fraction_places(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
 }
 
-fn estimate_step_index(value: f64, from: f64, step: f64) -> Option<i128> {
-    let near = ((value - from) / step).round();
-    if near.abs() < 1e30 {
-        Some(near as i128)
-    } else {
-        None
-    }
-}
-
-/// Propose a decimal grid index without formatting the target. The caller still checks
-/// the candidate's drawn bounds and bits.
-fn drawn_step_index(value: f64, from: Decimal, gap: Decimal) -> Option<i128> {
-    // Keep the handler's exact alignment in i128: a value's at most 17 significant
-    // digits here need at most 24 decimal places, and each operand is below 1e8.
-    // If more than one point reads as the target, the handler's nearest candidates
-    // still contain a point between the shortest spelling and our checked witness.
-    if !(1e-8..=1e7).contains(&value.abs())
-        || !(-8..=0).contains(&from.exponent)
-        || !(-8..=0).contains(&gap.exponent)
-        || from.digits.unsigned_abs() >= 100_000_000
-        || gap.digits.unsigned_abs() >= 100_000_000
-    {
-        return None;
-    }
-    let drawn = |d: Decimal| d.digits as f64 / f64::from(10_u32.pow((-d.exponent) as u32));
-    estimate_step_index(value, drawn(from), drawn(gap))
+/// Only proposes an index; the caller checks the exact point, range and float bits.
+/// The finer minimum's nonzero last digit bounds every witness away from zero by
+/// one grid unit. A shortest float spelling of those bits can need at most 17
+/// more places than the grid, so the 18-digit operands still align in i128.
+/// With matching drawn and handler operands, a step nearest that spelling must
+/// read to the same bits if a checked witness does.
+fn estimate_step_index(value: f64, places: usize, from: i64, step: i64) -> Option<i128> {
+    let scale = 10_u64.pow(places as u32) as f64;
+    let near = ((value * scale - from as f64) / step as f64).round();
+    (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&near).then(|| i128::from(near as i64))
 }
 
 impl Decimal {
