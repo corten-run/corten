@@ -420,6 +420,8 @@ test("only the pinned Livewire production script version leaves the typed DOM un
     ["different-module", script(src, prefix + "e")],
     ["different-update", script(src, prefix, prefix + "/other")],
     ["missing-marker", script().replace(/ data-update-uri="[^"]*"/, "")],
+    ["missing-csrf", script().replace(/ data-csrf="[^"]*"/, "")],
+    ["explicit-script-type", script().replace("<script ", '<script type="module" ')],
     ["wrong-element", `<img src="${src}" data-module-url="${prefix}" data-update-uri="${prefix}/update" data-csrf="${csrf}">`],
     ["form-action", `<form action="${src}"></form>`],
     ["second-script", script() + script()],
