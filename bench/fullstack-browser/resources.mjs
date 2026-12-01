@@ -70,6 +70,7 @@ export function installResourceObserver(traceCortenLanding = false) {
   };
   const matchesDocumentTarget = (entry) => {
     if (!entry.documentTarget) return false;
+    if (entry.documentTarget[2] === "one-shot-clock") return entry.active && entry.kind === "timers";
     const target = entry.target.deref();
     if (!entry.documentShadow) return documentTarget(target, entry.kind, entry.type) === entry.documentTarget[2];
     const [root, host] = entry.documentShadow, current = documentShadow(target);
@@ -90,13 +91,17 @@ export function installResourceObserver(traceCortenLanding = false) {
     return rootIds.get(root);
   };
   const realm = [...crypto.getRandomValues(new Uint32Array(4))].map((v) => v.toString(16).padStart(8, "0")).join("");
-  const entry = (kind, target = null, eventType = null) => {
+  const entry = (kind, target = null, eventType = null, oneShotClock = false) => {
     const source = new Error().stack.split("\n").slice(2, 6).map((line) => line.replace(/https?:\/\/[^\s)]+/g, (value) => {
       try { const u = new URL(value); return u.pathname; } catch { return "[URL]"; }
     }));
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
     if (eventType !== null) value.type = eventType;
+    if (traceRegistration && oneShotClock && !tooling && !value.scope) {
+      value.documentTarget = [entries.length + 1, ++targetSequence, "one-shot-clock"];
+      traceRegistration("corten-resource-registration", ...value.documentTarget);
+    }
     if (!tooling && !value.scope && (kind === "listeners" || kind === "subscriptions")) {
       const type = documentTarget(target, kind, eventType);
       const shadow = !type && kind === "listeners" ? documentShadow(target) : null;
@@ -156,7 +161,7 @@ export function installResourceObserver(traceCortenLanding = false) {
     if (!original) continue;
     const timers = timerFamilies[start.includes("Animation") ? "animation" : start.includes("Idle") ? "idle" : "clock"];
     globalThis[start] = function(callback, ...args) {
-      const owned = entry("timers"); let id;
+      const owned = entry("timers", null, null, start === "setTimeout" && args[0] === 65 && typeof callback === "function"); let id;
       const wrapped = typeof callback === "function" ? function(...values) {
         if (!repeat) { owned.active = false; timers.delete(id); }
         return invoke(owned, callback, this, values);

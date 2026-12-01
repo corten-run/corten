@@ -162,7 +162,7 @@ export class PlatformLifecycle {
         || !context?.live || !context.default || context.frame !== this.target.target) return;
       const [, registration, target, kind] = args.map((arg) => arg.value);
       if (![registration, target].every((n) => Number.isSafeInteger(n) && n > 0)
-        || !["document", "window", "navigation", "document-element", "history-entry"].includes(kind)) return;
+        || !["document", "window", "navigation", "document-element", "history-entry", "one-shot-clock"].includes(kind)) return;
       if (!this.cortenRegistrations.has(executionContextId)) this.cortenRegistrations.set(executionContextId, []);
       const rows = this.cortenRegistrations.get(executionContextId);
       if (rows.length <= 64) rows.push({ target: [registration, target, kind], frames: stackTrace?.callFrames?.slice(0, 3)

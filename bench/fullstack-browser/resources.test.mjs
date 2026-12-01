@@ -73,6 +73,45 @@ navigation.currentEntry.addEventListener("dispose", () => {});`;
   } finally { await browser.close(); }
 });
 
+test("Corten hover timer receipts bind a one-shot clock until it is released", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const script = `document.addEventListener("click", () => {
+  window.timer = setTimeout(() => {}, 65);
+  window.interval = setInterval(() => {}, 65);
+});`;
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => new URL(route.request().url()).pathname === "/timer.mjs"
+      ? route.fulfill({ contentType: "text/javascript", body: script })
+      : route.fulfill({ contentType: "text/html", body: '<article class=marketplace></article><script type=module src="/timer.mjs"></script>' }));
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const pair = await page.evaluate(() => {
+      document.dispatchEvent(new Event("click"));
+      const active = globalThis.__fullstackBrowserAudit.checkpoint();
+      clearTimeout(window.timer);
+      const intervalOnly = globalThis.__fullstackBrowserAudit.checkpoint();
+      clearInterval(window.interval);
+      return [active, intervalOnly];
+    });
+    const [active, intervalOnly] = pair;
+    assert.equal(active.unattributed.timers, 2);
+    assert.equal(intervalOnly.unattributed.timers, 1);
+    assert.deepEqual(active.unattributedDetails.filter((r) => r.kind === "timers").map((r) => r.documentTarget?.[2]),
+      ["one-shot-clock", undefined]);
+    assert.equal(intervalOnly.unattributedDetails.find((r) => r.kind === "timers").documentTarget, undefined);
+    await lifecycle.bindRealm(active.realm);
+    const sample = { ...active, observer: "fixture-active",
+      unattributedDetails: active.unattributedDetails.filter((r) => r.documentTarget) };
+    const receipt = await lifecycle.cortenResourceReceipt(sample);
+    assert.equal(receipt?.scriptSha256, createHash("sha256").update(script).digest("hex"));
+    assert.deepEqual(receipt.registrations.find((r) => r[0] === "timers").slice(3), ["one-shot-clock", 1, 17]);
+    assert.equal(await lifecycle.cortenResourceReceipt({ ...active, observer: "fixture-with-interval" }), null);
+  } finally { await browser.close(); }
+});
+
 test("only connected exact document targets carry identity at the next resource checkpoint", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
   try {

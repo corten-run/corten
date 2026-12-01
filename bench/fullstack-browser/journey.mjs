@@ -255,6 +255,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       lifecycle.recordDocument(row.dom, row.resources);
       if (traceCortenLanding && row.resources.unattributedDetails?.length)
         row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
+      if (traceCortenLanding && row.resourcesAtDOM?.unattributedDetails?.length)
+        row.cortenRuntimeAtDOM = await lifecycle.cortenResourceReceipt(row.resourcesAtDOM);
       row.retired = resources.retired(previousResources, row.resources);
       if (previousResources && previousResources.realm !== row.resources.realm) {
         row.platformRetirement = { realm: previousResources.realm, retiredAt: at };
