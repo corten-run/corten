@@ -227,8 +227,9 @@ marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version
 treats one marked HTTP/2, and is then written exactly as one marked HTTP/1.1: as HTTP/1.0 to an
 HTTP/1.0 request, and with an informational status other than `101` replaced by an empty
 HTTP/1.1 `500`, even to an HTTP/1.0 request. A `101` or a `2xx` to a `CONNECT` so marked is
-then treated as one marked HTTP/1.1: a switch that passes the usual checks starts, and Corten's
-own connection still answers a tunnel with its `501`.
+then treated as one marked HTTP/1.1: a switch that passes the checks in
+[WebSockets and relays](#websockets-and-relays) starts, and Corten's own connection still answers
+a tunnel with its `501`.
 
 A request's body is read as hyper reads one. A `Content-Length` is that many bytes, and a
 `Transfer-Encoding` that ends in `chunked` is chunks, with their extensions passed over and

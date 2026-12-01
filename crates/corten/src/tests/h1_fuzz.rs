@@ -3452,7 +3452,7 @@ async fn a_refusal_after_an_unused_upgrade_is_whole_on_the_own_connection() {
                 cut += 1;
                 saw_dated_cut |= date.is_some();
                 assert!(
-                    refusal_prefix(&theirs.before.0).is_some_and(|prefix| ours.before.0.starts_with(&prefix)),
+                    fixed_refusal_starts_with(&ours.before.0, &theirs.before.0, date),
                     "{name}, a pipe of {pipe}: hyper's {theirs:?}\nown: {ours:?}"
                 );
             }
@@ -3495,6 +3495,35 @@ fn cut_refusal_date(wire: &[u8]) -> Option<usize> {
 fn capture_refusal(cut: usize, wire: &[u8], closed: bool, closed_after: bool) -> (Outcome, Option<usize>) {
     let date = if closed && closed_after && cut == wire.len() { cut_refusal_date(wire) } else { None };
     (capture(cut, wire, closed, closed_after), date)
+}
+
+/// Only mask a cut through the refusal's Date if `capture_refusal` corroborated it.
+fn fixed_refusal_starts_with(whole: &[u8], cut: &[u8], date: Option<usize>) -> bool {
+    match refusal_prefix(cut) {
+        Some(Cow::Borrowed(prefix)) => whole.starts_with(prefix),
+        Some(Cow::Owned(prefix)) => date.is_some() && whole.starts_with(&prefix),
+        None => false,
+    }
+}
+
+#[test]
+fn a_fixed_refusal_prefix_only_masks_a_corroborated_date_cut() {
+    let first = "Mon, 30 Nov 2026 18:52:52 GMT";
+    let wire = |tail: &str| {
+        format!("HTTP/1.1 200 OK\r\ndate: {first}\r\n\r\nHTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: {tail}")
+    };
+    let whole = undated(wire("Mon, 30 Nov 2026 18:52:53 GMT\r\n\r\n").as_bytes());
+    let compares = |tail| {
+        let cut = wire(tail);
+        let (cut, date) = capture_refusal(cut.len(), cut.as_bytes(), true, true);
+        fixed_refusal_starts_with(&whole, &cut.before.0, date)
+    };
+    assert!(compares(""), "a cut before the value needs no masking");
+    assert!(compares("Mon, 30"), "the same writer's preceding Date corroborates the cut");
+    assert!(compares("Mon, 30 Nov 2026 18:52:53 GMT\r"), "a canonical complete value needs no preceding witness");
+    assert!(!compares("Mon, 99"), "the right shape is not a witness");
+    assert!(!compares("Mon, 29"), "the cut must match the writer's preceding Date");
+    assert!(!compares("-"), "a raw dash is not a normalized Date");
 }
 
 fn same_dated_cut(a: &Outcome, a_date: Option<usize>, b: &Outcome, b_date: Option<usize>) -> bool {
