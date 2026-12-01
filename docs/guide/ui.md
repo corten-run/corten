@@ -43,17 +43,18 @@ away digits. For example, from a minimum of 0.5 with a step of 1, the increase
 button keeps the browser's 1.5 instead of rounding it to 2.
 Home keeps the exact minimum too: it goes to 0.5, not 1.
 
-For ordinary decimal steps, End uses the browser's last step at or below the drawn
-maximum. For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5,
-it goes to 0.75, not 0.9. On very fine grids browsers can disagree with the handler;
-the HTML bounds do not change, and the handler still checks the result.
-
-On an integer grid whose step or either endpoint falls outside JavaScript's safe integer range,
+For an integer field, End goes to the last whole step from the minimum. On an integer
+grid whose step or either endpoint falls outside JavaScript's safe integer range,
 Home, End and the widget's step controls keep a whole value on its exact grid rather than rounding it through a JavaScript
 `Number`. A browser can reject even a correctly spelled step at that size. If it
 rejects the target, the widget leaves the value alone and sends no change event.
 The input's own arrow keys and native validation still belong to the browser;
 the handler checks the submitted text with the same typed `Bounds` with or without script.
+
+For ordinary decimal steps, End uses the browser's last step at or below the drawn
+maximum. For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5,
+it goes to 0.75, not 0.9. On very fine grids browsers can disagree with the handler;
+the HTML bounds do not change, and the handler still checks the result.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the
