@@ -606,11 +606,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             return Err(Instead::Hypers);
         }
         let bytes = self.inbox.take(scanned.len);
+        let mut body = None;
         let Head { parts, keep_alive } =
-            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut self.feed, self.limit, &mut self.switch)?;
+            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body, &mut self.switch)?;
         let asked = Asked { head: parts.method == Method::HEAD, http11: parts.version == Version::HTTP_11, keep_alive };
-        let answering = if self.feed.is_some() {
-            service.call(self.request(parts))
+        let answering = if let Some(said) = body {
+            service.call(self.request(parts, said, bytes.len()))
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
@@ -773,29 +774,34 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         Ok(())
     }
 
-    /// The request whose head is `parts`, with the body [`head::build`] began, as the app is
-    /// given it: what hyper's `Incoming` is on its connection, wrapped as that is so that a read
-    /// of it that waits for the client is marked for the deadline
-    /// ([`crate::extract::Arriving`]). What has been read of it already (it came with the head)
-    /// is the app's at once, a piece that needs no read; not for a client that waits to be told
-    /// to send it, which is told when the app asks.
+    /// Gives the app what came with the head at once. A complete fixed-length body needs no feed;
+    /// a switch or a client that expects to be told to send stays on the normal reader. A read
+    /// that waits for the client is marked for the deadline ([`crate::extract::Arriving`]).
     ///
     /// Apart from the path of a request that has no body, which is made where it was before
     /// bodies were read ([`serve`]).
     #[cold]
     #[inline(never)]
-    fn request(&mut self, parts: http::request::Parts) -> http::Request<Body> {
-        let body = match &self.feed {
-            Some(feed) => {
-                let (coming, expects) = feed.coming();
-                if !expects {
-                    self.feed(None);
+    fn request(&mut self, parts: http::request::Parts, said: head::Said, head: usize) -> http::Request<Body> {
+        #[cfg(test)]
+        BODIES.set(BODIES.get() + 1);
+        let (decoder, within) = match said.framing {
+            head::Framing::Length(length) => {
+                if !said.expects && self.switch.is_none() && length <= self.inbox.len() as u64 {
+                    return http::Request::from_parts(parts, Body::received(self.inbox.take(length as usize)));
                 }
-                Body::new(crate::extract::Arriving(coming))
+                (body::Decoder::length(length), (head as u64).saturating_add(length) <= READ as u64)
             }
-            None => Body::empty(),
+            head::Framing::Chunked => (body::Decoder::chunked(self.limit), false),
+            head::Framing::None => unreachable!("head frames a body"),
         };
-        http::Request::from_parts(parts, body)
+        let feed = Feed::new(decoder, said.expects && parts.version == Version::HTTP_11, within);
+        let (coming, expects) = feed.coming();
+        self.feed = Some(feed);
+        if !expects {
+            self.feed(None);
+        }
+        http::Request::from_parts(parts, Body::new(crate::extract::Arriving(coming)))
     }
 
     /// One read for a body. Apart from the read for a head, and never inlined: a head's read is

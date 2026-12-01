@@ -85,6 +85,12 @@ impl Body {
         Body(Some(Box::pin(Boxing { body: body.expect("taken once") })))
     }
 
+    /// A complete incoming frame. If the app returns it as its answer, it is still a received
+    /// stream, not an app-created whole answer for `held` or `held_mut`.
+    pub(crate) fn received(bytes: Bytes) -> Self {
+        Body::new(Whole(bytes))
+    }
+
     /// A body with nothing in it.
     pub const fn empty() -> Self {
         Body(None)
