@@ -5,6 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { records } from "./fixtures.mjs";
 import { aggregate, articleHtml, cpuSettings, expectedArticle, filterPrefixes, parseArgs, readLoad, representativeIds, validateCatalog, validateRecord } from "./contract.mjs";
+
+test("runtime observations are an explicit check-only standalone option", () => {
+  const apps = { corten: {} };
+  assert.equal(Object.hasOwn(parseArgs(["c1", "--check-only"], apps), "runtimeVersions"), false);
+  assert.equal(parseArgs(["c1", "--check-only", "--runtime-versions"], apps).runtimeVersions, true);
+  assert.throws(() => parseArgs(["c1", "--runtime-versions"], apps), /requires standalone --check-only/);
+  assert.throws(() => parseArgs(["c1", "--check-only", "--runtime-versions", "--group", "catalog-page"], apps), /requires standalone --check-only/);
+});
 import { memoryMiB, summarizeSamples } from "./stats.mjs";
 import { admission } from "./preflight.mjs";
 

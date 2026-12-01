@@ -2,7 +2,7 @@
 // node bench/catalog/run.mjs c1 [--apps corten,nextjs] [--build] [--check-only] [--passes 3]
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +38,7 @@ const { aggregate, cpuSettings, imageBuildTimeoutMs, probeCpu, leanApps, leanPro
 const { groupDescriptor, groupResultSchema, qualificationIdentity, timingPlan } = grouping;
 const { containerEvidence, rawSchema, verifyFailedCheck, verifyCheckBoundary, checkBoundaryEvidence, imageCommandEvidence } = observations;
 const options = parseArgs(process.argv.slice(2), inventory);
+const observeRuntime = options.runtimeVersions ? (await import("./runtime-version.mjs")).observeRuntime : undefined;
 const group = options.group === undefined ? null : groupDescriptor(options.group);
 const effectiveLeanApps = contract.recordedLeanApps({ group });
 const plan = timingPlan(options, sources, targets);
@@ -163,6 +164,45 @@ async function removeStartId(cleanup, name, id) {
 }
 function recordStartCleanup(resource, e) {
   summary.cleanupFailures.push({ resource, error: e instanceof CleanupUnconfirmed ? e.message : "failed app start: cleanup unconfirmed" });
+}
+async function probeRuntimeImage(name, cidfile, { image, argv, ...opts }) {
+  checkInterrupted(); // No create was sent, so there is nothing to reconcile.
+  const [entrypoint, ...args] = argv;
+  const unbound = () => Object.assign(new Error("runtime probe container not bound"), { code: "CATALOG_PROBE_UNBOUND" });
+  try {
+    let output, failure;
+    try {
+      output = await docker(["run", "--name", name, "--label", `${label}=${runId}`, "--cidfile", cidfile,
+        "--pull=never", "--network=none", "--no-healthcheck", "--log-driver=none", "--cap-drop=ALL",
+        // FrankenPHP's executable carries this file capability, even for its version command.
+        ...(entrypoint === "frankenphp" ? ["--cap-add=NET_BIND_SERVICE"] : []), "--security-opt=no-new-privileges",
+        // Docker can inject client-configured proxies even into a container with no network.
+        ...["HTTP", "HTTPS", "NO", "FTP", "ALL"].flatMap(prefix => ["--env", `${prefix}_PROXY=`, "--env", `${prefix.toLowerCase()}_proxy=`]),
+        "--cpus=1", "--memory=256m", "--pids-limit=256", "--entrypoint", entrypoint, image, ...args], opts);
+    } catch (error) { failure = error; }
+    let id;
+    try { id = readFileSync(cidfile, "utf8").trim(); } catch { /* A failed start may not acknowledge an ID. */ }
+    if (!/^[0-9a-f]{64}$/.test(id ?? "")) {
+      failedStarts.set(name, "pending");
+      await remove(name);
+      throw failure ?? unbound();
+    }
+    const cleanup = cleanupWindow(performance.now() + 10_000);
+    try {
+      if (failure) throw failure;
+      const found = await ownedContainer(args => cleanup("runtime version inspect", args), name, ownedByRun, { id });
+      const info = found.info;
+      if (!info || info.Image !== image || info.State?.Status !== "exited" || info.State.ExitCode !== 0) throw unbound();
+      return output;
+    } finally {
+      try { await removeStartId(cleanup, name, id); }
+      catch (error) {
+        failedStarts.set(name, "blocked");
+        recordStartCleanup(name, error);
+        throw unbound();
+      }
+    }
+  } finally { rmSync(cidfile, { force: true }); }
 }
 async function removeFailedStart(name) {
   const deadline = performance.now() + 10_000, cleanup = cleanupWindow(deadline);
@@ -378,6 +418,7 @@ try {
   writeFileSync(join(folder, "fixture.json"), fixture);
   for (const app of options.apps) {
     const entry = summary.apps[app] = { label: inventory[app].label, image: `cb-catalog-${app}`, checks: {}, runs: {}, phases: {} };
+    if (observeRuntime) entry.runtimeObservation = { status: "unavailable", reason: "fixture-parity-not-complete" };
     try {
       if (options.build) {
         log(`building ${app}`);
@@ -476,6 +517,10 @@ try {
         if (!checked.failure) {
           assert.equal(checked.jsonRecords, 500, "incomplete JSON checks");
           assert.equal(checked.profiles.length, 8, "incomplete browser profiles");
+          if (observeRuntime && source === "fixture") {
+            entry.runtimeObservation = await observeRuntime(
+              (probe) => probeRuntimeImage(`${name}-version`, join(out, ".runtime-version.cid"), probe), { app, image: entry.imageId });
+          }
         }
       } catch (e) { fail(app, source, "checks", e); }
       finally {

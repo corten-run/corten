@@ -9,7 +9,7 @@ import { performance } from "node:perf_hooks";
 // once the file is closed; nothing is hashed while the command runs. With `fileStderr: false` the
 // client's stderr stays out of `file` (it is kept for the diagnostic alone), so the file holds the
 // client's stdout byte for byte.
-export function commandOutput({ file, capture = true, receipt = false, fileStderr = true } = {}) {
+export function commandOutput({ file, capture = true, receipt = false, fileStderr = true, maxStdoutBytes } = {}) {
   const fd = file === undefined ? null : openSync(file, "a");
   let start = null;
   // The descriptor is this helper's from open onward: a failure before it is returned closes it.
@@ -48,6 +48,14 @@ export function commandOutput({ file, capture = true, receipt = false, fileStder
     }
     buffer.add(data);
   };
+  // An opt-in probe needs the complete stdout, not a suffix that happens to parse.
+  let stdoutBytes = 0;
+  const appendStdout = maxStdoutBytes === undefined ? (chunk) => append(chunk, stdout) : (chunk) => {
+    if (stdoutBytes > maxStdoutBytes) return;
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    stdoutBytes += data.length;
+    if (stdoutBytes <= maxStdoutBytes) append(data, stdout);
+  };
   // After close: this command's bytes as the file now holds them, and their SHA-256.
   const segment = () => {
     if (start === null) return null;
@@ -65,9 +73,14 @@ export function commandOutput({ file, capture = true, receipt = false, fileStder
     finally { if (reader !== undefined) try { closeSync(reader); } catch {} }
   };
   return {
-    stdout: (chunk) => append(chunk, stdout),
+    stdout: appendStdout,
     stderr: fileStderr ? (chunk) => append(chunk, stderr) : (chunk) => append(chunk, stderr, false),
-    result: () => capture ? stdout.text().trim() : "",
+    result() {
+      if (maxStdoutBytes !== undefined && stdoutBytes > maxStdoutBytes) {
+        throw Object.assign(new Error("command stdout exceeded its byte limit"), { code: "CATALOG_STDOUT_LIMIT" });
+      }
+      return capture ? stdout.text().trim() : "";
+    },
     diagnostic: () => stderr.text() || stdout.text(),
     receiptBytes: () => start === null ? null : written,
     segment,
@@ -206,9 +219,9 @@ function stopTree(child, { cwd, helperMs, boundMs, taskkill }) {
 // flag test, and command setup and settlement changed. Its timing effect was not measured.
 export function commandRunner({ cwd, interrupted = () => false, interruptMessage = "catalog run interrupted", killOptions = {} } = {}) {
   const running = new Set();
-  async function command(binary, args, { timeout = 30000, file, capture = true, cleanup = false, receipt = false, fileStderr = true } = {}) {
+  async function command(binary, args, { timeout = 30000, file, capture = true, cleanup = false, receipt = false, fileStderr = true, maxStdoutBytes } = {}) {
     if (interrupted() && !cleanup) throw new Error(interruptMessage);
-    const output = commandOutput({ file, capture, receipt, fileStderr });
+    const output = commandOutput({ file, capture, receipt, fileStderr, maxStdoutBytes });
     let child;
     // The output's descriptor is closed when the client cannot even be spawned.
     try { child = spawn(binary, args, { cwd, detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }); }
