@@ -415,6 +415,22 @@ exact fixed-offer and zero-error checks. Current isolated campaigns require v2 e
 a self-declared v1 schema cannot bypass the producer-to-measured-commit join.
 The current producer binds the load sampler and its replay source to the measured
 commit. That commit cannot fall back to the legacy Docker-stats load policy.
+For HTTP-upstream profiles, the current producer also sets the same two client
+socket overrides already used by k6: `net.ipv4.ip_local_port_range=1024 65535`
+and `net.ipv4.tcp_tw_reuse=1`. It sets them only in each app container's Docker
+network namespace, for every adapter and payload, including functional and cold runs.
+Fixture app containers get no overrides. The `appUpstreamSockets` producer marker
+is required by the current runner's source digest. The verifier requires the
+exact Docker-inspected sysctl map in the functional, cold and timed app receipts;
+the exact predecessor runner can still replay without that field, and older
+producers can replay on their measured checkout. The host settings, request
+schedules and HTTP client behavior do not change.
+
+The range offers at most 64,512 candidate local ports for one local address and
+upstream address/port, before reservations and other sockets. TIME_WAIT reuse is
+conditional on Linux's safety checks. This adds room for successive connections;
+it does not guarantee that the app cannot exhaust its ports.
+
 The standalone `--require-complete` report and `inspectJson(summary, { load, commit })`
 read the measured Git commit in the repository they run from; an unavailable commit
 refuses strict reporting. Report-only inspection without a commit does not consult Git.

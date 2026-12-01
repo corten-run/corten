@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { loadConfig, scheduledProducerSchema, sha256, timedReceiptSchema, upstreamReadDelta, verifyNativeReceipt, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { appUpstreamSocketPolicy, loadConfig, scheduledProducerSchema, sha256, timedReceiptSchema, upstreamReadDelta, verifyNativeReceipt, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { deriveTimedObservation } from "./timed-outcomes.mjs";
 import { streamLimits, timestampNs } from "./fixed-stream.mjs";
 import { replayScheduledLoadResources } from "./load-resource-proof.mjs";
@@ -15,6 +15,10 @@ export const captureLimits = Object.freeze({ ...streamLimits, stderrBytes: 4 * 2
 export const producerSources = Object.freeze(["load.js", "load-outcome.js", "timed-load.js", "fixed-prototype-load.js", "upstream-observer.mjs"]);
 export const legacyProducerSchema = "json-api-producer/v2";
 const scheduledSources = Object.freeze([...producerSources, "run.mjs", "phase.mjs", "process.mjs", "load-resource-capture.mjs", "load-resource-proof.mjs"]);
+// Keep the exact previously readable scheduled runner (including r164), not
+// an optional field a current runner can drop. Strict replay also binds this
+// digest to the measured commit.
+const beforeAppSocketPolicy = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
 export function producerSourceNames(schema) {
   if (schema === scheduledProducerSchema) return scheduledSources;
   assert.ok(schema === legacyProducerSchema, "unknown timed producer schema");
@@ -23,9 +27,18 @@ export function producerSourceNames(schema) {
 export function producerProvenance(schema = legacyProducerSchema) {
   const names = producerSourceNames(schema);
   return { schema, fixedOutput: "full-stock-json-stdout", changedGeneratorIO: true, gzip: false,
+    ...(schema === scheduledProducerSchema ? { appUpstreamSockets: appUpstreamSocketPolicy } : {}),
     limits: captureLimits, sources: Object.fromEntries(names.map((name) => [name, sha256(readFileSync(new URL(name, import.meta.url)))])) };
 }
-export const verifyProducer = (value) => same(value, producerProvenance(value?.schema ?? null), "timed producer source/I/O/caps differ from verifier");
+export function verifyProducer(value) {
+  const expected = producerProvenance(value?.schema ?? null);
+  if (expected.schema === scheduledProducerSchema && !Object.hasOwn(value, "appUpstreamSockets")
+      && value.sources?.["run.mjs"] === beforeAppSocketPolicy) {
+    delete expected.appUpstreamSockets;
+    expected.sources["run.mjs"] = beforeAppSocketPolicy;
+  }
+  same(value, expected, "timed producer source/I/O/caps differ from verifier");
+}
 
 export function verifyLife(state, receipt, { before, load, code, at }) {
   assert.ok(typeof state?.startedAt === "string" && Number.isFinite(Date.parse(state.startedAt)), "participant start clock missing");

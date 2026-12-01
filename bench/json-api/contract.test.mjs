@@ -5,9 +5,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { definition, selectedApps } from "../workloads/registry.mjs";
-import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, timingPlan, verifyNativeReceipt } from "./contract.mjs";
+import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, scheduledProducerSchema, timedSchema, timingPlan, verifyNativeReceipt, verifyRuntime } from "./contract.mjs";
 import { result, runtimeInfo } from "./test-fixtures.mjs";
 import { executeMatrix } from "./matrix.mjs";
+import { producerProvenance, verifyProducer } from "./production.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 test("explicit registry JSON selection includes ten native apps, four cases and both distinct ASP.NET rows", () => {
@@ -39,6 +40,80 @@ test("observed runtime and audited native snapshots bind source, payload, image 
     (n) => { n.receipt.auditor = ""; }, (n) => { n.receipt.identity.app = "aspnet-aot"; },
     (n) => { n.receipt.sourceFiles[0].path = "bench/../secret"; },
   ]) { const bad = structuredClone(native); mutate(bad); assert.throws(() => verifyNativeReceipt(bad.receipt, expected, bad.files)); }
+});
+
+const upstreamSysctls = { "net.ipv4.ip_local_port_range": "1024 65535", "net.ipv4.tcp_tw_reuse": "1" };
+const socketPolicy = "wide-ports-tcp-tw-reuse-v1";
+
+test("only HTTP-upstream app creation sets the same two socket overrides for every adapter and payload", () => {
+  const options = parseArgs(["j1", "--group", "json-api"]);
+  for (const { profile } of timingPlan(options)) {
+    const input = { name: "test", profile, imageId: "immutable", network: "owned", upstream: "http://owned-api:8080", fixtures: "/test", cpus: cpuSettings({}) };
+    const prefix = profile.payload === "catalog-v1" ? "catalog" : "marketplace";
+    const stock = ["--network", "owned", ...input.cpus.app.args, "--memory", "1g", "-p", "127.0.0.1::8080",
+      "-v", "/test:/fixtures:ro", "-e", `${prefix.toUpperCase()}_SOURCE=${profile.source}`, "-e", `${prefix.toUpperCase()}_FIXTURE_PATH=/fixtures/${prefix}.json`,
+      "-e", "API_BASE=http://owned-api:8080", "-e", "PROFILE=", "-e", "PORT=8080", "-e", "HOSTS=test,localhost,127.0.0.1", "immutable"];
+    const expected = profile.source === "api" ? [...stock.slice(0, -1),
+      "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "--sysctl", "net.ipv4.tcp_tw_reuse=1", stock.at(-1)] : stock;
+    assert.deepEqual(appArgs(input), expected);
+  }
+});
+
+test("scheduled app inspect and replay require exactly the marked socket policy", () => {
+  const legacy = result().summary;
+  const summary = { ...legacy, schema: timedSchema, producer: { ...producerProvenance(scheduledProducerSchema), appUpstreamSockets: socketPolicy } };
+  for (const profile of descriptor().cases) {
+    const expected = summary.apps.corten.checks[profile.key].identity;
+    const context = runtimeContext(summary, profile);
+    const info = runtimeInfo(expected, context);
+    const api = profile.source === "api";
+    const sysctls = api ? upstreamSysctls : {};
+    info.HostConfig.Sysctls = api ? sysctls : null;
+    const receipt = runtimeReceipt(info, expected, context);
+    assert.deepEqual(receipt.configuration.sysctls, sysctls);
+    verifyRuntime(JSON.parse(JSON.stringify(receipt)), expected, context);
+    const wrong = { ...upstreamSysctls, "net.ipv4.tcp_tw_reuse": "0" };
+    const bad = api ? [undefined, {}, null, [], { "net.ipv4.tcp_tw_reuse": "1" }, wrong,
+      { ...upstreamSysctls, "net.ipv4.ip_local_port_range": "32768 60999" },
+      { ...upstreamSysctls, "net.ipv4.tcp_fin_timeout": "10" }] : [[], upstreamSysctls];
+    for (const value of bad) {
+      assert.throws(() => runtimeReceipt({ ...info, HostConfig: { ...info.HostConfig, Sysctls: value } }, expected, context), /runtime.*sysctls/);
+      assert.throws(() => verifyRuntime({ ...receipt, configuration: { ...receipt.configuration, sysctls: value } }, expected, context), /runtime.*sysctls/);
+    }
+    const oldContext = runtimeContext(legacy, profile);
+    const oldReceipt = runtimeReceipt(runtimeInfo(expected, oldContext), expected, oldContext);
+    assert.ok(!Object.hasOwn(oldReceipt.configuration, "sysctls"));
+    verifyRuntime(oldReceipt, expected, oldContext);
+  }
+});
+
+test("producer provenance cannot omit or change the app socket policy at the same scheduled source", () => {
+  const producer = producerProvenance(scheduledProducerSchema);
+  assert.equal(producer.appUpstreamSockets, socketPolicy);
+  verifyProducer(producer);
+  const { appUpstreamSockets, ...unmarked } = producer;
+  assert.throws(() => verifyProducer(unmarked), /timed producer/);
+  assert.throws(() => verifyProducer({ ...producer, appUpstreamSockets: "different" }), /timed producer/);
+  const legacy = producerProvenance();
+  assert.ok(!Object.hasOwn(legacy, "appUpstreamSockets") && !Object.hasOwn(legacy.sources, "contract.mjs"));
+  verifyProducer(legacy);
+});
+
+test("the previously readable unmarked scheduled runner keeps its stock receipt shape", () => {
+  const producer = producerProvenance(scheduledProducerSchema);
+  delete producer.appUpstreamSockets;
+  const previous = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
+  producer.sources["run.mjs"] = previous;
+  verifyProducer(producer);
+  assert.throws(() => verifyProducer({ ...producer, sources: { ...producer.sources, "run.mjs": "a".repeat(64) } }), /timed producer/);
+  assert.throws(() => verifyProducer({ ...producer, appUpstreamSockets: socketPolicy }), /timed producer/);
+  const legacy = result().summary, profile = descriptor().cases.find((p) => p.source === "api");
+  const expected = legacy.apps.corten.checks[profile.key].identity;
+  const context = runtimeContext({ ...legacy, schema: timedSchema, producer }, profile);
+  const info = runtimeInfo(expected, context);
+  const receipt = runtimeReceipt(info, expected, context);
+  assert.ok(!Object.hasOwn(receipt.configuration, "sysctls"));
+  verifyRuntime(receipt, expected, context);
 });
 
 test("timing plan covers every native app, payload and source without any HTML timing", () => {

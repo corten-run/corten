@@ -7,7 +7,7 @@ import test from "node:test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { scheduledProducerMarker, scheduledProducerSchema } from "./contract.mjs";
 import { gateFunctionalFixture, productionFixture } from "./production-fixtures.mjs";
-import { legacyProducerSchema, producerProvenance } from "./production.mjs";
+import { legacyProducerSchema, producerProvenance, verifyProducer } from "./production.mjs";
 import { inspectJson, producerPolicyAtCommit, verifyProducerAtCommit } from "./report.mjs";
 import { settleJsonRun } from "./run.mjs";
 import { result } from "./test-fixtures.mjs";
@@ -96,6 +96,11 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
   git("commit", "-qm", "exact producer sources");
   const measured = git("rev-parse", "HEAD");
   verifyProducerAtCommit(producer, measured, root);
+  const unmarked = structuredClone(producer);
+  delete unmarked.appUpstreamSockets;
+  unmarked.sources["run.mjs"] = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
+  verifyProducer(unmarked); // Valid predecessor, but never interchangeable with its successor.
+  assert.throws(() => verifyProducerAtCommit(unmarked, measured, root), /differs from measured commit: run\.mjs/);
   writeFileSync(join(dirname(path), "process.mjs"), "different command process source\n");
   git("add", "--", "bench/json-api/process.mjs");
   git("commit", "-qm", "different producer bytes under same policy");
