@@ -279,6 +279,21 @@ mod tests {
     }
 
     #[test]
+    fn the_first_draw_keeps_a_value_on_the_finer_minimums_grid() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            weight: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct WeightId;
+        let bounds = Bounds::new(0.5, 10.0).step(1.0);
+        let field = Number { value: 1.5.into(), ..Number::new(WeightId, Form::FIELDS.weight, bounds, "Less", "More") };
+        let html = NumberField { field: &field }.to_html();
+        assert!(html.contains(r#"value="1.5" min="0.5" max="10" step="1""#), "{html}");
+    }
+
+    #[test]
     fn a_tiny_stepped_value_and_its_bounds_keep_the_same_notation() {
         #[derive(Fields)]
         #[allow(dead_code)]

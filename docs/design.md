@@ -7752,8 +7752,10 @@ rules something out.
     Any-step bounds and programmatic prefills share one formatter, using exponent notation
     past 18 digits written out. The digit budget governs notation, not logical ranges.
     Plain inputs use `Bounds::input_value`, which `NumberField` also uses; it preserves
-    submitted text on redisplay. Existing stepped fields and standalone `Entry` attributes
-    keep their formatting.
+    submitted text on redisplay. A stepped prefill can use a finer minimum's decimal places
+    when a point on the drawn grid still reads as the same stored float. It does not change
+    the logical bounds or round the value to a different float to fit the grid. Standalone
+    `Entry` attributes keep their formatting.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.

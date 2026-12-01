@@ -518,8 +518,10 @@ It still draws submitted text as typed after a refusal. Standalone `Entry` attri
 existing formatting. See [Choice 64](../design.md#choice-exclusive-ends) for when to revisit this choice.
 
 Bounds with a step stay off an end by starting a step inside it: above 0 in tenths is
-`Bounds::new(0.1, 16.0).step(0.1)`. Stepped fields keep their existing formatting. Integers
-cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
+`Bounds::new(0.1, 16.0).step(0.1)`. A stepped float normally shows the step's decimals.
+If the minimum has more decimal places, `Bounds::input_value` can show the same stored value
+at a point on that finer grid. It does not replace a stored value with a different float.
+Integers cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the
 handler runs, and the user loses the form: a blank field, `two`, a count past the type, or
