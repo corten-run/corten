@@ -67,7 +67,7 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
  * `Content-Encoding`, none unless given. A body sent with an encoding is the case's once decoded.
  * `hosts` is the `HOSTS` the probe is started with (`*`: it answers to any host); without it
  * the probe answers to its own, `localhost` and IP addresses. `own` starts the probe with
- * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); without it the switch is off, as an app has it.
+ * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); otherwise the probe selects hyper.
  * `before` names a request sent once and checked on the same connection before the case's requests.
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.

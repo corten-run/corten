@@ -10,7 +10,7 @@ its tests pass; the [review](#review) decides whether it should land.
 
 ```text
 crates/
-  corten/            The framework on hyper: App, Req, html!, components, the runtime (js/corten.js)
+  corten/            The framework: App, Req, html!, components, the HTTP server, the runtime (js/corten.js)
                      Put new crate-level tests in the area's file under crates/corten/src/tests/.
   corten-macros/     html!, #[component], #[event], script!, messages!, tokens!, derives (Fields, Route), on proc_macro alone (no syn)
   corten-cli/        The corten command, standard library only
@@ -34,8 +34,8 @@ bench/nodelay/       A burst of small live events through nginx, with and withou
 bench/request-cost/  Instructions and allocations a request costs over a socket, and the memory an idle connection holds
 ```
 
-Dependencies of `corten`: `hyper` and `hyper-util` (connections, including ones that switch
-protocols, HTTP/1.1 only), `httparse` and `httpdate` (the parser hyper reads a request's head
+Dependencies of `corten`: `hyper` and `hyper-util` (the alternate HTTP/1.x connection,
+including protocol switches), `httparse` and `httpdate` (the parser hyper reads a request's head
 with and the formatter it writes `Date` with, both in its tree: `App::own_http1`'s connection
 uses the same two), `http` (the HTTP types apps name as `corten::http`), `http-body`
 (the body trait hyper and its clients share), `bytes` (bodies and multipart pieces),
@@ -240,7 +240,7 @@ docker build --build-arg CARD_MARKET_SMOKE=1 -f examples/card-market/Dockerfile 
 docker run -d --name corten-card-market -p 18481:8080 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "${PWD}/examples/card-market/fixtures:/fixtures:ro" corten-card-market
 node examples/card-market/smoke.mjs http://localhost:18481
 docker rm -f corten-card-market
-docker run -d --name corten-card-market -p 18481:8080 -e OWN_HTTP1=1 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "${PWD}/examples/card-market/fixtures:/fixtures:ro" corten-card-market
+docker run -d --name corten-card-market -p 18481:8080 -e OWN_HTTP1=0 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "${PWD}/examples/card-market/fixtures:/fixtures:ro" corten-card-market
 node examples/card-market/smoke.mjs http://localhost:18481
 docker rm -f corten-card-market
 docker build -f examples/ui-gallery/Dockerfile -t corten-ui-gallery .
@@ -280,13 +280,13 @@ docker network rm feeds
 ```
 
 The first command also compiles every `rust` code block in `README.md` and `docs/guide/` as a
-doctest, and runs `corten`'s unit tests a second time with `CORTEN_TEST_OWN_HTTP1=1`: the
-servers those tests start with the default connection then answer on Corten's own HTTP/1.1
-connection, as an app that calls `App::own_http1(true)` does. Only `1` forces the switch on;
-unset, empty, `0` and every other value leave the test defaults unchanged. A test that says
-which connection it wants, or calls the router with no server, runs as it did the first time
-([Choice 78](docs/design.md#choice-own-http1)); card-market's smoke runs
-a second time for the same reason, against the app started with `OWN_HTTP1`. Mark a fragment that cannot compile on its own `rust,ignore`, and a complete program
+doctest, and runs `corten`'s unit tests a second time with `CORTEN_TEST_OWN_HTTP1=1`. In unit
+tests that do not select a connection, exactly `1` selects Corten's own HTTP/1.1 connection;
+unset, empty, `0` and every other value select hyper. This test switch does not apply to
+integration tests or apps, where Corten's own connection is the default
+([Choice 78](docs/design.md#choice-own-http1)). Card-market's smoke checks the app default and
+then runs again with `OWN_HTTP1=0` to opt out to hyper. Mark a fragment that cannot compile on
+its own `rust,ignore`, and a complete program
 that serves forever `rust,no_run`. The second's `corten check` runs `--no-script-types`, since
 the Rust image has no Node; CI's `rust-checks` job installs TypeScript and type-checks the new app's
 scripts. The second ends by packaging every published crate and

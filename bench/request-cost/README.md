@@ -72,8 +72,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
 
-**The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
-an app has it unless it asks. All but `get-handed-own` repeat switch-off
+**The cases with the switch on.** The probe explicitly selects the connection, regardless of
+the app default: every case without `-own` runs on hyper. All but `get-handed-own` repeat switch-off
 requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a

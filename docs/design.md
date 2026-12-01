@@ -1506,9 +1506,10 @@ rules something out.
    Last checked: 2026-11-06, OpenAPI 3.1.1, which the document declares, as written at `93a16d2b`;
    2026-11-06, OpenAPI 3.2.0's `in: querystring`, as written at `92df8899`.
 
-25. <a id="choice-axum-router"></a>**Corten's request path is built from parts of its own on hyper, `http`, tokio and
-    matchit: a connection loop, stages, a router, handlers and the readers they take. axum left
-    it in four steps, each measured, and tower's traits stay only at its edges: `App::layer`
+25. <a id="choice-axum-router"></a>**Corten's request path is built from parts of its own using `http`, tokio and
+    matchit, with hyper available for the connection: a connection loop, stages, a router,
+    handlers and the readers they take. axum left it in four steps, each measured, and tower's
+    traits stay only at its edges: `App::layer`
     takes a tower layer, and the whole router is a tower `Service` for a server of the app's
     own.** Keep the layer available by default for work that must surround the final response,
     including an error page. Matched-route middleware cannot surround that work. Keeping the
@@ -1517,14 +1518,12 @@ rules something out.
 
     1. Transport: tokio's TCP listeners, and the app's own (`corten::Listener`, a TLS step in
        `serve_wrapped`). UDP is only HTTP/3's, which [Limit 14](#limit-http1) leaves to the proxy.
-    2. Protocol: hyper's HTTP/1.1 reads and writes the connection. It stays: framing is where a
-       server's worst bugs live (request smuggling, chunked bodies, pipelining), hyper is tested
-       for them as Corten could not be, and nothing measured here points at it. That last is no
-       longer so, and [Choice 78](#choice-own-http1) reopens this step: an app that asks
-       (`App::own_http1`, off unless set) has a connection's requests read and answered by
-       Corten's own code, including request bodies and protocol switches, held to hyper's answers
-       by a differential test where the two share behavior. Every connection of an app that
-       does not ask stays hyper's.
+    2. Protocol: this step originally kept hyper's HTTP/1.1 to read and write the connection.
+       Framing is where a server's worst bugs live (request smuggling, chunked bodies, pipelining),
+       and nothing measured here pointed at hyper. [Choice 78](#choice-own-http1) reopens this
+       step: Corten's own connection now reads and answers requests by default, including bodies
+       and protocol switches, held to hyper's answers by a differential test where the two share
+       behavior. An app that calls `App::own_http1(false)` still uses hyper for every connection.
 
        While a connection is idle, a request's head must arrive within `App::header_timeout` (30
        seconds), which also closes an idle keep-alive connection, and be at most
@@ -12235,7 +12234,11 @@ rules something out.
     and it makes no general exception: a counted change still has no required cycles reading,
     and a pull request that declares a plan to be decided by it is measured. The change that
     added the switch is measured, by the second kind among others, and these readings do not
-    move it.
+    move it. The default flip reopens which rows represent an app that leaves the switch alone:
+    it now runs on the connection counted by the `-own` rows. The probe still selects each
+    connection explicitly, so the existing rows and their comparisons do not change modes.
+    The default decision needs a same-tree reading of off against on ([Choice 78](#choice-own-http1)),
+    not a comparison of the kit's like-named rows across two commits.
 
     The trend's first run. Its first run with every workload read was a condition under Revisit
     when (below), and that run has been made. It read `main` at `056aba61c` against `v0.2.0`
@@ -12606,9 +12609,8 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
-    or `App::own_http1` becomes the default, so the kit's cases without `-own` no longer count
-    the connection an app has unless it asks, or the kit's cases with the switch on are taken
-    out, so a change to that connection is of the fifth kind again; or a pull request counted
+    or the request-cost kit stops exercising either connection in the cases that cover it, so
+    changes on that connection become the fifth kind again; or a pull request counted
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
@@ -13310,11 +13312,17 @@ rules something out.
     layer; 2026-11-27, for cost 6, `Keeps::poll` and the inner-request shutdown test read on
     `aff499aa7`, and tokio 1.54.1 read for a timer's shutdown error.
 
-78. <a id="choice-own-http1"></a>**An app may ask for an HTTP/1.1 connection of Corten's own
-    (`App::own_http1`, off unless set). It reads requests and their bodies, including on a
-    kept HTTP/1.0 connection, and commits HTTP/1.1 protocol switches without opening `CONNECT`
-    tunnels. No request hands off to hyper. Hyper serves every connection of an app that
-    does not ask.**
+78. <a id="choice-own-http1"></a>**Corten's own HTTP/1.1 connection is the app default. It reads
+    requests and their bodies, including on a kept HTTP/1.0 connection, and commits HTTP/1.1
+    protocol switches without opening `CONNECT` tunnels. No request hands off to hyper. An app
+    that calls `App::own_http1(false)` uses hyper for every connection.**
+    The default is meant to use the connection that does less work per request and holds less
+    memory while idle, now that it can read bodies, keep HTTP/1.0 connections and switch
+    protocols itself. The historical readings below motivate the change but do not decide it.
+
+    Default reading: pending. Each workload will compare the switch off and on using the same
+    candidate tree. <!-- default reading: pending -->
+
     [Choice 25](#choice-axum-router), step 2, kept hyper's protocol because framing is
     where a server's worst bugs live and nothing measured pointed at it. This reopened that step
     first for the one kind of request that frames nothing, because something measured did, and
@@ -14296,8 +14304,9 @@ rules something out.
     where hyper gives the handler a body that has already ended. Both hold nothing and report
     that they have ended with length 0; only the body's `Debug` text differs.
 
-    **A switch on `App`, off.** `own_http1(enabled)` sits with `header_timeout`, `send_timeout`,
-    `max_request_head` and `max_connections`, a boolean as `access_log(enabled)` is, named for
+    **A switch on `App`, on unless set to `false`.** `own_http1(enabled)` sits with
+    `header_timeout`, `send_timeout`, `max_request_head` and `max_connections`, a boolean as
+    `access_log(enabled)` is, named for
     the protocol as hyper's builder names it. It is not an environment variable, which an app's
     author could not see in the app's code or test, nor a Cargo feature, which would give one
     workspace two servers to test and a dependency the power to turn it on. With it off a
@@ -14319,7 +14328,8 @@ rules something out.
     17,193 and 17,194, and 16 at a time 16,192 and 16,192, 10,316 and 10,316, 8,368 and 8,368,
     15,044 and 15,043 (medians of three, `main` at `0e1d764fb`, this change at `568aa8d1a`), so
     that Choice is not reopened. The hosted `Request Cost` job counts the same rows for each
-    head of a pull request, with the switch off as an app has it unless it asks.
+    head of a pull request, with the switch explicitly off. Its `-own` cases explicitly select
+    Corten's connection, now the app default.
     The difference was larger at earlier heads, and where it came from was read from the
     instructions that ran and is likely, not proven for each. At the first head measured
     (`f02d8511f`) the count was 3 to 48 more (0.26% at most), and `main` with that
@@ -14507,7 +14517,7 @@ rules something out.
     tested `main` tips. An older `rust` result does not cover the long run. If the base advances
     after a pull request's check without another run, CI can catch a difference on the tested
     `main` tip after landing; it does not prevent that merge.
-    What the gate does not send is listed under what would make the connection the default, below.
+    What the gate does not send is listed under the conditions for keeping the default, below.
 
     **What the gate met in hyper.** Over the pipes that hold little, two streams of the first
     run differed for a reason that is hyper 1.12.0's own, on both servers, since a request with
@@ -14797,10 +14807,11 @@ rules something out.
     1,851 against 1,163 to 2,768, nine runs each). No server was killed for memory in any run; a
     liveness probe went unanswered in five runs, four of them with the switch off.
 
-    **What would make it the default, and what would take it out.** The default changes when all
-    of these hold: under the pipelining flood the process holds no more with the switch on than
-    with it off, the kernel's share for one connection has the same bound on both, and the
-    difference in the container's peak is recorded here; and no other attack's peak is beyond
+    **Conditions for keeping the default, and what would take it out.** Making this connection
+    the default on `main` requires all of these to hold: under the pipelining flood the process
+    holds no more with the switch on than with it off, the kernel's share for one connection has
+    the same bound on both, and the difference in the container's peak is recorded here; and no
+    other attack's peak is beyond
     what its runs vary by (the flood's part was restated by the maintainer on 2026-11-29, in
     the decision linked above: it used to ask that the flood's peak with the switch on be no
     higher than with it off, which the answer count does not meet and which, by the kernel's
@@ -14910,10 +14921,10 @@ rules something out.
     up a second client on the same server, and that both get all their answers once the first
     client begins to read);
     and anything in real time, which the tests of the timeouts cover on a socket. It is taken out again if a difference from hyper
-    is found that the gate cannot be made to hold, if hyper's own connection comes within the
+    is found that the gate cannot be made to hold, or if hyper's own connection comes within the
     counts above (its server gains a flush rule that is safe for pipelines, or stops allocating
-    for a request without a body), or if a year passes with no app asking for it and none of the
-    conditions for the default nearer.
+    for a request without a body). If the default is turned back off, it is also taken out if a
+    year passes with no app asking for it and none of the conditions for the default nearer.
 
     Not chosen: replacing hyper's connection outright, which would make this connection the
     only reader of bodies and chunked framing before an app has run it, and take away the
@@ -14928,6 +14939,9 @@ rules something out.
     feature for the switch (above); and hyper's `pipeline_flush`, which answers a pipeline in one
     write by looking at what the client sent and can hold an answer back from a client that is
     waiting for it.
+
+    Evidence for the default reading is pending. The earlier evidence below stands for the
+    builds and modes it names, not for every workload on the default candidate.
 
     Stands on: measured (instructions and allocations a request and bytes an idle connection
     holds, by `bench/request-cost` as it is on `main`, callgrind over a socket with jemalloc
@@ -15174,9 +15188,9 @@ rules something out.
     the shared cases, and why the look for a client's end stays at what it costs; small surface
     and deliberate dependencies, no new items or crates for bodies and protocol switches, Value 6).
 
-    Revisit when: any other condition for the default above comes true, or all of them; a
-    change to when this connection writes, or to how much it offers a socket in one write, which
-    takes the flood's reading again; a kernel is found to take a write past the send buffer
+    Revisit when: the default reading becomes available, or a condition for keeping the default
+    is found not to hold; a change to when this connection writes, or to how much it offers a
+    socket in one write, which takes the flood's reading again; a kernel is found to take a write past the send buffer
     otherwise than the one traced; a request-cost or cycles reading shows the count changes
     the existing batching benefit; the gate meets a difference that is not on its list, which
     is fixed or argued here before the list grows;
