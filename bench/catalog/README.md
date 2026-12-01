@@ -710,12 +710,12 @@ the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence withou
 rebuilding other adapters. The harness runs that test against real Docker on Linux.
 Shared Catalog source and other Catalog test files still select every adapter.
 
-The Leptos and Topcoat `Cargo.lock` files and the Rails `Gemfile.lock` and `README.md`
-under `bench/live/apps` belong to separate Live builds. They do not select the Catalog
-harness, parity or JSON jobs; the scope job still runs. The corresponding locks under
-`bench/fullstack/apps` still select their adapters. Benchmark Evidence and the kernel
-checks still see all four files. Other files under `bench/live` use the shared-input
-rule except the Corten lock listed above.
+The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
+Laravel `composer.lock` under `bench/live/apps` belong to separate Live builds.
+They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
+The corresponding locks under `bench/fullstack/apps` still select their adapters.
+Benchmark Evidence and the kernel checks still see these files. Other files under
+`bench/live` use the shared-input rule except the Corten lock listed above.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute

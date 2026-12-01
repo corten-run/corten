@@ -61,6 +61,21 @@ test("a Node pin bump alone runs every Catalog app, both JSON jobs and both Evid
   }
 });
 
+test("the Live Laravel Composer lock does not select unrelated Catalog builds", () => {
+  const live = "bench/live/apps/laravel/composer.lock";
+  const catalog = "bench/fullstack/apps/laravel/composer.lock";
+  const refresh = [live, catalog, "bench/fullstack/server-refresh.md", "changelog.d/branch-bench-laravel-packages-1.md"];
+  assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "laravel"], json: true });
+  assert.deepEqual(selectScope(allApps, [live]), { apps: [], json: false });
+  assert.deepEqual(selectScope(allApps, [live, catalog]), { apps: ["laravel"], json: false });
+  assert.equal(selectEvidence([live]), true);
+  assert.equal(selectKernel([live]), true);
+  for (const path of [`${live}.bak`, "bench/live/apps/laravel/composer.json",
+    "bench/live/apps/laravel/Dockerfile", "bench/live/apps/newapp/composer.lock", "bench/workloads/deployments.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [live, path]), { apps: allApps, json: true }, path);
+  }
+});
+
 test("fleet controller changes keep the harness, Corten build, JSON and evidence checks", () => {
   // First-parent diff of the stopped-sibling census fix at 63e7c3314.
   const controllers = ["CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet-production.test.mjs",
