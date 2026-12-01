@@ -1,10 +1,9 @@
 # Placement run kit
 
-The scripts that run a workload **across placements**: the reading
-[CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) (Pull requests, item 2, the placement plan's
-five points) and [design Choice 72](../../docs/design.md#choice-placement-runs) define. Those two
-are the rule; this page says only how to run it and what each script checks. Where this page and
-they differ, they are right and the kit is wrong.
+These scripts run a workload **across placements**. [Pull requests, item 2](../../CONTRIBUTING.md#pull-requests)
+defines the procedure; [design Choice 72](../../docs/design.md#choice-placement-runs) explains
+why and records the spreads. This page gives the commands and the checks each script makes.
+If the kit differs from the procedure, the kit is wrong.
 
 A pull request's author writes one plan file, declares it as item 2 says, and runs the commands
 below on a quiet Linux host. Nothing here is part of the workspace or of `corten`; it needs a POSIX

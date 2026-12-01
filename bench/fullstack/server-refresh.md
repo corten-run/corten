@@ -190,3 +190,39 @@ With the lock at `d49e439b5`, the production Dockerfile built. On that image
 all 13 catalog, marketplace and alert unit checks passed, as did the marketplace
 HTTP suite (three checks, including both fixture and HTTP sources). These are
 local build and behavior checks, not a new timed result.
+
+## Python adapter refresh (2026-11-30)
+
+This slice of [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
+changes future build inputs only. It does not change existing result or reservation bytes, or
+establish a speedup. The Python 3.15.2 image, app sources, launch commands and profiles stay fixed.
+
+| Pin | Where | First PyPI upload (UTC) | Upstream changes |
+| --- | --- | --- | --- |
+| FastAPI 0.162.7 -> [0.165.0](https://pypi.org/pypi/fastapi/0.165.0/json) | FastAPI | Nov 18 | [Body limits in 0.164.0](https://fastapi.tiangolo.com/release-notes/#01640-2026-11-18), [form limits in 0.165.0](https://fastapi.tiangolo.com/release-notes/#01650-2026-11-18) and a Starlette 1.6 minimum. The app does not opt into new limits. |
+| python-multipart 0.0.33 -> [0.0.34](https://pypi.org/pypi/python-multipart/0.0.34/json) | FastAPI | Nov 16 | [Parser changes](https://github.com/Kludex/python-multipart/releases/tag/0.0.34) affect boundaries and headers. |
+| Babel 2.18.0 -> [2.19.0](https://pypi.org/pypi/Babel/2.19.0/json) | Both | Nov 24 | [CLDR 49 and formatting fixes](https://github.com/python-babel/babel/releases/tag/v2.19.0) affect localized output. |
+| Granian 2.8.8 -> [2.8.9](https://pypi.org/pypi/granian/2.8.9/json) | Django matched WSGI and ASGI | Nov 20 | [WSGI mid-stream errors and early ASGI connection close](https://github.com/emmett-framework/granian/releases/tag/v2.8.9). |
+| HTTPX 0.28.1 -> [0.29.0](https://pypi.org/pypi/httpx/0.29.0/json) | FastAPI and Django matched ASGI | Nov 26 | [Python 3.10 floor and public `FunctionAuth`](https://github.com/encode/httpx/releases/tag/0.29.0); neither needs an app change. Django's WSGI path still uses Requests. |
+
+Django 6.1.3 and Gunicorn 27.0.1 already match PyPI's stable versions at the check date.
+Both apps keep Uvicorn 0.54.0. The non-yanked [0.55.0](https://pypi.org/pypi/uvicorn/0.55.0/json)
+first shipped at 13:03 UTC on Nov 28 and was less than three days old at the check. This
+refresh uses the same waiting window as Cargo as a precaution, not a pip requirement.
+[0.55.0](https://github.com/Kludex/uvicorn/releases/tag/0.55.0) supports Python 3.15 but changes
+HTTP header handling and logs the raw request target; rerun the native gates when taking it.
+
+Local Docker Desktop amd64 builds used the actual production Dockerfiles (FastAPI and Django
+defaults, matched and matched-ASGI). `pip check` passed in all four images. The build log and
+`pip freeze` give the resolved dependencies, including Starlette 1.10.0 in FastAPI; these
+requirements pin direct dependencies, not an entire transitive lock.
+
+FastAPI's 29-test suite passed in each profile, its native HTTP driver passed all 86 checks,
+and its serialization trace passed in both profiles. Django ran 50 tests in each of defaults
+and matched (seven and one expected skips respectively); six real socket tests, including the
+shipped matched-ASGI entry point, passed. Check-only Catalog and Marketplace parity passed
+for both default images in both fixture and API modes: 500 JSON records per app/source,
+plus 120 page checks and eight browser profiles for Catalog and 264 page checks and 12
+profiles for Marketplace. Django's matched WSGI image also passed its bounded Marketplace
+qualification and browser gate in both source modes. These are local correctness checks,
+not grouped qualification or evidence about resistance to a connection flood.

@@ -255,7 +255,7 @@ impl AsyncWrite for Shut {
     }
 }
 
-/// An event's level, target and message (for `corten::access`, with its fields but `duration`).
+/// An event's level, target and message (for watch and access events, with their fields but `duration`).
 type Line = (tracing::Level, String, String);
 
 /// What this thread logs at `warn` and `error`, and at any level from `corten::watch` and
@@ -298,7 +298,7 @@ impl tracing::Subscriber for Logged {
         event.record(&mut message);
         let meta = event.metadata();
         let Message(mut line, fields) = message;
-        if meta.target() == "corten::access" {
+        if matches!(meta.target(), "corten::access" | "corten::watch") {
             line += &fields;
         }
         self.0.lock().unwrap().push((*meta.level(), meta.target().to_owned(), line));
@@ -477,7 +477,8 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     marked_http11[usize::from(own)] = Some(seen);
                     continue;
                 }
-                assert_eq!(coerced, [(tracing::Level::DEBUG, "corten: response version coerced to HTTP/1.1")], "{scenario:?}");
+                let expected = format!("corten: response version coerced to HTTP/1.1 version={version:?}");
+                assert_eq!(coerced, [(tracing::Level::DEBUG, expected.as_str())], "{scenario:?}");
                 let http11 = marked_http11[usize::from(own)].as_ref().unwrap();
                 assert_eq!(seen.wire, http11.wire, "{scenario:?}; the bytes of the answer marked HTTP/1.1");
                 assert_eq!(seen.shut, http11.shut, "{scenario:?}; the transport shut down as for the answer marked HTTP/1.1");

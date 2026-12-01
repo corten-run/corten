@@ -127,10 +127,12 @@ Evidence is not a publication gate; Release calls CI only.
 They need Node 24 or later, the installed pinned Playwright Chromium, current Git,
 the full repository history and the integrity-checked npm cache used by `npm ci` and
 `npm --prefix bench ci`.
-The portable jobs use the existing Git-capable Playwright image and serial test files;
+The scope and portable jobs run on hosted Ubuntu 26.04. The portable jobs use the
+existing Git-capable Noble Playwright image and serial test files;
 they do not mount a Docker socket or qualify native framework images. A separate
-required native Linux job runs disposable kernel fixtures on the runner host, not
-an official campaign or framework performance test. Editing the author-side Request Cost
+required native Linux job stays on Ubuntu 24.04 so it exercises the SSH ingress check
+specific to Noble's nftables 1.0.9. Its disposable kernel fixtures run on the host;
+they are not an official campaign or framework performance test. Editing the author-side Request Cost
 reader or its unit test runs portable evidence checks, but does not by itself select this
 native job. The benchmark producer and kernel fixtures still select it.
 
@@ -988,7 +990,9 @@ establish a general ranking.
       and 3 s turns) and the CPU model (each recorded spread names its own: a Xeon Platinum 8358
       for the first run's two, an 8280 for the second's one). A
       run that differs in any has no recorded spread for the workload
-      until a placement run on its setup records one, and is tested until then against the
+      until a placement run on its setup records one. The number of pads is not part of the
+      setup: recorded spreads apply to one- and two-pad runs, and an eligible one-pad A/A
+      can size a two-pad run. Where no recorded spread applies, use the
       **default band**: from the lowest low end to the highest high end among the spreads the
       Choice records, as the Choice prints the band on `main` when the plan is declared (-2.98%
       to +3.33% today), whatever a later run records and whatever reads the workload,
@@ -1045,7 +1049,8 @@ establish a general ranking.
       its A/A's, so that either has no bound)
       returns to the maintainer and does not pass until the maintainer decides; the author runs
       nothing again. A plan declared before this case was on
-      `main` is read by the rule as it then stood (the Choice names four exceptions), and one
+      `main` is read by the rule as it then stood (the four pull requests named in the Choice's
+      linked catalog decision follow that decision as posted), and one
       declared before the count had its own A/A by the rule as it stood then, without one.
       In a pull request's comparison, a workload with no single-build bound (a run that failed,
       too few pairs) does not pass, as before, and a control the plan declared keeps
@@ -1102,26 +1107,28 @@ establish a general ranking.
          before the run that it records one. If either bound is at or
          above +1%, the workload is **not resolved**, and not resolved does not pass, whatever the
          change's own bound. Only a complete, resolved A/A records or replaces a spread, through a
-         pull request that changes the Choice; a run reads the spread recorded in the Choice on
-         `main` when its plan is declared, whatever a later run records.
+         pull request that changes the Choice. A pull request that records or replaces a spread
+         restates the default band in the Choice and in this item. A run reads the spread
+         recorded in the Choice on `main` when its plan is declared, whatever a later run records.
       5. Nothing about code aligned beyond 16 bytes, which the run records and checks. C code a
          dependency compiles can align input sections of `.text` to 32 or 64 bytes, and a pad can
          then move some functions, and the data after `.text`, by other than its size
-         ([design Choice 72](docs/design.md#choice-placement-runs), which has the condition for a
-         pull request with such code whose placement runs predate this point). In every placement
-         run the unpadded link the first point compares with the build's own binary is made with
-         LLD's map (`-Wl,-Map`). Before anything is measured, the run records from that map, and the
-         pull request reports, each input section of `.text` aligned beyond 16 bytes, in order with
+         (see the transition below for pull requests whose placement runs predate this point).
+         In every placement run the unpadded link the first point compares with the build's own
+         binary is made with LLD's map (`-Wl,-Map`). Before anything is measured, the run records
+         from that map, and the pull request reports, each input section of `.text` aligned beyond 16 bytes, in order with
          its alignment, and every symbol the map lists in `.text` from the first of them on (the
          side's list of functions: the map gives a symbol no type), by symbol, archive and archive
          member, or object file where it is in no archive, as the map names them, less directories;
          each side's map is kept with the run's results. A run whose plan was declared before this
          point was on `main` is read by the rule as it then stood, and any other without that record
          has no reading across placements. A plan may not build the C code with flags chosen for
-         the measurement that leave no such section, to be read under the first point alone. Where
-         either side has such a section, the rest of this point holds for both, in the change
-         comparison and the A/A; a pilot, an A/A with a plan of its own, is held to it by what its
-         own sides show.
+         the measurement that leave no such section, to be read under the first point alone. A
+         probe built without the feature that links it is another program: it cannot stand in
+         for a request that needs the feature or whose affected path changes when it is compiled
+         in. Where either side has such a section, the rest of this point holds for both, in the
+         change comparison and the A/A; a pilot, an A/A with a plan of its own, is held to it by
+         what its own sides show.
 
          Every placement then has a second pad, whose size no plan lists: a function nothing calls,
          aligned to 16 bytes, that the ordering file does not name and the link line gives last, so
@@ -1154,17 +1161,38 @@ establish a general ranking.
          limit of the reading and refuses none: what one such place costs a request no reading says,
          and each side's list in the pull request shows which functions the limit covers.
 
+         **Transition for previously measured aligned code.** A pull request with such code on
+         either side got no bound from padded turns under the old check. Its first plan after
+         this point reached `main` is read only if it changes from the prior plan only what
+         this point or a rule merged since requires, and is declared before any further padded
+         cycle turn, including a pilot's and on any head. The condition is tested once per
+         pull request; if missed, the pull request has no reading across placements. It does
+         not apply if the earlier plan had counted no such turn. If the intervening sizing rule
+         requires a new K, declare both parts before the first pilot turn: an A/A pilot at 100,
+         followed by the gated comparison at each workload's smallest passing K from that
+         pilot, using the lists from `pads.mjs` at `evidence/placement-sizing-1999`. Publish each
+         K and its lists before any gated turn. A workload this pilot does not size has no
+         reading across placements for that pull request; there is no second pilot under this
+         transition. A binding single-build miss is not cleared.
+
       **Balanced-phase blocks.** A workload's new plan may declare `"balancedPhase": true` before
       its pilot's first turn, with a link to the earlier ordinary pilot and its diagnostic and the
-      pilot record's SHA-256 in `phaseFrom`. With `--phase-from`, the kit verifies the same setup,
-      workload and R, eligibility, no K through 254 and a positive descriptive line-phase screen
-      ([design Choice 72](docs/design.md#choice-placement-runs)). Replay re-verifies admission only
+      pilot record's SHA-256 in `phaseFrom`. Supply `--phase-from <ordinary pilot results dir>`
+      when resolving every non-dry balanced part, pilot or gated. The kit verifies the same setup,
+      workload and R, eligibility, no K through 254 and a positive descriptive line-phase screen.
+      The screen holds out one placement at a time and predicts its median with the arithmetic
+      mean of the other medians in its ordered pad-phase cell. Each of the 16 cells needs at
+      least three placements. The predictor must remove at least half the squared error of
+      predicting from the mean of all other medians regardless of phase. Replay re-verifies admission only
       if given the ordinary pilot results with `report.mjs --phase-from`; otherwise it labels the
       admission as recorded at resolution. The author cites the maintainer's approval; reviewers
-      check approval, publication before the first turn and no earlier binding
-      miss. A changed plan cannot turn a decided miss into a pass. K is 5 to 254 **blocks** per
-      comparison, each four placement pairs. The base uses list p, and the head and the A/A's
-      second side use list q. Each side visits phases 0, 16, 32 and 48 once per block; the offset
+      check approval, publication before the first turn and no earlier binding miss.
+      Never run the candidate to choose the protocol. A prior gated reading or binding
+      single-build miss stands. K is 5 to 254 **blocks** per
+      comparison, each four placement pairs. The change and its same-run A/A use the same pad
+      pairs in the same seeded order; run both comparisons at each placement before moving on.
+      The base uses list p, and the head and the A/A's second side use list q.
+      Each side visits phases 0, 16, 32 and 48 once per block; the offset
       difference visits each page quarter once. In pad-list order, each four-block rotation covers
       all 16 ordered combinations and each 64-block cycle uses all 256 aligned differences once.
       These cycles are not prefixes of seeded execution order; pad sizes never repeat in either order.
@@ -1174,8 +1202,10 @@ establish a general ranking.
       only from a balanced-phase A/A checked by the kit; report the four phases separately as
       diagnostics, not as bounds or alternate readings. If a block verdict passes, identify any
       same-phase cycle median at or above +1% beside that verdict without changing the verdict.
-      An incomplete block gives its comparison no bound. Do not declare a block A/A as recording
-      a single-placement spread.
+      An incomplete block gives its comparison no bound; continue in the declared order without
+      rerunning or replacing placements. Do not declare a block A/A as recording a single-placement
+      spread. Budget host time before the pilot; decline a sized run that will not fit instead
+      of lowering K.
 
       The margin stays +1% with no floor: the workload meets it when the change's bound across
       placements is under +1% and its A/A resolves. A placement that fails a check above, or has
@@ -1207,18 +1237,39 @@ establish a general ranking.
       readings more often than not at the first figure and about one time in five at the first
       run's own. More placements generally narrow the bound wherever the spread comes from, though not
       at every step of K (the bound is an order statistic), and the plan
-      sizes each workload's K before the run as the Choice says: from an A/A already read on its
-      setup, workload and R that the Choice's checks find eligible, or, where there is none, from
-      a pilot A/A at a K its own plan declares, read only for the spread of its placement
-      medians, never with a change's comparison, whose turns are no part of the gated run. The
-      kit's sizing gives the chance that an A/A fails at each K under two models, the normal
-      model and a smoothed resample of the eligible A/A's medians: both are used when normality
-      is not rejected, the smoothed resample alone when it is. The K the plan declares must
-      itself meet 5% under each model used, for each workload it covers, and admit the pad lists
-      above; when no K the pads allow does, the plan declares none and does not read that
-      workload across placements. An ordinary pilot's sizing refusal can support a new
-      balanced-phase plan only under the conditions above. No plan takes a smaller K than the models ask. The size is
-      that setup, workload and R's, not a constant (the Choice's fourth run took 100 placements on
+      sizes each workload's K before the run from an eligible A/A on the same setup (the spread
+      matching criteria above), workload and R. An A/A is eligible only if all declared
+      placements have all R pairs, the execution order uses a declared seed saved with the
+      results, and the kit's diagnostics do not reject independence or stability over time
+      (lag-1 autocorrelation and Spearman correlation with run order, each a permutation test
+      at p < 0.05). Its two-sided interval from rank K + 1 - j to j must contain zero.
+      Whether it resolved +1% does not decide eligibility.
+
+      Without an eligible A/A, first declare a separate pilot with the same setup, workload
+      and R and a declared, saved execution-order seed. Use 100 for its K unless the plan
+      justifies another K of at least 30 that the pads allow. It reads only the spread of
+      its medians; it never runs beside a change comparison, and its turns do not count in
+      the gated run. An ineligible pilot sizes nothing; except under the aligned-code transition
+      above, a new plan can run another pilot at larger K or with the cause of ineligibility
+      changed.
+
+      The kit estimates the chance that an A/A fails either reading, using normal medians
+      centred on zero at the eligible A/A's standard deviation and a smoothed resample of
+      its medians centred on their median in each reading. Keep both models unless
+      Shapiro-Wilk or Anderson-Darling rejects normality at 5%; then keep only the resample.
+      Check the exact declared K, not a rounded-up minimum, for every workload and each
+      retained model. For ordinary placements use the kit's sizing calculation
+      `sizePilot(readPilot(dir), { K: [K], draws: 200000, seed: 1983 })` in `size.mjs`:
+      compare each model's failing draw count in `rows` (`Math.round(rate * draws)`) with
+      10,000, not the printed rounded rates or minimum K. Use the corresponding kit sizing
+      for blocks. The declared K must meet 5% under each model used and admit the required
+      pad lists; ordinary lists need 2K distinct sizes in multiples of 16, with at most 256
+      distinct aligned page differences (the kit supplies lists through K = 254).
+      If no allowed K meets the test, declare none; only a new eligible A/A at another R
+      or on another setup can then size an ordinary run. An ordinary pilot's sizing refusal
+      can support a balanced-phase plan only under the conditions above. No plan takes a
+      smaller K than the models ask. The size is that setup, workload and R's, not a constant
+      (the Choice's fourth run took 100 placements on
       `old`, and its medians, at a standard deviation of 2.05%, give an estimated 69 by the
       smoothed resample, where the normal model, which they reject, gives 91); K = 30 is not to be
       used by default; and the run's own A/A still decides.

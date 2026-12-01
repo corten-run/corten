@@ -200,9 +200,10 @@ value, other options) keeps what the server draws. A field found by name and pla
 as before takes the state even when another row moved into its place, so give a field repeated in
 a list an id. A value a script set in a field the user never typed in is not put back, unless the
 script dispatched `input` or `change` on the field as a typed field sends (the runtime counts a
-field once it has seen either, whoever sent it). As the
-browser does, a password, a file and a field marked `autocomplete="off"` (or in a form so
-marked) are drawn as the server draws them, and so are hidden inputs. What was typed is kept in
+field once it has seen either, whoever sent it). A field removed from the document is not kept
+alive for history. If the same field returns to `<main>` before the page is left, its edit still
+counts. As the browser does, a password, a file and a field marked `autocomplete="off"` (or in a
+form so marked) are drawn as the server draws them, and so are hidden inputs. What was typed is kept in
 the page's memory only: a Back that loads the whole document (another layout, a new release, an
 answer that is not a page, or after a reload) draws the page as the server does, and so does a
 second Back past an entry a script pushed on the same page. Without the Navigation API every

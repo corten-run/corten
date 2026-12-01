@@ -298,7 +298,7 @@ def sleep(seconds):
     assert seconds == 119
     open("elapsed", "x").close()
     if os.environ["MODE"] not in ("busy", "reactivated"): open("drained", "x").close()
-time.sleep = sleep
+if os.environ.get("FIXTURE_DRAIN") == "1": time.sleep = sleep
 time.monotonic_ns = lambda: (201 if not os.path.exists("elapsed") else 335 if os.environ["MODE"] in ("late-window", "diagnostic-late") else 320) * 10**9
 exec(source)
 `, { mode: 0o700 });
@@ -361,6 +361,8 @@ if test "$MODE" = diagnostic-malformed; then state=PRIVATE_DIAGNOSTIC_CANARY; fi
 printf 'Id=%s\nUser=0\nScope=session-%s.scope\nState=%s\nTimestampMonotonic=300000000\n' "$9" "$9" "$state"
 echo PRIVATE_DIAGNOSTIC_CANARY >&2
 if test "$MODE" = diagnostic-unreadable; then exit 1; fi
+# EOF can precede exit. Make the matching case exercise Python's timed child wait.
+if test "$MODE" = diagnostic-match; then exec 1>&-; exec /bin/sleep 0.1; fi
 `, { mode: 0o700 });
   }
   writeFileSync(join(bin, "systemctl"), `#!/bin/sh
@@ -417,7 +419,9 @@ exec "$@"
     : mode === "drain" ? ": > drained\n" : "";
   const boot = prelogin && mode !== "missing-boot" ? preloginBootCommand(preloginUserData) +
     (mode === "wrong-boot" ? 'echo foreign > "$DROPIN"\n' : "") : "";
-  const shell = quiet ? boot + install + drain + stages[0] + (late[mode] ?? "") + stages[1]
+  // Only the drain stage advances the fake clock by sleeping. Later Python helpers need
+  // their native sleep, including subprocess.wait(timeout) after loginctl closes stdout.
+  const shell = quiet ? boot + install + "export FIXTURE_DRAIN=1\n" + drain + "unset FIXTURE_DRAIN\n" + stages[0] + (late[mode] ?? "") + stages[1]
     : stages.join("");
   // Run only the extracted root-manager stages and policy installation.
   // Redirect their paths into the fixture except the literal condition.
