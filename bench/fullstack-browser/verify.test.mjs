@@ -937,6 +937,19 @@ test("an exact late Home GET can finish across the original native cutoff", { ti
     assert.ok(tail.network, tail.reason);
     const replacement = replayJSReplacement(e, profile, settings, { lateHome: tail });
     assert.equal(replacement.outcome, "proved", replacement.reason);
+    const cutoffReason = "Late Home network receipts contradict the original cutoff";
+    const beforeCutoff = structuredClone(e);
+    const lastOriginal = original.events.at(-1).receivedAt, ended = original.boundaries.endedAt;
+    assert.ok(lastOriginal < ended);
+    beforeCutoff.harnessClosedLifecycle.events[original.events.length].receivedAt = (lastOriginal + ended) / 2;
+    assert.equal(replayLateHomeTail(beforeCutoff, settings.maxCleanupMs).reason, cutoffReason);
+    const afterClock = structuredClone(e);
+    const clock = original.events.find((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
+    const responseIndex = original.events.findIndex((r) => r.event === "Network.responseReceived" && r.request === dispatch.request);
+    assert.ok(responseIndex >= 0 && original.events[responseIndex].receivedAt <= clock.startedAt);
+    for (const journal of [afterClock.platformLifecycle, afterClock.harnessClosedLifecycle])
+      journal.events[responseIndex].at = (clock.at + e.lateHomeTail.clock.at) / 2;
+    assert.equal(replayLateHomeTail(afterClock, settings.maxCleanupMs).reason, cutoffReason);
     const missing = structuredClone(e);
     const at = missing.harnessClosedLifecycle.events.findIndex((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request);
     missing.harnessClosedLifecycle.events.splice(at, 1);
