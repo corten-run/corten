@@ -649,7 +649,7 @@ async fn encoded_plain_text_failure_media_type_keeps_the_encoded_bytes() {
     let failure = || async {
         Response::builder()
             .status(StatusCode::BAD_REQUEST)
-            .header("content-type", "Text/Plain")
+            .header("content-type", "text/plain")
             .header("content-encoding", "gzip")
             .body(Body::from(GZIP))
             .unwrap()
@@ -663,7 +663,7 @@ async fn encoded_plain_text_failure_media_type_keeps_the_encoded_bytes() {
         let req = Request::get(uri).header("accept", "text/html").header("accept-encoding", "gzip").body(Body::empty()).unwrap();
         let res = router.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(res.headers()["content-type"], "Text/Plain", "{uri}");
+        assert_eq!(res.headers()["content-type"], "text/plain", "{uri}");
         assert_eq!(res.headers()["content-encoding"], "gzip", "{uri}");
         assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), GZIP, "{uri}");
     }
@@ -675,7 +675,7 @@ async fn streamed_failure_media_type_does_not_wait_for_the_body() {
         let stream = futures_util::stream::pending::<Result<http::Bytes, std::io::Error>>();
         Response::builder()
             .status(StatusCode::BAD_REQUEST)
-            .header("content-type", "Text/Plain")
+            .header("content-type", "text/plain")
             .body(Body::from_stream(stream))
             .unwrap()
     };
@@ -692,14 +692,15 @@ async fn streamed_failure_media_type_does_not_wait_for_the_body() {
                 .unwrap_or_else(|_| panic!("{method} {uri} waited for a streaming error body"))
                 .unwrap();
             assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
-            assert_eq!(res.headers()["content-type"], "Text/Plain", "{method} {uri}");
+            assert_eq!(res.headers()["content-type"], "text/plain", "{method} {uri}");
         }
     }
 }
 
 #[tokio::test]
-async fn failure_media_type_only_keeps_digests_for_unchanged_bodies() {
+async fn failure_media_type_only_keeps_validators_and_digests_for_unchanged_bodies() {
     const DIGEST: &str = "sha-256=:uDAh9aX76lRsJpfXzJZlX5dhr0EDhy9loCftZhrSx/0=:";
+    const MODIFIED: &str = "Tue, 01 Dec 2026 12:00:00 GMT";
     for (content_type, replaced) in [("Text/Plain", true), ("text/plainx", false)] {
         let failure = move || async move {
             Response::builder()
@@ -707,6 +708,9 @@ async fn failure_media_type_only_keeps_digests_for_unchanged_bodies() {
                 .header("content-type", content_type)
                 .header("content-digest", DIGEST)
                 .header("repr-digest", DIGEST)
+                .header("etag", "\"original\"")
+                .header("last-modified", MODIFIED)
+                .header("x-request-id", "original")
                 .body(Body::from("bad input"))
                 .unwrap()
         };
@@ -720,8 +724,61 @@ async fn failure_media_type_only_keeps_digests_for_unchanged_bodies() {
             let expected = (!replaced).then_some(DIGEST);
             assert_eq!(headers.get("content-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
             assert_eq!(headers.get("repr-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
+            assert_eq!(headers.get("etag").and_then(|v| v.to_str().ok()), (!replaced).then_some("\"original\""), "{uri}");
+            assert_eq!(headers.get("last-modified").and_then(|v| v.to_str().ok()), (!replaced).then_some(MODIFIED), "{uri}");
+            assert_eq!(headers["x-request-id"], "original", "{uri}");
             assert_eq!(body == "bad input", !replaced, "{uri}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_zero_data_failure_media_type_can_still_have_trailers() {
+    use http_body::{Frame, SizeHint};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct Trailers(Option<http::HeaderMap>);
+
+    impl http_body::Body for Trailers {
+        type Data = http::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(self.0.take().map(|trailers| Ok(Frame::trailers(trailers))))
+        }
+
+        fn is_end_stream(&self) -> bool {
+            self.0.is_none()
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(0)
+        }
+    }
+
+    let failure = || async {
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("x-status", http::HeaderValue::from_static("original"));
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "Text/Plain")
+            .body(Body::new(Trailers(Some(trailers))))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for uri in ["/api/slow", "/failure"] {
+        let req = Request::get(uri).header("accept", "text/html").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(res.headers()["content-type"], "Text/Plain", "{uri}");
+        let body = res.into_body().collect().await.unwrap();
+        assert_eq!(body.trailers().expect("the streamed response has trailers")["x-status"], "original", "{uri}");
+        assert!(body.to_bytes().is_empty(), "{uri}");
     }
 }
 

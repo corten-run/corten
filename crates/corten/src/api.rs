@@ -51,7 +51,6 @@ use http::HeaderName;
 use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
-use http_body::Body as HttpBody;
 
 use crate::{
     html::json_string,
@@ -689,7 +688,7 @@ pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorS
     let failed = res.extensions().get::<crate::Failed>().map(|f| f.0.clone());
     // Rejection details are held in memory. Never wait for a stream before sending its headers.
     let text = failed.is_none() && is_unencoded_plain_text(res.headers()) && res.body().held().is_some();
-    if failed.is_none() && !text && res.body().size_hint().exact() != Some(0) {
+    if failed.is_none() && !text && !res.body().is_known_empty() {
         return res;
     }
     let (mut parts, body) = res.into_parts();
@@ -714,11 +713,16 @@ pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorS
         None => problem(status, detail.as_deref().filter(|_| dev || !status.is_server_error()).unwrap_or(""), "").into_bytes(),
     };
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(if shape.is_some() { JSON } else { PROBLEM }));
-    parts.headers.remove(header::CONTENT_ENCODING);
-    parts.headers.remove(header::CONTENT_LENGTH);
-    parts.headers.remove(HeaderName::from_static("content-digest"));
-    parts.headers.remove(HeaderName::from_static("repr-digest"));
-    parts.headers.remove(HeaderName::from_static("corten-page"));
+    // A header map with just one name at this point only has the Content-Type we wrote.
+    if parts.headers.keys_len() > 1 {
+        parts.headers.remove(header::CONTENT_ENCODING);
+        parts.headers.remove(header::CONTENT_LENGTH);
+        parts.headers.remove(header::ETAG);
+        parts.headers.remove(header::LAST_MODIFIED);
+        parts.headers.remove(HeaderName::from_static("content-digest"));
+        parts.headers.remove(HeaderName::from_static("repr-digest"));
+        parts.headers.remove(HeaderName::from_static("corten-page"));
+    }
     Response::from_parts(parts, Body::from(body))
 }
 

@@ -3744,7 +3744,9 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 When a handler or middleware sends its own nonempty error body, a browser gets the error page
 for unencoded `Content-Type: text/plain` held in memory, regardless of case or parameters. An app's
 streaming or content-coded body, or a different media type such as `text/plain-example`, is kept.
-When Corten replaces the body, it drops the original `Content-Digest` and `Repr-Digest` headers.
+When Corten replaces the body, it drops the original digests and validators (`Content-Digest`,
+`Repr-Digest`, `ETag`, and `Last-Modified`). A streaming body can still send trailers after zero
+data bytes, so Corten does not treat a zero byte count alone as an empty body.
 
 A method is one the app implements when some route in it has a handler for that method, or
 when it is `GET`, `HEAD` (which every server implements, RFC 9110 9.1) or `OPTIONS` (whose

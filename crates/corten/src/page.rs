@@ -4179,7 +4179,6 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     signal: &crate::Signal,
     page: &mut RequestPage,
 ) -> Response {
-    use http_body::Body as HttpBody;
     let req = pending.get();
     let offline = req.method() == http::Method::GET && shared.offline.as_deref() == Some(req.uri().path());
     // A browser: the runtime (whose whole-page fetch asks for `*/*`), or a document request that
@@ -4254,11 +4253,11 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // more value every request's future holds across the await below.
     #[cfg(debug_assertions)]
     let keeps_detail = res.extensions().get::<KeepsDetail>().is_some();
-    let empty_error = res.body().size_hint().exact() == Some(0);
+    let empty_error = res.body().is_known_empty();
     // The router's mark counts only while its empty `501` is still the answer: a middleware that
     // turned it into another status, or wrote a body of its own, answered it itself, and that
-    // answer is kept as on the JSON path (a plain-text body as a rejection, below; an empty one of
-    // unknown size as it is).
+    // answer is kept as on the JSON path (plain text held in memory as a rejection, below;
+    // a body not known to be empty as it is).
     let cause = res
         .extensions()
         .get::<Cause>()

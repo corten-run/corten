@@ -1752,12 +1752,12 @@ rules something out.
        fault for as it is for a `405`, so the page waits for the layout's reads; the router marks
        its `501` (a response extension), so a `501` a handler or a middleware answers for a part
        not built yet stays `Failure::Failed`, a failure of the app's; the mark counts only while
-       the answer is still the router's empty `501` (a body whose size is known to be zero), so a
+       the answer is still the router's empty `501` (the body has ended and its size is known to be zero), so a
        middleware that turned it into another status, or gave it a body of its own that is not
-       plain text, keeps what it wrote on the error page's path, as it does on an API's; a
-       plain-text body is `Failure::Rejected { status: 501 }` for a browser and JSON for an API's
-       client, as a handler's plain-text `501` is; and an empty body whose size is not known (a
-       middleware that wraps or streams it) is sent as a bare `501` with no error page, as the
+       unencoded plain text held in memory, keeps what it wrote on the error page's path, as it
+       does on an API's; unencoded plain text held in memory is `Failure::Rejected { status: 501 }`
+       for a browser and JSON for an API's client, as a handler's same `501` is; and a body not
+       known to be empty is sent as a bare `501` with no error page, as the
        router's `404` and `405` are then. `CONNECT` is a `501` only in origin form (`CONNECT /items/7`); the
        authority form a client sends (`CONNECT host:443`) names no path, so it is a `404`.
        The methods some route has are gathered when the router is built, with `GET`, `HEAD` and
