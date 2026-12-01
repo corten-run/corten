@@ -8,8 +8,11 @@ The error boundary follows Express's native case-insensitive route matching, inc
 malformed IDs on upper- and mixed-case aliases.
 
 These JSON routes make one upstream HTTP(S) GET with Node's keep-alive Agent, without
-redirecting or retrying a 421 on a reused socket. They request identity encoding and parse
-only a complete successful body. The ten-second whole-read deadline and caller disconnect
+redirecting or retrying a 421 on a reused socket. The benchmark's Catalog and Marketplace
+record upstreams serve uncompressed JSON. These routes request identity encoding and accept
+only no `Content-Encoding` header or a single `identity` value. They close coded or ambiguous
+responses without reading the body, and parse only a complete successful identity response.
+The ten-second whole-read deadline and caller disconnect
 abort that same request and its reader. The matched profile's existing request timeout
 still applies and returns JSON on these two routes. Page localization, native form APIs, legacy item routes
 and the choice of default/matched production middleware are unchanged.

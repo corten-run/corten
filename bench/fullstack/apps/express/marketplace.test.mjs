@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { readNativeRecord } from "./lib/native-record.mjs";
 
 const record = {
   id: "item_1", title: '<script>&"{price}', subtitle: "", description: "<b>Data</b>",
@@ -374,6 +376,45 @@ test("the API source fetches once per request, encodes the ID, follows no redire
     upstream.closeAllConnections();
     await new Promise((resolve) => upstream.close(resolve));
   }
+});
+
+test("native record transport accepts only an unambiguous identity response", async (t) => {
+  const body = JSON.stringify(record);
+  for (const [name, encoding, bytes, accepted] of [
+    ["implicit identity", undefined, body, true],
+    ["explicit identity", "IdEnTiTy", body, true],
+    ["false gzip declaration", "gzip", body, false],
+    ["actual gzip", "gzip", gzipSync(body), false],
+    ["stalled gzip", "gzip", null, false],
+    ["duplicate headers", ["identity", "identity"], body, false],
+    ["coding list", "identity, identity", body, false],
+    ["empty declaration", "", body, false],
+  ]) await t.test(name, async () => {
+    const requests = [];
+    let parsed = 0, closed;
+    const upstream = createServer((req, res) => {
+      requests.push([req.method, req.headers["accept-encoding"]]);
+      if (encoding !== undefined) res.setHeader("Content-Encoding", encoding);
+      if (bytes === null) {
+        closed = once(req.socket, "close", { signal: AbortSignal.timeout(2000) });
+        res.flushHeaders();
+      } else res.end(bytes);
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    try {
+      const reading = readNativeRecord(`http://127.0.0.1:${upstream.address().port}/records/item_1`, {
+        signal: AbortSignal.timeout(2000), parse(value) { parsed++; return value; },
+      });
+      if (accepted) assert.deepEqual(await reading, record);
+      else await assert.rejects(reading, { message: "Unsupported record response encoding" });
+      if (bytes === null) await closed;
+      assert.equal(parsed, accepted ? 1 : 0);
+      assert.deepEqual(requests, [["GET", "identity"]]);
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise((resolve) => upstream.close(resolve));
+    }
+  });
 });
 
 for (const profile of ["defaults", "matched"]) for (const payload of ["catalog", "marketplace"]) {

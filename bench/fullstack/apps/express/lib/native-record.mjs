@@ -13,12 +13,15 @@ export function readNativeRecord(href, { signal, headers, parse }) {
       response = res;
       const status = res.statusCode;
       const ok = status >= 200 && status < 300;
+      const codings = res.headersDistinct["content-encoding"];
+      const identity = codings === undefined || (codings.length === 1 && codings[0].toLowerCase() === "identity");
       const chunks = [];
       res.on("error", (error) => { failure ??= error; });
       // Wait for completion or destruction of the reader, even on abort and HTTP errors.
       res.once("close", () => {
         try {
           signal?.throwIfAborted();
+          if (!identity) throw new Error("Unsupported record response encoding");
           if (status === 404) return resolve(null);
           if (!ok) throw new Error(`record API returned ${status}`);
           if (failure || !res.complete || !res.readableEnded)
@@ -26,7 +29,7 @@ export function readNativeRecord(href, { signal, headers, parse }) {
           resolve(parse(JSON.parse(utf8.decode(Buffer.concat(chunks)))));
         } catch (error) { reject(error); }
       });
-      if (ok) res.on("data", (part) => chunks.push(part));
+      if (ok && identity) res.on("data", (part) => chunks.push(part));
       else res.destroy();
     });
     req.on("error", (error) => {
