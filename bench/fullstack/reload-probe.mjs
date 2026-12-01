@@ -1,10 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
-/** Stage on the same filesystem so a partial write never truncates the source file. */
-export function replaceProbeSource(/** @type {string} */ file, /** @type {Buffer} */ expected,
+/** Stage in a hidden directory that the dev watcher skips, on the same filesystem. */
+export function replaceProbeSource(/** @type {string} */ stageDir, /** @type {string} */ file, /** @type {Buffer} */ expected,
     /** @type {Buffer} */ next, write = writeFileSync) {
   const check = () => {
     if (!readFileSync(file).equals(expected)) {
@@ -12,7 +11,7 @@ export function replaceProbeSource(/** @type {string} */ file, /** @type {Buffer
     }
   };
   check();
-  const staged = join(dirname(file), `.reload-probe-${randomUUID()}.tmp`);
+  const staged = join(stageDir, "next");
   const fd = openSync(staged, "wx", statSync(file).mode & 0o777);
   let published = false;
   try {
@@ -26,6 +25,34 @@ export function replaceProbeSource(/** @type {string} */ file, /** @type {Buffer
     published = true;
   } finally {
     if (!published) rmSync(staged, { force: true });
+  }
+}
+
+/**
+ * Only one probe may own a checkout. This does not lock out unrelated editors.
+ * @template T
+ * @param {string} dir
+ * @param {() => Promise<T>} run
+ */
+export async function withProbeLock(dir, run) {
+  mkdirSync(dir);
+  try {
+    return await run();
+  } finally {
+    rmdirSync(dir);
+  }
+}
+
+async function waitVisible(/** @type {import('@playwright/test').Locator} */ subject, /** @type {number} */ timeoutMs,
+    /** @type {string} */ message) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(message), { name: "TimeoutError" })), timeoutMs);
+  });
+  try {
+    await Promise.race([subject.waitFor({ state: "visible", timeout: timeoutMs }), deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -67,19 +94,18 @@ export async function observeSave(page, { before, after, save, timeoutMs }, now 
   }
   const oldHeading = page.getByRole("heading", { name: before, exact: true });
   const newHeading = page.getByRole("heading", { name: after, exact: true });
-  await oldHeading.waitFor({ state: "visible", timeout: timeoutMs });
-  if (await newHeading.isVisible()) throw new Error("Edited heading was already visible before the save");
+  const visible = page.locator(":visible");
+  const documentWith = (present, absent) => page.locator("html").filter({ has: present.and(visible), hasNot: absent });
+  await waitVisible(documentWith(oldHeading, newHeading), timeoutMs, "Expected only the original visible heading before the save");
   const url = page.url();
 
   const start = now();
   save();
   const remaining = timeoutMs - (now() - start);
   if (remaining <= 0) throw new Error("Save observation deadline expired during the write");
-  await newHeading.waitFor({ state: "visible", timeout: remaining });
+  await waitVisible(documentWith(newHeading, oldHeading), remaining, "The edit did not replace the heading before the deadline");
   const elapsedMs = now() - start;
   if (elapsedMs >= timeoutMs) throw new Error("Save observation deadline expired before visibility was recorded");
-  await oldHeading.waitFor({ state: "hidden", timeout: timeoutMs - elapsedMs });
-  if (now() - start >= timeoutMs) throw new Error("Save observation deadline expired before validation");
   if (page.url() !== url) {
     throw new Error("The edit did not replace the heading on the original page");
   }

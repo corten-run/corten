@@ -2791,7 +2791,9 @@ Use a free loopback port, no other editor or dev server in that checkout, and st
 afterward. The diagnostic saves distinct headings to the Rust source file and watches for each to
 replace the old heading in the same tab without forcing a reload. It waits for the new document's
 dev event stream before the next edit and restores the original file on normal exit or handled
-failure. It refuses a dirty source file and does not overwrite an unexpected concurrent change.
+failure when the probe still owns the bytes. It refuses a dirty source file, detected outside
+edits and a second probe in the same checkout. The lock does not stop a separate editor, and
+the last comparison and the replacement are not atomic with respect to an unrelated write.
 
 The output retains individual host-clock samples and the checkout and browser identifiers.
 Each sample includes the file write, development rebuild and browser observation. It includes
