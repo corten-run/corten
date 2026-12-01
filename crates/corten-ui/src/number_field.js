@@ -153,22 +153,29 @@ function step(input, by, wide) {
 
 /**
  * @param {HTMLInputElement} input @param {string} value @param {boolean} wide
- * @param {boolean} [roundToStep] End keeps its existing maximum formatting.
+ * @param {boolean} [atEnd] The maximum can be between steps; approach it from above.
  */
-function set(input, value, wide, roundToStep = false) {
+function set(input, value, wide, atEnd = false) {
   if (input.disabled || input.readOnly) return;
   const before = input.value;
   if (wide) {
     const bound = whole(value);
     if (bound !== undefined) return selectWhole(input, before, whole(before), bound);
   }
-  input.value = value;
-  // The minimum is the grid's origin, not a value to round to the step's precision.
-  if (!roundToStep) return stepped(input, before);
-  if (input.value !== "" && input.step !== "any") {
-    input.value = Number(input.value).toFixed((input.step.split(".")[1] ?? "").length);
+  if (atEnd) {
+    // A rejected target must not overwrite an unfinished edit in the live input.
+    const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
+    probe.value = value;
+    if (probe.validity.stepMismatch) probe.stepDown();
+    value = padded(probe.value, input.step);
+    if (probe.value !== value) probe.value = value;
+    const v = probe.validity;
+    if (!probe.value || probe.value === before || v.stepMismatch || v.rangeOverflow || v.rangeUnderflow) return;
+    input.value = probe.value;
+    return changed(input, before);
   }
-  changed(input, before);
+  input.value = value;
+  return stepped(input, before);
 }
 
 /**
@@ -177,15 +184,21 @@ function set(input, value, wide, roundToStep = false) {
  * @param {HTMLInputElement} input @param {string} before
  */
 function stepped(input, before) {
-  const step = input.step, value = input.value;
+  const value = input.value, next = padded(value, input.step);
+  if (next !== value) input.value = next;
+  return changed(input, before);
+}
+
+/** @param {string} value @param {string} step */
+function padded(value, step) {
   const point = step.indexOf(".");
   if (value && point !== -1 && !/e/i.test(value) && !/e/i.test(step)) {
     const dot = value.indexOf(".");
     const whole = dot === -1 ? value.length : dot;
     const width = whole + step.length - point;
-    if (value.length < width) input.value = (dot === -1 ? value + "." : value).padEnd(width, "0");
+    if (value.length < width) return (dot === -1 ? value + "." : value).padEnd(width, "0");
   }
-  return changed(input, before);
+  return value;
 }
 
 /** The integer floor and whether a decimal lies strictly above it. This is all the

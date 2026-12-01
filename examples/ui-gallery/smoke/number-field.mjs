@@ -23,14 +23,18 @@ export async function integerSteps(browser) {
       await page.goto(base + "/integer-steps");
       const copies = page.getByLabel("Copies", { exact: true });
       const serial = page.getByLabel("Serial", { exact: true });
-      for (const field of [copies, serial]) {
+      const volume = page.getByLabel("Volume", { exact: true });
+      for (const field of [copies, serial, volume]) {
         const initial = await field.inputValue();
         await field.fill("");
-        check("an empty required integer prevents submission", await field.evaluate(i => i.validity.valueMissing && !i.form.checkValidity()));
+        check("an empty required number prevents submission", await field.evaluate(i => i.validity.valueMissing && !i.form.checkValidity()));
         await field.fill(initial);
       }
       check("integer inputs advertise reachable maxima", await copies.getAttribute("max") === "100000000" && await serial.getAttribute("max") === last);
+      check("the decimal input retains its unaligned native maximum", await volume.getAttribute("max") === "0.9");
       if (script) {
+        await endTwice(volume, "0.75");
+        check("End's decimal target is natively valid", await volume.evaluate(i => i.validity.valid));
         await endTwice(copies, "100000000");
         check("Increase is disabled at the last whole step below the declared cap", await page.getByRole("button", { name: "More copies" }).isDisabled());
         const next = page.getByRole("button", { name: "Next serial" }), prev = page.getByRole("button", { name: "Previous serial" });
@@ -51,6 +55,9 @@ export async function integerSteps(browser) {
         check("Decrease from an equivalent exponent spelling reaches the minimum", await serial.inputValue() === "18014398509481990" && await prev.isDisabled());
         await endTwice(serial, last);
       } else {
+        await volume.fill("0.9");
+        check("the unaligned decimal maximum is natively refused without script", await volume.evaluate(i => i.validity.stepMismatch));
+        await volume.fill("0.75");
         await copies.fill("100000001");
         check("an unstepped cap is natively refused", await copies.evaluate(i => i.validity.rangeOverflow));
         await copies.fill("100000000");
@@ -60,8 +67,8 @@ export async function integerSteps(browser) {
         page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/integer-steps"),
         page.getByRole("button", { name: "Submit" }).click(),
       ]);
-      check("the typed handler accepts the exact integer endpoints " + (script ? "with script" : "without script"),
-        answer.status() === 200 && await answer.text() === "100000000 " + last);
+      check("the typed handler accepts the exact step endpoints " + (script ? "with script" : "without script"),
+        answer.status() === 200 && await answer.text() === "100000000 " + last + " 0.75");
       if (script) {
         // Separate from the actual form POST. The engines disagree on native validity
         // at this endpoint; the widget must not exchange a valid value for a refusal.
@@ -310,7 +317,7 @@ export async function numberField(page) {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     }
   });
-  check("steps and Home preserve fractional offsets and trailing zeroes without changing End",
+  check("steps, Home and End preserve fractional offsets and trailing zeroes",
     JSON.stringify(offsetSteps) === JSON.stringify([
       ["1.5", false], ["10.5", false], ["0.625", false], ["1.00", false],
       ["0.5", false], ["-0.50", false], ["input", "change"], ["0.3", false],
