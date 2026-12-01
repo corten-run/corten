@@ -3197,6 +3197,8 @@ much audit data can be ahead of a challenge even when the transport accepts
 writes faster than the controller reads them; it does not bypass the independent
 review or change timed work. Existing reservations keep their source-bound
 guardian, job and packer bytes; use their measured checkout for live operations.
+Existing retirement receipts can replay with the shipped previous guardian.
+That compatibility does not authorize a fresh retirement probe.
 
 The subject is produced **after launch**, not by a prelaunch source review. JSON
 waits after its check-only build and captures actual built-image identities;

@@ -464,11 +464,19 @@ function exitOneCampaign(state, grouped, { extracted, folder, subtrees }, campai
     wrapper: { runLog: fileHash(join(extracted, "run.log")), host: fileHash(join(extracted, "host.txt")) } };
 }
 
+// An existing intent permits receipt replay for absence reconciliation only.
+// A new retirement proof still requires the controller's current guardian.
+function retirementGuardian(state, kind) {
+  const helper = state.control?.helperSha256;
+  return helper === guardianSha256
+    || state.status === "retired" && state.retirement?.kind === kind && knownGuardianSource(helper);
+}
+
 export function verifyFailedExitOneCustody(local, state, { pin = false } = {}) {
   assert.ok(failedExitOneScope(state), "only the source-bound monitored Client Heavy attempt can use exit-one retirement");
-  assert.equal(state.control.helperSha256, guardianSha256, "original control source changed");
+  assert.ok(retirementGuardian(state, "native-failed"), "original control source changed");
   assert.deepEqual(state.control.sealed, ["bootstrap"], "collection epoch is foreclosed");
-  assert.ok(acknowledgedBootstrapSeal(state.control.ledger.filter(({ request }) => request.epoch === "bootstrap")),
+  assert.ok(acknowledgedBootstrapSeal(state.control.ledger.filter(({ request }) => request.epoch === "bootstrap"), state.control.helperSha256),
     "original bootstrap seal was not acknowledged");
   assert.ok(state.bootstrapReady && state.id && state.ip && state.createIntentAt && state.fullGroupQualified === false
     && ["collectedAt", "validation", "evidenceOutcome", "exitCode", "preBootstrapTerminal", "mixedCancellation",
@@ -565,7 +573,7 @@ function handoffPublications(local) {
 export function handoffCapture(local, state) {
   assert.ok(stagedFleet(state.fleet) && state.fleet.single?.group === state.group
     && state.control?.monitor?.phase === "closed", "closed single-group handoff required");
-  assert.equal(state.control.helperSha256, guardianSha256, "original handoff control source changed");
+  assert.ok(retirementGuardian(state, "native-failed"), "original handoff control source changed");
   assert.ok(!state.control.sealed.includes("collection"), "handoff collection is foreclosed");
   assert.ok(state.id && state.ip && state.createIntentAt && state.fullGroupQualified === false
     && ["collectedAt", "validation", "evidenceOutcome", "exitCode", "preBootstrapTerminal", "mixedCancellation"]
@@ -1320,7 +1328,7 @@ function unusedBootstrapState(state, interrupted = false) {
   // unmonitored no-op or settled prefix.
   const offline = interrupted && state.fleet?.single?.offlineHandoff === true
     && state.quietBootstrap === "prelogin" && c?.monitor === undefined;
-  return !!(state.id && state.ip && state.createIntentAt && knownGuardianSource(c?.helperSha256)
+  return !!(state.id && state.ip && state.createIntentAt && retirementGuardian(state, "unused")
     && (pending || offline || !interrupted && offlineNeverStarted(state)) && !c.sealed.length
     && (state.status === "preparing" ? !state.deletionIntentAt : state.status === "retired" && state.retirement?.kind === "unused")
     && ["bootstrapReady", "preBootstrapTerminal", "auditIntent", "auditIntents", "archiveSha256", "evidenceSha256", "extractionAttempts",

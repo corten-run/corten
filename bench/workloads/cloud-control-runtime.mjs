@@ -19,14 +19,14 @@ export function savedGuardianSource(sha256) {
 }
 // A successful bootstrap seal acknowledges this complete, ordered invocation list,
 // including the final SSH no-op. A successful unrelated SSH command is not a seal.
-export function acknowledgedBootstrapSeal(ledger) {
+export function acknowledgedBootstrapSeal(ledger, helperSha256 = guardianSha256) {
   const last = ledger.at(-1);
-  if (!last || last.code !== 0 || last.request.invocation.channel !== "ssh"
+  if (!knownGuardianSource(helperSha256) || !last || last.code !== 0 || last.request.invocation.channel !== "ssh"
     || last.request.invocation.requestSha256 !== hash("set -euo pipefail\n:\n")
     || last.request.seal?.length !== ledger.length) return false;
   return ledger.every(({ request, localTerminal }, i) => localTerminal === true
     && request.epoch === "bootstrap" && request.sequence === i
-    && request.helperSha256 === guardianSha256 && (i === ledger.length - 1 || request.seal === undefined)
+    && request.helperSha256 === helperSha256 && (i === ledger.length - 1 || request.seal === undefined)
     && last.request.seal[i]?.id === request.invocation.id
     && last.request.seal[i]?.sha256 === hash(JSON.stringify(request.invocation)));
 }

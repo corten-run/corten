@@ -124,8 +124,9 @@ def emit(frame):
     elif kind == 'challenge':
         if mode == 'exit-after-renewals' and frame['payload']['sequence'] == 3:
             data['/bench/exit-code'] = b'2\n'
-        if mode != 'lost-lease' and not (mode == 'audit-renewal-stopped' and any(row['kind'] == 'audit-data' for row in output)):
-            send('renew', frame['payload'])
+        if mode == 'audit-renewal-stopped' and any(row['kind'] == 'audit-data' for row in output):
+            return
+        if mode != 'lost-lease': send('renew', frame['payload'])
         if mode == 'replayed-renewal': send('renew', frame['payload'])
         if mode == 'unknown-input': send('shell', {'command': 'never executed'})
     elif kind == 'audit-end':
