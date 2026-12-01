@@ -372,12 +372,32 @@ async function documentFixture(profile, check, {
       let lifecycle;
       owner.mock.method(PlatformLifecycle.prototype, "snapshot", function () {
         const result = snapshot.call(this);
-        if (result.boundaries.endedAt !== undefined && result.documents.some((r) => r.path === "/") && !lifecycle) {
-          lifecycle = this;
-          if (afterCutoff === "crossing") finishCrossing();
-        }
+        if (result.boundaries.endedAt !== undefined && result.documents.some((r) => r.path === "/")) lifecycle ??= this;
         return result;
       });
+      if (afterCutoff === "crossing") {
+        const { finishObservation } = PlatformLifecycle.prototype;
+        const { checkpoint } = ResourceAudit.prototype;
+        let released = false;
+        owner.mock.method(PlatformLifecycle.prototype, "finishObservation", async function (...args) {
+          const original = await finishObservation.apply(this, args);
+          lifecycle ??= this;
+          return original;
+        });
+        owner.mock.method(ResourceAudit.prototype, "checkpoint", async function (...args) {
+          const result = await checkpoint.apply(this, args);
+          if (!lifecycle || released) return result;
+          released = true;
+          finishCrossing();
+          const dispatch = lifecycle.events.find((r) => r.event === "Network.requestWillBeSent" && r.path === "/late-cleanup");
+          assert.ok(dispatch);
+          const arrived = () => lifecycle.events.some((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request);
+          const deadline = performance.now() + 3000;
+          while (!arrived() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+          assert.ok(arrived(), "The native terminal arrives before the final checkpoint returns");
+          return result;
+        });
+      }
       owner.mock.method(UpstreamAudit.prototype, "finish", async function () {
         assert.ok(lateSent && !tailSent);
         tailSent = true;
@@ -1050,6 +1070,17 @@ test("an exact late Home GET can finish across the original native cutoff", { ti
     for (const journal of [afterClock.platformLifecycle, afterClock.harnessClosedLifecycle])
       journal.events[responseIndex].at = (clock.at + e.lateHomeTail.clock.at) / 2;
     assert.equal(replayLateHomeTail(afterClock, settings.maxCleanupMs).reason, cutoffReason);
+    const latestAtDelivery = (row) => Math.min(...[clock, e.lateHomeTail.clock]
+      .map((sample) => sample.at + (row.receivedAt - sample.startedAt) / 1000));
+    const impossibleResponse = structuredClone(e);
+    const response = original.events[responseIndex], badResponseAt = latestAtDelivery(response) + 0.000001;
+    for (const journal of [impossibleResponse.platformLifecycle, impossibleResponse.harnessClosedLifecycle])
+      journal.events[responseIndex].at = badResponseAt;
+    assert.equal(replayLateHomeTail(impossibleResponse, settings.maxCleanupMs).reason, cutoffReason);
+    const impossibleTerminal = structuredClone(e);
+    const terminal = impossibleTerminal.harnessClosedLifecycle.events.find((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request);
+    terminal.at = latestAtDelivery(terminal) + 0.000001;
+    assert.equal(replayLateHomeTail(impossibleTerminal, settings.maxCleanupMs).reason, cutoffReason);
     const missing = structuredClone(e);
     const at = missing.harnessClosedLifecycle.events.findIndex((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request);
     missing.harnessClosedLifecycle.events.splice(at, 1);

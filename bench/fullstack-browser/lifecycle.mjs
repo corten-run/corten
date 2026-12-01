@@ -214,6 +214,7 @@ export class PlatformLifecycle {
     for (const realm of new Set(realms)) await this.probeRealm(realm);
     await this.sampleNativeClock("terminal");
     await this.inventory("terminal"); this.boundaries.endedAt = performance.now();
+    return this.snapshot();
   }
   async bindRealm(realm) {
     if (this.realms.has(realm)) return;

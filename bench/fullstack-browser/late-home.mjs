@@ -48,9 +48,10 @@ export function replayLateHomeTail(e, maxCleanupMs) {
     need(oldClock && oldCensus && !clocks.length && !inventories.length && order(oldClock.at, clock.at)
       && order(oldClock.startedAt + (clock.at - oldClock.at) * 1000, clock.receivedAt)
       && order(clock.startedAt, oldClock.receivedAt + (clock.at - oldClock.at) * 1000), "Late Home native clock drifted");
-    need(prefix.slice(original.length).every((r) => r.receivedAt >= ended)
-      && original.every((r) => !networkEvent(r) || !Number.isFinite(r.at)
-        || r.receivedAt > oldClock.startedAt || r.at <= oldClock.at),
+    const latestAtDelivery = (r, sample) => sample.at + (r.receivedAt - sample.startedAt) / 1000;
+    need(original.every((r) => r.receivedAt <= ended) && prefix.slice(original.length).every((r) => r.receivedAt >= ended)
+      && prefix.every((r) => !networkEvent(r) || !Number.isFinite(r.at)
+        || r.at <= Math.min(latestAtDelivery(r, oldClock), latestAtDelivery(r, clock))),
     "Late Home network receipts contradict the original cutoff");
     // Retirement replay checks the terminal census against the original Runtime
     // journal. With no later Runtime context events, every live entry must be unchanged.

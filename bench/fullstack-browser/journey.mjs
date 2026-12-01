@@ -319,11 +319,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   } catch (e) { evidence.failures.push(e.message); }
   finally {
     if (lifecycle) try {
-      await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] });
+      evidence.platformLifecycle = await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] });
       if (evidence.nativeCleanup?.landingResources) evidence.nativeCleanup.terminalResources = await resources.checkpoint();
     }
     catch (error) { evidence.failures.push(`Platform terminal observation: ${error.message}`); }
-    evidence.platformLifecycle = lifecycle?.snapshot() ?? null;
+    evidence.platformLifecycle ??= lifecycle?.snapshot() ?? null;
     if (app === "nextjs" && profile.js) for (const row of evidence.steps.filter((r) => r.action.input)) {
       if (!replayActionBinding(row.formBefore?.enhancement, bindingArtifact, evidence, row, profile.key)) {
         evidence.functionalChecksPassed = false;

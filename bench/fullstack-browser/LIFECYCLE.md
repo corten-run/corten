@@ -6,7 +6,7 @@ harness teardown. Its dead realm's retired DOM, counts and event probe remain un
 
 ## Receipts
 
-The runner saves `native-browser-platform-lifetimes/v2` before harness context closure.
+The runner snapshots `native-browser-platform-lifetimes/v2` at the original cutoff, before the final resource read.
 `harnessClosedLifecycle` is a separate journal after that closure and cannot certify native
 navigation cleanup. CDP sessions are local to the runner's owned Chromium browser.
 
@@ -20,7 +20,8 @@ or an uncaught page error after the request ledger snapshot leaves the receipt
 absent. Native v2 replay may use it to report an observed target failure, never
 to qualify. Replay matches the original and extended network views against the
 final ledger, checks the original resource and action boundaries, and checks the
-native clocks. A late GET may start before the original journal closes and finish
+native clocks. Each network timestamp must fit both samples at its host delivery time.
+A late GET may start before the original journal closes and finish
 in the tail. Only matching rows for those proved GETs are separated from the
 original realm-retirement proof. The whole live execution-context census must match the original
 terminal census with no intervening context events. A frame detach after the seal
