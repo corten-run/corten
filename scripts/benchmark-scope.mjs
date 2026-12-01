@@ -42,31 +42,6 @@ const scopeWorkflows = { catalog: "catalog.yml", evidence: "benchmark-evidence.y
 const cumulativeVersion = "-cumulative-v1";
 const mainRunLimit = 100;
 
-// These are framework or example test drivers, not workload fixture inputs.
-const unrelatedWorkloadTests = new Set([
-  "crates/corten/src/tests/h1_fuzz.rs",
-  "examples/ui-gallery/smoke/dialog.mjs",
-  "scripts/smoke/without-js.mjs",
-]);
-const changeNote = /^changelog\.d\/(?:pr-[1-9]\d*|branch-[a-z0-9]+(?:-[a-z0-9]+)*)-[1-9]\d*\.md$/;
-
-function runWorkloadFixtures(env) {
-  const { GITHUB_EVENT_NAME, GITHUB_SHA, CORTEN_BENCH_SIZE_BASE } = env;
-  if (GITHUB_EVENT_NAME !== "pull_request" || !sha.test(GITHUB_SHA ?? "") ||
-      !sha.test(CORTEN_BENCH_SIZE_BASE ?? "")) return true;
-  try {
-    const [head, first, second, extra] = execFileSync("git", ["rev-list", "--parents", "-n", "1", "HEAD"], {
-      env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    }).trim().split(" ");
-    if (head !== GITHUB_SHA || first !== CORTEN_BENCH_SIZE_BASE || !second || extra) return true;
-    const paths = changedPaths(first, head, undefined, env);
-    return !paths.some(path => unrelatedWorkloadTests.has(path)) ||
-      !paths.every(path => unrelatedWorkloadTests.has(path) || changeNote.test(path));
-  } catch {
-    return true;
-  }
-}
-
 export function selectScope(allApps, paths) {
   if (paths === undefined) return { apps: allApps, json: true };
   const selected = new Set();
@@ -210,14 +185,12 @@ export async function eventPaths(event, cwd, env = process.env, options) {
   return undefined;
 }
 
-if (import.meta.main && process.argv[2] === "ci-workload-fixtures") {
-  console.log(runWorkloadFixtures(process.env) ? "run" : "skip");
-} else if (import.meta.main) {
+if (import.meta.main) {
   const { GITHUB_OUTPUT, PARITY_APPS } = process.env;
   const command = process.argv[2];
   const workflow = command?.endsWith(cumulativeVersion) ? command.slice(0, -cumulativeVersion.length) : command;
   if (command !== "request-cost" && !(Object.hasOwn(scopeWorkflows, workflow) && command === workflow + cumulativeVersion)) {
-    throw new Error("Expected catalog-cumulative-v1, evidence-cumulative-v1, request-cost, ci-base-cumulative-v1 or ci-workload-fixtures");
+    throw new Error("Expected catalog-cumulative-v1, evidence-cumulative-v1, request-cost or ci-base-cumulative-v1");
   }
   const options = { workflow };
   if (workflow === "ci-base") {

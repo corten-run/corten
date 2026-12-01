@@ -729,8 +729,8 @@ test("Browser workload fixtures skip only exact test drivers in a verified PR me
   write(fixtureInput);
   commit();
 
-  const script = fileURLToPath(new URL("./benchmark-scope.mjs", import.meta.url));
-  const scope = event => execFileSync(process.execPath, [script, "ci-workload-fixtures"], {
+  const script = fileURLToPath(new URL("./ci-workload-scope.mjs", import.meta.url));
+  const scope = event => execFileSync(process.execPath, [script], {
     cwd, env: fixtureGitEnv(event), encoding: "utf8",
   }).trim();
   const current = () => ({
@@ -791,7 +791,7 @@ test("Browser CI scopes just the workload suite, retaining its Python requiremen
   const [ordinary, workload, remaining] = steps.slice(index - 1, index + 2);
   for (const step of [ordinary, workload, remaining]) assert.equal(step.if, "contains(env.PARTS, ' npm-check ')");
   assert.equal(ordinary.run, "npm run check");
-  assert.match(workload.run, /decision=\$\(node scripts\/benchmark-scope\.mjs ci-workload-fixtures\) \|\| decision=run\nif \[ "\$decision" = skip \]; then/);
+  assert.match(workload.run, /decision=\$\(node scripts\/ci-workload-scope\.mjs\) \|\| decision=run\nif \[ "\$decision" = skip \]; then/);
   assert.match(workload.run, /else\n[^\n]*\n  CORTEN_REQUIRE_PYTHON=1 npm run check:workloads\nfi/);
   for (const check of ["check:groups:host", "bench/load-tool.test.mjs", "bench/fullstack/load-tool.test.mjs",
     "bench/marketplace", "bench/client-heavy/verify.test.mjs", 'echo npm-check >> "$RUNNER_TEMP/ran"']) {

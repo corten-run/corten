@@ -297,7 +297,7 @@ jobs:
       - name: Benchmark workload fixtures
         if: contains(env.PARTS, ' npm-check ')
         run: |
-          decision=$(node scripts/benchmark-scope.mjs ci-workload-fixtures) || decision=run
+          decision=$(node scripts/ci-workload-scope.mjs) || decision=run
           if [ "$decision" = skip ]; then
             echo "Only listed framework or example test drivers and optional changelog notes changed."
           else
