@@ -63,8 +63,15 @@ export async function withoutJs(browser, signsIn) {
   const plainLink = await plain.isVisible("#picks a");
   check("without JavaScript a slow part's placeholder is a link, not a line that waits", !(await plain.isVisible("#picks span")) && plainLink);
   if (plainLink) {
-    await plain.locator("#picks a").describe("the slow part's link without JavaScript").click({ noWaitAfter: true, timeout: 10_000 });
-    await plain.waitForURL(new URL("/?picks=true", base).href, { waitUntil: "domcontentloaded", timeout: 10_000 });
+    const target = new URL("/?picks=true", base).href;
+    let step = "click the slow part's link";
+    try {
+      await plain.locator("#picks a").click({ noWaitAfter: true, timeout: 10_000 });
+      step = `wait for DOMContentLoaded at ${target}`;
+      await plain.waitForURL(target, { waitUntil: "domcontentloaded", timeout: 10_000 });
+    } catch (cause) {
+      throw new Error(`without JavaScript: ${step}`, { cause });
+    }
   }
   check(
     "the page it links to has the slow part read in",

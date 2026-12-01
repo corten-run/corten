@@ -2,8 +2,14 @@ import { base, renameAt, swapped, engine, skip, check, lanBase } from "./helpers
 
 /** @param {import("@playwright/test").Page} page @param {string} notice */
 async function dismissToast(page, notice) {
-  await page.getByRole("button", { name: "Dismiss", exact: true }).describe(`Dismiss: ${notice}`).click({ timeout: 5000 });
-  await page.locator("#ui-toast").describe(`toast after Dismiss: ${notice}`).waitFor({ state: "hidden", timeout: 5000 });
+  let step = "click Dismiss";
+  try {
+    await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 5000 });
+    step = "wait for #ui-toast to be hidden";
+    await page.locator("#ui-toast").waitFor({ state: "hidden", timeout: 5000 });
+  } catch (cause) {
+    throw new Error(`${notice}: ${step}`, { cause });
+  }
 }
 
 export async function closedTopLayer(page) {
