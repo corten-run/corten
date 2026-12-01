@@ -1,39 +1,26 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "@playwright/test";
-import { observeSave, replaceProbeSource, saveAndWaitForReady, withProbeLock } from "./reload-probe.mjs";
+import { observeSave, replaceProbeSource, watchDevStream, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
-test("an expired readiness wait fences a save still in browser preflight", async (t) => {
+test("stalled page creation closes the browser and releases source custody", { timeout: 1000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
   t.after(() => rmSync(dir, { recursive: true }));
-  const file = join(dir, "source.txt");
-  const stage = join(dir, ".stage");
-  mkdirSync(stage);
-  const original = Buffer.from("Original");
-  writeFileSync(file, original);
-  const preflight = Promise.withResolvers();
-  const inPreflight = Promise.withResolvers();
-  const readiness = Promise.withResolvers();
-  const error = new Error("dev stream deadline");
-  let settled = false;
-  const done = saveAndWaitForReady(readiness.promise, async (save) => {
-    inPreflight.resolve();
-    await preflight.promise;
-    save();
-    return 10;
-  }, () => replaceProbeSource(stage, file, original, Buffer.from("Edited"))).finally(() => { settled = true; });
-  const refusal = assert.rejects(done, (err) => err === error);
-  await inPreflight.promise;
-  readiness.reject(error);
+  const lock = join(dir, ".stage");
+  const opened = Promise.withResolvers();
+  let closed = 0;
+  const browser = { newPage: () => opened.promise, close: async () => { closed += 1; } };
+  await assert.rejects(withProbeLock(lock, () => withProbePage(browser, 20, () => assert.fail("late page edit"))),
+    /Opening the probe page timed out/);
+  assert.equal(closed, 1);
+  assert.equal(existsSync(lock), false);
+  opened.resolve({});
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(settled, false, "the driver must not start cleanup while the observer is pending");
-  preflight.resolve();
-  await refusal;
-  assert.deepEqual(readFileSync(file), original, "the late browser check cannot write");
 });
 
 test("staging preserves the live file on a partial write and does not replace an outside edit", (t) => {
@@ -86,13 +73,58 @@ const fakePage = (waitFor) => ({
 });
 
 test("a stalled browser preflight cannot hold source cleanup open", { timeout: 1000 }, async () => {
-  const setup = Promise.withResolvers();
   const page = fakePage(() => new Promise(() => {}));
-  const done = saveAndWaitForReady(setup.promise, (save) => observeSave(page, {
-    before: "Old", after: "New", save, timeoutMs: 20,
-  }), () => assert.fail("a stalled preflight must not save"));
-  setup.reject(new Error("dev stream deadline"));
-  await assert.rejects(done, /original visible heading/);
+  await assert.rejects(observeSave(page, {
+    before: "Old", after: "New", timeoutMs: 20, save: () => assert.fail("a stalled preflight must not save"),
+  }), /original visible heading/);
+});
+
+test("only the document with the edited heading can prove post-save readiness", { timeout: 1000 }, async () => {
+  const url = "http://127.0.0.1/corten/dev";
+  const frame = {};
+  const events = new EventEmitter();
+  const page = Object.assign(events, fakePage(async () => {}), {
+    mainFrame: () => frame,
+    waitForResponse: (matches) => new Promise((resolve) => {
+      const accept = (response) => {
+        if (matches(response)) { events.off("response", accept); resolve(response); }
+      };
+      events.on("response", accept);
+    }),
+  });
+  const navigate = () => events.emit("framenavigated", frame);
+  const requestStream = () => {
+    const request = { url: () => url, frame: () => frame };
+    events.emit("request", request);
+    return () => events.emit("response", {
+      request: () => request, status: () => 200, headers: () => ({ "content-type": "text/event-stream" }),
+    });
+  };
+  const stream = watchDevStream(page, url, 20);
+  navigate();
+  requestStream()();
+  // A stale heading can still be present at initial navigation while restoration builds.
+  const restored = Promise.withResolvers();
+  page.locator = () => ({ filter: () => ({ waitFor: () => restored.promise }) });
+  const initial = stream.ready(0, "Old", "New");
+  navigate();
+  requestStream()();
+  restored.resolve();
+  await initial;
+  page.locator = fakePage(async () => {}).locator;
+  // The source restore from a preceding run can reload and subscribe during preflight.
+  navigate();
+  requestStream()();
+  const reconnectFromOld = requestStream();
+  const savedAt = stream.beforeSave();
+  assert.equal(savedAt, 3);
+  navigate();
+  reconnectFromOld();
+  await assert.rejects(stream.ready(savedAt, "New", "Old"), /replacement document did not subscribe/);
+  requestStream()();
+  await stream.ready(savedAt, "New", "Old");
+  page.locator = () => ({ filter: () => ({ waitFor: async () => { navigate(); requestStream()(); } }) });
+  await assert.rejects(stream.ready(savedAt, "New", "Old"), /document changed/);
 });
 
 test("visibility after the observation deadline does not yield a sample", async () => {

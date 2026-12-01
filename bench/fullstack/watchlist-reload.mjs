@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { observeSave, replaceProbeSource, saveAndWaitForReady, withProbeLock } from "./reload-probe.mjs";
+import { observeSave, replaceProbeSource, watchDevStream, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 const [portArg, runsArg = "3", ...extra] = process.argv.slice(2);
 if (!/^\d{1,5}$/.test(portArg ?? "") || Number(portArg) < 1 || Number(portArg) > 65535 ||
@@ -42,45 +42,31 @@ const receipt = await withProbeLock(lock, async () => {
   const url = `http://127.0.0.1:${Number(portArg)}/`;
   const result = [];
   const timeoutMs = 60_000;
-  const browser = await chromium.launch();
-  try {
-    const page = await browser.newPage();
-    let generation = 0;
-    const subscriptions = new WeakMap();
-    page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) generation += 1; });
-    page.on("request", (request) => {
-      if (request.url() === `${url}corten/dev` && request.frame() === page.mainFrame()) {
-        subscriptions.set(request, generation);
-      }
-    });
-    // The old document also reconnects after the rebuild. That response triggers the reload;
-    // it cannot prove that the newly loaded document is ready to see the following edit.
-    const live = (/** @type {number} */ previous) => page.waitForResponse((res) =>
-      (subscriptions.get(res.request()) ?? 0) > previous && res.status() === 200 &&
-      res.headers()["content-type"]?.startsWith("text/event-stream") === true, { timeout: timeoutMs });
-    const [, initial] = await Promise.all([live(generation), page.goto(url, { timeout: timeoutMs })]);
-    if (initial?.status() !== 200 || page.url() !== url) throw new Error("The original Watchlist page did not load");
-    let before = heading;
-    for (let run = 1; run <= Number(runsArg); run += 1) {
-      const after = `${heading} reload sample ${run}`;
-      const bytes = Buffer.from(parts.join(`<h1>"${after}"</h1>`), "utf8");
-      // Wait for the replacement document to subscribe before starting the next edit; this
-      // readiness check is outside the observed time of both edits.
-      const elapsedMs = await saveAndWaitForReady(
-        live(generation),
-        (write) => observeSave(page, { before, after, save: write, timeoutMs }),
-        () => save(bytes),
-      );
-      result.push(elapsedMs);
-      before = after;
-    }
-  } finally {
+  const browser = await chromium.launch({ timeout: timeoutMs });
+  await withProbePage(browser, timeoutMs, async (page) => {
     try {
-      if (!readFileSync(file).equals(original)) save(original);
+      const stream = watchDevStream(page, `${url}corten/dev`, timeoutMs);
+      const initial = await page.goto(url, { timeout: timeoutMs });
+      if (initial?.status() !== 200 || page.url() !== url) throw new Error("The original Watchlist page did not load");
+      await stream.ready(0, heading, `${heading} reload sample 1`);
+      let before = heading;
+      for (let run = 1; run <= Number(runsArg); run += 1) {
+        const after = `${heading} reload sample ${run}`;
+        const bytes = Buffer.from(parts.join(`<h1>"${after}"</h1>`), "utf8");
+        let generation = 0;
+        const elapsedMs = await observeSave(page, { before, after, timeoutMs, save() {
+          generation = stream.beforeSave();
+          save(bytes);
+        } });
+        // Readiness is not included in either save's observed time.
+        await stream.ready(generation, after, before);
+        result.push(elapsedMs);
+        before = after;
+      }
     } finally {
-      await browser.close();
+      if (!readFileSync(file).equals(original)) save(original);
     }
-  }
+  });
   return {
     commit, app: "watchlist", browser: browser.version(), phase: "warm-dev",
     endpoint: "/", observation: "host save start to Playwright-visible heading", timeoutMs, samplesMs: result,

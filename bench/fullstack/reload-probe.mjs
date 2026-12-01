@@ -43,41 +43,85 @@ export async function withProbeLock(dir, run) {
   }
 }
 
-async function waitVisible(/** @type {import('@playwright/test').Locator} */ subject, /** @type {number} */ timeoutMs,
-    /** @type {string} */ message) {
+/** @template T @param {() => Promise<T>} run @param {number} timeoutMs @param {string} message */
+async function bounded(run, timeoutMs, message) {
   let timer;
   const deadline = new Promise((_, reject) => {
     timer = setTimeout(() => reject(Object.assign(new Error(message), { name: "TimeoutError" })), timeoutMs);
   });
   try {
-    await Promise.race([subject.waitFor({ state: "visible", timeout: timeoutMs }), deadline]);
+    return await Promise.race([run(), deadline]);
   } finally {
     clearTimeout(timer);
   }
 }
 
 /**
- * If the dev stream times out first, no pending browser check may start a write.
- * Settle both waiters before returning to the driver's source restoration.
- * @param {Promise<unknown>} ready
- * @param {(save: () => void) => Promise<number>} observe
- * @param {() => void} save
+ * @template T
+ * @param {import('@playwright/test').Browser} browser
+ * @param {number} timeoutMs
+ * @param {(page: import('@playwright/test').Page) => Promise<T>} run
  */
-export async function saveAndWaitForReady(ready, observe, save) {
-  let failed = false, failure;
-  const readiness = ready.catch((error) => {
-    failed = true;
-    failure = error;
-    throw error;
+export async function withProbePage(browser, timeoutMs, run) {
+  try {
+    return await run(await bounded(() => browser.newPage(), timeoutMs, "Opening the probe page timed out"));
+  } finally {
+    await bounded(() => browser.close(), timeoutMs, "Closing the probe browser timed out");
+  }
+}
+
+/** @param {import('@playwright/test').Page} page @param {string} present @param {string} absent */
+function documentWith(page, present, absent) {
+  const heading = (/** @type {string} */ name) => page.getByRole("heading", { name, exact: true });
+  return page.locator("html").filter({ has: heading(present).and(page.locator(":visible")), hasNot: heading(absent) });
+}
+
+/** @param {import('@playwright/test').Locator} subject @param {number} timeoutMs @param {string} message */
+function waitVisible(subject, timeoutMs, message) {
+  return bounded(() => subject.waitFor({ state: "visible", timeout: timeoutMs }), timeoutMs, message);
+}
+
+/** @param {import('@playwright/test').Page} page @param {string} url @param {number} timeoutMs */
+export function watchDevStream(page, url, timeoutMs) {
+  let generation = 0, subscribed = 0;
+  const requests = new WeakMap();
+  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) generation += 1; });
+  page.on("request", (request) => {
+    if (request.url() === url && request.frame() === page.mainFrame()) requests.set(request, generation);
   });
-  const seen = Promise.resolve().then(() => observe(() => {
-    if (failed) throw failure;
-    save();
-  }));
-  const [result, stream] = await Promise.allSettled([seen, readiness]);
-  if (result.status === "rejected") throw result.reason;
-  if (stream.status === "rejected") throw stream.reason;
-  return result.value;
+  const responseGeneration = (/** @type {import('@playwright/test').Response} */ response) =>
+    response.status() === 200 && response.headers()["content-type"]?.startsWith("text/event-stream") === true
+      ? requests.get(response.request()) : undefined;
+  page.on("response", (response) => { subscribed = Math.max(subscribed, responseGeneration(response) ?? 0); });
+  return {
+    beforeSave() {
+      if (generation === 0 || generation !== subscribed) throw new Error("The current document has not subscribed to dev reloads");
+      return generation;
+    },
+    // Select the document only after the visible change. Recheck the heading after its own
+    // subscription, while still in that generation; an unrelated navigation proves nothing.
+    async ready(/** @type {number} */ previous, /** @type {string} */ present, /** @type {string} */ absent) {
+      const deadline = performance.now() + timeoutMs;
+      const remaining = () => {
+        const ms = Math.ceil(deadline - performance.now());
+        if (ms <= 0) throw new Error("Dev document readiness deadline expired");
+        return ms;
+      };
+      const document = documentWith(page, present, absent);
+      // The preceding invocation may still be rebuilding the original source on startup.
+      await waitVisible(document, remaining(), "The expected heading did not become visible for dev readiness");
+      const expected = generation;
+      if (expected <= previous) throw new Error("The save did not replace the dev document");
+      if (subscribed !== expected) {
+        const budget = remaining();
+        await bounded(() => page.waitForResponse((response) => responseGeneration(response) === expected,
+          { timeout: budget }), budget, "The replacement document did not subscribe to dev reloads");
+      }
+      await waitVisible(document, remaining(), "The subscribed document did not show the expected heading");
+      remaining();
+      if (generation !== expected) throw new Error("The document changed while checking its dev subscription");
+    },
+  };
 }
 
 /**
@@ -92,18 +136,14 @@ export async function observeSave(page, { before, after, save, timeoutMs }, now 
   if (!before || !after || before === after || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("Save observation needs two distinct headings and a positive timeout");
   }
-  const oldHeading = page.getByRole("heading", { name: before, exact: true });
-  const newHeading = page.getByRole("heading", { name: after, exact: true });
-  const visible = page.locator(":visible");
-  const documentWith = (present, absent) => page.locator("html").filter({ has: present.and(visible), hasNot: absent });
-  await waitVisible(documentWith(oldHeading, newHeading), timeoutMs, "Expected only the original visible heading before the save");
+  await waitVisible(documentWith(page, before, after), timeoutMs, "Expected only the original visible heading before the save");
   const url = page.url();
 
   const start = now();
   save();
   const remaining = timeoutMs - (now() - start);
   if (remaining <= 0) throw new Error("Save observation deadline expired during the write");
-  await waitVisible(documentWith(newHeading, oldHeading), remaining, "The edit did not replace the heading before the deadline");
+  await waitVisible(documentWith(page, after, before), remaining, "The edit did not replace the heading before the deadline");
   const elapsedMs = now() - start;
   if (elapsedMs >= timeoutMs) throw new Error("Save observation deadline expired before visibility was recorded");
   if (page.url() !== url) {
