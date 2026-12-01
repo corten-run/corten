@@ -928,8 +928,13 @@ export function replayDOMObservation(reader, dom, row, evidence, context, caseKe
     if (dom?.responseEvidence?.body) reader.read(dom.responseEvidence.body);
     return null;
   }
-  const response = replayResponse(reader, dom.responseEvidence, identity, nativeDocument);
-  same(response.type, "public-browser-dom-observation", "Native DOM requires installed browser projection");
+  return replayDOMProjection(reader, dom, row, identity, nativeDocument);
+}
+
+function replayDOMProjection(reader, dom, row, identity, nativeDocument) {
+  const receipt = dom.responseEvidence;
+  same(receipt.type, "public-browser-dom-observation", "Native DOM requires installed browser projection");
+  const response = replayResponse(reader, receipt, identity, nativeDocument);
   same([response.page, response.error?.text ?? null, response.articleCount, response.extractionComplete],
     [dom.page, dom.error, dom.articleCount, dom.extractionComplete], "Native DOM model differs from typed public transcript");
   if (response.extractionComplete) same(response.kind, row.action.kind === "missing" ? "missing-item" : "page", "Typed DOM kind differs from fixed action");
@@ -938,10 +943,8 @@ export function replayDOMObservation(reader, dom, row, evidence, context, caseKe
 
 // The sealed row owns this transcript, not a native document identity.
 function replayUnboundDOM(reader, dom, row, caseKey) {
-  const receipt = dom?.responseEvidence;
-  if (receipt == null) return;
-  same(receipt.type, "public-browser-dom-observation", "Native DOM requires installed browser projection");
-  replayResponse(reader, receipt, { observer: dom.observer, context: dom.context, case: caseKey, action: row.action.id, scope: dom.scope,
+  if (dom?.responseEvidence == null) return;
+  replayDOMProjection(reader, dom, row, { observer: dom.observer, context: dom.context, case: caseKey, action: row.action.id, scope: dom.scope,
     originatingResponse: dom.originatingResponse, readInterval: dom.readInterval, url: dom.url });
 }
 

@@ -378,7 +378,8 @@ It re-derives native DOM/request, resource retirement, no-JS/platform lifecycle 
 browser/upstream conservation using the current proof functions and unchanged strict oracle. Stored derived summaries must
 match exactly. Independent SSR parser status, response hash and public path/query must
 agree with an unambiguous native browser document response. Replay decodes the typed DOM
-transcripts retained for each step even when it cannot link them to a native document.
+transcripts retained for each step and checks them against the saved row even when it cannot
+link them to a native document.
 Missing receipts or ambiguous document identities remain blocked; malformed fields,
 conflicting receipts and unread evidence blobs are invalid.
 Supplied action/readiness durations must be finite, nonnegative and chronologically
