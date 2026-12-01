@@ -227,6 +227,20 @@ profiles for Marketplace. Django's matched WSGI image also passed its bounded Ma
 qualification and browser gate in both source modes. These are local correctness checks,
 not grouped qualification or evidence about resistance to a connection flood.
 
+## Uvicorn 0.55.0 refresh (2026-12-01)
+
+FastAPI and the Django Live ASGI image move from 0.54.0 to the non-yanked
+[Uvicorn 0.55.0 wheel](https://pypi.org/project/uvicorn/0.55.0/), first uploaded at
+13:03 UTC on Nov 28. It has cleared the three-day waiting window. The
+[upstream release](https://github.com/Kludex/uvicorn/releases/tag/0.55.0) adds Python 3.15
+support, logs the raw request target and changes HTTP and WebSocket handling. The Python
+image and launch commands do not change; Django still uses Gunicorn by default and
+Granian for the matched profiles, not Uvicorn.
+
+This changes the dependency input for new builds, not the saved versions or results.
+Run the existing FastAPI native HTTP and Django Live ASGI checks before measuring those
+new builds. Do not infer a speedup for either adapter from the upstream release.
+
 ## Rust pin-projection refresh
 
 The workspace and the two Leptos apps take `pin-project` and
