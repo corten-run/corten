@@ -259,8 +259,8 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
 
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
     /// stays as typed. A programmatic value uses the step's decimals unless a finer minimum
-    /// needs a more precise spelling of the same value on the grid. With any step, it
-    /// uses exponent notation if writing it out would take more than 18 digits. This avoids
+    /// needs a more precise spelling of the same value on the grid within native precision.
+    /// With any step, it uses exponent notation if writing it out would take more than 18 digits. This avoids
     /// native validation problems with long fixed spellings. Like [`super::Entry`], this leaves
     /// out an unset value.
     #[inline]
@@ -612,6 +612,11 @@ macro_rules! float {
                             let witness = |k| {
                                 if k < 0 { return None; }
                                 let (digits, exponent) = from.plus_steps(gap, k)?;
+                                // The shortest drawn minimum has more places than the gap,
+                                // so a point keeps its nonzero last digit. Chromium and WebKit
+                                // can reject a coefficient longer than 18 digits even in
+                                // exponent notation. Leave the ordinary spelling in that case.
+                                if digits.unsigned_abs() >= 1_000_000_000_000_000_000 { return None; }
                                 let point = Decimal { digits, exponent };
                                 if cap.is_some_and(|cap| !point.at_most(cap)) { return None; }
                                 let mut text = Buf { bytes: [0; 64], len: 0 };
@@ -707,7 +712,7 @@ impl Decimal {
     fn write_input(self, out: &mut impl std::fmt::Write, negative: bool) -> std::fmt::Result {
         let magnitude = self.digits.unsigned_abs();
         // Switch to exponent notation at the same fixed width as any-step fields.
-        if magnitude >= 1_000_000_000_000_000_000 || !(-17..=0).contains(&self.exponent) {
+        if !(-17..=0).contains(&self.exponent) {
             if magnitude == 0 && negative {
                 out.write_char('-')?;
             }
@@ -1140,17 +1145,38 @@ mod tests {
     }
 
     #[test]
-    fn a_prefill_can_find_a_point_when_the_stored_f64_does_not_align_in_i128() {
+    fn a_prefill_keeps_the_ordinary_spelling_when_grid_digits_exceed_browser_precision() {
+        let bounds = Bounds::new(-5e-19f64, 2.0).step(1e-11);
+        let value = 1.0f64;
+        assert_eq!("9999999999999999995e-19".parse::<f64>().unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1.00000000000""#);
+        assert_eq!(bounds.read(&Entry::typed("1.00000000000")).unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn a_prefill_can_use_an_exponent_without_exceeding_browser_precision() {
+        let bounds = Bounds::new(1e-20f64, 2.0).step(1e-19);
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(1e-20)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1e-20""#);
+        assert_eq!(bounds.read(&Entry::typed("1e-20")), Some(1e-20));
+    }
+
+    #[test]
+    fn a_prefill_does_not_use_an_overwide_point_found_by_estimation() {
         let value = "17.014118346046924".parse::<f64>().unwrap();
         let bounds = Bounds::new(1e-37, 20.0).step(1e-15);
         let from = Decimal::of(1e-37f64).unwrap();
         let gap = Decimal::of(1e-15f64).unwrap();
         assert!(Decimal::of(value).unwrap().steps_from(from, gap).is_none());
         let shown = "170141183460469230000000000000000000001e-37";
+        assert_eq!(shown.parse::<f64>().unwrap().to_bits(), value.to_bits());
         let mut out = String::new();
         bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
-        assert_eq!(out, format!(r#" value="{shown}""#));
-        assert_eq!(bounds.read(&Entry::typed(shown)).unwrap().to_bits(), value.to_bits());
+        assert_eq!(out, r#" value="17.014118346046924""#);
+        assert_eq!(bounds.read(&Entry::typed("17.014118346046924")).unwrap().to_bits(), value.to_bits());
     }
 
     #[test]

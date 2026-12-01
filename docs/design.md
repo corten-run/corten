@@ -7753,10 +7753,12 @@ rules something out.
     past 18 digits written out. The digit budget governs notation, not logical ranges.
     Plain inputs use `Bounds::input_value`, which `NumberField` also uses; it preserves
     submitted text on redisplay. A stepped prefill can use a finer minimum's decimal places
-    when a point on the drawn grid still reads as the same stored float. If the search
-    finds no such point within the drawn bounds, it uses the ordinary step formatting,
-    which may round the display or leave it off the grid. Standalone `Entry` attributes keep
-    their formatting.
+    when a point on the drawn grid still reads as the same stored float. Only use that spelling
+    up to 18 significant decimal digits. Chromium and WebKit block `9999999999999999995e-19`
+    with `min=-5e-19` and `step=1e-11` but accept `1.00000000000`, which reads as the same
+    `f64`. If the search finds no such point within the drawn bounds and digit limit, it uses
+    the ordinary step formatting, which may round the display or leave it off the grid.
+    Standalone `Entry` attributes keep their formatting.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
@@ -7769,7 +7771,7 @@ rules something out.
     and HTML that works without JavaScript).
 
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
-    native range hints at full double precision.
+    native number hints at full double precision or consistently accept longer grid spellings.
 
     Last checked: 2026-12-01, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
     the corrected stepped prefill without JavaScript and blocked the old spelling. The handler

@@ -6,23 +6,29 @@ use corten_ui::{Number, NumberField};
 pub(super) struct Values {
     measure: Entry<f64>,
     gauge: Entry<f32>,
+    wide: Entry<f64>,
 }
 
 #[derive(Id)]
 struct MeasureId;
 #[derive(Id)]
 struct GaugeId;
+#[derive(Id)]
+struct WideId;
 
 const MEASURE: Bounds<f64> = Bounds::new(0.5, 10.0).step(1.0);
 const GAUGE: Bounds<f32> = Bounds::new(0.025, 2e6).step(0.12);
+const WIDE: Bounds<f64> = Bounds::new(-5e-19, 2.0).step(1e-11);
 const MEASURE_VALUE: f64 = 1.5;
 const GAUGE_VALUE: f32 = 1_000_000.0 + 0.125;
+const WIDE_VALUE: f64 = 1.0;
 
 pub(super) async fn page(req: Req) -> HtmlResult {
     let f = Values::FIELDS;
     let measure =
         Number { value: MEASURE_VALUE.into(), ..Number::new(MeasureId, f.measure, MEASURE, "Less measure", "More measure") };
     let gauge = Number { value: GAUGE_VALUE.into(), ..Number::new(GaugeId, f.gauge, GAUGE, "Lower gauge", "Raise gauge") };
+    let wide = Number { value: WIDE_VALUE.into(), ..Number::new(WideId, f.wide, WIDE, "Lower wide", "Raise wide") };
     req.page(html! {
         <!DOCTYPE html>
         <html lang="en">
@@ -37,6 +43,8 @@ pub(super) async fn page(req: Req) -> HtmlResult {
                         <NumberField field={&measure} />
                         <label for={GaugeId}>"Gauge"</label>
                         <NumberField field={&gauge} />
+                        <label for={WideId}>"Wide grid"</label>
+                        <NumberField field={&wide} />
                         <button>"Submit"</button>
                     </form>
                 </main>
@@ -48,9 +56,10 @@ pub(super) async fn page(req: Req) -> HtmlResult {
 pub(super) async fn submit(Form(values): Form<Values>) -> Result<&'static str, corten::Error> {
     if MEASURE.read(&values.measure).is_some_and(|v| v.to_bits() == MEASURE_VALUE.to_bits())
         && GAUGE.read(&values.gauge).is_some_and(|v| v.to_bits() == GAUGE_VALUE.to_bits())
+        && WIDE.read(&values.wide).is_some_and(|v| v.to_bits() == WIDE_VALUE.to_bits())
     {
         Ok("Stored values submitted")
     } else {
-        Err(corten::Error::new("Expected both stored values").with_status(StatusCode::UNPROCESSABLE_ENTITY))
+        Err(corten::Error::new("Expected all stored values").with_status(StatusCode::UNPROCESSABLE_ENTITY))
     }
 }

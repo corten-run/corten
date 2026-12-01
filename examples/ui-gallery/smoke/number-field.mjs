@@ -7,7 +7,9 @@ export async function numberPrefills(browser) {
     await page.goto(base + "/number-prefills");
     const measure = page.getByLabel("Measure", { exact: true });
     const gauge = page.getByLabel("Gauge", { exact: true });
+    const wide = page.getByLabel("Wide grid", { exact: true });
     check("Float prefills draw valid grid spellings", await measure.inputValue() === "1.5" && await gauge.inputValue() === "1000000.105");
+    check("A grid point past browser precision keeps the ordinary spelling", await wide.inputValue() === "1.00000000000");
     const valid = await measure.evaluate(i => i.form.checkValidity());
     check("The untouched stepped floats can submit without JavaScript", valid);
     if (!valid) return;
@@ -15,7 +17,7 @@ export async function numberPrefills(browser) {
       page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/number-prefills"),
       page.getByRole("button", { name: "Submit" }).click(),
     ]);
-    check("The gallery handler receives both original float values", answer.status() === 200 && await answer.text() === "Stored values submitted");
+    check("The gallery handler receives all three original float values", answer.status() === 200 && await answer.text() === "Stored values submitted");
   } finally { await page.close(); }
 }
 
