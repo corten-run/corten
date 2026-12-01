@@ -38,6 +38,22 @@ keeps its data in) and `docker network rm feeds`.
 | `SELLER`, `ROWS` | the seller seeded once per database, and its listings | `s1`, `5000` |
 | `LEASE_MS` | how long the relay's lease lasts | `2000` |
 
+## Failover benchmark
+
+Run `node examples/listings-feed/bench/run.mjs` after building the image above. Use a Docker
+environment where the benchmark's fixed container names and network are not in use. Add
+`resources=1` on a local Docker Unix socket or Windows named pipe to record resource observations
+for both app replicas, Postgres, NATS and nginx, from just before the load client starts until the
+browser's final read. This does not replace the end-of-run `stats` snapshot.
+
+The optional diagnostic waits one second after each batch of reads. It counts stopped and
+unavailable observations separately and records successful samples in separate epochs when an
+instance restarts. CPU is the counter change between the first and last accepted samples in an
+epoch, not a whole-run total; a lone sample or a detected counter reset has no delta. Memory is
+raw Docker usage including cache, and the memory and PID peaks are maxima of the samples, not
+high-water marks. Missing samples are not zeros. Collect this diagnostic separately from runs used
+to compare latency: the observer itself does work on the host.
+
 ## Where things are
 
 The routes and what each shows are in the table at the top of [`src/app.rs`](src/app.rs).
