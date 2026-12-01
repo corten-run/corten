@@ -869,17 +869,10 @@ mod tests {
             let head = Bytes::from(format!("POST / HTTP/1.1\r\n{lines}\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
-            let mut feed = None;
-            build(&head, scanned, &indices, &mut None, &mut feed, 1 << 16, &mut None).map(|head| {
+            let mut body = None;
+            build(&head, scanned, &indices, &mut None, &mut body, &mut None).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
-                let (framing, expects) = feed.as_ref().map_or((Framing::None, false), |feed| {
-                    let reading = feed.reading();
-                    let framing = match reading.decoder {
-                        Decoder::Length(length) => Framing::Length(length),
-                        Decoder::Chunked { .. } => Framing::Chunked,
-                    };
-                    (framing, reading.expects)
-                });
+                let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)
             })
         };
