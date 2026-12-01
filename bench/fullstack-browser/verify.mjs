@@ -1097,6 +1097,8 @@ async function validateNativeV2(input) {
         && epoch(tail.sealedAt) <= context.closeStartedAt + 1 && context.closeCompletedAt <= windows[0].endedAt
         && e.harnessClosedLifecycle?.observationFailures?.every((r) => context.closeStartedAt <= epoch(r.at) + 1
           && epoch(r.at) <= context.closeCompletedAt + 1)
+        && Number.isSafeInteger(tail.eventCount) && e.harnessClosedLifecycle?.events?.slice(tail.eventCount).every((r) =>
+          context.closeStartedAt <= epoch(r.receivedAt) + 1 && epoch(r.receivedAt) <= windows[0].endedAt + 1)
         && replayLateHomeTail(e, settings.maxCleanupMs);
       if (lateHome?.network) proof.lateHomes.set(key, lateHome);
       const network = lateHome?.network ?? reconcileNativeNetwork(e);

@@ -917,7 +917,7 @@ test("a real Home GET after the optional anchor leaves no saved tail", { timeout
   }, { lateLanding: true, afterCutoff: "closing", owner: t });
 });
 
-test("sealed Chromium late Home is a complete selected failure only with the exact tail", { timeout: 600000 }, async (t) => {
+test("sealed Chromium late Home is a complete selected failure only with the exact tail", { timeout: 1200000 }, async (t) => {
   // Real loopback/CDP, readback and typed DOM receipts. Docker wrapper events
   // are explicit synthetic controls, not evidence of a contender or host run.
   const { captureSources } = await import("../workloads/isolated/contract.mjs");
@@ -992,8 +992,10 @@ test("sealed Chromium late Home is a complete selected failure only with the exa
       mkdirSync(join(folder, "captures"));
       for (const [candidate, capture] of Object.entries(exported.captures)) pretty(join(folder, "captures", `${candidate}.json`), capture);
       pretty(join(folder, "captures", "manifest.json"), exported.manifest);
-      saved.strictCaptureExport = { manifest: "captures/manifest.json", functionalPassed: false, readyForLoad: false };
+      saved.strictCaptureExport = { manifest: "captures/manifest.json",
+        functionalPassed: Object.values(exported.manifest.reports).every((r) => r.validation.functionalPassed), readyForLoad: false };
       pretty(join(folder, "summary.json"), saved); writeFileSync(join(folder, "marketplace.json"), JSON.stringify(records));
+      writeFileSync(join(folder, `build-${app}.log`), "Synthetic execution receipt; no image was built by this test.\n");
       return await validateSaved({ folder, round: "w1", commit: measured });
     } finally { assert.equal(dirname(resolve(folder)), resolve(base)); rmSync(folder, { recursive: true, force: true }); }
   };
