@@ -120,6 +120,9 @@ test("every auxiliary family remains backed by its original entry point", () => 
       assert.ok(existsSync(new URL(`../../${family.entry}`, import.meta.url)), family.id);
     }
   }
+  const rust = retainedFamilies.find((f) => f.id === "render-allocation-and-json-cost");
+  assert.equal(rust.kind, "ignored-rust-tests");
+  assert.deepEqual(rust.tests, ["render_cost", "read_cost"]);
 });
 
 test("explicit marketplace integration preserves old reservations and propagates exact approved selection", () => {
