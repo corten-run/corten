@@ -25,6 +25,9 @@ for (const [index, mode] of ["cached", "absent", "wrong platform", "daemon error
 }
 
 test("successful runner command trace", (t) => t.diagnostic(run("success", 80)));
+for (const [i, mode] of ["interrupt before parity", "interrupt during parity start"].entries()) {
+  test(mode, () => run(mode, 81 + i));
+}
 
 test("upstream logs take the same single ownership check as every other log collection", () => {
   const source = readFileSync(join(here, "run.mjs"), "utf8");
@@ -88,7 +91,7 @@ const late = ${late}, variation = mode.slice('late app create'.length).trim();
 const fullId = /^[0-9a-f]{64}$/;
 const now = performance.now.bind(performance);
 let matched = 0, stallTimer = false, lateName, lookups = 0, dockerCommand, advance = 0, stallLookup = false;
-if (late) Object.defineProperty(performance, 'now', { value: () => now() + advance });
+if (late || mode.startsWith('interrupt')) Object.defineProperty(performance, 'now', { value: () => now() + advance });
 // A replaced container keeps its name but gets a new immutable ID.
 const idOf = name => createHash('sha256').update(name + (containers.get(name)?.replaced ? '#replaced' : '')).digest('hex');
 // Docker resolves a container by its name or its ID.
@@ -112,6 +115,11 @@ process.on('exit', () => {
   fs.writeFileSync(${JSON.stringify(journal)}, JSON.stringify({ journal, stallDeadlines, commandDeadlines }));
 });
 let network, runId;
+if (mode === 'interrupt before parity') fs.writeFileSync = (path, ...args) => {
+  const result = write(path, ...args);
+  if (String(path).endsWith('tools.json')) process.emit('SIGINT');
+  return result;
+};
 fs.readFileSync = (path, ...args) => String(path).replaceAll('\\\\', '/').endsWith('/bench/catalog/fixtures/catalog.json') ? Buffer.from(JSON.stringify(records())) : read(path, ...args);
 if (stall?.unwritable) {
   const denied = () => Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' });
@@ -177,6 +185,7 @@ cp.spawn = (binary, args, options) => {
         containers.set(name, { source: args.find(a => a.startsWith('CATALOG_SOURCE='))?.split('=')[1],
           results: args.find(a => a.endsWith(':/results'))?.slice(0, -':/results'.length) }); output = name;
       }
+      if (mode === 'interrupt during parity start' && name === runId + '-gin') process.emit('SIGINT');
       if (name.endsWith('-upstream')) {
         const platform = args.includes('--platform') ? args[args.indexOf('--platform') + 1] : process.env.DOCKER_DEFAULT_PLATFORM;
         if (args[0] !== 'create' || !args.includes('--pull=missing') || !args.includes(upstreamImage)
@@ -215,6 +224,8 @@ cp.spawn = (binary, args, options) => {
     else if (args[0] === 'logs') { if (containers.get(resolve(args[1])).source === 'fixture') error = 'open /fixtures/catalog.json: permission denied'; }
     else if (args[0] === 'ps') {
       const filter = args.find(a => a.startsWith('name='));
+      // Expose any reconciliation of an unstarted app without waiting ten real seconds for it.
+      if (mode.startsWith('interrupt') && filter && ![...containers.keys()].some(n => filter === 'name=^/' + n + '$')) advance += 10001;
       const owned = args.includes('label=run.corten.catalog=' + runId);
       const attempt = lateName && filter === 'name=^/' + lateName + '$';
       if (attempt && ++lookups === 1 && ['absent', 'foreign name', 'stalled lookup'].includes(variation))
@@ -253,12 +264,14 @@ cp.spawn = (binary, args, options) => {
 syncBuiltinESMExports();
 `);
   try {
-    const result = spawnSync(process.execPath, ["--import", pathToFileURL(hook).href, join(here, "run.mjs"), round, "--apps", mode === "success" ? "nextjs" : "gin", "--check-only"], {
+    const apps = mode.startsWith("interrupt") ? "gin,nextjs" : mode === "success" ? "nextjs" : "gin";
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(hook).href, join(here, "run.mjs"), round, "--apps", apps, "--check-only"], {
       cwd: repo, encoding: "utf8", windowsHide: true, timeout: 15000, env: { ...process.env, DOCKER_DEFAULT_PLATFORM: "linux/amd64" },
     });
     assert.equal(result.status, mode === "success" ? 0 : 1, result.stderr + result.stdout);
     const summary = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
     const trace = JSON.parse(readFileSync(journal, "utf8"));
+    if (mode.startsWith("interrupt")) return verifyInterrupt(mode, summary, folder, trace.journal);
     if (mode === "success") {
       assert.equal(summary.complete, true);
       assert.deepEqual(summary.cleanupFailures, []);
@@ -308,6 +321,32 @@ syncBuiltinESMExports();
     if (existsSync(holder)) try { process.kill(Number(readFileSync(holder, "utf8"))); } catch {}
     assert.equal(dirname(folder), join(here, "results")); rmSync(folder, { recursive: true, force: true });
     assert.equal(dirname(scratch), tmpdir()); rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function verifyInterrupt(mode, summary, folder, journal) {
+  const dispatched = mode === "interrupt during parity start";
+  const name = `${summary.runId}-gin`, id = idOf(name);
+  assert.equal(summary.complete, false);
+  assert.equal(summary.checksPassed, false);
+  assert.ok(summary.failures.some(row => /interrupt/i.test(row.error)));
+  assert.equal(summary.failures.some(row => row.app && !(dispatched && row.app === "gin" && row.source === "fixture")), false,
+    "only a dispatched cell may have failures");
+  assert.deepEqual(summary.cleanupFailures, []);
+  assert.deepEqual(JSON.parse(readFileSync(join(folder, "cleanup.json"))), { runId: summary.runId, containers: [], networks: [] });
+  for (const [source, app] of [["fixture", "gin"], ["fixture", "nextjs"], ["api", "gin"], ["api", "nextjs"]])
+    assert.equal(existsSync(join(folder, source, app)), dispatched && app === "gin" && source === "fixture");
+  assert.equal(journal.filter(args => args[0] === "run" && args.some(arg => arg.startsWith("CATALOG_SOURCE="))).length, dispatched ? 1 : 0);
+  const lookups = journal.filter(args => args[0] === "ps" && args.includes("--no-trunc")).flat().filter(arg => arg.startsWith("name="));
+  assert.deepEqual(lookups, dispatched ? [`name=^/${name}$`] : [], "never reconcile an unstarted name");
+  if (dispatched) {
+    const receipt = JSON.parse(readFileSync(join(folder, "fixture/gin/app-start.failure.json")));
+    assert.equal(receipt.exit.interrupted, true);
+    assert.equal(receipt.lifetime.stopped, "interrupt");
+    const removal = journal.findIndex(args => args[0] === "rm" && args.at(-1) === id);
+    assert.ok(removal > 0);
+    assert.deepEqual(journal[removal - 1], ["inspect", "--type", "container", id]);
+    assert.deepEqual(journal[removal], ["rm", "-f", "-v", id]);
   }
 }
 

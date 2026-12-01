@@ -75,6 +75,7 @@ let interrupted = false;
 const runner = commandRunner({ cwd: repo, interrupted: () => interrupted });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { interrupted = true; runner.interrupt(); });
 const command = runner.command;
+function checkInterrupted() { if (interrupted) throw new Error("catalog run interrupted"); }
 const docker = (args, opts) => command("docker", args, opts);
 const inspect = async (name, cleanup = false) => JSON.parse(await docker(["inspect", name], { cleanup }))[0];
 const fail = (app, source, stage, error) => {
@@ -426,6 +427,8 @@ try {
   summary.tools.checker = { image: checkerImage, imageId: checker.Id, execution: imageCommandEvidence(checker), isolation: "owned PID namespace/cgroup; force-removed in finally, independent of Node/browser process groups" };
   writeFileSync(join(folder, "tools.json"), JSON.stringify(summary.tools, null, 2));
     for (const source of sources) for (const app of options.apps) {
+      // No await between admission and startApp dispatch. An in-flight start still goes through its finally.
+      checkInterrupted();
       const entry = summary.apps[app];
       if (!entry.imageId) continue;
       const name = `${runId}-${app}`;
@@ -497,6 +500,7 @@ try {
       const receipt = { schema: preflightSchema, binding: preflightBinding(summary), passed: false, hashes: {}, cleanup: null };
       try {
         for (const subject of preflightCases) {
+          checkInterrupted();
           const name = `${runId}-corten`, raw = join(folder, "preflight", subject.source);
           mkdirSync(raw, { recursive: true });
           try {

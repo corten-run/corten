@@ -246,6 +246,9 @@ receipt still describes the original command and first inspection, not this late
 The new lookup, inspection, removal and final container inventory failures record only the
 stage, a fixed reason or bounded exit status, and that cleanup is unconfirmed. They do not
 copy Docker output into the summary.
+An interrupt stops the runner from scheduling the next parity or preflight app. A detached
+start already dispatched still gets its failure receipt and owned cleanup if interrupted;
+an app not started gets neither a failure receipt nor a reconciliation window.
 Successful starts and the timed Docker commands keep their command lines and deadlines.
 Receipts cover the detached parity and preflight starts and these log collections, not the
 measured cold-start create and start. Commands in a timed phase, such as k6's `docker start
