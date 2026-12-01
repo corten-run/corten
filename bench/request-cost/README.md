@@ -56,6 +56,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
+| `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` |
+| `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
 | `screen-json` | `screen` | `GET /listing` with `Accept: application/json`, to a typed route using `Req::screen` | 200, one `Content-Type: application/json`, exactly `{"title":"Listing","data":{"name":"Ashen"}}` |
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
 | `get-any`, `unstaged-any` | `api`, `HOSTS=*` | As `get` and `unstaged` | `3` |
@@ -109,6 +111,8 @@ switch requested and a `without` build record. Any other stop before `READY` fai
 For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a figure, as
 `not run:` or, with `--json`, as the run's `unsupported`; `count.mjs --answers` writes it to
 `<case>.unsupported` in place of the answer. Each goes on to the next case and exits 0.
+
+The `answers` configuration has its own route tree so the new handlers do not change lookup in existing cases. It counts `Json<i64>` serialization and both the buffered and sized-stream `Media` constructors. Each adds one answer capture, three depth-one instruction windows and one allocation window per build, with no depth-16 or idle runs.
 
 The screen has its own route tree. Before saving its JSON answer, `--answers` requests the
 same listing without an `Accept` line and requires the HTML document with its title and name.

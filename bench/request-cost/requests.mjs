@@ -70,7 +70,7 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
  * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); without it the switch is off, as an app has it.
  * `before` names a request sent once and checked on the same connection before the case's requests.
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch", hosts?: "*", own?: true, before?: "post", split?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers", hosts?: "*", own?: true, before?: "post", split?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -109,6 +109,9 @@ const off = {
   // `unstaged` to an app that names its hosts, with a name under `localhost`: the part before
   // `.localhost`, `seller-desk`, is read as a name, where `localhost` itself is matched alone.
   "unstaged-subdomain": { configuration: "api", request: hosted("/unstaged11?a=1&b=2", SUBDOMAIN), body: "3" },
+  media: { configuration: "answers", request: get("/media"), type: "application/octet-stream", body: "ok" },
+  "media-stream": { configuration: "answers", request: get("/media-stream"), type: "application/octet-stream", body: "ok" },
+  json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
   "screen-json": { configuration: "screen", request: get("/listing", ["Accept: application/json"]), type: "application/json", body: '{"title":"Listing","data":{"name":"Ashen"}}' },
   "post-chunked": {
     configuration: "api", body: "123456789123456792",
