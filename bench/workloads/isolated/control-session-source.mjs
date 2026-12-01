@@ -1,6 +1,6 @@
 import streamSource from "./control-stream-source.mjs";
 
-export default String.raw`"""Fixed SSH/SFTP guardian and outside-session observer. No provider or kill API."""
+export default function controlSessionSource(paceAudit) { return String.raw`"""Fixed SSH/SFTP guardian and outside-session observer. No provider or kill API."""
 import contextlib
 import errno
 import hashlib
@@ -638,7 +638,7 @@ def custody(root):
             write(target, data, limit=64 * 1024 * 1024 if path.name == 'stream-observations.jsonl' else LIMIT)
 
 
-${streamSource}
+${streamSource(paceAudit)}
 
 
 def main(args):
@@ -701,4 +701,4 @@ if __name__ == "__main__":
     except Exception:
         print("control session unresolved; preserve state/evidence/host", file=sys.stderr)
         sys.exit(254)
-`;
+`; }
