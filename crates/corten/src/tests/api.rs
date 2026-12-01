@@ -641,17 +641,18 @@ async fn api_failure_media_type_uses_the_whole_type_without_case() {
     }
 }
 
+// gzip("bad input").
+const GZIP_BAD_INPUT: &[u8] =
+    &[31, 139, 8, 0, 0, 0, 0, 0, 0, 10, 75, 74, 76, 81, 200, 204, 43, 40, 45, 1, 0, 163, 181, 130, 238, 9, 0, 0, 0];
+
 #[tokio::test]
 async fn encoded_plain_text_failure_media_type_keeps_the_encoded_bytes() {
-    // gzip("bad input").
-    const GZIP: &[u8] =
-        &[31, 139, 8, 0, 0, 0, 0, 0, 0, 10, 75, 74, 76, 81, 200, 204, 43, 40, 45, 1, 0, 163, 181, 130, 238, 9, 0, 0, 0];
     let failure = || async {
         Response::builder()
             .status(StatusCode::BAD_REQUEST)
             .header("content-type", "text/plain")
             .header("content-encoding", "gzip")
-            .body(Body::from(GZIP))
+            .body(Body::from(GZIP_BAD_INPUT))
             .unwrap()
     };
     let routes = Table::new().route("/failure", get(failure));
@@ -665,7 +666,71 @@ async fn encoded_plain_text_failure_media_type_keeps_the_encoded_bytes() {
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
         assert_eq!(res.headers()["content-type"], "text/plain", "{uri}");
         assert_eq!(res.headers()["content-encoding"], "gzip", "{uri}");
-        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), GZIP, "{uri}");
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), GZIP_BAD_INPUT, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn failure_media_type_respects_transfer_coding_on_http1() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    #[derive(crate::Route)]
+    #[route("/api/empty")]
+    struct EmptyApiFailure;
+
+    let failure = |body| {
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "Text/Plain")
+            .header("transfer-encoding", "gzip, chunked")
+            .header("trailer", "x-status")
+            .body(body)
+            .unwrap()
+    };
+    let coded = move || async move { failure(Body::from(GZIP_BAD_INPUT)) };
+    let empty = move || async move { failure(Body::empty()) };
+    for own in [false, true] {
+        let routes = Table::new().route("/failure", get(coded)).route("/empty", get(empty));
+        let app = App::new(Routes::from(routes))
+            .error_page(test_error_page, ())
+            .api::<ApiRoot>(|api| {
+                api.route::<ApiSlow>(crate::Methods::reads(get(coded)))
+                    .route::<EmptyApiFailure>(crate::Methods::reads(get(empty)))
+            })
+            .own_http1(own);
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+        for (uri, expected_type, coded) in [
+            ("/api/slow", "text/plain", true),
+            ("/failure", "text/plain", true),
+            ("/api/empty", "application/problem+json", false),
+            ("/empty", "text/html", false),
+        ] {
+            let mut socket = TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "GET {uri} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\nTE: gzip, trailers\r\nConnection: close, TE\r\n\r\n"
+            );
+            socket.write_all(req.as_bytes()).await.unwrap();
+            let mut wire = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+            let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
+            let head = String::from_utf8_lossy(&wire[..end]).to_ascii_lowercase();
+            assert!(head.starts_with("http/1.1 400 "), "own={own}, {uri}: {head}");
+            assert!(head.contains(&format!("content-type: {expected_type}")), "own={own}, {uri}: {head}");
+            if coded {
+                assert!(head.contains("transfer-encoding: gzip, chunked"), "own={own}, {uri}: {head}");
+                assert!(wire[end + 4..].windows(GZIP_BAD_INPUT.len()).any(|part| part == GZIP_BAD_INPUT), "{uri}");
+            } else {
+                assert!(!head.contains("transfer-encoding:") && !head.contains("trailer:"), "own={own}, {uri}: {head}");
+            }
+        }
+        let _ = stop.send(());
+        tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
     }
 }
 

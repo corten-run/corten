@@ -7,8 +7,8 @@ use std::{
     hash::{Hash, Hasher},
     pin::Pin,
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc, LazyLock,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -17,23 +17,23 @@ use crate::extract::FromRequestParts;
 use crate::handler::Request;
 use crate::response::IntoResponse;
 use crate::response::Response;
-use http::header;
-use http::request::Parts;
 use http::Extensions;
 use http::HeaderMap;
 use http::HeaderName;
 use http::HeaderValue;
 use http::StatusCode;
 use http::Uri;
+use http::header;
+use http::request::Parts;
 
 use crate::{
+    Error, Result,
     answer::{HtmlResponse, HtmlResult},
     app::{Inbound, Next},
     assets::Assets,
     extract::{Over, Waited},
     security::NonceSlot,
-    view::{html, Document, Part, Render},
-    Error, Result,
+    view::{Document, Part, Render, html},
 };
 
 /// Request header the runtime sets: `nav` for navigations, `action` for form submits, `page` for
@@ -4199,11 +4199,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
         Some(method) => {
             let res = patch_where_a_page_belongs(res, shared, method, asked.path());
             // A plain form post, which leaves the browser at the address it posted to.
-            if *method == http::Method::POST {
-                page_where_no_page_is(res, shared, asked.path())
-            } else {
-                res
-            }
+            if *method == http::Method::POST { page_where_no_page_is(res, shared, asked.path()) } else { res }
         }
         None => res,
     };
@@ -4382,6 +4378,7 @@ fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Re
                     | header::CONTENT_DISPOSITION
                     | header::CONTENT_RANGE
                     | header::TRANSFER_ENCODING
+                    | header::TRAILER
                     | header::ETAG
                     | header::LAST_MODIFIED
                     | header::CACHE_CONTROL
@@ -4524,11 +4521,7 @@ async fn within_deadline<S: crate::app::Steps>(
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
     let req = pending.take();
-    if let Some(limit) = deadline {
-        within(limit, next.run(req)).await
-    } else {
-        Ok(next.run(req).await)
-    }
+    if let Some(limit) = deadline { within(limit, next.run(req)).await } else { Ok(next.run(req).await) }
 }
 
 /// [`within`] waited its limit, and what the future's last poll waited for of the request body
@@ -5143,7 +5136,7 @@ mod carried_tests {
             }
             let read = Mode::read(&headers, check_html);
             assert_eq!(Mode::asked(&headers), read.0);
-            assert_eq!(Mode::of(&headers), read.0 .0);
+            assert_eq!(Mode::of(&headers), read.0.0);
             read
         };
         // The mode, whether the runtime sent the request, and whether a document was asked for by

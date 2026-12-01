@@ -45,12 +45,12 @@ use std::marker::PhantomData;
 use crate::body::Body;
 use crate::response::IntoResponse;
 use crate::response::Response;
-use http::header;
 use http::HeaderMap;
 use http::HeaderName;
 use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
+use http::header;
 
 use crate::{
     html::json_string,
@@ -686,7 +686,7 @@ pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorS
         return res;
     }
     let failed = res.extensions().get::<crate::Failed>().map(|f| f.0.clone());
-    // Rejection details are held in memory. Never wait for a stream before sending its headers.
+    // The error filter only uses rejection details held in memory; it does not collect streams.
     let text = failed.is_none() && is_unencoded_plain_text(res.headers()) && res.body().held().is_some();
     if failed.is_none() && !text && !res.body().is_known_empty() {
         return res;
@@ -717,6 +717,8 @@ pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorS
     if parts.headers.keys_len() > 1 {
         parts.headers.remove(header::CONTENT_ENCODING);
         parts.headers.remove(header::CONTENT_LENGTH);
+        parts.headers.remove(header::TRANSFER_ENCODING);
+        parts.headers.remove(header::TRAILER);
         parts.headers.remove(header::ETAG);
         parts.headers.remove(header::LAST_MODIFIED);
         parts.headers.remove(HeaderName::from_static("content-digest"));
@@ -746,7 +748,8 @@ pub(crate) fn is_unencoded_plain_text(headers: &HeaderMap) -> bool {
         let value = v.as_bytes();
         let end = value.iter().position(|&b| b == b';').unwrap_or(value.len());
         value[..end].trim_ascii().eq_ignore_ascii_case(b"text/plain")
-    }) && !headers.contains_key(header::CONTENT_ENCODING)
+    }) && (headers.keys_len() == 1
+        || (!headers.contains_key(header::CONTENT_ENCODING) && !headers.contains_key(header::TRANSFER_ENCODING)))
 }
 
 #[cfg(test)]
