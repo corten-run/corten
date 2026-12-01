@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
-import { reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
+import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 
@@ -443,7 +443,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       const firstAfter = observedLandingCancellation || lateHome ? c.after : null;
       if (firstAfter) {
         const otherCheckpoints = [e.resourceBaseline, ...rows.flatMap((row) => [row.dom, row.document, row.resourcesAtDOM, row.resources]),
-          c.before, c.landingResources, c.terminalResources, ...(j.documents ?? [])];
+          ...readbackEntries(e).map(([sample]) => sample), c.before, c.landingResources, c.terminalResources, ...(j.documents ?? [])];
         need(typeof firstAfter.observer === "string" && firstAfter.observer
           && !otherCheckpoints.some((sample) => sample?.observer === firstAfter.observer),
         "JS cleanup lacks a distinct first live resource checkpoint");

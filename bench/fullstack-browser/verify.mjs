@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { alertsFromReadback, candidates, nativeFailures, parseOptions, retainedFamilies, schema, settings, sha256, validateTargets } from "./contract.mjs";
 import { exportBrowserCaptures } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
-import { reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
+import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayLateHomeTail } from "./late-home.mjs";
 import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
@@ -838,13 +838,6 @@ export function validateCaseParticipant(app, caseKey, evidence, execution) {
   if (p.stillSameProcess) need(participant.terminal.state.Running === true && participant.terminal.state.StartedAt === p.startedAt
     && participant.terminal.restartCount === 0, "Journey process continuity contradicts native terminal participant");
   return true;
-}
-
-function readbackEntries(e) {
-  const m = e.mutationProbes;
-  return [[e.storeBefore, "initial-store", "application"], ...e.steps.filter((r) => r.action.input).map((r) => [r.readback, r.action.id, "application"]),
-    [m?.before, "mutation-baseline", "application"], [m?.otherContext?.before, "other-initial", "mutation-other"],
-    [m?.otherContext?.after, "other-final", "mutation-other"], ...(m?.attempts ?? []).map((r) => [r.readback, `rejection-${r.kind}`, "application"])];
 }
 
 // The bench lock (the binding parser's compiler) is proved here; the handoff keeps the root lock.

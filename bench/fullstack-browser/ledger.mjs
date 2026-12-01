@@ -13,6 +13,13 @@ const same = (a, b, message) => need(isDeepStrictEqual(a, b), message);
 const exactKeys = (v, names, message) => same(Object.keys(v).sort(), [...names].sort(), message);
 const reconciledRoutes = new WeakMap();
 
+export function readbackEntries(e) {
+  const m = e.mutationProbes;
+  return [[e.storeBefore, "initial-store", "application"], ...e.steps.filter((r) => r.action.input).map((r) => [r.readback, r.action.id, "application"]),
+    [m?.before, "mutation-baseline", "application"], [m?.otherContext?.before, "other-initial", "mutation-other"],
+    [m?.otherContext?.after, "other-final", "mutation-other"], ...(m?.attempts ?? []).map((r) => [r.readback, `rejection-${r.kind}`, "application"])];
+}
+
 // Only the exact in-process result of successful reconciliation can name an
 // original Document for a changed parser URL. Do not serialize this binding.
 export function reconciledRouteOrigins(network, journal, journalSha256) {

@@ -1557,6 +1557,20 @@ test("sealed Chromium retired Corten Home cancellation is diagnosed without comp
   assert.equal(selected(refused)?.qualificationPassed, false);
 });
 
+test("sealed Chromium late Home cannot reuse an independent readback observer", { timeout: 600000 }, async (t) => {
+  const { check, selected } = await sealedLandingFailure(t, {
+    app: "react-router", scenario: { lateLanding: true, afterCutoff: "crossing" }, retirement: "unknown", failure: lateHomeFailure,
+  });
+  const refused = await check((e) => {
+    assert.ok(e.storeBefore.observer && e.storeBefore.observer !== e.nativeCleanup.after.observer);
+    e.nativeCleanup.after.observer = e.storeBefore.observer;
+    e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
+  });
+  assert.equal(refused.selectedComplete, false);
+  assert.equal(selected(refused)?.disposition, "proof-missing");
+  assert.equal(selected(refused)?.qualificationPassed, false);
+});
+
 test("sealed Chromium late Home is a complete selected failure only with the exact tail", { timeout: 1200000 }, async (t) => {
   const { check, selected } = await sealedLandingFailure(t, {
     app: "react-router", scenario: { lateLanding: true, afterCutoff: "crossing" }, retirement: "unknown", failure: lateHomeFailure,
