@@ -501,6 +501,13 @@ linkage or incomplete/privacy-filtered extraction remains proof-missing, not an 
 failure. Native v2 never falls back to body/error text or original secret-bearing HTML. The strict
 page, form, request, status and retirement checks are unchanged. A command-prerequisite control
 is not production qualification.
+The typed DOM scan recognizes one canonical same-origin production script from the Laravel app's
+locked Livewire revision. The public version query must match the pinned
+[Livewire asset manifest](https://github.com/livewire/livewire/blob/8d7f8fc6138274a2f3384c9db354ca012215a259/dist/manifest.json),
+and the script, module and update URLs must use the same installation prefix. The typed transcript
+does not record these attributes; the script's credential field is checked for reflection, never
+retained. Other URLs still go through the existing guard. This is not script or endpoint
+attestation, and does not change navigation, network accounting or measurement inputs.
 Derived host subjects carry Node/browser identities and the actual replayed lock SHA, matched to
 the immutable canonical source. Missing or altered lock evidence cannot supply an OS handoff.
 The v2 CLI returns the replayed qualification's expected exit, exactly 0 or 1. Load readiness stays false.
