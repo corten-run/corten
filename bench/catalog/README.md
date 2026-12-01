@@ -705,6 +705,11 @@ them in `npm run check` without selecting an app. A manual run or a push without
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 
+Editing only the Catalog Docker cleanup test, `bench/catalog/cleanup.test.mjs`, keeps
+the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence without
+rebuilding other adapters. The harness runs that test against real Docker on Linux.
+Shared Catalog source and other Catalog test files still select every adapter.
+
 The Leptos and Topcoat `Cargo.lock` files under `bench/live/apps` belong to separate
 Live builds. They do not select the Catalog harness, parity or JSON jobs; the scope
 job still runs. The corresponding locks under `bench/fullstack/apps` still select
