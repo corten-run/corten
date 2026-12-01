@@ -77,7 +77,8 @@ test("saved native form evidence replays without retaining the live transport", 
   const hash = "a".repeat(64);
   const saved = { row: { outcome: "completed", page: null, record: null, state: null, form }, evidence: {
     nativeForm: descriptor, nativeFormDiscovery: { found: true, responseSha256: hash },
-    stages: [{ stage: "form-discovery", decodedBodySha256: hash }, { stage: "primary", status: 303, contentType: "text/html" }],
+    stages: [{ stage: "form-discovery", status: 200, contentType: "text/html", decodedBodySha256: hash },
+      { stage: "primary", status: 303, contentType: "text/html" }],
   } };
   assert.equal(replayResponseEvidence(saved, request), true);
   assert.equal(Object.hasOwn(saved.evidence.nativeForm, "transport"), false);
@@ -94,6 +95,20 @@ test("saved native form evidence replays without retaining the live transport", 
   assert.equal(replayResponseEvidence(unbound, request), true);
   unbound.evidence.nativeForm.transport = {};
   assert.throws(() => replayResponseEvidence(unbound, request));
+  const extraFields = structuredClone(saved);
+  extraFields.evidence.nativeForm.fields.push("extra", "extra");
+  assert.equal(replayResponseEvidence(extraFields, request), true);
+  extraFields.evidence.nativeForm.fields.push({ unexpected: true });
+  assert.throws(() => replayResponseEvidence(extraFields, request));
+  for (const change of [
+    ({ stages }) => { stages[0].status = 404; },
+    ({ stages }) => { stages[0].contentType = "application/json"; },
+    ({ stages }) => { stages.unshift({ ...stages[0] }); },
+  ]) {
+    const wrong = structuredClone(saved);
+    change(wrong.evidence);
+    assert.throws(() => replayResponseEvidence(wrong, request));
+  }
 });
 
 test("unknown or malformed JSON is not retained as credential-safe public record proof", () => {

@@ -250,15 +250,21 @@ export function replayResponseEvidence(value, request, readSource) {
   const descriptor = evidence.nativeForm;
   if (row.form || Object.hasOwn(evidence, "nativeForm")) {
     assert.ok(descriptor && typeof descriptor === "object" && !Array.isArray(descriptor)
-      && !Object.hasOwn(descriptor, "transport"), "public native form descriptor required");
+      && !Object.hasOwn(descriptor, "transport") && Array.isArray(descriptor.fields)
+      && descriptor.fields.every((field) => typeof field === "string"), "public native form descriptor required");
   }
   if (row.form) {
     // Reuse the live binder's descriptor checks without retaining or using its transport.
     same(bindNativeForm(request, { ...descriptor, transport: {} }).evidence, row.form);
   }
   if (evidence.nativeFormDiscovery) {
-    const discovery = evidence.stages.find((s) => s.stage === "form-discovery");
-    same(evidence.nativeFormDiscovery.responseSha256, discovery.decodedBodySha256); assert.equal(typeof evidence.nativeFormDiscovery.found, "boolean");
+    const discoveries = evidence.stages.filter((s) => s.stage === "form-discovery");
+    assert.ok(discoveries.length === 1, "one native form discovery response required");
+    const [discovery] = discoveries;
+    same(evidence.nativeFormDiscovery.responseSha256, discovery.decodedBodySha256);
+    assert.equal(typeof evidence.nativeFormDiscovery.found, "boolean");
+    if (evidence.nativeFormDiscovery.found)
+      assert.ok(discovery.status === 200 && discovery.contentType === "text/html", "found native form requires successful HTML discovery");
     if (row.form) assert.equal(evidence.nativeFormDiscovery.found, true);
     if (row.outcome === "unsupported") assert.equal(evidence.nativeFormDiscovery.found, false);
   } else if (row.form || row.outcome === "unsupported") assert.fail("native form source observation missing");
