@@ -2672,6 +2672,66 @@ a failure of its own adds it to its `default` response: JSON for a `JsonResponse
 `JsonResult` (its `JsonError::Own`), any content for a `Relay`. Two handlers with one name are named by route and method instead
 (`item_price_get`). A route added by hand (`Api::route`, an MCP endpoint) is not in it.
 
+For a custom media type, use `Operation::request_body` from the extractor's `Argument` impl
+and `Operation::response_body` from the answer's `Answers` impl. Give each an inline JSON
+Schema for its body and use the same media type and status as the adapter. These calls only
+describe the operation: the adapter still reads and writes the bytes, and Corten still
+documents the API's ordinary failures under `default`.
+
+```rust
+# #[cfg(feature = "types")]
+# {
+use corten::{
+    answer::{AnyInputs, Format, NotAFeed},
+    extract::FromRequest,
+    http::{header::CONTENT_TYPE, Bytes, IntoResponse, Request, Response, StatusCode},
+    openapi::{Answers, Argument, Operation},
+    Answer, AnyAnswer, Error, Media,
+};
+use serde_json::json;
+
+const PACKET: &str = "application/vnd.example.packet";
+const RECEIVED: StatusCode = StatusCode::ACCEPTED;
+struct Packet(Bytes);
+
+impl FromRequest<()> for Packet {
+    type Rejection = Error;
+
+    async fn from_request(req: Request, state: &()) -> Result<Self, Error> {
+        if req.headers().get(CONTENT_TYPE).is_none_or(|value| value != PACKET) {
+            return Err(Error::status(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+        }
+        Ok(Self(Bytes::from_request(req, state).await?))
+    }
+}
+
+impl Argument for Packet {
+    fn describe(operation: &mut Operation<'_>) {
+        operation.request_body(PACKET, json!({})); // Opaque bytes in this example.
+    }
+}
+
+impl IntoResponse for Packet {
+    fn into_response(self) -> Response {
+        (RECEIVED, Media::new(PACKET, self.0)).into_response()
+    }
+}
+
+impl Answer for Packet {
+    const FORMAT: Format = Format::Json; // The route's failures are still JSON.
+    type Inputs = AnyInputs;
+    type Rows = NotAFeed;
+    type Kind = AnyAnswer;
+}
+
+impl Answers for Packet {
+    fn describe(operation: &mut Operation<'_>) {
+        operation.response_body(RECEIVED, "Packet accepted", PACKET, json!({}));
+    }
+}
+# }
+```
+
 The document is built once, when the router is, so a type in it with no JSON Schema fails then,
 naming the type, and serving it costs a clone of its bytes. Distinct Rust types with the same
 name, even the same printed path from two dependency versions, get separate component schemas

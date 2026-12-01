@@ -118,8 +118,10 @@
 //! # fn main() { let _ = App::new(Routes::new()).api(api::api).router(); }
 //! ```
 //!
-//! An answer type of the app's own (a [`crate::Answer`]) implements [`Answers`] as well, usually
-//! by describing what it sends as that type does:
+//! An extractor that reads a custom media type uses [`Operation::request_body`] in its
+//! [`Argument`] impl. An answer type of the app's own (a [`crate::Answer`]) implements
+//! [`Answers`] as well, using [`Operation::response_body`] for its own status and media type
+//! or delegating when it sends what an existing answer does:
 //!
 //! ```
 //! use corten::{answer::{AnyInputs, Format, NotAFeed}, http::{IntoResponse, Response}, AnyAnswer};
@@ -316,7 +318,8 @@ use crate::{
 /// OpenAPI document implements it too, and so does a caller type (`Caller<Partner>` is described
 /// by `Partner`), with an empty impl when it adds nothing the document shows (a session, a
 /// database handle), [`Operation::api_key`] or [`Operation::bearer`] for the credential it
-/// checks, or [`Operation::header`] for another header it reads.
+/// checks, [`Operation::header`] for another header it reads, or [`Operation::request_body`]
+/// for a body of a custom media type.
 ///
 /// ```
 /// use corten::openapi::{Argument, Operation};
@@ -332,7 +335,7 @@ use crate::{
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not say how it appears in the API's OpenAPI document",
     label = "an argument of a handler in an API with openapi = ..",
-    note = "implement corten::openapi::Argument for it: an empty impl adds nothing to the document, Operation::header describes a header it reads and Operation::api_key or Operation::bearer a credential; for another crate's type, implement it for a newtype around the type"
+    note = "implement corten::openapi::Argument for it: an empty impl adds nothing to the document; Operation::request_body describes a body, Operation::header a header, and Operation::api_key or Operation::bearer a credential; for another crate's type, implement it for a newtype around the type"
 )]
 pub trait Argument {
     /// Adds what the argument reads to the operation.
@@ -340,7 +343,8 @@ pub trait Argument {
     fn describe(operation: &mut Operation<'_>) {}
 }
 
-/// How a handler's answer appears in its operation's responses.
+/// How a handler's answer appears in its operation's responses. An app's own answer can use
+/// [`Operation::response_body`] to describe what it sends.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no description in an OpenAPI document",
     label = "the answer of a handler in an API with openapi = ..",
@@ -476,8 +480,18 @@ impl Operation<'_> {
         self.own_failure.get_or_insert("application/json");
     }
 
-    fn body(&mut self, media: &str, schema: Value) {
+    /// Describes the required body an extractor reads, with its media type and an inline JSON
+    /// Schema. Call from [`Argument::describe`]. An operation has one request body; a later call
+    /// replaces it. This does not check the request or read the body.
+    pub fn request_body(&mut self, media: &str, schema: Value) {
         self.body = Some(json!({ "required": true, "content": { media: { "schema": schema } } }));
+    }
+
+    /// Describes an answer with a specific HTTP status, a media type and an inline JSON Schema.
+    /// Call from [`Answers::describe`]. A later description for the same status replaces it.
+    /// This does not change the answer sent or the API's `default` failure response.
+    pub fn response_body(&mut self, status: http::StatusCode, description: &str, media: &str, schema: Value) {
+        self.response(status.as_str(), description, Some((media, schema)));
     }
 
     fn response(&mut self, status: &str, description: &str, content: Option<(&str, Value)>) {
@@ -542,7 +556,7 @@ impl<R: crate::route::FromUrl + ?Sized> Argument for crate::Params<R> {
 impl<T: FromJsonSchema> Argument for crate::Json<T> {
     fn describe(operation: &mut Operation<'_>) {
         let schema = operation.read::<T>();
-        operation.body("application/json", schema);
+        operation.request_body("application/json", schema);
     }
 }
 
@@ -572,13 +586,13 @@ impl<T: Argument> Argument for Option<T> {
 
 impl<T> Argument for crate::Form<T> {
     fn describe(operation: &mut Operation<'_>) {
-        operation.body("application/x-www-form-urlencoded", json!({ "type": "object" }));
+        operation.request_body("application/x-www-form-urlencoded", json!({ "type": "object" }));
     }
 }
 
 impl<T> Argument for crate::Upload<T> {
     fn describe(operation: &mut Operation<'_>) {
-        operation.body("multipart/form-data", json!({ "type": "object" }));
+        operation.request_body("multipart/form-data", json!({ "type": "object" }));
     }
 }
 
@@ -587,7 +601,7 @@ macro_rules! raw_body {
     ($($ty:ty),*) => {
         $(impl Argument for $ty {
             fn describe(operation: &mut Operation<'_>) {
-                operation.body("*/*", json!({}));
+                operation.request_body("*/*", json!({}));
             }
         })*
     };
@@ -648,7 +662,7 @@ impl<T: Argument> Argument for crate::Caller<T> {
 impl<T: ToJsonSchema> Answers for crate::Json<T> {
     fn describe(operation: &mut Operation<'_>) {
         let schema = operation.written::<T>();
-        operation.response("200", "OK", Some(("application/json", schema)));
+        operation.response_body(http::StatusCode::OK, "OK", "application/json", schema);
     }
 }
 
