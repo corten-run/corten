@@ -153,7 +153,7 @@ function step(input, by, wide) {
 
 /**
  * @param {HTMLInputElement} input @param {string} value @param {boolean} wide
- * @param {boolean} [atEnd] The maximum can be between steps; approach it from above.
+ * @param {boolean} [atEnd] The maximum can be between steps.
  */
 function set(input, value, wide, atEnd = false) {
   if (input.disabled || input.readOnly) return;
@@ -162,20 +162,27 @@ function set(input, value, wide, atEnd = false) {
     const bound = whole(value);
     if (bound !== undefined) return selectWhole(input, before, whole(before), bound);
   }
-  if (atEnd) {
-    // A rejected target must not overwrite an unfinished edit in the live input.
-    const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
-    probe.value = value;
-    if (probe.validity.stepMismatch) probe.stepDown();
-    value = padded(probe.value, input.step);
-    if (probe.value !== value) probe.value = value;
-    const v = probe.validity;
-    if (!probe.value || probe.value === before || v.stepMismatch || v.rangeOverflow || v.rangeUnderflow) return;
-    input.value = probe.value;
-    return changed(input, before);
-  }
+  if (atEnd) return end(input, before, value);
   input.value = value;
   return stepped(input, before);
+}
+
+/** @param {HTMLInputElement} input @param {string} before @param {string} max */
+function end(input, before, max) {
+  // Native stepMismatch can accept a cap just above a step. Use the grid's decimal scale,
+  // rounding the cap down to that scale before choosing the last step.
+  const min = decimal.exec(input.min), step = decimal.exec(input.step);
+  if (!min || !step) return;
+  const places = Math.max(0, (min[3]?.length ?? 0) - Number(min[4] ?? 0), (step[3]?.length ?? 0) - Number(step[4] ?? 0));
+  if (places > 324) return; // smallest finite f64 has 324 decimal places
+  const lo = position(input.min, places), stride = position(input.step, places), hi = position(max, places);
+  if (!lo || lo.fraction || !stride || stride.fraction || stride.floor <= 0n || !hi || hi.floor < lo.floor) return;
+  const target = hi.floor - (hi.floor - lo.floor) % stride.floor;
+  const current = position(before, places);
+  if (current && !current.fraction && current.floor === target) return;
+  const digits = String(target < 0n ? -target : target).padStart(places + 1, "0");
+  const value = places ? digits.slice(0, -places) + "." + digits.slice(-places) : digits;
+  return select(input, before, target < 0n ? "-" + value : value);
 }
 
 /**
@@ -184,34 +191,29 @@ function set(input, value, wide, atEnd = false) {
  * @param {HTMLInputElement} input @param {string} before
  */
 function stepped(input, before) {
-  const value = input.value, next = padded(value, input.step);
-  if (next !== value) input.value = next;
-  return changed(input, before);
-}
-
-/** @param {string} value @param {string} step */
-function padded(value, step) {
+  const step = input.step, value = input.value;
   const point = step.indexOf(".");
   if (value && point !== -1 && !/e/i.test(value) && !/e/i.test(step)) {
     const dot = value.indexOf(".");
     const whole = dot === -1 ? value.length : dot;
     const width = whole + step.length - point;
-    if (value.length < width) return (dot === -1 ? value + "." : value).padEnd(width, "0");
+    if (value.length < width) input.value = (dot === -1 ? value + "." : value).padEnd(width, "0");
   }
-  return value;
+  return changed(input, before);
 }
 
-/** The integer floor and whether a decimal lies strictly above it. This is all the
- * ordering a whole-number grid needs, including for a fraction typed between steps.
- * @param {string} text */
-function position(text) {
-  const m = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
+const decimal = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
+
+/** The integer floor and whether a decimal lies strictly above it, in grid-scale units.
+ * @param {string} text @param {number} [places] */
+function position(text, places = 0) {
+  const m = decimal.exec(text);
   if (!m || !(m[2] || m[3])) return;
   const fraction = m[3] ?? "";
   const digits = (m[2] + fraction).replace(/^0+/, "");
   if (!digits) return { floor: 0n, fraction: false };
-  const end = digits.length - fraction.length + Number(m[4] ?? 0);
-  if (end > 309) return; // a finite native number has at most 309 integer digits
+  const end = digits.length - fraction.length + Number(m[4] ?? 0) + places;
+  if (end > 309 + places) return; // a finite native number has at most 309 integer digits
   if (end < 1) return { floor: m[1] ? -1n : 0n, fraction: true };
   const rest = /[1-9]/.test(digits.slice(end));
   const truncated = BigInt(m[1] + digits.slice(0, end).padEnd(end, "0"));
@@ -227,12 +229,17 @@ function whole(text) {
 /** @param {HTMLInputElement} input @param {string} before @param {bigint | undefined} current @param {bigint} target */
 function selectWhole(input, before, current, target) {
   if (current === target) return false;
+  return select(input, before, String(target));
+}
+
+/** @param {HTMLInputElement} input @param {string} before @param {string} value */
+function select(input, before, value) {
   // A number input can report an empty value while displaying an unfinished edit.
   // Test the target before writing: restoring that empty string loses the user's edit.
   const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
-  probe.value = String(target);
+  probe.value = value;
   const v = probe.validity;
-  if (v.stepMismatch || v.rangeOverflow || v.rangeUnderflow) return false;
+  if (!probe.value || v.stepMismatch || v.rangeOverflow || v.rangeUnderflow) return false;
   input.value = probe.value;
   return changed(input, before);
 }
