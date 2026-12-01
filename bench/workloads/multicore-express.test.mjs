@@ -37,15 +37,31 @@ async function checkCohort(mode) {
     `);
     const hooks = [], ownGroup = mode === "interrupt" && process.platform !== "win32";
     let trigger;
-    if (mode === "clean-shutdown" || (mode === "interrupt" && !ownGroup)) {
-      const signal = mode === "clean-shutdown" ? "SIGTERM" : "SIGINT";
+    if (mode === "clean-shutdown" || mode === "late-interrupt" || (mode === "interrupt" && !ownGroup)) {
+      const signals = mode === "clean-shutdown" ? ["SIGTERM"] : mode === "late-interrupt" ? ["SIGTERM", "SIGINT"] : ["SIGINT"];
       trigger = `let listening = 0; cluster.on("listening", () => {
-        if (++listening === 2) setImmediate(() => process.emit("${signal}"));
+        if (++listening === 2) setImmediate(() => {
+          for (const signal of ${JSON.stringify(signals)}) {
+            if (!process.emit(signal)) throw new Error("shutdown signal was not handled");
+          }
+        });
       });`;
-    } else if (mode === "crash-during-shutdown") {
+    } else if (mode === "crash-during-shutdown" || mode === "crash-during-interrupt") {
+      const signal = mode === "crash-during-shutdown" ? "SIGTERM" : "SIGINT";
       trigger = `cluster.prependOnceListener("exit", () => {
-        if (!process.emit("SIGTERM")) throw new Error("shutdown was not handled");
+        if (!process.emit("${signal}")) throw new Error("shutdown was not handled");
         console.log(JSON.stringify({ shutdownDelivered: true }));
+      });`;
+    } else if (mode === "worker-first-interrupt") {
+      trigger = `let listening = 0; cluster.on("listening", (worker) => {
+        if (++listening === 2) setImmediate(() => {
+          cluster.once("exit", (exited, code, signal) => {
+            if (exited !== worker || code !== null || signal !== "SIGINT") throw new Error("worker did not interrupt");
+            if (!process.emit("SIGINT")) throw new Error("primary did not handle interrupt");
+            console.log(JSON.stringify({ workerInterruptedFirst: true }));
+          });
+          if (!worker.process.kill("SIGINT")) throw new Error("worker did not accept interrupt");
+        });
       });`;
     }
     if (trigger) {
@@ -71,7 +87,7 @@ async function checkCohort(mode) {
       assert.equal(errors, "");
       return;
     }
-    if (mode === "interrupt") {
+    if (["interrupt", "late-interrupt", "worker-first-interrupt"].includes(mode)) {
       if (ownGroup) {
         assert.equal(child.exitCode, null);
         assert.equal(child.signalCode, null);
@@ -79,6 +95,7 @@ async function checkCohort(mode) {
       }
       assert.deepEqual(await exit, [130, null]);
       assert.equal(errors.trim(), "Express cluster interrupted");
+      if (mode === "worker-first-interrupt") assert.match(output, /"workerInterruptedFirst":true/);
       return;
     }
     const request = path => new Promise((resolve, reject) => {
@@ -99,7 +116,7 @@ async function checkCohort(mode) {
     assert.equal(served.size, 2);
     await assert.rejects(request("/exit"), { code: "ECONNRESET" });
     assert.deepEqual(await exit, [1, null]);
-    if (mode === "crash-during-shutdown") assert.match(output, /"shutdownDelivered":true/);
+    if (mode !== "crash") assert.match(output, /"shutdownDelivered":true/);
     assert.match(errors, /Express cluster worker exited/);
   } finally {
     if (child?.exitCode === null && child.signalCode === null) child.kill();
@@ -119,3 +136,9 @@ test("Express worker crash remains a failure when shutdown starts before the exi
 test("Express candidate accepts requested shutdown of the whole cohort", { timeout: 15_000 }, () => checkCohort("clean-shutdown"));
 test("Express candidate reports interruption as cancellation, not a worker crash",
   { timeout: 15_000 }, () => checkCohort("interrupt"));
+test("Express cancellation does not depend on the primary observing SIGINT first",
+  { timeout: 15_000 }, () => checkCohort("worker-first-interrupt"));
+test("Express interrupt upgrades a pending clean stop",
+  { timeout: 15_000 }, () => checkCohort("late-interrupt"));
+test("Express worker crash takes precedence over interruption",
+  { timeout: 15_000 }, () => checkCohort("crash-during-interrupt"));

@@ -13,7 +13,7 @@ cluster.setupPrimary({ exec: resolve("server.mjs"), args: [], execArgv: [] });
 
 const workers = new Set(), listening = new Set();
 const terminated = new Set(), killed = new Set();
-let stopping = false, escalation;
+let stopping = false, escalation, verdict = 0;
 const startup = setTimeout(() => stop(1, "Express cluster startup deadline expired"), 30_000);
 
 function signalWorkers(signal, sent) {
@@ -23,32 +23,29 @@ function signalWorkers(signal, sent) {
 }
 
 function stop(code, message) {
+  // A crash outranks an interruption; either outranks a clean stop. Teardown starts once.
+  if ((code === 1 && verdict !== 1) || (code === 130 && verdict === 0)) {
+    process.exitCode = verdict = code;
+    console.error(message);
+  }
   if (stopping) return;
   stopping = true;
   clearTimeout(startup);
-  process.exitCode = code;
-  if (message) console.error(message);
   if (workers.size === 0) return;
   signalWorkers("SIGTERM", terminated);
   escalation = setTimeout(() => signalWorkers("SIGKILL", killed), 2_000);
 }
 
-function fail(message) {
-  if (!stopping) stop(1, message);
-  else if (process.exitCode === 0) {
-    process.exitCode = 1;
-    console.error(message);
-  }
-}
-
-process.once("SIGTERM", () => stop(0));
-process.once("SIGINT", () => stop(130, "Express cluster interrupted"));
+const interrupt = () => stop(130, "Express cluster interrupted");
+process.on("SIGTERM", () => stop(0));
+process.on("SIGINT", interrupt);
 cluster.on("exit", (worker, code, signal) => {
   workers.delete(worker);
   const termSent = terminated.delete(worker), killSent = killed.delete(worker);
-  // A racing crash may be reaped after stop() ran. Only a matching signal we sent is expected.
-  if (!(code === null && ((signal === "SIGTERM" && termSent) || (signal === "SIGKILL" && killSent)))) {
-    fail("Express cluster worker exited");
+  // A terminal interrupt can reach the worker before the primary observes it.
+  if (code === null && signal === "SIGINT") interrupt();
+  else if (!(code === null && ((signal === "SIGTERM" && termSent) || (signal === "SIGKILL" && killSent)))) {
+    stop(1, "Express cluster worker exited");
   }
   if (workers.size === 0) clearTimeout(escalation);
 });
@@ -65,8 +62,8 @@ try {
   for (let i = 0; i < count; i++) {
     const worker = cluster.fork();
     workers.add(worker);
-    worker.on("error", () => fail("Express cluster worker could not start"));
+    worker.on("error", () => stop(1, "Express cluster worker could not start"));
   }
 } catch {
-  fail("Express cluster worker could not start");
+  stop(1, "Express cluster worker could not start");
 }
