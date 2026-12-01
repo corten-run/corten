@@ -68,7 +68,9 @@ retirement is not a network-idle promise. The observer takes a fresh resource sn
 observing detachment, and still rejects an unowned in-flight request at that boundary.
 A replacement document can commit before its HTML root exists. Cleanup reattempts that
 resource snapshot only for the expected landing document and within the original deadline.
-An unavailable root, a changed document or another evaluation fault is not a zero count.
+If the first snapshot of a script-disabled replacement has no scope, cleanup samples the
+same landing document once at load, still within that deadline. An unavailable root or scope,
+a changed document or another evaluation fault is not a zero count.
 The ledger apparatus test retains full failed cleanup snapshots in `work/diagnostics/`.
 
 The explicit development round is `wN`; official/nightly rounds are not accepted. Every

@@ -64,13 +64,15 @@ test("cleanup snapshots the retired scope after observing native detachment", { 
 test("native cleanup samples a newly committed document only when its root is ready", { timeout: 30000 }, async (t) => {
   const browser = await chromium.launch({ headless: true });
   try {
-    for (const mode of ["ready in time", "never ready", "replacement changed", "unrelated fault"]) await t.test(mode, async () => {
+    for (const mode of ["ready in time", "never ready", "replacement changed", "unrelated fault",
+      "scope ready at load", "scope missing at deadline", "scope refresh misses deadline", "scope realm changed at load", "scope refresh fault"]) await t.test(mode, async () => {
       let landing;
-      const html = '<html lang="fr"><body><article class="marketplace">Home</article></body></html>';
+      const root = '<html lang="fr"><head></head>', body = '<body><article class="marketplace">Home</article></body></html>';
+      const html = root + body, delayedScope = mode.startsWith("scope ");
       const server = createServer((req, res) => {
         res.setHeader("content-type", "text/html; charset=utf-8");
         if (req.url !== "/") { res.end('<header><a href="/">Home</a></header><article class="marketplace">Item</article>'); return; }
-        if (landing && mode === "replacement changed") { res.end(`<!doctype html>${html}`); return; }
+        if (landing && (mode === "replacement changed" || mode === "scope realm changed at load")) { res.end(`<!doctype html>${html}`); return; }
         landing = res;
         // Commit and parse only a comment, with no start tag to create an HTML root.
         res.write(`<!doctype html><!--${"x".repeat(8192)}-->`);
@@ -87,12 +89,28 @@ test("native cleanup samples a newly committed document only when its root is re
         const home = `http://127.0.0.1:${server.address().port}/`;
         await page.goto(`${home}item`);
         const resources = new ResourceAudit(page, cdp, false, lifecycle);
-        const checkpoint = resources.checkpoint.bind(resources); let landingReads = 0;
+        const checkpoint = resources.checkpoint.bind(resources); let landingReads = 0, refreshReads = 0, partial;
+        const injectFault = () => page.evaluate(() => { document.querySelector = () => { throw new Error("Unrelated resource evaluation fault"); }; });
         resources.checkpoint = async (allowRootNotReady) => {
-          if (page.url() !== home || ++landingReads !== 1) return checkpoint(allowRootNotReady);
+          if (page.url() !== home) return checkpoint(allowRootNotReady);
+          if (!allowRootNotReady) {
+            refreshReads++;
+            if (mode === "scope refresh fault") await injectFault();
+            if (mode === "scope refresh misses deadline") await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+          }
+          if (++landingReads !== 1) {
+            const sample = await checkpoint(allowRootNotReady);
+            if (delayedScope && !partial) {
+              assert.equal(sample.scope, null, "The root-only chunk must not already have a scope");
+              partial = sample;
+              if (mode === "scope realm changed at load") await page.reload();
+              else if (mode !== "scope missing at deadline") landing.end(body);
+            }
+            return sample;
+          }
           if (mode === "unrelated fault") {
             await page.waitForLoadState("load");
-            await page.evaluate(() => { document.querySelector = () => { throw new Error("Unrelated resource evaluation fault"); }; });
+            await injectFault();
             return checkpoint(allowRootNotReady);
           }
           assert.equal(await page.evaluate(() => document.documentElement === null), true);
@@ -100,15 +118,22 @@ test("native cleanup samples a newly committed document only when its root is re
           finally {
             if (mode === "ready in time") landing.end(html);
             if (mode === "replacement changed") await page.reload();
+            if (delayedScope) {
+              landing.write(root);
+              await (await page.waitForFunction(() => document.documentElement?.lang === "fr" && !document.body, null, { timeout: 1000 })).dispose();
+            }
           }
         };
-        const cleanup = await resources.cleanup({ timeoutMs: mode === "never ready" ? 750 : 3000, observationMs: 0, network, runtimeErrors: [] });
-        if (mode === "ready in time") {
+        const timeoutMs = mode === "never ready" ? 750 : mode.includes("deadline") ? 1500 : 3000;
+        const cleanup = await resources.cleanup({ timeoutMs, observationMs: 0, network, runtimeErrors: [] });
+        if (delayedScope) assert.equal(partial?.scope, null, JSON.stringify(cleanup.failures));
+        if (mode === "ready in time" || mode === "scope ready at load") {
           assert.equal(cleanup.outcome, "unsupported", JSON.stringify(cleanup.failures));
           assert.ok(landingReads >= 2);
           assert.deepEqual(cleanup.after.document, { path: "/", locale: "fr" });
-          assert.ok(cleanup.after.scope);
+          assert.ok(cleanup.after.scope, "The landing snapshot must name a concrete scope");
           assert.notEqual(cleanup.after.realm, cleanup.before.realm);
+          assert.equal(cleanup.after.scopes.find((s) => s.scope === cleanup.after.scope)?.connected, true);
           const before = lifecycle.realms.get(cleanup.before.realm), after = lifecycle.realms.get(cleanup.after.realm);
           assert.equal(before.frame, after.frame);
           assert.notEqual(before.loader, after.loader);
@@ -116,6 +141,25 @@ test("native cleanup samples a newly committed document only when its root is re
           assert.ok(Number.isFinite(cleanup.landingSettledAt));
           assert.equal(cleanup.retired.owned, null);
           assert.equal(cleanup.probe, null);
+          assert.equal(refreshReads, delayedScope ? 1 : 0);
+          if (delayedScope) {
+            const terminal = await checkpoint();
+            assert.equal(cleanup.after.realm, partial.realm);
+            assert.equal(cleanup.after.realm, terminal.realm);
+            assert.equal(cleanup.after.scope, terminal.scope);
+            assert.notEqual(cleanup.after.observer, partial.observer);
+            assert.notEqual(cleanup.after.observer, terminal.observer);
+            assert.ok(cleanup.after.at > partial.at && cleanup.after.at <= cleanup.landingSettledAt && cleanup.landingSettledAt <= terminal.at);
+            assert.ok(terminal.at - cleanup.navigation.at <= timeoutMs);
+          }
+        } else if (delayedScope) {
+          assert.equal(cleanup.outcome, "failed", `${mode} recorded ${cleanup.outcome}`);
+          assert.equal(cleanup.after.scope, null);
+          assert.equal(cleanup.landingSettledAt, undefined);
+          assert.equal(refreshReads, mode === "scope missing at deadline" ? 0 : 1);
+          assert.match(cleanup.failures.join("; "), mode === "scope missing at deadline" ? /waitForLoadState: Timeout/
+            : mode === "scope refresh misses deadline" ? /Cleanup landing exceeded the request deadline/
+            : mode === "scope realm changed at load" ? /Cleanup landing scope changed or is unavailable at load/ : /Unrelated resource evaluation fault/);
         } else {
           assert.equal(cleanup.outcome, "failed");
           assert.equal(cleanup.after, null);

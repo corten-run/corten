@@ -302,9 +302,13 @@ export class ResourceAudit {
         if (evidence.retired && evidence.before.realm !== after?.realm) {
           // Commit proves replacement, not completion of the landing document's parser work.
           await this.page.waitForLoadState("load", { timeout: Math.max(1, landingDeadline - performance.now()) });
-          if (this.javaScriptEnabled) {
+          const refreshNoJSScope = !this.javaScriptEnabled && !after.scope;
+          if (this.javaScriptEnabled || refreshNoJSScope) {
+            if (refreshNoJSScope && performance.now() >= landingDeadline) throw new Error("Cleanup landing exceeded the request deadline");
             const loaded = await this.checkpoint();
-            if (loaded.realm !== after.realm || !loaded.scope) throw new Error("Cleanup landing scope changed or is unavailable at load");
+            if (refreshNoJSScope && loaded.at > landingDeadline) throw new Error("Cleanup landing exceeded the request deadline");
+            if (loaded.realm !== after.realm || !loaded.scope || (refreshNoJSScope && loaded.document.path !== evidence.navigation.path))
+              throw new Error("Cleanup landing scope changed or is unavailable at load");
             evidence.after = loaded;
             evidence.retired = this.retired(evidence.before, loaded);
           }
