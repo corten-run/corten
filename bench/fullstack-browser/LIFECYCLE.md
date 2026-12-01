@@ -234,7 +234,8 @@ Worker and long-lived peer absence and the final upstream ledger must be proved.
 landing settlement blocks cleanup even if the summary assigns it to an earlier action.
 An aborted Fetch in the old loader is not a parser asset and still refuses
 qualification. For sealed native failure evidence, the reader can record one
-Corten same-origin Home GET that received HTTP 200 headers and was canceled
+Corten same-origin GET to the exact Home landing URL dispatched after the
+cleanup click on both clocks, which received HTTP 200 headers and was canceled
 before the observed destruction of that old realm. The request remains in the
 native and semantic ledgers; other missing request or resource evidence still
 refuses a complete failure result.

@@ -642,7 +642,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     provedActions = lateFailure ? home : canceledHome;
     const earlyFailure = (sample, boundInitial = false) => !sample
       || resourceFailure(boundInitial ? { ...sample, unattributed: {} } : sample);
-    if (earlyFailure(e.resourceBaseline) || e.steps.some((row) => [row.resourcesAtDOM, row.resources].some((sample) =>
+    if (earlyFailure(e.resourceBaseline) || canceledFailure && earlyFailure(c.before)
+      || e.steps.some((row) => [row.resourcesAtDOM, row.resources].some((sample) =>
       earlyFailure(sample, canceledFailure && provedActions.initialDocumentResources?.includes(row.action.id))))
       || e.steps.some((row) => row.lifecycleFailures.length || (row.retired?.owned
         ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !provedActions.actions.includes(row.action.id))))

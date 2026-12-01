@@ -14,8 +14,9 @@ const sameScope = (a, b) => a?.realm === b?.realm && a?.scope === b?.scope;
 
 export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
 
-function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop }, old, destroyedAt, start) {
+function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop }, old, destroyedAt, start, nativeStart, landing) {
   return old && d.frame === old.frame && d.loader === old.loader && d.type === "Fetch" && d.method === "GET" && d.path === "/"
+    && d.urlSha256 === landing.urlSha256 && d.at >= nativeStart && r?.timing?.requestTime >= nativeStart
     && d.sameDocumentOrigin === true && d.initiator?.type === "script" && d.redirectStatus === null && hop === 0 && body === null
     && r?.status === 200 && t?.event === "Network.loadingFailed" && t.errorText === "net::ERR_ABORTED"
     && t.canceled === true && t.blockedReason === null
@@ -34,7 +35,7 @@ const cortenSites = Object.entries({
   target === "document-element" ? "subscriptions" : "listeners", target, 1, column,
 ]))).sort();
 
-function verifyCortenLanding(journal, cleanup, { binding, native }) {
+function verifyCortenLanding(journal, cleanup, { binding, native }, firstAfter = null) {
   const r = cleanup.cortenRuntimeLanding, landing = cleanup.landingResources, terminal = cleanup.terminalResources;
   need(r && Object.keys(r).sort().join(",") === "context,frame,loader,observedAt,observer,realm,registrations,scope,scriptSha256,uniqueId,urlSha256"
     && typeof landing.observer === "string" && landing.observer && typeof terminal.observer === "string" && terminal.observer
@@ -62,7 +63,7 @@ function verifyCortenLanding(journal, cleanup, { binding, native }) {
   });
   same(sites.sort(), cortenSites, "Corten landing registration sites changed");
   const counts = Object.fromEntries(keys.map((key) => [key, r.registrations.filter(([kind]) => kind === key).length]));
-  for (const sample of [landing, terminal]) {
+  for (const sample of [landing, terminal, ...(firstAfter && !empty(firstAfter.unattributed) ? [firstAfter] : [])]) {
     need(Array.isArray(sample.unattributedDetails), "Corten landing registration details unavailable");
     same(sample.unattributedDetails.map(({ kind, documentTarget }) => [kind, documentTarget]),
       r.registrations.map(([kind, registration, target, type]) => [kind, [registration, target, type]]),
@@ -261,7 +262,15 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
       let canceled;
       if (observedLandingCancellation && cortenLanding && !lateHome) {
-        const candidates = native.filter((r) => canceledHomeRequest(r, proof.binding, proof.destruction.receivedAt, at));
+        // The already reconciled network supplies exactly one sample at each
+        // end; require one offset that also proves the dispatch followed the click.
+        const clocks = j.events.filter((r) => r.event === "native-clock-sample"
+          && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+        const offsetHigh = Math.min(...clocks.map((r) => r.at - r.startedAt / 1000));
+        const offsetLow = Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000));
+        need(clocks.length === 2 && offsetLow <= offsetHigh, "Retired Corten Home cancellation lacks a common native clock");
+        const candidates = native.filter((r) =>
+          canceledHomeRequest(r, proof.binding, proof.destruction.receivedAt, at, at / 1000 + offsetHigh, final.dispatch));
         need(candidates.length === 1, "One exact retired Corten Home cancellation is required");
         [canceled] = candidates;
         const semantic = requests.filter((r) => isDeepStrictEqual(semanticRequestKey(r), canceled.phaseKey));
@@ -311,13 +320,16 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       need(lateHome || network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
         "Native request dispatched after JS cleanup landing settled");
       const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
-      for (const s of [c.landingResources, c.terminalResources])
+      if (observedLandingCancellation)
+        need(c.after.observer && c.after.observer !== c.landingResources.observer && c.after.observer !== c.terminalResources.observer,
+          "Corten cleanup lacks a distinct first live resource checkpoint");
+      for (const s of [c.landingResources, c.terminalResources, ...(observedLandingCancellation ? [c.after] : [])])
         need(s.scriptExecutionEnabled === true && s.document?.path === "/" && (cortenLanding || empty(s.unattributed)) && s.unsupported?.length === 0
           && s.scopes?.length === 1 && s.scopes[0].scope === s.scope && s.scopes[0].connected === true && empty(s.scopes[0].owned),
         "Live JS landing retains resources or has unknown ownership");
       const landing = replacement({ before: c.before, after: c.after, observer: c.landingResources.observer, retirement: c.retired,
         at: c.navigation.at, end: c.landingSettledAt, path: "/", method: "GET", requests: c.requests, statuses: [200], landing: true, cortenLanding });
-      if (cortenLanding) verifyCortenLanding(j, c, landing);
+      if (cortenLanding) verifyCortenLanding(j, c, landing, observedLandingCancellation ? c.after : null);
     } else need(c?.outcome === "observed" || observedCleanupFailure && c?.outcome === "failed",
       "JS cleanup lacks a live same-document probe or a proved replacement");
     need(actions.length > 0 || cleanup, "No JS document replacement observed");

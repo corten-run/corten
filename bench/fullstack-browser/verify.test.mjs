@@ -661,6 +661,21 @@ test("an exact aborted old-loader Home Fetch remains a measured Corten failure",
     const outside = structuredClone(e);
     outside.nativeCleanup.requests = outside.nativeCleanup.requests.filter((r) => r.id !== replay.landingCancellation);
     assert.equal(replayJSReplacement(outside, profile, settings, { observedLandingCancellation: true }).outcome, "unknown");
+    const otherURL = structuredClone(e), different = sha256("different-query");
+    for (const r of otherURL.platformLifecycle.events)
+      if (r.request === old[0].dispatch.request && Object.hasOwn(r, "urlSha256")) r.urlSha256 = different;
+    for (const rows of [otherURL.requestLedger, otherURL.nativeCleanup.requests])
+      rows.find((r) => r.id === replay.landingCancellation).urlSha256 = different;
+    assert.equal(reconcileNativeNetwork(otherURL, false).outcome, "reconciled");
+    assert.match(replayJSReplacement(otherURL, profile, settings, { observedLandingCancellation: true }).reason, /one exact retired Corten Home/i);
+    const delayed = structuredClone(e);
+    const clocks = delayed.platformLifecycle.events.filter((r) => r.event === "native-clock-sample"
+      && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+    const beforeClick = delayed.nativeCleanup.navigation.at / 1000
+      + Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000)) - 0.0001;
+    delayed.platformLifecycle.events.find((r) => r.event === "Network.requestWillBeSent" && r.request === old[0].dispatch.request).at = beforeClick;
+    assert.equal(reconcileNativeNetwork(delayed, false).outcome, "reconciled");
+    assert.match(replayJSReplacement(delayed, profile, settings, { observedLandingCancellation: true }).reason, /one exact retired Corten Home/i);
     const { f } = savedDocumentFixture(t, cell, app, profile);
     const folder = mkdtempSync(join(tmpdir(), "browser-old-home-control-"));
     t.after(() => { assert.equal(dirname(resolve(folder)), resolve(tmpdir())); rmSync(folder, { recursive: true, force: true }); });
@@ -688,6 +703,15 @@ test("an exact aborted old-loader Home Fetch remains a measured Corten failure",
     const unrelated = structuredClone(unpacked);
     unrelated.evidence.gaps.push("Unrelated resource evidence missing");
     assert.equal(dispose(unrelated, proof).result.disposition, "proof-missing");
+    const detached = structuredClone(unpacked), before = detached.evidence.nativeCleanup.before;
+    before.scopes.push({ scope: `${before.realm}:7777`, connected: false,
+      owned: { ...before.scopes[0].owned, listeners: 1 } });
+    detached.evidence.cleanup.nativePageScope = structuredClone(detached.evidence.nativeCleanup);
+    assert.equal(dispose(detached, proof).result.disposition, "proof-missing");
+    const unsupported = structuredClone(unpacked);
+    unsupported.evidence.nativeCleanup.after.unsupported.push("Unknown independent resource");
+    unsupported.evidence.cleanup.nativePageScope = structuredClone(unsupported.evidence.nativeCleanup);
+    assert.equal(dispose(unsupported, proof).result.disposition, "proof-missing");
   }, { app: "corten", runtimeLanding: "abort" });
 });
 
@@ -1196,16 +1220,16 @@ function lateHomeTeardownDetach(e, reason) {
   }
 }
 
-test("sealed Chromium late Home is a complete selected failure only with the exact tail", { timeout: 1200000 }, async (t) => {
+async function sealedLandingFailure(t, { app, scenario, retirement, failure }) {
   // Real loopback/CDP, readback and typed DOM receipts. Docker wrapper events
   // are explicit synthetic controls, not evidence of a contender or host run.
   const { captureSources } = await import("../workloads/isolated/contract.mjs");
   const { captureBuildContext, captureSource, captureTools } = await import("./native-source.mjs");
   const { captureLiveInputs } = await import("./run.mjs");
   const { ExecutionLedger, participantSnapshot } = await import("./native-execution.mjs");
-  const base = mkdtempSync(join(tmpdir(), "browser-late-home-control-"));
+  const base = mkdtempSync(join(tmpdir(), "browser-landing-control-"));
   t.after(() => { assert.equal(dirname(resolve(base)), resolve(tmpdir())); rmSync(base, { recursive: true, force: true }); });
-  const store = new EvidenceStore(base), app = "react-router", profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  const store = new EvidenceStore(base), profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
   const measured = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
   const startedAt = Date.now(), summary = unavailable(), task = summary.task, binding = captureSources(measured);
   Object.assign(summary, { startedAt: new Date(startedAt).toISOString(), complete: true, failures: [] });
@@ -1217,8 +1241,8 @@ test("sealed Chromium late Home is a complete selected failure only with the exa
   summary.browser = { engine: "chromium", version: "loopback-control", playwright: tool.packages.find((p) => p.name === "playwright").version,
     executable: chromium.executablePath(), executableSha256: tool.browser.sha256, launch: { headless: true } };
   const context = captureBuildContext(store, measured, app), imageId = `sha256:${"b".repeat(64)}`, cid = "d".repeat(64);
-  const buildPath = join(repo, "bench", "fullstack", "apps", app), stamp = summary.startedAt;
-  summary.builds[app] = { image: targets[app].image, context: buildPath, dockerfile: join(buildPath, "Dockerfile"), commit: measured, dirty: false,
+  const buildPath = app === "corten" ? repo : join(repo, "bench", "fullstack", "apps", app), stamp = summary.startedAt;
+  summary.builds[app] = { image: targets[app].image, context: buildPath, dockerfile: join(buildPath, context.dockerfile), commit: measured, dirty: false,
     sourceSnapshot: sha256(JSON.stringify({ diff: "", untracked: [] })), originalImageId: imageId, passed: true, nativeContext: store.record(`build-${app}`, context) };
   summary.images[app] = { id: imageId, repoDigests: [], created: stamp, architecture: "amd64", os: "linux",
     builtCommit: measured, builtDirty: "false", imageSourceVerified: true, sourceTreeSha256: "c".repeat(64), buildContextSha256: context.body.sha256 };
@@ -1228,8 +1252,8 @@ test("sealed Chromium late Home is a complete selected failure only with the exa
     execution: null, targets: store.record("targets", targets), contexts: [], browserTerminal: null, manifest: null };
   const observation = { store, contexts: native.contexts, byContext: new Map(), byRequest: new Map(), app, case: profile.key, round: "w1", source: profile.source };
   let cell;
-  await documentFixture(profile, (raw) => { cell = raw; }, { app, observation, owner: t, lateLanding: true, afterCutoff: "crossing" });
-  assert.equal(cell.evidence.platformCleanupProof.outcome, "unknown");
+  await documentFixture(profile, (raw) => { cell = raw; }, { app, observation, owner: t, ...scenario });
+  assert.equal(cell.evidence.platformCleanupProof.outcome, retirement);
   native.browserTerminal = observation.browserTerminal;
   cell.evidence.provenance = { containerId: cid, imageId, startedAt: stamp, source: profile.source, stillSameProcess: true,
     configuration: { cpus: 1, memoryBytes: 2 ** 30, marketplaceSource: profile.source, fixtureSha256: summary.fixtureSha256 } };
@@ -1283,8 +1307,28 @@ test("sealed Chromium late Home is a complete selected failure only with the exa
   const actual = selected(result);
   assert.equal(actual?.disposition, "observed-target-failure", JSON.stringify({ invalid: result.invalid, blocked: result.blocked, cell: actual }));
   assert.equal(actual.qualificationPassed, false);
-  assert.deepEqual(actual.derived.semanticFailures, [lateHomeFailure]);
+  assert.deepEqual(actual.derived.semanticFailures, [failure]);
   assert.equal(result.selectedComplete, true);
+  return { check, selected };
+}
+
+test("sealed Chromium retired Corten Home cancellation is a complete selected failure", { timeout: 600000 }, async (t) => {
+  const { check, selected } = await sealedLandingFailure(t, {
+    app: "corten", scenario: { runtimeLanding: "abort" }, retirement: "proved", failure: oldHomeCancellation,
+  });
+  const refused = await check((e) => {
+    e.nativeCleanup.after.unsupported.push("Unknown independent resource");
+    e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
+  });
+  assert.equal(refused.selectedComplete, false);
+  assert.equal(selected(refused)?.disposition, "proof-missing");
+  assert.equal(selected(refused)?.qualificationPassed, false);
+});
+
+test("sealed Chromium late Home is a complete selected failure only with the exact tail", { timeout: 1200000 }, async (t) => {
+  const { check, selected } = await sealedLandingFailure(t, {
+    app: "react-router", scenario: { lateLanding: true, afterCutoff: "crossing" }, retirement: "unknown", failure: lateHomeFailure,
+  });
   for (const [name, change] of [
     ["unobserved child execution context", (e) => {
       const contexts = e.lateHomeTail.census.observedContexts;
