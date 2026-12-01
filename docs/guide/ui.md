@@ -42,10 +42,10 @@ The step buttons and Page Up and Down can add trailing zeroes, but do not round
 away digits. For example, from a minimum of 0.5 with a step of 1, the increase
 button keeps the browser's 1.5 instead of rounding it to 2.
 
-The first render uses the minimum's extra decimal places when that keeps a stored
-value on its grid. A field with minimum 0.5 and step 1 can start at 1.5 and be
-submitted unchanged without JavaScript. Text from a rejected submission is still
-shown as sent.
+The first render can use the minimum's extra decimal places when it finds a point
+within the drawn bounds that reads as the stored value. A field with minimum 0.5
+and step 1 can start at 1.5 and be submitted unchanged without JavaScript. Text
+from a rejected submission is still shown as sent.
 
 For an integer field, End goes to the last whole step from the minimum. On an integer
 grid whose step or either endpoint falls outside JavaScript's safe integer range,

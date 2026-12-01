@@ -1,0 +1,56 @@
+//! A native form for smoke testing stepped float prefills through the typed handler.
+use corten::{http::StatusCode, prelude::*};
+use corten_ui::{Number, NumberField};
+
+#[derive(Fields)]
+pub(super) struct Values {
+    measure: Entry<f64>,
+    gauge: Entry<f32>,
+}
+
+#[derive(Id)]
+struct MeasureId;
+#[derive(Id)]
+struct GaugeId;
+
+const MEASURE: Bounds<f64> = Bounds::new(0.5, 10.0).step(1.0);
+const GAUGE: Bounds<f32> = Bounds::new(0.025, 2e6).step(0.12);
+const MEASURE_VALUE: f64 = 1.5;
+const GAUGE_VALUE: f32 = 1_000_000.0 + 0.125;
+
+pub(super) async fn page(req: Req) -> HtmlResult {
+    let f = Values::FIELDS;
+    let measure =
+        Number { value: MEASURE_VALUE.into(), ..Number::new(MeasureId, f.measure, MEASURE, "Less measure", "More measure") };
+    let gauge = Number { value: GAUGE_VALUE.into(), ..Number::new(GaugeId, f.gauge, GAUGE, "Lower gauge", "Raise gauge") };
+    req.page(html! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <title>"Stepped float prefills"</title>
+                <Corten />
+            </head>
+            <body>
+                <main>
+                    <form method="post" action={crate::app::url::NumberPrefills}>
+                        <label for={MeasureId}>"Measure"</label>
+                        <NumberField field={&measure} />
+                        <label for={GaugeId}>"Gauge"</label>
+                        <NumberField field={&gauge} />
+                        <button>"Submit"</button>
+                    </form>
+                </main>
+            </body>
+        </html>
+    })
+}
+
+pub(super) async fn submit(Form(values): Form<Values>) -> Result<&'static str, corten::Error> {
+    if MEASURE.read(&values.measure).is_some_and(|v| v.to_bits() == MEASURE_VALUE.to_bits())
+        && GAUGE.read(&values.gauge).is_some_and(|v| v.to_bits() == GAUGE_VALUE.to_bits())
+    {
+        Ok("Stored values submitted")
+    } else {
+        Err(corten::Error::new("Expected both stored values").with_status(StatusCode::UNPROCESSABLE_ENTITY))
+    }
+}

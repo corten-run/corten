@@ -557,16 +557,8 @@ macro_rules! float {
                 // The nearest step exactly, in decimal, where the digits line up in an `i128`;
                 // else estimated in f64, whose error grows with the number of steps, so this path
                 // mostly refuses: no step near the estimate reads as the value.
-                let near = match value.steps_from(from_at, step_at) {
-                    Some(near) => near,
-                    None => {
-                        let near = ((self as f64 - from as f64) / step as f64).round();
-                        if near.is_nan() || near.abs() >= 1e30 {
-                            return false;
-                        }
-                        near as i128
-                    }
-                };
+                let Some(near) = value.steps_from(from_at, step_at)
+                    .or_else(|| estimate_step_index(self as f64, from as f64, step as f64)) else { return false };
                 let (from, step) = (from_at, step_at);
                 [near - 1, near, near + 1].into_iter().any(|k| {
                     let mut text = Buf { bytes: [0; 64], len: 0 };
@@ -616,7 +608,8 @@ macro_rules! float {
                             if let Some(text) = estimate {
                                 return Some(text);
                             }
-                            let near = Decimal::of(self)?.steps_from(from, gap)?;
+                            let near = Decimal::of(self)?.steps_from(from, gap)
+                                .or_else(|| estimate_step_index(self as f64, min as f64, step as f64))?;
                             let text = [near, near.checked_sub(1)?, near.checked_add(1)?].into_iter().find_map(witness)?;
                             (!check_handler || self.on_step(min, step)).then_some(text)
                         })();
@@ -645,6 +638,15 @@ struct Decimal {
 
 fn fraction_places(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
+}
+
+fn estimate_step_index(value: f64, from: f64, step: f64) -> Option<i128> {
+    let near = ((value - from) / step).round();
+    if near.abs() < 1e30 {
+        Some(near as i128)
+    } else {
+        None
+    }
 }
 
 /// Propose an index whose decimal spelling must still read back to the same bits.
@@ -1092,6 +1094,20 @@ mod tests {
         bounds.input_value(&Entry::from(cap)).write_attr(" value", &mut out);
         bounds.input_value(&Entry::typed("001.2500")).write_attr(" value", &mut out);
         assert_eq!(out, r#" value="1000000" value="001.2500""#);
+    }
+
+    #[test]
+    fn a_prefill_can_find_a_point_when_the_stored_f64_does_not_align_in_i128() {
+        let value = "17.014118346046924".parse::<f64>().unwrap();
+        let bounds = Bounds::new(1e-37, 20.0).step(1e-15);
+        let from = Decimal::of(1e-37f64).unwrap();
+        let gap = Decimal::of(1e-15f64).unwrap();
+        assert!(Decimal::of(value).unwrap().steps_from(from, gap).is_none());
+        let shown = "170141183460469230000000000000000000001e-37";
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, format!(r#" value="{shown}""#));
+        assert_eq!(bounds.read(&Entry::typed(shown)).unwrap().to_bits(), value.to_bits());
     }
 
     #[test]
