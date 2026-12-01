@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
-import { responseDateHash } from "./cancellations.mjs";
+import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -220,7 +220,7 @@ function redirectTerminal(prior, continuation, identities) {
   return { event: "native-redirect", status: r.status, receivedAt: continuation.receivedAt, at: continuation.at, response: structuredClone(r) };
 }
 
-function networkCoverage(journal, requests, sockets = []) {
+function networkCoverage(journal, requests, sockets = [], routeReads = []) {
   const reasons = [], events = journal.events, b = journal.boundaries ?? {};
   const text = (value) => typeof value === "string" && value.length > 0;
   const path = (value) => text(value) && value.startsWith("/");
@@ -284,25 +284,91 @@ function networkCoverage(journal, requests, sockets = []) {
     if (matches.length !== 1 || !matches[0].response || matches[0].terminal?.event !== "Network.loadingFinished"
       || matches[0].response.receivedAt > commit.receivedAt) reasons.push(`Committed HTTP loader ${commit.loader} lacks matched document/request/response/terminal receipts`);
   }
-  for (const { dispatch: d, terminal: t } of requests.filter((r) => r.dispatch.type === "Document" && r.terminal?.event === "Network.loadingFinished")) {
+  const finishedDocuments = requests.filter((r) => r.dispatch.type === "Document" && r.terminal?.event === "Network.loadingFinished");
+  for (const { dispatch: d, terminal: t } of finishedDocuments) {
     const matches = commits.filter((c) => c.frame === d.frame && c.loader === d.loader && c.scheme === d.scheme && c.path === d.path
       && c.receivedAt >= d.receivedAt && c.receivedAt <= t.receivedAt);
     if (matches.length !== 1) reasons.push(`HTTP document ${d.request} lacks a unique matched native commit`);
     if (!Array.isArray(journal.documents) || !journal.documents.some((doc) => doc?.frame === d.frame && doc.loader === d.loader && finite(doc.observedAt)
       && doc.observedAt >= matches[0]?.receivedAt && doc.observedAt <= b.endedAt)) reasons.push(`HTTP document ${d.request} lacks an observed parser inventory`);
   }
+  // A parser read can observe a new live URL in the existing Document. Keep
+  // its committed origin and prove the change separately from any new loader.
+  const previous = new Map(), inventories = new Set();
+  const namespaces = events.filter((e) => e.event === "native-network-observer");
+  const namespace = namespaces[0];
+  function routeRead(prior, doc, binding) {
+    const { doc: before, document } = prior;
+    const { dispatch: origin } = document;
+    if (journal.contextConfiguration?.javaScriptEnabled !== true || journal.coverage?.runtime !== true
+      || !Array.isArray(journal.observationFailures) || journal.observationFailures.length
+      || !events.some((e) => e.event === "domain-enabled" && e.domain === "Runtime" && e.receivedAt <= b.startedAt)
+      || doc.frame !== journal.target?.target || doc.frame !== before.frame || doc.loader !== before.loader
+      || doc.realm !== before.realm || doc.identityObservation.uniqueId !== before.identityObservation.uniqueId
+      || namespaces.length !== 1 || namespace.targetId !== doc.frame || namespace.namespaceKind !== "observer-assigned"
+      || !text(namespace.observerSession) || namespace.receivedAt > b.startedAt) return null;
+    const created = events.filter((e) => e.event === "Runtime.executionContextCreated" && e.default === true
+      && e.context === binding.context && e.uniqueId === binding.uniqueId && e.frame === doc.frame);
+    if (created.length !== 1 || !Number.isInteger(binding.context) || !finite(binding.observedAt)
+      || created[0].receivedAt > binding.observedAt || binding.observedAt > before.observedAt
+      || events.some((e) => e.receivedAt >= created[0].receivedAt && e.receivedAt <= doc.identityObservation.finishedAt && e !== created[0]
+        && (["Page.frameNavigated", "Page.frameDetached"].includes(e.event) && e.frame === doc.frame
+          || e.event === "Runtime.executionContextCreated" && (e.context === binding.context || e.default === true && e.frame === doc.frame)
+          || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId)
+          || e.event === "Runtime.executionContextsCleared"))) return null;
+    const candidates = requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
+      && d.urlSha256 === doc.identityObservation.documentSha256 && d.receivedAt >= before.identityObservation.finishedAt
+      && d.receivedAt <= doc.observedAt);
+    if (candidates.length !== 1) return null;
+    const request = candidates[0], { dispatch: d, response: r, terminal: t } = request;
+    if (d.type !== "Fetch" || d.method !== "GET" || d.redirectStatus !== null || d.path !== doc.path || d.scheme !== origin.scheme
+      || d.sameDocumentOrigin !== true || d.document?.urlSha256 !== before.identityObservation.documentSha256
+      || d.document?.scheme !== origin.scheme || d.document?.path !== before.path
+      || r?.status !== 200 || typeof r.mime !== "string" || !/^text\/html(?:\s*;|$)/i.test(r.mime) || t?.event !== "Network.loadingFinished"
+      || requests.filter(({ dispatch }) => dispatch.request === d.request).length !== 1) return null;
+    const stack = events.filter((e) => e.event === "Network.requestWillBeSentExtraInfo" && e.request === d.request);
+    const bodies = events.filter((e) => ["native-response-body", "native-document-body"].includes(e.event) && e.request === d.request);
+    const body = bodies[0];
+    if (stack.length !== 1 || !withinNativeClock(stack[0]) || stack[0].at !== r.timing?.requestTime
+      || bodies.length !== 1 || body.event !== "native-response-body" || body.originId !== nativeOriginId(namespace, d, 0)
+      || body.observerSession !== namespace.observerSession || body.targetId !== namespace.targetId || body.hop !== 0
+      || body.dispatchAt !== d.at || body.frame !== d.frame || body.loader !== d.loader || body.urlSha256 !== d.urlSha256
+      || body.method !== d.method || body.status !== r.status || !hash(body.bodySha256)
+      || !Number.isSafeInteger(body.bytes) || body.bytes <= 0 || body.bytes > 16 * 1024 ** 2
+      || ![body.queuedAt, body.startedAt, body.receivedAt].every(finite)
+      || !(t.receivedAt <= body.queuedAt && body.queuedAt <= body.startedAt && body.startedAt <= body.receivedAt
+        && body.receivedAt <= doc.observedAt && body.receivedAt - body.queuedAt <= 1000)) return null;
+    return { before, doc, document, request };
+  }
   if (!Array.isArray(journal.documents)) reasons.push("Native parser inventory unavailable");
   else for (const doc of journal.documents) {
     if (![doc?.observer, doc?.realm, doc?.scope, doc?.frame, doc?.loader].every(text) || !path(doc?.path) || !finite(doc?.observedAt)
       || doc.observedAt < b.startedAt || doc.observedAt > b.endedAt || typeof doc.hasMetaCsp !== "boolean"
       || !Array.isArray(doc.assets) || !Array.isArray(doc.preloads)) { reasons.push("Incomplete native parser inventory fields"); continue; }
-    if (commits.filter((c) => c.frame === doc.frame && c.loader === doc.loader && c.path === doc.path && c.receivedAt <= doc.observedAt).length !== 1) reasons.push("Parser inventory lacks a unique matched native HTTP commit");
+    const matched = commits.filter((c) => c.frame === doc.frame && c.loader === doc.loader && c.path === doc.path && c.receivedAt <= doc.observedAt);
     const identity = doc.identityObservation;
-    if (!identity || !text(identity.uniqueId) || !hash(identity.documentSha256) || !finite(identity.startedAt) || !finite(identity.finishedAt)
-      || identity.startedAt < doc.observedAt || identity.finishedAt < identity.startedAt || identity.finishedAt > b.endedAt
-      || !Array.isArray(journal.realms) || !journal.realms.some((r) => r?.realm === doc.realm && r.uniqueId === identity.uniqueId && r.frame === doc.frame && r.loader === doc.loader)
-      || !requests.some(({ dispatch: d, terminal: t }) => d.type === "Document" && d.frame === doc.frame && d.loader === doc.loader
-        && d.urlSha256 === identity.documentSha256 && t?.event === "Network.loadingFinished")) reasons.push("Parser URL identity observation unavailable or unmatched");
+    const bindings = Array.isArray(journal.realms) ? journal.realms.filter((r) => r?.realm === doc.realm) : [];
+    const binding = bindings[0];
+    const bound = identity && text(identity.uniqueId) && hash(identity.documentSha256) && finite(identity.startedAt) && finite(identity.finishedAt)
+      && doc.observedAt <= identity.startedAt && identity.startedAt <= identity.finishedAt && identity.finishedAt <= b.endedAt
+      && bindings.length === 1 && binding.uniqueId === identity.uniqueId && binding.frame === doc.frame && binding.loader === doc.loader;
+    const documents = bound ? finishedDocuments.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
+      && d.path === doc.path && d.urlSha256 === identity.documentSha256) : [];
+    const prior = previous.get(doc.frame), document = documents[0];
+    if (matched.length === 1 && documents.length === 1
+      && (!prior || prior.document !== document || prior.doc.identityObservation.documentSha256 === identity.documentSha256)) {
+      inventories.add(document);
+      previous.set(doc.frame, { doc, document });
+    } else if (bound && prior) {
+      const route = routeRead(prior, doc, binding);
+      if (route) {
+        routeReads.push(route);
+        previous.set(doc.frame, { doc, document: prior.document });
+      } else reasons.push("Parser URL identity observation unavailable or unmatched");
+    } else {
+      if (matched.length !== 1) reasons.push("Parser inventory lacks a unique matched native HTTP commit");
+      reasons.push("Parser URL identity observation unavailable or unmatched");
+    }
     if (doc.preloads.some((p) => !p || typeof p.rel !== "string" || typeof p.as !== "string" || !path(p.path) || typeof p.sameOrigin !== "boolean")) reasons.push("Incomplete native preload declaration fields");
     const declarations = [
       ...doc.assets.map((a) => ({ ...a, valid: a && ["Stylesheet", "Image"].includes(a.type) })),
@@ -314,6 +380,7 @@ function networkCoverage(journal, requests, sockets = []) {
         && d.urlSha256 === a.urlSha256 && d.receivedAt <= doc.observedAt)) reasons.push(`Observed parser asset ${a.path} lacks a matched native dispatch`);
     }
   }
+  if (finishedDocuments.some((r) => !inventories.has(r))) reasons.push("Completed native Document lacks its own parser URL inventory");
   return reasons;
 }
 
@@ -326,9 +393,9 @@ export function replacedRealm(before, after) {
 // Reuse the native redirect/clock/commit coverage rules without interpreting
 // JavaScript or assigning a Playwright request to a native dispatch.
 export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
-  const requests = [], reasons = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
+  const requests = [], reasons = [], routeReads = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
   if (!Array.isArray(events) || !b || ![b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt].every((v, i, all) => Number.isFinite(v) && v >= 0 && (!i || all[i - 1] <= v)))
-    return { requests, reasons: ["Native network journal/window unavailable"] };
+    return { requests, routeReads, reasons: ["Native network journal/window unavailable"] };
   const identities = redirectDispatchIdentities(events);
   for (const e of events) {
     if (e.event === "Network.requestWillBeSent" && ["http:", "https:"].includes(e.scheme)) {
@@ -373,8 +440,8 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
         || requestTime !== undefined && requestTime !== e.at) reasons.push("Native/network-stack dispatch clock identity differs");
     });
   }
-  reasons.push(...networkCoverage(journal, requests));
-  return { requests, reasons: [...new Set(reasons)] };
+  reasons.push(...networkCoverage(journal, requests, [], routeReads));
+  return { requests, routeReads, reasons: [...new Set(reasons)] };
 }
 
 // This proof is deliberately separate from the shared DOM/event-probe oracle.
