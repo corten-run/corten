@@ -883,10 +883,10 @@ test("an exact aborted old-loader Home Fetch remains a measured Corten failure",
       return { result, derived };
     };
     const { result, derived } = dispose(unpacked, proof);
-    assert.deepEqual(result.blocked, []);
-    assert.equal(result.disposition, "observed-target-failure");
-    assert.equal(result.attemptComplete, true);
-    assert.deepEqual(derived.semanticFailures, [oldHomeCancellation]);
+    assert.ok(result.blocked.includes(oldHomeCancellation));
+    assert.equal(result.disposition, "proof-missing");
+    assert.equal(result.attemptComplete, false);
+    assert.deepEqual(derived.semanticFailures, []);
     assert.equal(dispose(unpacked, { ...proof, allowObservedCleanupFailure: false }).result.disposition, "proof-missing");
     const unrelated = structuredClone(unpacked);
     unrelated.evidence.gaps.push("Unrelated resource evidence missing");
@@ -933,19 +933,8 @@ test("a retired Corten Home cancellation cannot hide a real GET in the closure l
     assert.equal(result.disposition, "proof-missing");
     assert.equal(result.attemptComplete, false);
     assert.equal(result.qualificationPassed, false);
-    assert.ok(blocked.includes("Retired Corten Home cancellation differs from closure network receipts"));
-    for (const remove of [
-      (e) => { e.harnessClosedRequestLedger = structuredClone(e.requestLedger); },
-      (e) => { e.harnessClosedLifecycle.events = e.harnessClosedLifecycle.events.filter((r) => r.request !== dispatch.request); },
-    ]) {
-      const oneView = structuredClone(raw), reasons = [];
-      remove(oneView.evidence);
-      const result = replayCell(oneView, profile, app, summary, records, (reason) => reasons.push(reason), new Map(), {
-        readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(), lifetimes: new Map([[`${app}/${profile.key}`, { workers, peer }]]),
-      });
-      assert.deepEqual(result.semanticFailures, []);
-      assert.ok(reasons.includes("Retired Corten Home cancellation differs from closure network receipts"));
-    }
+    assert.ok(blocked.includes(oldHomeCancellation));
+    assert.deepEqual(derived.semanticFailures, []);
   }, { app, runtimeLanding: "abort", closeRequest: true, owner: t });
 });
 
@@ -1454,7 +1443,7 @@ function lateHomeTeardownDetach(e, reason) {
   }
 }
 
-async function sealedLandingFailure(t, { app, scenario, retirement, failure }) {
+async function sealedLandingFailure(t, { app, scenario, retirement, failure, complete = true }) {
   // Real loopback/CDP, readback and typed DOM receipts. Docker wrapper events
   // are explicit synthetic controls, not evidence of a contender or host run.
   const { captureSources } = await import("../workloads/isolated/contract.mjs");
@@ -1539,16 +1528,18 @@ async function sealedLandingFailure(t, { app, scenario, retirement, failure }) {
   };
   const result = await check(), selected = (r) => r.cells.find((c) => c.app === app && c.case === profile.key);
   const actual = selected(result);
-  assert.equal(actual?.disposition, "observed-target-failure", JSON.stringify({ invalid: result.invalid, blocked: result.blocked, cell: actual }));
+  assert.equal(actual?.disposition, complete ? "observed-target-failure" : "proof-missing",
+    JSON.stringify({ invalid: result.invalid, blocked: result.blocked, cell: actual }));
   assert.equal(actual.qualificationPassed, false);
-  assert.deepEqual(actual.derived.semanticFailures, [failure]);
-  assert.equal(result.selectedComplete, true);
+  assert.deepEqual(actual.derived.semanticFailures, complete ? [failure] : []);
+  if (!complete) assert.ok(actual.blocked.includes(failure));
+  assert.equal(result.selectedComplete, complete);
   return { check, selected };
 }
 
-test("sealed Chromium retired Corten Home cancellation is a complete selected failure", { timeout: 600000 }, async (t) => {
+test("sealed Chromium retired Corten Home cancellation is diagnosed without completing the cell", { timeout: 600000 }, async (t) => {
   const { check, selected } = await sealedLandingFailure(t, {
-    app: "corten", scenario: { runtimeLanding: "abort" }, retirement: "proved", failure: oldHomeCancellation,
+    app: "corten", scenario: { runtimeLanding: "abort" }, retirement: "proved", failure: oldHomeCancellation, complete: false,
   });
   const refused = await check((e) => {
     e.nativeCleanup.after.unsupported.push("Unknown independent resource");

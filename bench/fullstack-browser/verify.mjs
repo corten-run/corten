@@ -637,15 +637,11 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   const lateFailure = home?.outcome === "proved" && home.cleanup;
   const canceledHome = observedLandingFailure && app === "corten" && !e.lateHomeTail
     && replayJSReplacement(e, profile, settings, { observedLandingCancellation: true });
-  const observedCancellation = canceledHome?.outcome === "proved" && canceledHome.cleanup && Boolean(canceledHome.landingCancellation);
-  // The native prefix is checked by observationTiming. Teardown may add lifecycle
-  // events, but neither observer can add or change network work after the cutoff.
-  const canceledFailure = observedCancellation && isDeepStrictEqual(e.requestLedger, e.harnessClosedRequestLedger)
-    && e.harnessClosedLifecycle?.events.slice(e.platformLifecycle.events.length).every(({ event }) =>
-      text(event) && !event.startsWith("Network.") && event !== "native-response-body" && event !== "native-document-body") === true;
-  if (observedCancellation && !canceledFailure) block("Retired Corten Home cancellation differs from closure network receipts");
-  if (lateFailure || canceledFailure) {
-    provedActions = lateFailure ? home : canceledHome;
+  // These receipts prove the cancellation, not that it was the only failure
+  // through context close. Keep the diagnosis without completing the cell.
+  if (canceledHome?.outcome === "proved" && canceledHome.cleanup && canceledHome.landingCancellation) block(oldHomeCancellation);
+  if (lateFailure) {
+    provedActions = home;
     const earlyFailure = (sample, documentBound = false) => !sample
       || resourceFailure(documentBound ? { ...sample, unattributed: {} } : sample);
     if (earlyFailure(e.resourceBaseline) || earlyFailure(c.before, Boolean(provedActions.cortenDocumentResources))
@@ -670,7 +666,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (retainedFailure && jsNavigation?.outcome === "unknown")
     provedActions = replayJSReplacement(e, profile, settings, { observedCleanupFailure: true });
   if (jsNavigation && provedActions.outcome !== "proved") block(`Native JS document replacement unproved: ${jsNavigation.reason}`);
-  if ((!replaced && !retainedFailure && !lateFailure && !canceledFailure && (c?.outcome !== "observed" || !c?.probe || !c?.dom)) || e.cleanup?.contextClosed !== true)
+  if ((!replaced && !retainedFailure && !lateFailure && (c?.outcome !== "observed" || !c?.probe || !c?.dom)) || e.cleanup?.contextClosed !== true)
     block("Native closed-scope DOM/probe cleanup proof unavailable");
   if (c?.outcome === "observed") {
     need(c.probe && c.dom && c.retired?.probeAvailable && c.retired.owned, "Claimed native cleanup lacks fresh observations");
@@ -690,7 +686,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   else need(finite(e.requestLedgerEndedAt) && e.requestLedgerEndedAt >= latestObservation, "Final browser request boundary predates retained observations or is malformed");
   if (e.requestReconciliation !== undefined) same(e.requestReconciliation, requestProof, "Stored final request reconciliation differs from raw ledger");
   else block("Final request reconciliation not retained by producer");
-  if (!lateFailure && !canceledFailure && requestProof.outcome !== "reconciled") block(`Final request coverage unknown: ${requestProof.reasons.join("; ")}`);
+  if (!lateFailure && requestProof.outcome !== "reconciled") block(`Final request coverage unknown: ${requestProof.reasons.join("; ")}`);
   const upstream = reconcileUpstream(e.upstreamLedger, { source: profile.source, actions: profile.steps.map((s) => s.id),
     steps: profile.steps.map((action) => ({ action, requests: e.steps.find((s) => s.action.id === action.id)?.requests ?? [] })), observationMs: settings.observationMs });
   if (e.upstreamLedger !== undefined) {
@@ -753,8 +749,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   // Runner can downgrade a captured case when clean image labels are unavailable.
   same(cell.qualificationPassed, qualified && image?.imageSourceVerified === true, "Cell qualification flag differs from raw outcome/image");
   const explained = new Set();
-  if (lateFailure || canceledFailure) {
-    semanticFailures.push(lateFailure ? lateHomeFailure : oldHomeCancellation);
+  if (lateFailure) {
+    semanticFailures.push(lateHomeFailure);
     for (const reason of [...c.failures, ...requestProof.reasons, jsNavigation.reason]) explained.add(reason);
     for (const row of e.steps) if (row.retired?.owned === null && provedActions.actions.includes(row.action.id)) explained.add(row.retired.reason);
     if (e.steps.every((row) => !Object.values(row.resources?.unattributed ?? {}).some(Boolean)
@@ -771,7 +767,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   }
   if (e.gaps.some((gap) => !explained.has(gap)) || e.failures.length && (!nativeProof || !semanticFailures.length))
     block("Native case retains failures or evidence gaps");
-  return { requestOutcome: lateFailure || canceledFailure ? "reconciled" : requestProof.outcome, upstreamOutcome: upstream.outcome, retirement: retirement.map((r) => ({ action: r.action, outcome: r.proof.outcome })), noJS: noJS?.outcome ?? null,
+  return { requestOutcome: lateFailure ? "reconciled" : requestProof.outcome, upstreamOutcome: upstream.outcome, retirement: retirement.map((r) => ({ action: r.action, outcome: r.proof.outcome })), noJS: noJS?.outcome ?? null,
     ...(nativeProof ? { semanticFailures, completeActions: e.steps.length === profile.steps.length } : {}) };
 }
 

@@ -264,8 +264,10 @@ finds the timer gone within the action deadline. Every
 previously observed Marketplace scope must remain in that realm's census, and replaced
 roots must own nothing. It also checks the last checkpoint against pre-cleanup
 before requiring the normal native document retirement proof. Only this exact Corten
-proof can account for earlier unowned resources in a failed Home replay. An aborted
-Home request or a proved late Home dispatch remains a target failure, not a passing comparison.
+proof can account for earlier unowned resources in a failed Home replay. A proved
+aborted Home request is reported as a diagnostic, but does not establish a complete
+attempt through context close. A fully proved late Home dispatch remains a target
+failure, not a passing comparison.
 
 ## No-JS request boundary
 
