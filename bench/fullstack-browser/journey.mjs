@@ -6,7 +6,7 @@ import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract
 import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { accountsForActionResources, cleanupObserved, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -251,12 +251,19 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           else row.failures.push(row.readback.reason);
         } catch (e) { row.readback = e.readback ?? { outcome: "failed", reason: e.message, alerts: null }; row.failures.push(e.message); }
       }
+      if (traceCortenLanding && row.resourcesAtDOM?.unattributedDetails?.length) {
+        row.cortenRuntimeAtDOM = await lifecycle.cortenResourceReceipt(row.resourcesAtDOM);
+        const releaseAt = previousResources?.realm === row.resourcesAtDOM.realm
+          && cortenHoverReleaseAt(row.resourcesAtDOM, row.cortenRuntimeAtDOM);
+        // Timing and the DOM observation are already saved; only the resource
+        // read observes the known clock out to its full dwell, once.
+        if (releaseAt && releaseAt < deadline && performance.now() < releaseAt)
+          await new Promise((resolve) => setTimeout(resolve, Math.ceil(releaseAt - performance.now())));
+      }
       row.resources = await resources.checkpoint();
       lifecycle.recordDocument(row.dom, row.resources);
       if (traceCortenLanding && row.resources.unattributedDetails?.length)
         row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
-      if (traceCortenLanding && row.resourcesAtDOM?.unattributedDetails?.length)
-        row.cortenRuntimeAtDOM = await lifecycle.cortenResourceReceipt(row.resourcesAtDOM);
       row.retired = resources.retired(previousResources, row.resources);
       if (previousResources && previousResources.realm !== row.resources.realm) {
         row.platformRetirement = { realm: previousResources.realm, retiredAt: at };

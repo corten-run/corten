@@ -30,6 +30,13 @@ function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop 
 // Native (zero-based) call sites of the stable registrations in this exact
 // Corten runtime body. A new body is unknown until its own sites are reviewed.
 const cortenRuntime = "19a43248ac957f76dd079890d9f32fe67960f5422217a9b6d4a1008f0953c22f";
+const cortenHoverClock = ([kind, , , target, line, column]) =>
+  kind === "timers" && target === "one-shot-clock" && line === 1 && column === 32344;
+export function cortenHoverReleaseAt(sample, receipt) {
+  if (receipt?.scriptSha256 === cortenRuntime && sample.unattributed.timers === 1
+    && receipt.registrations.filter(([kind]) => kind === "timers").length === 1
+    && receipt.registrations.some(cortenHoverClock)) return sample.at + 65;
+}
 const cortenSites = Object.entries({
   document: [2162, 2796, 26170, 32289, 32387, 32448, 38174, 38174],
   window: [39623, 45219, 45249],
@@ -299,7 +306,7 @@ export function replayCortenActionResources(journal, cleanup, rows, network, act
               && (!historyIds.has(target) || historyIds.get(target) === id), "Unmatched Corten history listener");
             historyTargets.add(target); history.set(id, target); historyIds.set(target, id);
           } else if (type === "one-shot-clock") {
-            need(atDOM && !newRealm && kind === "timers" && line === 1 && column === 32344 && ++timer === 1
+            need(atDOM && !newRealm && cortenHoverClock(entry) && ++timer === 1
               && !past.has(id) && !timeouts.has(target), "Unmatched or retained Corten hover timer");
             past.add(id); timeouts.add(target);
           } else fixed.push(entry);

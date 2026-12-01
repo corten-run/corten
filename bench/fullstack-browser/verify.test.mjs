@@ -244,10 +244,11 @@ test("production saved replay closes sealed cell roots and unbound DOM transcrip
 });
 
 async function documentFixture(profile, check, {
-  app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false, owner, observation, runtimeLanding = null,
+  app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false, owner, observation, runtimeLanding = null, runtimeActions = false,
 } = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
   const runtime = runtimeLanding && readFileSync(join(repo, "crates/corten/js/dist/corten.js"));
+  const runtimeTags = '<meta name="corten-scripts" content="/assets/"><meta name="corten-shell" content="fixture"><script type="module" src="/runtime.js"></script>';
   const assets = '<link rel="stylesheet" href="/fixture.css">'
     + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>'
       : app === "corten" ? '<script type="application/json">{"corten":{}}</script>' : '<script>window.__reactRouter = {};</script>')
@@ -310,8 +311,8 @@ async function documentFixture(profile, check, {
     let session = sessions.get(cookie);
     if (url.pathname === "/api/alerts") return send(200, "application/json", JSON.stringify(session?.alerts ?? []));
     if (!record) {
-      const homeRuntime = runtime && url.pathname === "/" ? '<meta name="corten-scripts" content="/assets/"><meta name="corten-shell" content="fixture"><script type="module" src="/runtime.js"></script>' : "";
-      return send(url.pathname === "/" ? 200 : 404, "text/html", `<!doctype html><head>${assets}${homeRuntime}</head><body><h1>${url.pathname === "/" ? "Landing" : "Not found"}</h1></body>`);
+      const pageRuntime = runtime && (url.pathname === "/" || runtimeActions) ? runtimeTags : "";
+      return send(url.pathname === "/" ? 200 : 404, "text/html", `<!doctype html><head>${assets}${pageRuntime}</head><body><h1>${url.pathname === "/" ? "Landing" : "Not found"}</h1></body>`);
     }
     if (!session) {
       const id = randomUUID();
@@ -337,6 +338,8 @@ async function documentFixture(profile, check, {
     const query = url.searchParams;
     let html = referenceHtml(record, profile.locale, { seller: query.get("seller") ?? "", sort: query.get("sort") ?? "asc",
       all: query.get("offers") === "all", message });
+    if (runtimeActions && query.has("seller") && query.get("sort") !== "desc")
+      html = html.replace('<article class="marketplace">', '<article class="marketplace" data-filter-result>');
     if (profile.js && req.method === "GET" && !query.has("seller") && !message)
       html = html.replace('method="get"', 'method="get" onsubmit="window.filter(this);return false"');
     const initial = profile.fixtureDocumentResources && !session.documentResources && req.method === "GET" && url.pathname === profile.steps[0].path && !url.search;
@@ -357,7 +360,9 @@ async function documentFixture(profile, check, {
         location.assign("/");
       };
     </script>` : "";
-    send(status, "text/html", html.replace(/<base [^>]+>/, assets).replace("<body>", '<body><header><a href="/">Away</a></header>')
+    send(status, "text/html", html.replace(/<base [^>]+>/, assets + (runtimeActions ? runtimeTags : ""))
+      .replace("<html ", runtimeActions ? '<html onpointerover="if(event.isTrusted)event.stopPropagation()" ' : "<html ")
+      .replace("<body>", `<body${runtimeActions ? " data-reload data-no-prefetch" : ""}><header><a href="/">Away</a></header>`)
       .replace("</body>", `${setup}${aborted}</body>`));
   });
   const listen = async (server) => { server.listen(0, "127.0.0.1"); await once(server, "listening"); return `http://127.0.0.1:${server.address().port}`; };
@@ -696,6 +701,73 @@ test("Corten action replay accounts for exact live history and a released hover 
   ]) {
     const copy = structuredClone(fixture); alter(copy); assert.equal(read(copy), undefined, name);
   }
+});
+
+test("Corten journey observes the stock hover clock release before saving the settled action", { timeout: 90000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  const filter = profile.steps.find((r) => r.kind === "filter");
+  const { checkpoint } = ResourceAudit.prototype;
+  let triggered = false;
+  t.mock.method(ResourceAudit.prototype, "checkpoint", async function (...args) {
+    if (!triggered && new URL(this.page.url()).pathname === filter.path) {
+      // Fire the known clock in the same renderer task as the first checkpoint.
+      // The rest of the checkpoint, capture and replay use the production path.
+      const page = this.page, evaluate = page.evaluate;
+      page.evaluate = async (_, allow) => {
+        page.evaluate = evaluate;
+        const { sample, fired } = await evaluate.call(page, (allow) => {
+          const fired = Boolean(document.querySelector("article[data-filter-result]"));
+          if (fired) document.documentElement.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+          return { fired, sample: globalThis.__fullstackBrowserAudit?.checkpoint(allow) ?? null };
+        }, allow);
+        triggered = fired;
+        return sample;
+      };
+      try { return await checkpoint.apply(this, args); }
+      finally { page.evaluate = evaluate; }
+    }
+    return checkpoint.apply(this, args);
+  });
+  await documentFixture(profile, (cell) => {
+    const e = cell.evidence, row = e.steps.find((r) => r.action.id === filter.id);
+    assert.equal(triggered, true);
+    assert.equal(e.functionalChecksPassed, true, e.failures.join("; "));
+    assert.equal(row.resourcesAtDOM.unattributed.timers, 1);
+    assert.ok(row.cortenRuntimeAtDOM?.registrations.some((r) => r[3] === "one-shot-clock"));
+    assert.equal(row.resources.unattributed.timers, 0);
+    const proof = replayJSReplacement(e, profile, settings);
+    assert.equal(proof.outcome, "proved", proof.reason);
+    assert.deepEqual(proof.cortenDocumentResources, profile.steps.map((r) => r.id));
+    assert.equal(cell.qualificationPassed, true);
+  }, { app: "corten", runtimeLanding: "stock", runtimeActions: true });
+});
+
+test("late Home failure uses exact Corten action resource proof without hiding earlier work", { timeout: 90000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, (cell, app) => {
+    const e = cell.evidence, { f } = savedDocumentFixture(t, cell, app, profile);
+    const tail = replayLateHomeTail(e, settings.maxCleanupMs);
+    assert.ok(tail.network, tail.reason);
+    const proof = replayJSReplacement(e, profile, settings, { lateHome: tail });
+    assert.equal(proof.outcome, "proved", proof.reason);
+    assert.deepEqual(proof.cortenDocumentResources, profile.steps.map((r) => r.id));
+    const replay = (raw) => {
+      const blocked = [], key = `${app}/${profile.key}`;
+      const derived = replayCell(raw, profile, app, f.summary, records, (r) => blocked.push(r), new Map(), {
+        readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(), lateHomes: new Set([key]),
+        lifetimes: new Map([[key, { workers: tail.workers, peer: tail.peer }]]),
+      });
+      return { blocked, derived };
+    };
+    const good = replay(cell);
+    assert.deepEqual(good.blocked, [], good.blocked.join("; "));
+    assert.deepEqual(good.derived.semanticFailures, [lateHomeFailure]);
+    assert.equal(cell.qualificationPassed, false);
+    const detached = structuredClone(cell), before = detached.evidence.nativeCleanup.before;
+    before.scopes.push({ scope: `${before.realm}:7777`, connected: false, owned: { ...before.scopes[0].owned, listeners: 1 } });
+    detached.evidence.cleanup.nativePageScope = structuredClone(detached.evidence.nativeCleanup);
+    assert.ok(replay(detached).blocked.includes("Observed landing failure cannot cover an earlier native resource failure"));
+  }, { app: "corten", runtimeLanding: "stock", runtimeActions: true, lateLanding: true, afterCutoff: "crossing", owner: t });
 });
 
 test("an exact aborted old-loader Home Fetch remains a measured Corten failure", { timeout: 90000 }, async (t) => {
