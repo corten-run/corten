@@ -117,33 +117,125 @@ export function alertsReadFixture(/** @type {string} */ url) {
   };
 }
 
+/** Read a whole page, not its parts. @param {import("@playwright/test").APIResponse} response */
+async function wholeAlertsAnswer(response) {
+  const headers = response.headers();
+  delete headers["content-encoding"];
+  delete headers["content-length"];
+  return { status: response.status(), headers, body: asWhole(await response.text()) };
+}
+
+/** @param {string} body */
+const asWhole = (body) => body.replace(/<template data-corten-read-again[^>]*><\/template>/g, "");
+
+/** Seed the visit, not the page's own read or a fallback document load.
+ * @param {import("@playwright/test").Page} page @param {string} url */
+export async function wholeAlertsNavigation(page, url) {
+  const { step } = steps(15_000, "whole alerts navigation did not settle in 15 s");
+  const fixture = new URL(url);
+  fixture.pathname = "/smoke/alerts/saving";
+  /** @param {import("@playwright/test").Request} request */
+  const visit = (request) => {
+    const headers = request.headers();
+    return request.url() === url && request.method() === "GET" && !request.isNavigationRequest() &&
+      headers.corten === "nav" && headers.purpose !== "prefetch" && request.frame() === page.mainFrame();
+  };
+  let seed, serving, closing = false;
+  const failures = [];
+  const reread = Promise.withResolvers();
+  /** @param {import("@playwright/test").Response} response */
+  const answered = (response) => {
+    const request = response.request();
+    if (seed && request !== seed && response.ok() && visit(request)) reread.resolve(true);
+  };
+  /** @param {import("@playwright/test").Route} route */
+  const serve = (route) => {
+    const request = route.request();
+    if (seed || closing || !visit(request)) return route.fallback();
+    seed = request;
+    serving = (async () => {
+      const response = await route.fetch({ url: fixture.href, headers: { ...request.headers(), "accept-encoding": "identity" }, timeout: 6000 });
+      await withCleanup(async () => {
+        const answer = await wholeAlertsAnswer(response);
+        if (closing) await route.abort();
+        else await route.fulfill(answer);
+      }, () => response.dispose());
+    })().catch(async (error) => {
+      failures.push(error);
+      await route.abort().catch(() => {});
+    });
+    return serving;
+  };
+  return withCleanup(async () => {
+    page.on("response", answered);
+    await step(() => page.route(url, serve));
+    const initial = await step(() => page.evaluate(async (url) => {
+      const before = history.length;
+      (/** @type {any} */ (window)).__marker = 6;
+      // Read the initial draw when this navigation finishes, before its timer can read again.
+      const { committed, finished } = navigation.navigate(url);
+      committed.catch(() => {});
+      await finished;
+      return { before, key: navigation.currentEntry?.key, status: document.getElementById("alert-status")?.textContent, at: location.href };
+    }, url));
+    if (!seed || initial.at !== url || initial.status !== "Saving...") throw new Error(`the seeded alerts visit did not draw Saving... at ${url}`);
+    const read = await step(async () => {
+      let timer;
+      try {
+        return await Promise.race([reread.promise, new Promise((resolve) => { timer = setTimeout(() => resolve(false), 6000); })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    const saved = read && await step(() =>
+      page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 }).catch(error => {
+        if (error instanceof playwrightErrors.TimeoutError) return null;
+        throw error;
+      }),
+    );
+    if (saved) await step(() => saved.dispose());
+    // A missing response or draw still needs a snapshot; a failed driver is not a failed assertion.
+    const final = await step(() => page.evaluate(() => ({
+      at: location.href, status: document.getElementById("alert-status")?.textContent,
+      sameDocument: (/** @type {any} */ (window)).__marker === 6,
+      entries: history.length, key: navigation.currentEntry?.key,
+    })));
+    return { initial, final, read, drawn: !!saved };
+  }, async () => {
+    closing = true;
+    await cleanUp(
+      () => page.off("response", answered),
+      () => driverStep("whole alerts navigation: remove seed route", page.unroute(url, serve)),
+      () => serving && within(6000, "drain the alerts navigation seed", serving),
+      () => { if (failures.length) throw failures[0]; },
+    );
+  });
+}
+
 export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
   // A page that waits for a write (ReadAgain) reads itself again until the write is in,
   // however it was reached: a full load, or the runtime's navigation (a link, or a data-patch
   // form's corten-location, which navigates the same way). Each read is the same URL in place of
   // the history entry, and a navigation away stops it.
-  {
-    // A write that has not landed: an alert saved as the form saves one, whose answer names the
-    // page that waits for it (`/alerts?saved=..`); the store's reads see it 1.5 s later.
-    const pending = async () => {
-      const from = await page.evaluate(async () => {
-        const res = await fetch("/alerts", { method: "POST", headers: { corten: "action", "content-type": "application/x-www-form-urlencoded" }, body: "id=ACME&above=175" });
-        return /data-from="([^"]+)"/.exec(await res.text())?.[1];
-      });
-      return `${base}${from}`;
-    };
-    /** Navigates the runtime's way, and waits until the page is there, still saving. @param {string} url */
-    const go = async (url) => {
-      await page.evaluate((url) => (/** @type {any} */ (window)).navigation.navigate(url), url);
-      await page.waitForFunction((url) => location.href === url && document.getElementById("alert-status")?.textContent === "Saving...", url);
-    };
-    const saved = () => page.textContent("#alert-status");
-    const savedSoon = () =>
-      page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 }).catch(() => {});
-    /** @type {string[]} */
-    const reads = [];
-    const onSaved = (/** @type {import("@playwright/test").Request} */ r) => r.url().includes("/alerts") && reads.push(r.url());
+  // A write that has not landed: an alert saved as the form saves one, whose answer names the
+  // page that waits for it (`/alerts?saved=..`); the store's reads see it 1.5 s later.
+  const pending = async () => {
+    const from = await page.evaluate(async () => {
+      const res = await fetch("/alerts", { method: "POST", headers: { corten: "action", "content-type": "application/x-www-form-urlencoded" }, body: "id=ACME&above=175" });
+      return /data-from="([^"]+)"/.exec(await res.text())?.[1];
+    });
+    return `${base}${from}`;
+  };
+  /** Navigates the runtime's way, and waits until the page is there, still saving. @param {string} url */
+  const go = async (url) => {
+    await page.evaluate((url) => (/** @type {any} */ (window)).navigation.navigate(url), url);
+    await page.waitForFunction((url) => location.href === url && document.getElementById("alert-status")?.textContent === "Saving...", url);
+  };
+  const saved = () => page.textContent("#alert-status");
+  const savedSoon = () =>
+    page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 }).catch(() => {});
 
+  {
     // The alerts page asks for its status line and list to be read again (ReadAgain::from in the
     // page): with JavaScript only they are read, from their route as a patch, however the page was
     // reached, and the form beside them stays as the user has it. Its head's ReadAgain is for a
@@ -243,23 +335,21 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       }
       page.off("request", onPart);
     }
+  }
 
-    // The rest reads the page whole: the page as one that asks only that (its head's ReadAgain,
-    // without the part's tag). Fetched uncompressed: Playwright does not decode zstd, which
-    // Firefox asks for.
-    /** A page's markup without its parts' read-again tags, so it asks to be read whole. @param {string} body */
-    const asWhole = (body) => body.replace(/<template data-corten-read-again[^>]*><\/template>/g, "");
-    const wholeOnly = async (/** @type {import("@playwright/test").Route} */ route) => {
-      if (route.request().headers()["corten"] === "action") return route.fallback();
-      const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
-      const headers = res.headers();
-      delete headers["content-encoding"];
-      delete headers["content-length"];
-      const body = asWhole(await res.text());
-      await route.fulfill({ status: res.status(), headers, body });
-    };
-    await driverStep("whole alerts read: install route **/alerts?saved=*", page.route("**/alerts?saved=*", wholeOnly));
+  // These read the page whole: its head asks to read again, without the part's tag.
+  // Fetched uncompressed: Playwright does not decode zstd, which Firefox asks for.
+  const wholeOnly = async (/** @type {import("@playwright/test").Route} */ route) => {
+    if (route.request().headers()["corten"] === "action") return route.fallback();
+    const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+    await route.fulfill(await wholeAlertsAnswer(res));
+  };
+  /** @type {string[]} */
+  const reads = [];
+  const onSaved = (/** @type {import("@playwright/test").Request} */ r) => r.url().includes("/alerts") && reads.push(r.url());
+  await withCleanup(async () => {
     page.on("request", onSaved);
+    await driverStep("whole alerts read: install route **/alerts?saved=*", page.route("**/alerts?saved=*", wholeOnly));
     await page.goto(await pending());
     const waiting = await saved();
     await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 5));
@@ -499,17 +589,19 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       skip("a read a script's replaceState cancels on its way is made again", noSwaps);
     }
     if (swaps) {
-      await page.evaluate(() => (/** @type {any} */ (window)).__marker = 6);
-      const entries = await page.evaluate(() => history.length);
-      await go(await pending());
-      const reached = await saved();
-      await savedSoon();
+      const url = await pending();
+      const { initial, final, read, drawn } = await wholeAlertsNavigation(page, url);
+      const missing = read ? "a successful alerts reread did not draw Saved. within 6 s" : "no successful alerts read after the seeded navigation";
       check(
         "a page reached by the runtime's navigation reads itself again in place",
-        reached === "Saving..." && (await saved()) === "Saved." && (await page.evaluate(() => (/** @type {any} */ (window)).__marker === 6)),
-        `${reached} -> ${await saved()}`,
+        drawn && final.status === "Saved." && final.at === url && final.sameDocument,
+        drawn ? `${initial.status} -> ${final.status} at ${final.at}; same document: ${final.sameDocument}` : missing,
       );
-      check("each read replaces the history entry", (await page.evaluate(() => history.length)) === entries + 1, `${entries} -> ${await page.evaluate(() => history.length)}`);
+      check(
+        "each read replaces the history entry",
+        drawn && !!initial.key && final.key === initial.key && final.entries === initial.before + 1,
+        drawn ? `${initial.before} -> ${final.entries}; kept entry: ${final.key === initial.key}` : missing,
+      );
       // Away while a write lands: once the page is in and has armed its read again (the head's
       // read-again tag), it is left at once, with no wait for its text. A write that landed before
       // the page came in arms nothing, so another is tried.
@@ -530,9 +622,12 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
     } else {
       for (const name of ["a page reached by the runtime's navigation reads itself again in place", "each read replaces the history entry", "navigating away stops the reads"]) skip(name, noSwaps);
     }
-    page.off("request", onSaved);
-    await driverStep("whole alerts read: remove route **/alerts?saved=*", page.unroute("**/alerts?saved=*", wholeOnly));
+  }, () => cleanUp(
+    () => page.off("request", onSaved),
+    () => driverStep("whole alerts read: remove route **/alerts?saved=*", page.unroute("**/alerts?saved=*", wholeOnly)),
+  ));
 
+  {
     // A data-patch write answered in place while its read catches up (ReadAgain::from): the
     // status line is patched, then read again from its route (`corten: action`) until the write
     // is in, with no navigation; the button keeps focus, and a navigation away stops the reads.
