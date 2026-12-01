@@ -260,3 +260,15 @@ React Router's direct pin was 5.1.40; TanStack Start's transitive dependency
 resolved to 5.2.3. The framework versions, Node image, and launch commands stay
 the same. Keep saved results on the versions they recorded and verify adapter
 parity before measuring an image built with these locks. No speedup is implied.
+
+## Rails Puma refresh (2026-12-01)
+
+Fullstack Rails and Live Rails move from Puma 8.0.3 to
+[8.1.4](https://rubygems.org/gems/puma/versions/8.1.4). The [upstream release](https://github.com/puma/puma/releases/tag/v8.1.4)
+changes HTTP/1 request framing and connection handling. Bundler regenerated both locks with
+only the Puma version changed; the Ruby image, app sources, launch commands and workload
+definitions stay fixed.
+
+Compare later builds using their recorded lock and image. Saved results and reservations
+retain their original dependencies. Run the existing Rails conformance and parity checks
+before measuring the new builds. This refresh makes no performance claim.
