@@ -94,9 +94,12 @@ fn flat(text: &str) -> String {
 
 #[test]
 fn what_the_page_says_is_what_the_documents_say() {
-    let (before, _) = README.split_once(" KB (gzip) runtime.").expect("README runtime size");
-    let kb = before.split_whitespace().next_back().expect("runtime size in KB");
-    assert!(SURFACE.contains(&format!("Corten's runtime, {kb} KB gzipped")), "site runtime size differs from README");
+    let (_, claim) = SURFACE.split_once("Corten's runtime, ").expect("site runtime size");
+    let (kb, _) = claim.split_once(" KB gzipped").expect("site runtime size in KB");
+    assert!(
+        ["A", "An"].iter().any(|a| README.contains(&format!("{a} {kb} KB (gzip) runtime"))),
+        "site runtime size differs from README"
+    );
     for (file, said, document, source) in HELD {
         assert!(flat(file).contains(said), "the page no longer says: {said}");
         assert!(flat(document).contains(source), "no document says: {source}");
