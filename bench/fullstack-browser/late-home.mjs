@@ -44,14 +44,18 @@ export function replayLateHomeTail(e, maxCleanupMs) {
         || ["Runtime.executionContextDestroyed", "Runtime.executionContextsCleared"].includes(r.event))),
     "Late Home journal has work after its seal");
     const [oldClock, ...clocks] = original.filter((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
+    const [initialClock, ...initialClocks] = original.filter((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
     const [oldCensus, ...inventories] = original.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal");
-    need(oldClock && oldCensus && !clocks.length && !inventories.length && order(oldClock.at, clock.at)
-      && order(oldClock.startedAt + (clock.at - oldClock.at) * 1000, clock.receivedAt)
-      && order(clock.startedAt, oldClock.receivedAt + (clock.at - oldClock.at) * 1000), "Late Home native clock drifted");
-    const latestAtDelivery = (r, sample) => sample.at + (r.receivedAt - sample.startedAt) / 1000;
+    const samples = [initialClock, oldClock, clock];
+    need(initialClock && oldClock && oldCensus && !initialClocks.length && !clocks.length && !inventories.length
+      && order(initialClock.at, oldClock.at, clock.at)
+      && samples.every((sample) => order(sample.startedAt, sample.receivedAt)), "Late Home native clock drifted");
+    // For one clock offset, each sample supplies an interval, not a point.
+    const lowerOffset = Math.max(...samples.map((sample) => sample.at - sample.receivedAt / 1000));
+    const upperOffset = Math.min(...samples.map((sample) => sample.at - sample.startedAt / 1000));
+    need(lowerOffset <= upperOffset, "Late Home native clock samples have no common offset");
     need(original.every((r) => r.receivedAt <= ended) && prefix.slice(original.length).every((r) => r.receivedAt >= ended)
-      && prefix.every((r) => !networkEvent(r) || !Number.isFinite(r.at)
-        || r.at <= Math.min(latestAtDelivery(r, oldClock), latestAtDelivery(r, clock))),
+      && prefix.every((r) => !networkEvent(r) || !Number.isFinite(r.at) || r.at <= upperOffset + r.receivedAt / 1000),
     "Late Home network receipts contradict the original cutoff");
     // Retirement replay checks the terminal census against the original Runtime
     // journal. With no later Runtime context events, every live entry must be unchanged.
@@ -93,7 +97,7 @@ export function replayLateHomeTail(e, maxCleanupMs) {
       const key = JSON.stringify(semanticRequestKey(row));
       semantic.set(key, semantic.has(key) ? null : row);
     }
-    const landingUpper = oldClock.at + (c.landingSettledAt - oldClock.startedAt) / 1000;
+    const landingUpper = upperOffset + c.landingSettledAt / 1000;
     const rows = late.map(({ dispatch: d, response: r, terminal: finish, body, phaseKey }) => {
       need(d.method === "GET" && d.type === "Fetch" && d.sameDocumentOrigin === true && d.redirectStatus === null && d.redirectResponse == null
         && d.frame === home.frame && d.loader === home.loader && d.document?.urlSha256 === home.identityObservation.documentSha256

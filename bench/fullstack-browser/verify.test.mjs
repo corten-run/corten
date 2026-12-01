@@ -1070,6 +1070,14 @@ test("an exact late Home GET can finish across the original native cutoff", { ti
     for (const journal of [afterClock.platformLifecycle, afterClock.harnessClosedLifecycle])
       journal.events[responseIndex].at = (clock.at + e.lateHomeTail.clock.at) / 2;
     assert.equal(replayLateHomeTail(afterClock, settings.maxCleanupMs).reason, cutoffReason);
+    const clockGap = structuredClone(e);
+    const initialIndex = original.events.findIndex((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
+    const initial = original.events[initialIndex];
+    const inconsistentAt = clock.at + (initial.receivedAt - clock.startedAt) / 1000 + 0.000001;
+    assert.ok(inconsistentAt < clock.at);
+    for (const journal of [clockGap.platformLifecycle, clockGap.harnessClosedLifecycle])
+      journal.events[initialIndex].at = inconsistentAt;
+    assert.equal(replayLateHomeTail(clockGap, settings.maxCleanupMs).reason, "Late Home native clock samples have no common offset");
     const latestAtDelivery = (row) => Math.min(...[clock, e.lateHomeTail.clock]
       .map((sample) => sample.at + (row.receivedAt - sample.startedAt) / 1000));
     const impossibleResponse = structuredClone(e);

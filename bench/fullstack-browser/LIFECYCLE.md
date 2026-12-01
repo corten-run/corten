@@ -20,7 +20,8 @@ or an uncaught page error after the request ledger snapshot leaves the receipt
 absent. Native v2 replay may use it to report an observed target failure, never
 to qualify. Replay matches the original and extended network views against the
 final ledger, checks the original resource and action boundaries, and checks the
-native clocks. Each network timestamp must fit both samples at its host delivery time.
+native clocks. The initial, original terminal and tail samples must agree on a possible
+clock offset, and each network timestamp must fit that bound at its host delivery time.
 A late GET may start before the original journal closes and finish
 in the tail. Only matching rows for those proved GETs are separated from the
 original realm-retirement proof. The whole live execution-context census must match the original
