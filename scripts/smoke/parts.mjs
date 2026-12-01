@@ -143,7 +143,9 @@ export async function heldSlowPart(page, swaps, noSwaps, record) {
     const part = document.getElementById("picks");
     const visible = (selector) => {
       const el = part?.querySelector(selector);
-      return !!el?.getClientRects().length && getComputedStyle(el).visibility === "visible";
+      if (!el || getComputedStyle(el).visibility !== "visible") return false;
+      const box = el.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
     };
     return {
       from: part?.querySelector("template[data-corten-read-now]")?.getAttribute("data-from"),
