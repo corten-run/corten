@@ -7,7 +7,7 @@ import { steady } from "../../scripts/steady.mjs";
 import { records } from "./fixtures.mjs";
 import { expectedArticle, expectedPageChecks, verifyDocumentHeaderChecks, verifyDocumentHeaders } from "./contract.mjs";
 import { catalogServer } from "./upstream.mjs";
-import { assetSteps, checkApp, compareStyle, intentionalDisabledPreload, isScriptPreload, referenceHtml, snapshotArticle } from "./check.mjs";
+import { assetSteps, checkApp, compareStyle, intentionalDisabledPreload, isScriptPreload, referenceHtml, snapshotArticle, trackPageAssets } from "./check.mjs";
 
 const documentHeaders = {
   "Content-Security-Policy": "style-src 'unsafe-inline'; SCRIPT-SRC 'self'; frame-ancestors 'none'",
@@ -129,6 +129,56 @@ test("a script still loading when the checker navigates retains its earlier requ
       "/slow.js: no terminal event observed; document 1 (/first); requested during visit 1",
     ].includes(line)));
   } finally { await browser.close(); }
+});
+
+test("a dynamic import starting at load settles before the next visit", { timeout: 20000 }, async (t) => {
+  const opened = Promise.withResolvers();
+  const app = createServer((req, res) => {
+    if (req.url === "/module.js") { opened.resolve(res); return; }
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(req.url === "/first" ? '<script>addEventListener("load", () => { import("/module.js"); });</script>' : "next");
+  });
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
+  t.after(() => { app.close(); app.closeAllConnections(); });
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const failures = [];
+    page.on("requestfailed", (request) => failures.push(request.failure()?.errorText));
+    const settle = trackPageAssets(page);
+    await Promise.all([page.waitForRequest(base + "/module.js", { timeout: 5000 }),
+      page.goto(base + "/first", { waitUntil: "load", timeout: 5000 })]);
+    const response = await opened.promise;
+    let leaving = false;
+    const next = settle().then(() => { leaving = true; return page.goto(base + "/second"); });
+    await Promise.resolve();
+    assert.equal(leaving, false, "load has fired but the module response is still held");
+    response.writeHead(200, { "Content-Type": "text/javascript" }).end("export const ready = true;");
+    const following = await next;
+    assert.equal(following?.status(), 200);
+    assert.deepEqual(failures, []);
+  } finally { await browser.close(); }
+});
+
+test("the page asset wait refuses a stalled script or stylesheet, not ongoing data reads", async () => {
+  const page = new EventEmitter();
+  const settle = trackPageAssets(page, 5);
+  const request = (type) => ({ resourceType: () => type });
+  page.emit("request", request("fetch"));
+  await settle();
+  const script = request("script");
+  const stylesheet = request("stylesheet");
+  page.emit("request", script);
+  page.emit("request", stylesheet);
+  const waiting = settle();
+  page.emit("requestfinished", request("stylesheet")); // A different request cannot settle the held stylesheet.
+  page.emit("requestfailed", script);
+  await assert.rejects(waiting, /did not settle within 5 ms \(1 pending\)/);
+  const retry = settle();
+  page.emit("requestfinished", stylesheet);
+  await retry;
 });
 
 test("two failures at the same address and checker step retain distinct Chromium documents", { timeout: 20000 }, async () => {

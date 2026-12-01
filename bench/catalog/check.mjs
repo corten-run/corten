@@ -22,6 +22,30 @@ export function intentionalDisabledPreload({ javaScriptEnabled, resourceType, er
   return !javaScriptEnabled && resourceType === "script" && errorText === "csp" && scriptPreload && !hasCsp;
 }
 
+const pageAsset = (request) => ["stylesheet", "script"].includes(request.resourceType());
+
+// Page load does not wait for dynamic imports. Before leaving the document,
+// let already observed asset requests finish without waiting for unrelated I/O.
+export function trackPageAssets(page, timeout = 10_000) {
+  const pending = new Set();
+  let waiting;
+  let settle;
+  page.on("request", (request) => { if (pageAsset(request)) pending.add(request); });
+  const finish = (request) => { if (pending.delete(request) && !pending.size) settle?.(); };
+  page.on("requestfinished", finish);
+  page.on("requestfailed", finish);
+  return async () => {
+    if (!pending.size) return;
+    waiting ??= new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Catalog page assets did not settle within ${timeout} ms (${pending.size} pending)`));
+      }, timeout);
+      settle = () => { clearTimeout(timer); resolve(); };
+    }).finally(() => { waiting = undefined; settle = undefined; });
+    await waiting;
+  };
+}
+
 // A request can outlive its document. Keep these diagnostics separate from
 // Playwright's pass/fail events: matching the two streams by URL is ambiguous.
 export async function assetSteps(session, base, javaScriptEnabled = true) {
@@ -238,17 +262,19 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
         const scriptPreloads = new Set();
         const network = await context.newCDPSession(page);
         steps = await assetSteps(network, base, javaScriptEnabled);
+        const settleAssets = trackPageAssets(page);
         if (result.documentHeaders) await network.send("Network.setCacheDisabled", { cacheDisabled: true });
         let metaCsp = false;
         page.on("pageerror", (error) => failures.push(error.message));
         page.on("console", (message) => { if (message.type() === "error") failures.push(message.text()); });
-        page.on("requestfailed", (request) => { if (["stylesheet", "script"].includes(request.resourceType())) failedResources.push({ url: request.url(), resourceType: request.resourceType(), errorText: request.failure()?.errorText, step: steps.current }); });
+        page.on("requestfailed", (request) => { if (pageAsset(request)) failedResources.push({ url: request.url(), resourceType: request.resourceType(), errorText: request.failure()?.errorText, step: steps.current }); });
         page.on("response", (response) => {
           if (response.request().resourceType() === "document") documentResponses.push(response);
-          if (["stylesheet", "script"].includes(response.request().resourceType()) && response.status() >= 400) failures.push(`${response.url()}: HTTP ${response.status()}`);
+          if (pageAsset(response.request()) && response.status() >= 400) failures.push(`${response.url()}: HTTP ${response.status()}`);
         });
         const visit = async (r, prefix = "") => {
           const path = catalogPagePath(r.id, prefix);
+          await settleAssets();
           steps.begin("visit", path);
           const response = await page.goto(base + path, { waitUntil: "load" });
           assert.equal(response?.status(), 200, path);
@@ -274,6 +300,7 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
         await visit(record);
         const prefix = filterPrefixes(record)[1];
         await page.locator('article input[name="field"]').fill(prefix);
+        await settleAssets();
         steps.begin("submit", catalogPagePath(record.id, prefix));
         await page.locator('article button[type="submit"]').click();
         await page.waitForURL((url) => url.pathname === `/catalog/${record.id}` && url.searchParams.get("field") === prefix);
@@ -281,11 +308,13 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
         assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(record, prefix), "GET form submission");
         const related = record.related[0];
         assert.ok(related, "record_1 must exercise related navigation");
+        await settleAssets();
         steps.begin("related", catalogPagePath(related.id));
         await page.locator(`article nav a[href="/catalog/${related.id}"]`).click();
         await page.waitForURL((url) => url.pathname === `/catalog/${related.id}`);
         await page.waitForFunction((title) => document.querySelector("article h1")?.textContent === title, catalog[related.id].title);
         assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(catalog[related.id]), "related navigation");
+        await settleAssets();
         const hasCsp = metaCsp || (await page.locator('meta[http-equiv="Content-Security-Policy" i]').count() > 0) || (await Promise.all(documentResponses.map((response) => response.headerValue("content-security-policy")))).some(Boolean);
         const disabledScriptPreloads = [];
         for (const failure of failedResources) {

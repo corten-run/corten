@@ -743,6 +743,10 @@ still exits one. Missing artifacts, browser assertions, network/harness errors, 
 cleanup or absent source/host proof cannot be promoted through this path. Other failure
 classes remain incomplete until their native observations support equally strict replay.
 
+Before it starts another navigation or accepts a profile, the checker gives scripts and
+stylesheets already in flight up to ten seconds to finish. A stalled asset still fails,
+as does a genuine request failure. This is not a wait for all network activity.
+
 On failure the browser check reports the JavaScript mode and up to 16 Chromium script or
 stylesheet observations already received, even if a style or markup assertion failed first.
 Each identifies the numbered checker steps at request and failure and the main document by
