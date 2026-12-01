@@ -9,6 +9,9 @@ import { fleetPlan, remoteFiles, reservation, supervisorBootstrap, upstreamImage
 import { controllerState } from "./cloud-options.mjs";
 import { remoteFiles as uploadedFiles } from "./cloud-remote.mjs";
 import { groupNames } from "./registry.mjs";
+import { guardianSha256, savedGuardianSource } from "./cloud-control-runtime.mjs";
+
+const previousGuardianSha256 = "bef1442e38eac8fa4b65d503a7d334ca2a005559a44e8cd49801cbf6a25e0924";
 
 const state = reservation({ round: "r21", commit: "a".repeat(40), token: "0123456789abcdef" });
 function savedBootstrap(offlineHandoff = false, stagedPlacement = true) {
@@ -22,7 +25,7 @@ function savedBootstrap(offlineHandoff = false, stagedPlacement = true) {
     { stagedPlacement, ...(stagedPlacement ? { single } : {}) });
   return { ...reservation({ round, commit, token, group, fleet }, createdAt), provider, fullGroupQualified: false,
     benchPackage: true, gitSource: true, trixieUpstream: true, skipHostChromium: true, quietBootstrap: "prelogin",
-    control: { schema: "benchmark-control-ledger/v1", helperSha256: "1".repeat(64), ledger: [], sealed: [],
+    control: { schema: "benchmark-control-ledger/v1", helperSha256: previousGuardianSha256, ledger: [], sealed: [],
       ...(offlineHandoff ? {} : { monitor: { schema: "benchmark-supervised-control/v1", id: "2".repeat(32), phase: "pending" } }) } };
 }
 
@@ -30,6 +33,16 @@ const aptStage = "bootstrap_stage=package-prerequisites\n";
 const packageInstall = "timeout 900 apt-get install -y -qq gnupg curl ca-certificates build-essential\n";
 const oldIndexUpdate = "timeout 900 apt-get update -qq\n";
 const initialUpdate = (job) => job.slice(job.indexOf(aptStage) + aptStage.length, job.indexOf(packageInstall));
+
+test("the shipped older guardian regenerates exact bytes and a fresh guardian has a distinct binding", () => {
+  const old = savedBootstrap(), fresh = { ...old, control: { ...old.control, helperSha256: guardianSha256 } };
+  assert.equal(createHash("sha256").update(savedGuardianSource(previousGuardianSha256)).digest("hex"), previousGuardianSha256);
+  assert.notEqual(guardianSha256, previousGuardianSha256);
+  assert.notEqual(uploadedFiles(old)["job.sh"], uploadedFiles(fresh)["job.sh"]);
+  assert.notEqual(uploadedFiles(old)["pack.sh"], uploadedFiles(fresh)["pack.sh"]);
+  assert.equal(uploadedFiles(old)[old.unit], uploadedFiles(fresh)[old.unit]);
+  assert.throws(() => uploadedFiles({ ...old, control: { ...old.control, helperSha256: "1".repeat(64) } }), /unknown saved control source/);
+});
 
 test("the saved APT marker changes only the first update, not unmarked job, packer or unit bytes", () => {
   // Synthetic monitored and offline reservations generated at 0cd9e3bea before adding the marker.
