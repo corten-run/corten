@@ -6,9 +6,11 @@ import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from
 import { basename, join, resolve } from "node:path";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
+import { fleetPlan } from "./cloud-contract.mjs";
 import { createProviderEngine as providerTransport } from "./cloud-engine-test-fixture.mjs";
-import { context, harness, syntheticProviderRequest } from "./cloud-fixtures.mjs";
+import { accountId, commit, context, harness, syntheticProviderRequest } from "./cloud-fixtures.mjs";
 import { digest, durable } from "./cloud-local.mjs";
+import { remoteFiles } from "./cloud-remote.mjs";
 import { createErroredBytes, createErroredRecord } from "./cloud-retirement.mjs";
 import { publicError } from "./droplet.mjs";
 
@@ -93,6 +95,35 @@ const errored = (id = 123, actionId = 456) => ({ status: 1, stdout: JSON.stringi
   providerDiagnostic: { code: "create-action-errored" } });
 const providerCalls = (h) => h.calls.filter(([binary]) => binary === "doctl").map(([, ...args]) => args[0] === "account" ? "account" : args[2]);
 
+test("new v5 launch saves the APT policy before create intent and uploads its saved bytes", async (t) => {
+  const group = "mixed-production", round = "r154", sshKey = "42", provider = { accountId, context };
+  const h = harness(t, { round, active: true }), fleet = join(h.temp, "fleet.json");
+  writeFileSync(fleet, JSON.stringify(fleetPlan({ round, commit, token: "0123456789abcdef",
+    tokens: { [group]: "a123456789abcdef" }, provider, sshKey }, "2026-11-26T00:00:00.000Z", "sfo3",
+    { stagedPlacement: true, single: { group, indexSha256: "1".repeat(64), checkout: h.repo } })));
+  let job;
+  const run = (binary, args, ...rest) => {
+    if (binary === "git" && args[0] === "rev-parse" && args[1] === "--show-toplevel") {
+      const saved = h.saved();
+      assert.equal(saved.status, "reserved");
+      assert.equal(saved.boundedBootstrapApt, true);
+    }
+    if (binary === "scp" && args.at(-1).endsWith(":/bench/job.sh")) {
+      job = readFileSync(join(h.local, "job.sh"), "utf8");
+      assert.match(job, /^update_package_indexes$/m);
+      assert.equal(digest(job), digest(remoteFiles(h.saved())["job.sh"]));
+    }
+    return h.run(binary, args, ...rest);
+  };
+  await h.task({ run, checkFleetAdmission: () => [] },
+    { collect: undefined, detach: true, commit, sshKey, accountId, context, group, fleet }).launch();
+  const saved = h.saved();
+  assert.equal(h.creates, 1);
+  assert.equal(saved.boundedBootstrapApt, true);
+  assert.ok(job, "the synthetic launch uploaded job.sh");
+  assert.equal(digest(remoteFiles(saved)["job.sh"]), digest(job));
+});
+
 // Wrap the synthetic controller transport. The fake create still checks that
 // intent is durable before dispatch; the provider then fails it and holds hosts.
 function erroredLaunch(t, { result = errored(), hosts = [], get, account, settle, flags = {} } = {}) {
@@ -122,6 +153,7 @@ test("provider-errored create with verified account and exact absence is a termi
   });
   const state = h.saved();
   assert.equal(state.status, "creating"); assert.equal(state.id, undefined); assert.equal(state.deletionIntentAt, undefined);
+  assert.equal(Object.hasOwn(state, "boundedBootstrapApt"), false, "legacy all-group launch keeps its original bootstrap");
   const path = join(h.local, "provider-create-errored.json"), bytes = readFileSync(path);
   assert.deepEqual(state.createErrored, { dropletId: "123", actionId: "456", evidenceSha256: digest(bytes) });
   const record = JSON.parse(bytes);

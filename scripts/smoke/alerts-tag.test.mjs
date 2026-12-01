@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { chromium, firefox } from "@playwright/test";
 import { retrying } from "../steady.mjs";
-import { alertsReadFixture, askingInPlace, captureAlertsDraw, pageRefresh } from "./page-refresh.mjs";
-import { base, within } from "./helpers.mjs";
+import { alertsReadFixture, askingInPlace, captureAlertsDraw, newsLeaveRead, pageRefresh, wholeAlertsNavigation } from "./page-refresh.mjs";
+import { base, steps, within, withPage } from "./helpers.mjs";
 
 for (const [name, wrong] of [
   ["an explicit retried alerts load stays pending without counting either document", ""],
@@ -232,6 +232,244 @@ test("a cleanup failure does not replace the original alerts failure", async (t)
   };
   await assert.rejects(pageRefresh(page, false, false, [], false), (error) => error === first);
   assert.ok(logged.mock.calls.some(({ arguments: args }) => args.includes(cleanup)));
+});
+
+test("a late alerts visit is seeded once and its real reread must stay in the document", { timeout: 50_000 }, async (t) => {
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const runtime = readFileSync(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
+  for (const mode of ["delayed", "no reread", "no Saved draw", "document fallback", "driver refusal", "draw driver refusal", "teardown refusal"]) await t.test(mode, async (t) => {
+    const hits = [];
+    let wrote = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/corten.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(runtime);
+      res.setHeader("content-type", "text/html");
+      if (req.url === "/start") return res.end('<!doctype html><head><script type="module" src="/corten.js"></script></head><main>Start</main>');
+      const saving = req.url === "/smoke/alerts/saving?saved=1";
+      if (!saving && req.url !== "/alerts?saved=1") return res.writeHead(404).end();
+      const kind = saving ? "seed" : req.headers.purpose === "prefetch" ? "prefetch" : req.headers.corten ?? "document";
+      hits.push({ kind, ms: performance.now() - wrote });
+      const status = saving || performance.now() - wrote < 1500 ? "Saving..." : mode === "no Saved draw" ? "Still saving." : "Saved.";
+      const tag = saving && mode !== "no reread" && mode !== "driver refusal" ? '<noscript data-corten-read-again="1" data-corten-head></noscript>' : "";
+      const main = `<p id="alert-status">${status}</p>`;
+      if (req.headers.corten === "nav") {
+        if (saving || mode !== "document fallback") res.setHeader("corten-page", "1");
+        return res.end(`${tag}${main}`);
+      }
+      res.end(`<!doctype html><main>${main}</main>`);
+    });
+    await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+    let page;
+    try {
+      page = await browser.newPage();
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const url = `${origin}/alerts?saved=1`;
+      await page.goto(`${origin}/start`);
+      if (mode === "delayed") await page.evaluate((target) => {
+        const fetchPage = window.fetch;
+        let first = true;
+        window.fetch = async (input, init) => {
+          if (first && String(input) === target && new Headers(init?.headers).get("corten") === "nav") {
+            first = false;
+            const prefetch = await fetchPage(input, { headers: { corten: "nav", purpose: "prefetch" } });
+            await prefetch.text();
+            await new Promise(resolve => setTimeout(resolve, 2500));
+          }
+          return fetchPage(input, init);
+        };
+      }, url);
+      wrote = performance.now() - (mode === "delayed" ? 0 : 1500);
+      const listeners = page.listenerCount("response");
+      const unroute = page.unroute.bind(page);
+      const refusal = new Error(mode);
+      const removed = t.mock.method(page, "unroute", async (...args) => {
+        await unroute(...args);
+        if (mode === "teardown refusal") throw refusal;
+      });
+      if (mode === "driver refusal") {
+        const evaluate = page.evaluate.bind(page);
+        t.mock.method(page, "evaluate", (fn, ...args) => args.length ? evaluate(fn, ...args) : Promise.reject(refusal));
+      }
+      if (mode === "draw driver refusal") t.mock.method(page, "waitForFunction", async () => { throw refusal; });
+      if (mode.endsWith("refusal")) {
+        await assert.rejects(wholeAlertsNavigation(page, url), error => error === refusal);
+        assert.equal(removed.mock.calls.length, 1);
+        assert.equal(page.listenerCount("response"), listeners);
+        return;
+      }
+      const { initial, final, read, drawn } = await wholeAlertsNavigation(page, url);
+      assert.equal(page.listenerCount("response"), listeners);
+      assert.equal(removed.mock.calls.length, 1);
+      assert.equal(removed.mock.calls[0].arguments[0], url);
+      assert.equal(initial.status, "Saving...");
+      if (mode === "no reread" || mode === "no Saved draw") {
+        const reread = mode === "no Saved draw";
+        assert.equal(read, reread);
+        assert.equal(drawn, false);
+        assert.equal(final.status, reread ? "Still saving." : "Saving...");
+        assert.deepEqual(hits.map(hit => hit.kind), reread ? ["seed", "nav"] : ["seed"]);
+        await page.goto(`${origin}/start`);
+        assert.equal(await page.locator("main").textContent(), "Start");
+        return;
+      }
+      assert.equal(read, true);
+      assert.equal(drawn, true);
+      assert.equal(final.status, "Saved.");
+      assert.equal(final.at, url);
+      assert.deepEqual(hits.map(hit => hit.kind), mode === "delayed" ? ["prefetch", "seed", "nav"] : ["seed", "nav", "document"]);
+      assert.equal(final.sameDocument, mode === "delayed");
+      if (mode === "delayed") {
+        assert.ok(hits[1].ms > 1500, "navigation must reach the renderer after the write lag");
+        assert.ok(initial.key);
+        assert.equal(final.key, initial.key);
+        assert.equal(final.entries, initial.before + 1);
+      }
+    } finally {
+      try { await page?.close(); } finally { await new Promise((closed) => server.close(closed)); }
+    }
+  });
+});
+
+test("News leave proves the armed timer, exact visit and press cutoff", { timeout: 60_000 }, async (t) => {
+  const runtime = readFileSync(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
+  const receipt = "/alerts?saved=1";
+  for (const engine of [chromium, firefox]) await t.test(engine.name(), async (t) => {
+    const browser = await engine.launch({ timeout: 5000 });
+    try {
+      for (const mode of ["stay", "leave", "read before News draws", "read when the timer is due", "zero interval", "late draw"]) await t.test(mode, async () => {
+        const hits = [];
+        const competitors = { page: Promise.withResolvers(), action: Promise.withResolvers() };
+        const afterPress = Promise.withResolvers();
+        const late = Promise.withResolvers();
+        const server = createServer(async (req, res) => {
+          if (req.url === "/corten.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(runtime);
+          res.setHeader("content-type", "text/html");
+          if (req.url === "/start") return res.end(
+            '<!doctype html><head><title>Start</title><script type="module" src="/corten.js"></script></head><header><a href="/news">News</a></header><main>Start</main>',
+          );
+          hits.push({ at: req.url, kind: req.headers.corten, note: req.headers["smoke-note"] });
+          res.setHeader("corten-page", "1");
+          if (req.url === "/news") {
+            // The independent GET (or the deliberate regression) starts while News is pending.
+            await afterPress.promise;
+            return res.end("<title>News | Watchlist</title><main>News</main>");
+          }
+          if (req.url === "/alerts?independent=1" || req.url === "/alerts?regression=1") afterPress.resolve();
+          const kind = req.headers.corten;
+          if (req.url === receipt && (kind === "page" || kind === "action")) competitors[kind].resolve();
+          if (req.url !== "/smoke/alerts/saving?saved=1") return res.end('<main><p id="alert-status">Saved.</p></main>');
+          await Promise.all(Object.values(competitors).map(({ promise }) => promise));
+          if (mode === "late draw") await late.promise;
+          const seconds = mode === "zero interval" ? 0 : 1;
+          res.end(`<title>Alerts | Watchlist</title><noscript data-corten-read-again="${seconds}" data-corten-head></noscript>
+            <main><p id="alert-status">Saving...</p><template data-corten-read-again="1" data-from="/alerts?saved=1"></template></main>`);
+        });
+        let owned;
+        try {
+          await within(5000, "listen for the News leave fixture", new Promise((ready, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", ready);
+          }));
+          const origin = `http://127.0.0.1:${server.address().port}`;
+          await withPage(browser, "News leave browser control", async (page) => {
+            owned = page;
+            await within(5000, "prepare the competing reads", page.addInitScript(({ receipt, mode }) => {
+              navigation.addEventListener("navigate", (event) => {
+                const { pathname, search } = new URL(event.destination.url);
+                if (pathname + search === receipt && event.navigationType === "push") {
+                  // Same receipt, earlier request, same runtime header family, but not this visit.
+                  void fetch(receipt, { headers: { corten: "page" } }).catch(() => {});
+                  void fetch(receipt, { headers: { corten: "action" } }).catch(() => {});
+                }
+                if (pathname === "/news") {
+                  if (mode === "read when the timer is due") setTimeout(() => {
+                    if (document.querySelector("#alert-status[data-smoke-news-leave]"))
+                      void fetch("/alerts?regression=1", { headers: { corten: "nav" }, signal: event.signal }).catch(() => {});
+                  }, 1000);
+                  // Run in the next task, after all navigate listeners saw the signal. A
+                  // microtask can run between listeners. The server still holds News.
+                  const { port1, port2 } = new MessageChannel();
+                  port1.onmessage = () => {
+                    port1.close();
+                    port2.close();
+                    const read = mode === "read before News draws"
+                      ? fetch("/alerts?regression=1", { headers: { corten: "nav" }, signal: event.signal })
+                      : fetch("/alerts?independent=1");
+                    void read.catch(() => {});
+                  };
+                  port2.postMessage(null);
+                }
+              });
+            }, { receipt, mode }));
+            await within(5000, "load the News leave fixture", page.goto(`${origin}/start`));
+            const run = newsLeaveRead(page, origin + receipt, mode !== "stay");
+            if (mode === "read before News draws" || mode === "read when the timer is due") {
+              await assert.rejects(run, /an alerts read started after pressing News \(title: Alerts \| Watchlist\)/);
+            } else if (mode === "zero interval") {
+              await assert.rejects(run, /seeded alerts draw was not armed/);
+            } else if (mode === "late draw") {
+              await assert.rejects(run, /draw and qualify the alerts visit did not settle in 5 s/);
+            } else if (mode === "stay") {
+              assert.deepEqual(await run, { url: origin + receipt, pressed: false, title: "Alerts | Watchlist", type: "replace", answered: true });
+              await steps(5000, "the real timer read did not draw Saved.").poll(() =>
+                page.evaluate(() => document.getElementById("alert-status")?.textContent === "Saved."));
+            } else await run;
+          }, 5000);
+          assert.equal(owned.isClosed(), true);
+          assert.equal(hits.filter(({ at }) => at.startsWith("/smoke/alerts/saving?")).length, 1);
+          assert.ok(hits.some(({ at, kind }) => at === receipt && kind === "page"));
+          assert.ok(hits.some(({ at, kind }) => at === receipt && kind === "action"));
+          assert.ok(hits.every(({ note }) => note === undefined), "no smoke header may reach the server");
+          assert.equal(hits.filter(({ at, kind }) => at === receipt && kind === "nav").length, mode === "stay" ? 1 : 0);
+          if (mode === "leave") assert.ok(hits.some(({ at }) => at === "/alerts?independent=1"));
+          if (mode === "zero interval" || mode === "late draw") assert.ok(!hits.some(({ at }) => at === "/news"));
+        } finally {
+          afterPress.resolve();
+          late.resolve();
+          for (const gate of Object.values(competitors)) gate.resolve();
+          await within(5000, "close the News leave fixture server", new Promise((done) => {
+            server.close(done);
+            server.closeAllConnections();
+          }));
+        }
+      });
+    } finally {
+      await within(5000, "close the News leave fixture browser", browser.close());
+    }
+  });
+});
+
+test("a refused alerts precommit rejects finished without an unhandled committed rejection", { timeout: 30_000 }, async (t) => {
+  for (const engine of [chromium, firefox]) await t.test(engine.name(), async () => {
+    const browser = await engine.launch();
+    try {
+      const page = await browser.newPage();
+      await page.route("http://localhost/**", (route) => route.fulfill({ contentType: "text/html", body: "<main>Start</main>" }));
+      await page.goto("http://localhost/start");
+      await page.evaluate(() => {
+        navigation.addEventListener("navigate", event => event.preventDefault(), { once: true });
+        window.rejections = [];
+        window.addEventListener("unhandledrejection", event => {
+          event.preventDefault();
+          window.rejections.push(event.reason?.name);
+        });
+      });
+      await assert.rejects(wholeAlertsNavigation(page, "http://localhost/alerts?saved=1"), /AbortError|The operation was aborted/);
+      // Deliver a deliberate test rejection as a checkpoint after both navigation promises settled.
+      assert.deepEqual(await within(3000, "missing rejection checkpoint", page.evaluate(() => new Promise((resolve) => {
+        const checkpoint = new Error("checkpoint");
+        window.addEventListener("unhandledrejection", function done(event) {
+          if (event.reason !== checkpoint) return;
+          window.removeEventListener("unhandledrejection", done);
+          resolve(window.rejections);
+        });
+        Promise.reject(checkpoint);
+      }))), ["Error"]);
+      assert.equal(await page.locator("main").textContent(), "Start");
+    } finally {
+      await browser.close();
+    }
+  });
 });
 
 test("only the asking tag drawn into the original slot counts", { timeout: 30_000 }, async (t) => {

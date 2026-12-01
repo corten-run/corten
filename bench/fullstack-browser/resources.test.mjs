@@ -5,7 +5,37 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { chromium } from "@playwright/test";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { PlatformLifecycle } from "./lifecycle.mjs";
 import { observeNetwork } from "./observe.mjs";
+
+test("only connected exact document targets carry identity at the next resource checkpoint", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
+    const page = await context.newPage();
+    await page.goto("data:text/html,<header></header><article class=marketplace></article>");
+    const read = () => page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+    await page.evaluate(() => {
+      window.shell = document.querySelector("header");
+      window.shell.addEventListener("shell-control", () => {});
+    });
+    const first = await read();
+    assert.equal(first.unattributed.listeners, 1);
+    assert.equal(first.unattributedDetails[0].documentTarget[2], "connected-element");
+    await page.evaluate(() => {
+      window.shell.remove(); // Held strongly; the live registration must not disappear.
+      document.addEventListener("new-document-control", () => {});
+    });
+    const later = await read();
+    assert.equal(later.realm, first.realm);
+    assert.equal(later.unattributed.listeners, 2);
+    assert.equal(later.unattributedDetails[0].documentTarget, undefined);
+    const [registration, target, kind] = later.unattributedDetails[1].documentTarget;
+    assert.notEqual(registration, first.unattributedDetails[0].documentTarget[0]);
+    assert.notEqual(target, first.unattributedDetails[0].documentTarget[1]);
+    assert.equal(kind, "document");
+  } finally { await browser.close(); }
+});
 
 test("cleanup snapshots the retired scope after observing native detachment", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
@@ -28,6 +58,132 @@ test("cleanup snapshots the retired scope after observing native detachment", { 
     assert.notEqual(cleanup.before.scope, cleanup.after.scope);
     assert.equal(cleanup.after.scopes.find((s) => s.scope === cleanup.before.scope).connected, false);
     await context.close();
+  } finally { await browser.close(); }
+});
+
+test("native cleanup samples a newly committed document only when its root is ready", { timeout: 30000 }, async (t) => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const mode of ["ready in time", "never ready", "replacement changed", "unrelated fault",
+      "scope ready at load", "scope missing at deadline", "scope refresh misses deadline", "scope realm changed at load", "scope refresh fault"]) await t.test(mode, async () => {
+      let landing;
+      const root = '<html lang="fr"><head></head>', body = '<body><article class="marketplace">Home</article></body></html>';
+      const html = root + body, delayedScope = mode.startsWith("scope ");
+      const server = createServer((req, res) => {
+        res.setHeader("content-type", "text/html; charset=utf-8");
+        if (req.url !== "/") { res.end('<header><a href="/">Home</a></header><article class="marketplace">Item</article>'); return; }
+        if (landing && (mode === "replacement changed" || mode === "scope realm changed at load")) { res.end(`<!doctype html>${html}`); return; }
+        landing = res;
+        // Commit and parse only a comment, with no start tag to create an HTML root.
+        res.write(`<!doctype html><!--${"x".repeat(8192)}-->`);
+        if (mode === "unrelated fault") res.end(html);
+      });
+      server.listen(0, "127.0.0.1"); await once(server, "listening");
+      let context, lifecycle;
+      try {
+        context = await browser.newContext({ javaScriptEnabled: false });
+        await context.addInitScript(installResourceObserver);
+        const page = await context.newPage(), cdp = await context.newCDPSession(page), network = observeNetwork(page);
+        lifecycle = new PlatformLifecycle(cdp, null, { javaScriptEnabled: false });
+        await lifecycle.enable(); await lifecycle.enableDomains();
+        const home = `http://127.0.0.1:${server.address().port}/`;
+        await page.goto(`${home}item`);
+        const resources = new ResourceAudit(page, cdp, false, lifecycle);
+        const checkpoint = resources.checkpoint.bind(resources); let landingReads = 0, refreshReads = 0, partial;
+        const injectFault = () => page.evaluate(() => { document.querySelector = () => { throw new Error("Unrelated resource evaluation fault"); }; });
+        resources.checkpoint = async (allowRootNotReady) => {
+          if (page.url() !== home) return checkpoint(allowRootNotReady);
+          if (!allowRootNotReady) {
+            refreshReads++;
+            if (mode === "scope refresh fault") await injectFault();
+            if (mode === "scope refresh misses deadline") await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+          }
+          if (++landingReads !== 1) {
+            const sample = await checkpoint(allowRootNotReady);
+            if (delayedScope && !partial) {
+              assert.equal(sample.scope, null, "The root-only chunk must not already have a scope");
+              partial = sample;
+              if (mode === "scope realm changed at load") await page.reload();
+              else if (mode !== "scope missing at deadline") landing.end(body);
+            }
+            return sample;
+          }
+          if (mode === "unrelated fault") {
+            await page.waitForLoadState("load");
+            await injectFault();
+            return checkpoint(allowRootNotReady);
+          }
+          assert.equal(await page.evaluate(() => document.documentElement === null), true);
+          try { return await checkpoint(allowRootNotReady); }
+          finally {
+            if (mode === "ready in time") landing.end(html);
+            if (mode === "replacement changed") await page.reload();
+            if (delayedScope) {
+              landing.write(root);
+              await (await page.waitForFunction(() => document.documentElement?.lang === "fr" && !document.body, null, { timeout: 1000 })).dispose();
+            }
+          }
+        };
+        const timeoutMs = mode === "never ready" ? 750 : mode.includes("deadline") ? 1500 : 3000;
+        const cleanup = await resources.cleanup({ timeoutMs, observationMs: 0, network, runtimeErrors: [] });
+        if (delayedScope) assert.equal(partial?.scope, null, JSON.stringify(cleanup.failures));
+        if (mode === "ready in time" || mode === "scope ready at load") {
+          assert.equal(cleanup.outcome, "unsupported", JSON.stringify(cleanup.failures));
+          assert.ok(landingReads >= 2);
+          assert.deepEqual(cleanup.after.document, { path: "/", locale: "fr" });
+          assert.ok(cleanup.after.scope, "The landing snapshot must name a concrete scope");
+          assert.notEqual(cleanup.after.realm, cleanup.before.realm);
+          assert.equal(cleanup.after.scopes.find((s) => s.scope === cleanup.after.scope)?.connected, true);
+          const before = lifecycle.realms.get(cleanup.before.realm), after = lifecycle.realms.get(cleanup.after.realm);
+          assert.equal(before.frame, after.frame);
+          assert.notEqual(before.loader, after.loader);
+          assert.notEqual(before.uniqueId, after.uniqueId);
+          assert.ok(Number.isFinite(cleanup.landingSettledAt));
+          assert.equal(cleanup.retired.owned, null);
+          assert.equal(cleanup.probe, null);
+          assert.equal(refreshReads, delayedScope ? 1 : 0);
+          if (delayedScope) {
+            const terminal = await checkpoint();
+            assert.equal(cleanup.after.realm, partial.realm);
+            assert.equal(cleanup.after.realm, terminal.realm);
+            assert.equal(cleanup.after.scope, terminal.scope);
+            assert.notEqual(cleanup.after.observer, partial.observer);
+            assert.notEqual(cleanup.after.observer, terminal.observer);
+            assert.ok(cleanup.after.at > partial.at && cleanup.after.at <= cleanup.landingSettledAt && cleanup.landingSettledAt <= terminal.at);
+            assert.ok(terminal.at - cleanup.navigation.at <= timeoutMs);
+          }
+        } else if (delayedScope) {
+          assert.equal(cleanup.outcome, "failed", `${mode} recorded ${cleanup.outcome}`);
+          assert.equal(cleanup.after.scope, null);
+          assert.equal(cleanup.landingSettledAt, undefined);
+          assert.equal(refreshReads, mode === "scope missing at deadline" ? 0 : 1);
+          assert.match(cleanup.failures.join("; "), mode === "scope missing at deadline" ? /waitForLoadState: Timeout/
+            : mode === "scope refresh misses deadline" ? /Cleanup landing exceeded the request deadline/
+            : mode === "scope realm changed at load" ? /Cleanup landing scope changed or is unavailable at load/ : /Unrelated resource evaluation fault/);
+        } else {
+          assert.equal(cleanup.outcome, "failed");
+          assert.equal(cleanup.after, null);
+          assert.equal(cleanup.retired, null);
+          if (mode === "never ready") {
+            assert.match(cleanup.failures.join("; "), /Cleanup landing document root unavailable before deadline/);
+            assert.ok(landingReads >= 2);
+          } else if (mode === "replacement changed") {
+            assert.match(cleanup.failures.join("; "), /Cleanup landing document changed before root readiness/);
+            assert.equal(landingReads, 2);
+          } else {
+            assert.match(cleanup.failures.join("; "), /Unrelated resource evaluation fault/);
+            assert.equal(landingReads, 1);
+          }
+        }
+      } finally {
+        if (landing && !landing.writableEnded) landing.end();
+        try { await lifecycle?.close(); }
+        finally {
+          try { await context?.close(); }
+          finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
+        }
+      }
+    });
   } finally { await browser.close(); }
 });
 

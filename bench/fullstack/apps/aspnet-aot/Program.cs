@@ -47,10 +47,10 @@ builder.Services.AddHttpClient(nameof(ItemSource), c => c.BaseAddress = new Uri(
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionIdleTimeout = upstreamIdle });
 builder.Services.AddSingleton(s => ItemSource.FromEnv(s.GetRequiredService<IHttpClientFactory>()));
 builder.Services.AddHttpClient(nameof(CatalogSource), c => c.BaseAddress = new Uri(Environment.GetEnvironmentVariable("API_BASE") ?? "http://localhost:8080"))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionIdleTimeout = upstreamIdle });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, MaxResponseDrainSize = 0, PooledConnectionIdleTimeout = upstreamIdle });
 builder.Services.AddSingleton<CatalogSource>();
 builder.Services.AddHttpClient(nameof(MarketplaceSource), c => c.BaseAddress = new Uri(Environment.GetEnvironmentVariable("API_BASE") ?? "http://localhost:8080"))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionIdleTimeout = upstreamIdle });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, MaxResponseDrainSize = 0, PooledConnectionIdleTimeout = upstreamIdle });
 builder.Services.AddSingleton<MarketplaceSource>();
 builder.Services.AddHealthChecks().AddCheck<ItemsReachable>("items", tags: ["ready"]);
 

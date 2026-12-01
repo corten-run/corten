@@ -347,7 +347,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       assert.equal(first.state.status, "collected"); assert.ok(first.state.destroyedAt);
       assert.equal(first.stateSha256, intent.placement.firstGroup.stateSha256, "catalog state changed after remaining admission");
     }
-    return { ...intent, fleetRoot: fleet.root };
+    return { ...intent, fleetRoot: fleet.root, fleet };
   };
   if (stagedSibling) assert.ok(remainingAdmission, "only fleet admission may launch a v5 sibling");
   const admission = manifest && !preview ? readAdmission() : undefined;
@@ -417,13 +417,28 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         for (const row of quarantined) recheckCreateQuarantine(root, row, manifest);
       }
       if (beforeCreate !== "census") {
-        for (const row of externalFailures) recheckExternalFailedHost(root, row, manifest);
         const checkCustody = (check) => {
           try { return check(); } catch (error) {
             if (beforeCreate === "dispatch" && error instanceof Error) createDispatchRefusals.add(error);
             throw error;
           }
         };
+        for (const row of externalFailures) {
+          if (!row.stoppedAuditWait) {
+            recheckExternalFailedHost(root, row, manifest);
+            continue;
+          }
+          checkCustody(() => {
+            if (beforeCreate === "dispatch" && row.group === options.group)
+              assert.ok(!current.subject.fleet.single.offlineHandoff, "replacement for a stopped JSON audit wait must be monitored");
+            recheckExternalFailedHost(root, row, current.subject.fleet);
+          });
+          if (beforeCreate === "dispatch" && row.group === options.group) {
+            // The approved manifest and the child's local reservation must still agree.
+            try { assert.equal(readGroup(current.fleet, options.group).state.status, "creating"); }
+            catch { assert.fail("JSON API replacement reservation changed"); }
+          }
+        }
         const setupIdleChecks = checkCustody(() => setupRetirements.map((row) => recheckSetupRetirement(root, row, indexedCustody)));
         for (const row of exitOneRetirements) recheckExitOneRetirement(root, row);
         // A continuation approval predating this binding cannot create beside

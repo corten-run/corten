@@ -1,10 +1,9 @@
 # Placement run kit
 
-The scripts that run a workload **across placements**: the reading
-[CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) (Pull requests, item 2, the placement plan's
-five points) and [design Choice 72](../../docs/design.md#choice-placement-runs) define. Those two
-are the rule; this page says only how to run it and what each script checks. Where this page and
-they differ, they are right and the kit is wrong.
+These scripts run a workload **across placements**. [Pull requests, item 2](../../CONTRIBUTING.md#pull-requests)
+defines the procedure; [design Choice 72](../../docs/design.md#choice-placement-runs) explains
+why and records the spreads. This page gives the commands and the checks each script makes.
+If the kit differs from the procedure, the kit is wrong.
 
 A pull request's author writes one plan file, declares it as item 2 says, and runs the commands
 below on a quiet Linux host. Nothing here is part of the workspace or of `corten`; it needs a POSIX
@@ -48,7 +47,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
-| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. One a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. |
+| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The reading before `App::own_http1` becomes the default reads the margin on every workload, with the reduction too on one read for a CPU-cost win, and a workload held to the margin alone declares `reduction: null`, since no single build decides it ([design Choice 78](../../docs/design.md#choice-own-http1)), so the report's line for a threshold left out never prints for it. |
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
 | `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. Must be `false` with `balancedPhase`. |
 | `workloads[].balancedPhase` | Optional, `true` or absent. Read this workload in [balanced-phase blocks](#balanced-phase-blocks); K, including the pilot's K, counts blocks for this workload alone. |
@@ -92,6 +91,9 @@ No saved result is rewritten. An archived run that used an opaque Lua script can
 inspected with its original kit, but this kit will not report it as qualified answer parity.
 The new check does not establish that an earlier POST or pipeline run answered the measured
 request as intended.
+
+The kit writes the workload's header mask to `plan/mask.json`. An older plan may also contain
+`mask.sed`; the current kit does not read it. Leave saved plans and their evidence unchanged.
 
 The pad lists are not in the plan: `pads.mjs` gives the two lists for a K in the declared mode,
 and `plan.mjs` refuses lists that miss that mode's phase rules.

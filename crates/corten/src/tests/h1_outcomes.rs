@@ -1,7 +1,7 @@
 //! Fixed response-side outcomes on each connection where the differential gate has no fixture.
 
 use super::h1::{several, undated};
-use super::h1_fuzz::{count_panics, serve_app, Piped, PANICS};
+use super::h1_fuzz::{count_panics, serve_app, Piped, Sent, PANICS};
 use super::*;
 use bytes::Bytes;
 use futures_util::{stream, StreamExt};
@@ -222,6 +222,297 @@ async fn an_unsendable_response_head_leaves_the_previous_reply_whole() {
             replies.push(undated(&wire));
         }
         assert_eq!(replies[0], replies[1], "{name}");
+    }
+}
+
+/// An IO that counts the times it is shut down, and passes everything on.
+struct Shut {
+    io: DuplexStream,
+    shut: Arc<AtomicUsize>,
+}
+
+impl AsyncRead for Shut {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Shut {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let shut = Pin::new(&mut self.io).poll_shutdown(cx);
+        if shut.is_ready() {
+            self.shut.fetch_add(1, Relaxed);
+        }
+        shut
+    }
+}
+
+/// An event's level, target and message (for watch and access events, with their fields but `duration`).
+type Line = (tracing::Level, String, String);
+
+/// What this thread logs at `warn` and `error`, and at any level from `corten::watch` and
+/// `corten::access`.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<Line>>>);
+
+impl tracing::Subscriber for Logged {
+    fn register_callsite(&self, _: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+        matches!(*meta.level(), tracing::Level::ERROR | tracing::Level::WARN)
+            || matches!(meta.target(), "corten::watch" | "corten::access")
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        /// The message, and the other fields but `duration`, which differs between runs.
+        #[derive(Default)]
+        struct Message(String, String);
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                match field.name() {
+                    "message" => self.0 = format!("{value:?}"),
+                    "duration" => {}
+                    name => self.1 += &format!(" {name}={value:?}"),
+                }
+            }
+        }
+        let mut message = Message::default();
+        event.record(&mut message);
+        let meta = event.metadata();
+        let Message(mut line, fields) = message;
+        if matches!(meta.target(), "corten::access" | "corten::watch") {
+            line += &fields;
+        }
+        self.0.lock().unwrap().push((*meta.level(), meta.target().to_owned(), line));
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// An answer marked with a version HTTP/1.1 cannot say (HTTP/3, HTTP/0.9) panicked hyper's
+/// connection task, and Corten's own connection refused it. Either connection now writes it as
+/// HTTP/1.1, as hyper writes one marked HTTP/2 (as HTTP/1.0 to an HTTP/1.0 request): the same
+/// bytes as the answer marked HTTP/1.1, on both connections, with the answers before it whole,
+/// the connection kept or closed (its transport shut down or not) as for that answer, a `101` so
+/// marked switching through Corten's own switch on both connections and a `2xx` to `CONNECT`
+/// through hyper's (the only connection that opens a tunnel), the route's work given the socket,
+/// and the same `corten::access` events. Only a `debug!` says so: the answer marked HTTP/1.1 logs
+/// no warning or error.
+#[tokio::test(start_paused = true)]
+async fn a_response_version_http1_cannot_say_is_written_as_http11() {
+    count_panics();
+    const OLD: &str = "GET /case HTTP/1.0\r\nhost: localhost\r\n\r\n";
+    const OLD_KEPT: &str = "GET /case HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
+    const UPGRADE: &str = "GET /case HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: test\r\n\r\n";
+    const TUNNEL: &str = "CONNECT /case HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    /// What the route writes on the connection it is switched to, then shuts it.
+    const SWITCHED: &[u8] = b"switched";
+    // A case: its name, the requests before it in the same write, the request, the version (minor)
+    // of the answer's status line, its status, and what follows the answer: the next request's
+    // answer (kept), nothing (closed) or the route's bytes (switched).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Kept,
+        Closed,
+        Switched,
+    }
+    /// What a connection did with an answer: the bytes it sent, how often it shut its transport
+    /// down, the access events and the warnings and errors logged.
+    struct Seen {
+        wire: Sent,
+        shut: usize,
+        access: Vec<Line>,
+        others: Vec<Line>,
+    }
+    let cases: [(&str, &str, &str, u8, u16, Then); 6] = [
+        ("HTTP/1.1, first", "", CASE, 1, 200, Then::Kept),
+        ("HTTP/1.1, behind a pipelined answer", BEFORE, CASE, 1, 200, Then::Kept),
+        ("HTTP/1.0", BEFORE, OLD, 0, 200, Then::Closed),
+        ("HTTP/1.0 keep-alive", BEFORE, OLD_KEPT, 0, 200, Then::Kept),
+        ("101 to an Upgrade the route takes", BEFORE, UPGRADE, 1, 101, Then::Switched),
+        ("2xx to CONNECT", BEFORE, TUNNEL, 1, 200, Then::Switched),
+    ];
+    let logged = Logged::default();
+    // As `log_to` says: a second subscriber, so `tracing` asks this thread's for each event.
+    let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _logging = tracing::subscriber::set_default(logged.clone());
+    for (name, before, request, minor, status, then) in cases {
+        // What each connection did with the answer marked HTTP/1.1, which the others are held to.
+        let mut marked_http11: [Option<Seen>; 2] = [None, None];
+        // Corten's own connection opens no tunnel: it answers a 2xx to `CONNECT` with a 501 and
+        // closes (`tests::h1_switch`), so that case is hyper's alone.
+        let tunnel = request == TUNNEL;
+        let connections: &[bool] = if tunnel { &[false] } else { &BOTH };
+        for version in [http::Version::HTTP_11, http::Version::HTTP_3, http::Version::HTTP_09] {
+            for &own in connections {
+                let scenario = (name, version, own);
+                let ran = Ledger::default();
+                let switched = Arc::new(AtomicUsize::new(0));
+                let case = {
+                    let (ran, switched) = (ran.clone(), switched.clone());
+                    if status == 101 {
+                        // Corten's own switch, which either connection starts (a raw hyper
+                        // upgrade is hyper's alone: Corten's connection answers it with a 500).
+                        crate::router::any(move |upgrade: crate::upgrade::Upgrade| {
+                            ran.lock().unwrap().push("case");
+                            let switched = switched.clone();
+                            let mut response = upgrade
+                                .switch(HeaderMap::new(), move |mut stream, _| async move {
+                                    switched.fetch_add(1, Relaxed);
+                                    stream.write_all(SWITCHED).await.unwrap();
+                                    stream.shutdown().await.unwrap();
+                                })
+                                .header(http::HeaderName::from_static("x-reply-tag"), http::HeaderValue::from_static("case"))
+                                .into_response();
+                            *response.version_mut() = version;
+                            ready(response)
+                        })
+                    } else {
+                        crate::router::any(move |mut req: Request<Body>| {
+                            ran.lock().unwrap().push("case");
+                            let mut response = if then == Then::Switched {
+                                let on = hyper::upgrade::on(&mut req);
+                                let switched = switched.clone();
+                                tokio::spawn(async move {
+                                    let Ok(upgraded) = on.await else { return };
+                                    switched.fetch_add(1, Relaxed);
+                                    let mut io = hyper_util::rt::TokioIo::new(upgraded);
+                                    io.write_all(SWITCHED).await.unwrap();
+                                    io.shutdown().await.unwrap();
+                                });
+                                reply("case", Body::empty())
+                            } else {
+                                reply("case", Body::from("case"))
+                            };
+                            *response.status_mut() = StatusCode::from_u16(status).unwrap();
+                            *response.version_mut() = version;
+                            ready(response)
+                        })
+                    }
+                };
+                let tagged_route = |tag: &'static str| {
+                    let ran = ran.clone();
+                    get(move || {
+                        ran.lock().unwrap().push(tag);
+                        ready(reply(tag, Body::from(tag)))
+                    })
+                };
+                let table = Table::new()
+                    .route("/before", tagged_route("before"))
+                    .route("/case", case)
+                    .route("/after", tagged_route("after"));
+                let app = App::new(Routes::from(table)).own_http1(own).max_request_head(HEAD_LIMIT).access_log(true);
+                let shut = Arc::new(AtomicUsize::new(0));
+                let wrap = {
+                    let shut = shut.clone();
+                    move |io| ready(Ok::<_, io::Error>((Shut { io, shut: shut.clone() }, ())))
+                };
+                let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
+                tokio::spawn(crate::app::run(vec![Piped(accepted)], wrap, app, pending()));
+                let (mut client, io) = tokio::io::duplex(PIPE);
+                connect.send(io).unwrap();
+                logged.0.lock().unwrap().clear();
+                let panics = PANICS.get();
+                let after = if then == Then::Switched { "" } else { AFTER };
+                client.write_all([before, request, after].concat().as_bytes()).await.unwrap();
+                let wire = eof(&mut client).await;
+                assert_eq!(PANICS.get(), panics, "{scenario:?}; not a panic");
+
+                let rest = if before.is_empty() { &wire[..] } else { tagged(&wire, "before") };
+                let mut headers = [httparse::EMPTY_HEADER; 16];
+                let mut head = httparse::Response::new(&mut headers);
+                let parsed = head
+                    .parse(rest)
+                    .unwrap_or_else(|error| panic!("{scenario:?}: {error}: {:?}", String::from_utf8_lossy(&wire)));
+                let httparse::Status::Complete(at) = parsed else { panic!("{scenario:?}: {:?}", String::from_utf8_lossy(&wire)) };
+                assert_eq!(
+                    (head.version, head.code),
+                    (Some(minor), Some(status)),
+                    "{scenario:?}: {:?}",
+                    String::from_utf8_lossy(&wire)
+                );
+                let named =
+                    |name| head.headers.iter().filter(move |line| line.name.eq_ignore_ascii_case(name)).map(|line| line.value);
+                assert!(named("x-reply-tag").eq([b"case".as_slice()]), "{scenario:?}: {head:?}");
+                let rest = &rest[at..];
+                match then {
+                    Then::Kept => {
+                        let rest = rest
+                            .strip_prefix(b"case".as_slice())
+                            .unwrap_or_else(|| panic!("{scenario:?}: the answer whole: {rest:?}"));
+                        assert!(tagged(rest, "after").is_empty(), "{scenario:?}; the connection kept for the next request");
+                    }
+                    Then::Closed => assert_eq!(rest, b"case", "{scenario:?}; the answer whole, then closed"),
+                    Then::Switched => {
+                        assert_eq!(rest, SWITCHED, "{scenario:?}; the route's bytes through the switched connection");
+                        assert_eq!(switched.load(Relaxed), 1, "{scenario:?}; the route's upgrade future given the socket");
+                    }
+                }
+                let ran = ran.lock().unwrap().clone();
+                let mut expected = if before.is_empty() { vec![] } else { vec!["before"] };
+                expected.push("case");
+                if then == Then::Kept {
+                    expected.push("after");
+                }
+                assert_eq!(ran, expected, "{scenario:?}");
+
+                let logs = logged.0.lock().unwrap().clone();
+                let (coerced, others): (Vec<_>, Vec<_>) = logs.into_iter().partition(|(_, target, _)| target == "corten::watch");
+                let (access, others): (Vec<_>, Vec<_>) =
+                    others.into_iter().partition(|(_, target, _)| target == "corten::access");
+                let coerced = coerced.iter().map(|(level, _, message)| (*level, message.as_str())).collect::<Vec<_>>();
+                let shut = shut.load(Relaxed);
+                let seen = Seen { wire: Sent(undated(&wire)), shut, access, others };
+                if version == http::Version::HTTP_11 {
+                    assert!(coerced.is_empty(), "{scenario:?}: {coerced:?}");
+                    assert!(seen.others.is_empty(), "{scenario:?}; no warning or error: {:?}", seen.others);
+                    let case = format!(" status={status}");
+                    assert!(
+                        seen.access.iter().any(|(level, _, line)| *level == tracing::Level::INFO
+                            && line.contains("path=\"/case\"")
+                            && line.contains(&case)),
+                        "{scenario:?}; the answer's access event: {:?}",
+                        seen.access
+                    );
+                    marked_http11[usize::from(own)] = Some(seen);
+                    continue;
+                }
+                let expected = format!("corten: response version coerced to HTTP/1.1 version={version:?}");
+                assert_eq!(coerced, [(tracing::Level::DEBUG, expected.as_str())], "{scenario:?}");
+                let http11 = marked_http11[usize::from(own)].as_ref().unwrap();
+                assert_eq!(seen.wire, http11.wire, "{scenario:?}; the bytes of the answer marked HTTP/1.1");
+                assert_eq!(seen.shut, http11.shut, "{scenario:?}; the transport shut down as for the answer marked HTTP/1.1");
+                assert_eq!(seen.access, http11.access, "{scenario:?}; the access events of the answer marked HTTP/1.1");
+                assert_eq!(
+                    seen.others, http11.others,
+                    "{scenario:?}; no warning or error but those of the answer marked HTTP/1.1"
+                );
+            }
+        }
+        if !tunnel {
+            let [Some(hyper), Some(own)] = &marked_http11 else { unreachable!() };
+            assert_eq!(hyper.wire, own.wire, "{name}; the same bytes on both connections");
+        }
     }
 }
 

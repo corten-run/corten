@@ -18,14 +18,14 @@
 // about 3.6% smaller after compression and a little smaller before it (docs/design.md#choice-runtime-terser).
 // `node scripts/build-js.mjs --check` fails when a built file is not what its source builds to, or
 // when the runtime's size in README.md ("A(n) <size> KB (gzip) runtime") is not the built file's,
-// which a build writes there (scripts/readme-size.mjs), or when a size a guide gives for one of the
+// which a build writes there and on the example site (scripts/readme-size.mjs), or when a size a guide gives for one of the
 // script modules is not the built file's, which a build writes too (scripts/module-sizes.mjs).
 import { build } from "esbuild";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { minify } from "terser";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipped, keep } from "./readme-size.mjs";
+import { gzipped, keep, keepSiteSize } from "./readme-size.mjs";
 import { keepSizes } from "./module-sizes.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -120,8 +120,15 @@ const kept = keep(before, gzipped(runtime), check);
 if (kept.error) {
   console.error(`${readme}: ${kept.error}`);
   stale += 1;
-} else if (!check && kept.text !== before) {
-  writeFileSync(readme, /** @type {string} */ (kept.text));
+} else if (kept.text !== undefined) {
+  if (!check && kept.text !== before) writeFileSync(readme, kept.text);
+  const path = join(root, "examples", "corten-site", "src", "surface.rs");
+  const site = readFileSync(path, "utf8");
+  const copy = keepSiteSize(site, kept.text, check);
+  if (copy.error) {
+    console.error(`${path}: ${copy.error}`);
+    stale += 1;
+  } else if (!check && copy.text !== undefined && copy.text !== site) writeFileSync(path, copy.text);
 }
 for (const dir of [join(root, "docs", "guide"), join(root, "skills", "corten", "references")]) {
   for (const file of readdirSync(dir).filter((f) => f.endsWith(".md"))) {

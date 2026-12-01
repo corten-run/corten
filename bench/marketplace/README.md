@@ -750,8 +750,14 @@ fails or an owner that cannot be confirmed fails the run, and `cleanup.json` rec
 outcome. Catalog Contract uploads that record even when the run fails, so it names an ID only once
 the run has it from its own create or has confirmed its owner label on it: an ID a listing
 returned that is not confirmed as the run's is never named, a failure on it is recorded as a fixed
-message, what survived teardown is counted rather than listed, and a listing that fails is recorded
-by its kind and exit status alone, never with its client's diagnostic, which can echo the filter. The app and upstream join the network by its ID. Extra `--label` keys may not be the
+message, and what survived teardown is counted rather than listed. Failed Docker calls report the
+operation and exit status when known, or a timeout/deadline, without the client's output.
+The alert probe drains failed client output into private subprocess pipes and discards it; neither
+the job log nor an uploaded file keeps it. After a failed marketplace gate, CI uses the image
+inspection output to recognize a missing image, but records only the command and exit status
+if inspection fails for another reason. These changes do not sanitize raw probe results,
+browser diagnostics, or application logs collected successfully.
+The app and upstream join the network by its ID. Extra `--label` keys may not be the
 owner key `run.corten.marketplace.alert-probe` or a key in its dot-delimited namespace
 (`run.corten.marketplace.alert-probe.*`); other keys, even with the same literal prefix, are
 ordinary. A create that returns no ID, whatever its error (a daemon error can follow a create
@@ -774,8 +780,10 @@ opt in to v7. Both retain `evidenceVersion: "marketplace-raw/v3"`. `validateSave
 above exits nonzero for invalid evidence. Run it from a checkout of the measured commit, such as
 `git worktree add --detach <dir> <measured-full-commit>`: it checks the retained image references
 against the pins of the checkout it loads, so a round measured before a pin moved fails from a
-newer checkout, with a message naming the pin it expected and the measured commit. A split round validates each native `dN` folder;
-the merged summary alone is not a producer folder. The historical summary reporter remains
+newer checkout, with a message naming the pin it expected and the measured commit. Container
+entrypoints and commands still have to match exactly. Their refusals name the role and field, not
+the saved command text. A split round validates each native `dN` folder; the merged summary alone
+is not a producer folder. The historical summary reporter remains
 available, but its success is not raw-evidence validation. Newer validators may require
 receipt fields that an older producer did not write. Replay older folders from the producer's
 measured checkout, not the latest checkout; do not backfill receipts with inferred observations.

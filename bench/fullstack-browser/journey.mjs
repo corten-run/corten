@@ -8,7 +8,7 @@ import { reconcileRequests } from "./ledger.mjs";
 import { cleanupObserved, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
-import { navigationDestination, writeDestination } from "./navigation.mjs";
+import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
@@ -232,7 +232,6 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       }
       if (row.retired?.owned === null && !row.platformRetirement) evidence.gaps.push(row.retired.reason);
       if (row.retired?.owned && Object.values(row.retired.owned).some(Boolean)) row.lifecycleFailures.push("Retired native page still owns browser resources");
-      if (Object.values(row.resources.unattributed).some(Boolean)) evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");
       if (row.resources.unsupported.length) evidence.gaps.push(...row.resources.unsupported);
       previousResources = row.resources;
       try { await network.settle(offset, deadline, Boolean(step.input)); }
@@ -248,8 +247,12 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       if (step.input) {
         if (posts.length !== 1 || JSON.stringify(posts[0]?.input) !== JSON.stringify(step.input)) row.failures.push("Native write missing, duplicate, or input not independently observable");
         const enhancement = profile.js ? row.formBefore?.enhancement : null;
-        const endpoint = profile.js && posts[0]?.transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
-        if (!endpoint || !posts[0] || writeDestination(posts[0], { app, architecture: evidence.architecture, js: profile.js, form: row.formBefore }) !== endpoint) row.failures.push("Write did not use the independently discovered native form/update endpoint");
+        if (app === "nuxt" && profile.js) {
+          if (!nuxtWriteEndpoint(row.formBefore, posts[0], step.path)) row.failures.push(nuxtSubmitMissing);
+        } else {
+          const endpoint = profile.js && posts[0]?.transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
+          if (!endpoint || !posts[0] || writeDestination(posts[0], { app, architecture: evidence.architecture, js: profile.js, form: row.formBefore }) !== endpoint) row.failures.push("Write did not use the independently discovered native form/update endpoint");
+        }
         if (enhancement && posts[0]?.transport !== enhancement.transport) row.failures.push("Native write transport differs from its mounted enhancement");
         const allowed = step.kind === "accepted-write" ? [200, 201, 202, 204, 302, 303] : [200, 302, 303, 400, 422];
         if (!allowed.includes(posts[0]?.status)) row.failures.push("Native write returned unexpected status");
@@ -346,6 +349,9 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
+  if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
+    && !evidence.jsDocumentNavigationProof?.initialDocumentResources?.includes(row.action.id)))
+    evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");
   evidence.gaps = [...new Set(evidence.gaps)];
   result.qualificationPassed = !evidence.failures.length && !evidence.gaps.length
     && cleanupObserved(evidence);

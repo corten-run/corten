@@ -70,10 +70,12 @@ if (group) Object.assign(summary.measurement, { apparatus,
 const save = () => { writeFileSync(join(folder, "summary.json.tmp"), JSON.stringify(summary, null, 2)); renameSync(join(folder, "summary.json.tmp"), join(folder, "summary.json")); };
 const log = (message) => { const line = `${new Date().toISOString()} ${message}`; console.log(line); appendFileSync(join(folder, "run.log"), `${line}\n`); };
 const active = new Set();
+const failedStarts = new Map();
 let interrupted = false;
 const runner = commandRunner({ cwd: repo, interrupted: () => interrupted });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { interrupted = true; runner.interrupt(); });
 const command = runner.command;
+function checkInterrupted() { if (interrupted) throw new Error("catalog run interrupted"); }
 const docker = (args, opts) => command("docker", args, opts);
 const inspect = async (name, cleanup = false) => JSON.parse(await docker(["inspect", name], { cleanup }))[0];
 const fail = (app, source, stage, error) => {
@@ -104,6 +106,7 @@ async function saveReceipt(path, stage, name, error, verified, fresh = false) {
 async function startApp(args, name, receipt) {
   try { return await owned(["run", "-d", ...args], name, { receipt: true }); }
   catch (e) {
+    failedStarts.set(name, "pending");
     // Nothing checked this container before its start failed, so the receipt's check is the only
     // one, and its inspect snapshot is the receipt's state (`fresh`): nothing is inspected twice.
     await saveReceipt(receipt, "app start", name, e, () => ownedContainer((args) => docker(args, { cleanup: true, timeout: 10000 }), name, ownedByRun), true);
@@ -121,7 +124,93 @@ async function collectLogs(name, file, stage, opts = {}) {
     await docker(["logs", found.id], { file, capture: false, receipt: true, ...opts });
   } catch (e) { await saveReceipt(`${file}.failure.json`, stage, name, e, found); throw e; }
 }
+class CleanupUnconfirmed extends Error {
+  constructor(stage, reason) { super(`${stage}: ${reason}; cleanup unconfirmed`); }
+}
+// Unlike the original startup/log receipt, new cleanup diagnostics never carry Docker text.
+async function cleanupDocker(stage, args, opts) {
+  try { return await docker(args, opts); }
+  catch (error) {
+    const exit = error?.exit;
+    const reason = exit?.expired === true ? "deadline" : exit?.interrupted === true ? "interrupted"
+      : Number.isInteger(exit?.code) && exit.code > 0 && exit.code <= 255 ? `exit ${exit.code}` : "command failed";
+    throw new CleanupUnconfirmed(stage, reason);
+  }
+}
+async function listedContainers(stage, call, filters) {
+  const text = await call(["ps", "-a", "--no-trunc", ...filters.flatMap(filter => ["--filter", filter]), "--format", "{{.ID}}"]);
+  const ids = text ? text.split(/\r?\n/) : [];
+  if (!ids.every(id => /^[0-9a-f]{64}$/.test(id))) throw new CleanupUnconfirmed(stage, "container inventory did not return full IDs");
+  return ids;
+}
+function cleanupWindow(deadline) {
+  return (stage, args) => {
+    const timeout = Math.floor(deadline - performance.now());
+    if (timeout <= 0) throw new CleanupUnconfirmed(stage, "window expired");
+    return cleanupDocker(stage, args, { cleanup: true, timeout });
+  };
+}
+async function removeStartId(cleanup, name, id) {
+  const stage = "failed app start inspect";
+  let inspectFailure;
+  const found = await ownedContainer(async args => {
+    try { return await cleanup(stage, args); }
+    catch (e) { inspectFailure = e; throw e; }
+  }, name, ownedByRun, { id });
+  if (!found.id) throw inspectFailure ?? new CleanupUnconfirmed(stage,
+    found.refusal === "not owned by this run" ? "not owned by this run" : "ownership not confirmed");
+  await cleanup("failed app start removal", ["rm", "-f", "-v", id]);
+}
+function recordStartCleanup(resource, e) {
+  summary.cleanupFailures.push({ resource, error: e instanceof CleanupUnconfirmed ? e.message : "failed app start: cleanup unconfirmed" });
+}
+async function removeFailedStart(name) {
+  const deadline = performance.now() + 10_000, cleanup = cleanupWindow(deadline);
+  const lookup = "failed app start lookup";
+  const filters = [`name=^/${name}$`, `label=${label}=${runId}`];
+  // A client can settle before its daemon-side create appears. Only the removal of a
+  // confirmed ID settles this attempt; an empty inventory is not proof it cannot land.
+  for (;;) {
+    const ids = await listedContainers(lookup, args => cleanup(lookup, args), filters);
+    if (ids.length) {
+      if (ids.length !== 1) throw new CleanupUnconfirmed(lookup, "container inventory did not return one exact candidate");
+      return removeStartId(cleanup, name, ids[0]);
+    }
+    const left = deadline - performance.now();
+    if (left <= 250) throw new CleanupUnconfirmed(lookup, "no owned container appeared");
+    await sleep(Math.min(250, left - 250));
+  }
+}
+async function sweepBlockedStarts() {
+  if (![...failedStarts.values()].includes("blocked")) return;
+  const stage = "failed app start label inventory", cleanup = cleanupWindow(performance.now() + 10_000);
+  const text = await cleanup(stage, ["ps", "-a", "--no-trunc", "--filter", `label=${label}=${runId}`, "--format", "{{.ID}}\t{{.Names}}"]);
+  const candidates = new Map();
+  for (const row of text ? text.split(/\r?\n/) : []) {
+    const match = /^([0-9a-f]{64})\t(\S+)$/.exec(row);
+    if (!match) throw new CleanupUnconfirmed(stage, "invalid container inventory");
+    const [, id, name] = match;
+    if (failedStarts.get(name) !== "blocked") continue;
+    if (candidates.has(name)) throw new CleanupUnconfirmed(stage, "ambiguous container inventory");
+    candidates.set(name, id);
+  }
+  for (const [name, id] of candidates) {
+    try { await removeStartId(cleanup, name, id); }
+    catch (e) { recordStartCleanup(name, e); }
+  }
+}
 async function remove(name) {
+  if (failedStarts.get(name) === "pending") {
+    try {
+      await removeFailedStart(name);
+      failedStarts.set(name, "removed");
+    } catch (e) {
+      failedStarts.set(name, "blocked");
+      recordStartCleanup(name, e);
+    }
+    active.delete(name); // Unresolved starts go through the label sweep, never name-based teardown.
+    return;
+  }
   // A failed create might not have created anything. A collision is never ours to stop.
   const list = await docker(["ps", "-a", "--filter", `name=^/${name}$`, "--format", "{{.ID}}"], { cleanup: true });
   if (list) {
@@ -338,9 +427,12 @@ try {
   summary.tools.checker = { image: checkerImage, imageId: checker.Id, execution: imageCommandEvidence(checker), isolation: "owned PID namespace/cgroup; force-removed in finally, independent of Node/browser process groups" };
   writeFileSync(join(folder, "tools.json"), JSON.stringify(summary.tools, null, 2));
     for (const source of sources) for (const app of options.apps) {
+      // No await between admission and startApp dispatch. An in-flight start still goes through its finally.
+      checkInterrupted();
       const entry = summary.apps[app];
       if (!entry.imageId) continue;
       const name = `${runId}-${app}`;
+      if (failedStarts.get(name) === "blocked") continue;
       const out = join(folder, source, app);
       const checkContainer = `${name}-check`;
       mkdirSync(out, { recursive: true });
@@ -408,6 +500,7 @@ try {
       const receipt = { schema: preflightSchema, binding: preflightBinding(summary), passed: false, hashes: {}, cleanup: null };
       try {
         for (const subject of preflightCases) {
+          checkInterrupted();
           const name = `${runId}-corten`, raw = join(folder, "preflight", subject.source);
           mkdirSync(raw, { recursive: true });
           try {
@@ -481,6 +574,9 @@ finally {
   for (const name of [...active].reverse()) {
     try { await remove(name); } catch (e) { summary.cleanupFailures.push({ resource: name, error: e.message }); }
   }
+  if (failedStarts.size) {
+    try { await sweepBlockedStarts(); } catch (e) { recordStartCleanup(runId, e); }
+  }
   try {
     const found = await docker(["network", "ls", "--filter", `name=^${network}$`, "--format", "{{.ID}}"], { cleanup: true });
     if (found) {
@@ -490,9 +586,13 @@ finally {
     }
   } catch (e) { summary.cleanupFailures.push({ resource: network, error: e.message }); }
   try {
-    const containers = (await docker(["ps", "-a", "--filter", `label=${label}=${runId}`, "--format", "{{.ID}}"], { cleanup: true })).split("\n").filter(Boolean);
+    const inventory = "final container inventory";
+    const containers = failedStarts.size
+      ? await listedContainers(inventory, args => cleanupDocker(inventory, args, { cleanup: true }), [`label=${label}=${runId}`])
+      : (await docker(["ps", "-a", "--filter", `label=${label}=${runId}`, "--format", "{{.ID}}"], { cleanup: true })).split("\n").filter(Boolean);
     const networks = (await docker(["network", "ls", "--filter", `label=${label}=${runId}`, "--format", "{{.ID}}"], { cleanup: true })).split("\n").filter(Boolean);
     writeFileSync(join(folder, "cleanup.json"), JSON.stringify({ runId, containers, networks }, null, 2));
+    if (failedStarts.size && containers.length) throw new CleanupUnconfirmed(inventory, "owned containers remain");
     assert.deepEqual(containers, [], "owned containers remain");
     assert.deepEqual(networks, [], "owned networks remain");
   } catch (e) { summary.cleanupFailures.push({ resource: runId, error: e.message }); }

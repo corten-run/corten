@@ -1,0 +1,1 @@
+- Express's benchmark record JSON routes make one upstream GET without retrying a reused connection's 421. [JSON API native transport](https://github.com/corten-run/corten/issues/2412).

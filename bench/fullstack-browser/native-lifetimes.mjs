@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { encodedSha256 } from "./json-records.mjs";
+import { reconciledRouteOrigins } from "./ledger.mjs";
 
 const finite = (v) => Number.isFinite(v) && v >= 0;
 const text = (v) => typeof v === "string" && v.length > 0;
@@ -69,7 +70,7 @@ export function replayWorkerAbsence(journal) {
   return result("native-browser-worker-absence/v2", journal, s.blocked, { population: [...new Set(population)].sort() });
 }
 /** Peers mean application WebSocket/EventSource/stream, not completed HTTP sockets. */
-export function replayPeerApplicability(journal, workerProof) {
+export function replayPeerApplicability(journal, workerProof, network) {
   const actualWorkers = replayWorkerAbsence(journal); assert.deepEqual(workerProof, actualWorkers, "worker proof is not bound to this journal");
   const s = base(journal), peers = [];
   for (const reason of actualWorkers.blocked) s.block(reason);
@@ -137,11 +138,17 @@ export function replayPeerApplicability(journal, workerProof) {
     if (matches.length !== 1) block("native-http-document-commit-unmatched");
   }
   if (journal.documents !== undefined && !Array.isArray(journal.documents)) block("native-parser-document-inventory-invalid");
+  // Only JS parser reads bound by the action ledger can keep their original
+  // completed Document at a different live URL. Never treat the Fetch as a Document.
+  const origins = journal.contextConfiguration?.javaScriptEnabled === true
+    ? reconciledRouteOrigins(network, journal, actualWorkers.journalSha256) : null;
   for (const doc of Array.isArray(journal.documents) ? journal.documents : []) {
     const matches = completedDocuments.filter(({ dispatch: d }) => d.frame === doc?.frame && d.loader === doc.loader && d.path === doc.path
       && finite(doc.observedAt) && doc.observedAt >= d.receivedAt && doc.observedAt <= s.b.endedAt
       && (!doc.identityObservation?.documentSha256 || doc.identityObservation.documentSha256 === d.urlSha256));
-    if (matches.length !== 1) block("native-parser-document-network-unmatched");
+    const origin = origins?.get(doc);
+    if (matches.length !== 1 && !(matches.length === 0 && origin && completedDocuments.some((r) => r.dispatch === origin)))
+      block("native-parser-document-network-unmatched");
   }
   for (const [request, value] of requests) if (!value.terminal) { peers.push(request); block("request-or-stream-still-open"); }
   // No peer endpoint collector is claimed here, even if CDP says socket closed.

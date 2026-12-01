@@ -796,6 +796,35 @@ trying to recover or qualify it.
 Replay checks the roster in the original digest-bound subject. A newly listed
 adapter is required for new deliveries, not for a previously sealed audit.
 
+For a monitored JSON API attempt stopped at audit wait, use
+`benchmark-external-failed-host/v3` only after the same independent archive and
+external-retirement review. The reviewed proof must cover both stopped
+controller trees, confirm the exact host's terminal failure without queued jobs
+or live benchmark work, bind the original failed archive hash, and establish the
+exact-ID 404 and complete same-account inventory. Review must rule out timing
+data or recoverable results. Keep the archive and operator proof outside the
+attempt and outside Git. Use the v2 receipt fields, with
+`binding` from `externalFailedHostBinding(fleet, { stoppedAuditWait: true })`.
+The reader requires a revoked, locally closed stream with the matching ready
+record, exported JSON preparation subject, active progress with the same campaign
+ID and plan digest, and audit begin/end frames, but no published or accepted
+delivery or terminal frame. The acknowledged
+unit start and sealed bootstrap may be followed only by the unacknowledged SSH
+unit-status query.
+The original three locks and the distinct stopped recovery lock must all remain
+unchanged. The reader pins their bytes and file identities and does not infer
+that either PID was reused. The external archive and proof hashes bind reviewed
+evidence; the receipt does not replay the archive or qualify the attempt.
+Other groups use normal approval. A JSON API replacement must be monitored and
+needs a higher round and a different reviewed merged commit. Preparation and
+approval both refuse offline mode, including a previously saved reservation.
+Both paths recheck
+the receipt and custody and require the complete same-account pre-create census
+to exclude the old ID, name and tag. A v3 receipt refusal at the last local
+check is a known unsent create: the controller clears the unchanged successor
+intent and a new round needs a new approval. This is not a way to retry
+collection or delete the old host.
+
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
 must have the posted droplet and action IDs, the exact uncertain create-action
@@ -2942,6 +2971,25 @@ generated scripts with a private sshd and nftables table in Linux namespaces.
 
 The generated job records a fixed preparation stage, source line and original
 exit code on command failure, never the failed command or an environment dump.
+Only newly allocated controlled prelogin v5 reservations save
+`boundedBootstrapApt: true`. Their first index update uses the image's APT
+sources and trust configuration unchanged. HTTP and HTTPS use 10-second
+connection and data timeouts. `Acquire::Retries=0` disables APT's configured
+acquire retries, not all repeated HTTP requests. `--error-on=any` refuses partial
+fetch failures even if old indexes are present. The job invokes `apt-get` at
+most twice, with 60 seconds and up to 5 seconds of kill grace per attempt
+(130 seconds of command budget total). The private `run.log` records
+fixed `apt-index-update` attempt and outcome markers before packaging; raw APT
+output stays in that log, not in public controller errors. If both attempts
+fail, the job exits before package installation.
+Each attempt sends KILL to its isolated process group, even if APT itself
+exited while a fetch helper was still running. A bounded process census must
+confirm there is no live process in the attempt's session before another
+attempt or package installation. Unconfirmed settlement ends the job without
+a retry. Install commands and native timing are unchanged, and unmarked
+reservations regenerate their original job, packer and unit bytes. This bounds
+the setup failure seen in r154; the archived timeout did not identify a mirror.
+
 The EXIT handler retains the original failure and packages the terminal logs.
 The production adapter also names campaign-directory, source-cleanliness and
 bootstrap-marker stages before native entry. These diagnostics do not convert

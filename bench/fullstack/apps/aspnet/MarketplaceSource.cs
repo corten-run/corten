@@ -32,11 +32,18 @@ public sealed class MarketplaceSource
         }
     }
 
-    public async Task<MarketplaceRecord?> Get(string id, CancellationToken cancellationToken = default, string? traceParent = null)
+    public Task<MarketplaceRecord?> Get(string id, CancellationToken cancellationToken = default, string? traceParent = null) =>
+        Get(id, cancellationToken, traceParent, nativeJson: false);
+
+    public Task<MarketplaceRecord?> GetJson(string id, CancellationToken cancellationToken, string? traceParent) =>
+        Get(id, cancellationToken, traceParent, nativeJson: true);
+
+    async Task<MarketplaceRecord?> Get(string id, CancellationToken cancellationToken, string? traceParent, bool nativeJson)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (fixture is not null) return fixture.GetValueOrDefault(id);
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"/marketplace/records/{Uri.EscapeDataString(id)}");
+        var path = $"/marketplace/records/{Uri.EscapeDataString(id)}";
+        using var request = nativeJson ? RecordRequest.Get(path) : new HttpRequestMessage(HttpMethod.Get, path);
         if (Parent(traceParent) is { } parent) request.Headers.Add("traceparent", parent);
         using var response = await http.SendAsync(request,
             HttpCompletionOption.ResponseHeadersRead, cancellationToken);

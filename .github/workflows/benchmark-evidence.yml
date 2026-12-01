@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       run: ${{ steps.scope.outputs.run }}
@@ -75,7 +75,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.native_only)
     name: benchmark evidence (${{ matrix.suite }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -118,7 +118,8 @@ jobs:
           if [[ "$SUITE" == "browser" ]]; then
             docker run --rm --init --ipc host --network host \
               --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src \
-              corten-evidence-tools node --test bench/client-heavy/dependency-smoke.test.mjs
+              corten-evidence-tools node --test --test-concurrency=1 \
+              bench/client-heavy/dependency-smoke.test.mjs bench/client-heavy/retention.test.mjs
           fi
 
   kernel:

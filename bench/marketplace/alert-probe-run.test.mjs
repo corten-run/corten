@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { attemptKey, ownedResources, ownerKey, runAlertProbe, runClock, teardownReserve } from "./alert-probe-run.mjs";
+import { inspect } from "node:util";
+import { attemptKey, docker as probeDocker, ownedResources, ownerKey, runAlertProbe, runClock, teardownReserve } from "./alert-probe-run.mjs";
 import { probeAlerts } from "./alert-probe.mjs";
 import { records } from "./fixtures.mjs";
 
@@ -74,7 +76,7 @@ function fakeDocker({ faults = {} } = {}) {
       late.push(() => act(args, docker.results));
       if (outcome === "late-error") throw Object.assign(new Error(`docker ${args[0]} ${args[1]}: exit 1\nError response from daemon: Bad Gateway`), { status: 1 });
       time.t += opts.timeout;
-      throw new Error(`docker ${args[0]} ${args[1]}: timeout after ${opts.timeout} ms`);
+      throw Object.assign(new Error("client stalled"), { code: "ETIMEDOUT" });
     }
     const output = act(args, docker.results);
     if (outcome === "lose") throw new Error(`docker ${args[0]}: lost acknowledgement`);
@@ -138,7 +140,8 @@ test("a name collision with a foreign container is refused and the foreign conta
   docker.containers.set(foreign.id, foreign);
   const outcome = await probeRun(t, docker);
   assert.equal(outcome.passed, false);
-  assert.match(outcome.errors.join("\n"), /fixture: [^]*Error response from daemon: Conflict[^]*already in use/);
+  assert.match(outcome.errors.join("\n"), /fixture: .*docker container create failed \(exit 1\); its output is not kept/);
+  assert.doesNotMatch(outcome.errors.join("\n"), /Conflict|already in use/);
   // An error from the daemon is not proof the create had no effect: it is looked for by its own
   // label, which the foreign container does not carry, and its cleanup stays unconfirmed.
   assert.deepEqual(outcome.cleanup.unacknowledged.map((e) => [e.kind, e.name, e.outcome]), [["container", "alert-probe-test-fixture", "unconfirmed"]]);
@@ -152,6 +155,70 @@ test("a name collision with a foreign container is refused and the foreign conta
   assert.equal(await owned.remove(foreign.id), false);
   assert.ok(docker.containers.has(foreign.id));
   assert.match(owned.record.failures[0].error, /refusing unowned container/);
+  checkCalls(docker);
+});
+
+test("the alert probe Docker transport drops both failed streams and still returns successful output", async (t) => {
+  const canary = "docker-client-canary.example", foreign = "f1".repeat(32);
+  const opts = { timeout: 12, combined: true };
+  let response = { status: 125, stdout: canary, stderr: `daemon rejected request\nUnrelated object: ${foreign}\n` };
+  const spawn = t.mock.method(childProcess, "spawnSync", (bin, args, options) => {
+    assert.equal(bin, "docker");
+    assert.equal(options.timeout, opts.timeout);
+    assert.equal(options.stdio, undefined, "output stays in the child's private pipes");
+    assert.equal(args.at(-1), foreign);
+    return response;
+  });
+  syncBuiltinESMExports();
+  try {
+    const refuse = async (message) => assert.rejects(probeDocker(["logs", foreign], opts),
+      (e) => e.message === message && !inspect(e).includes(canary) && !inspect(e).includes(foreign));
+    await refuse("docker container logs failed (exit 125); its output is not kept");
+    response = { ...response, status: null, error: Object.assign(new Error(canary), { code: "ETIMEDOUT" }) };
+    await refuse("docker container logs timed out after 12 ms; its output is not kept");
+    response = { ...response, error: new Error(canary) };
+    await refuse("docker container logs failed; its output is not kept");
+    response = { status: 0, stdout: "first\n", stderr: "second\n" };
+    assert.equal(await probeDocker(["logs", foreign], opts), "first\nsecond\n");
+    assert.equal(await probeDocker(["logs", foreign], { timeout: 12 }), "first");
+  } finally { spawn.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("alert probe publishes only safe Docker failure diagnostics, including the whole cleanup record", async (t) => {
+  const canary = "docker-client-canary.example";
+  const foreign = "f1".repeat(32);
+  const failure = (status) => Object.assign(new Error("Error response from daemon: " + canary + "\nUnrelated object: " + foreign), { status });
+  let landed, removals = 0;
+  const docker = fakeDocker({ faults: {
+    // Lose the API app's ack after the daemon created it, not an early failure or a foreign object.
+    create: (args) => args[2] === "alert-probe-test-api" ? "lose" : "run",
+    rm: (args, { containers }) => {
+      if (containers.get(args[3])?.name === "alert-probe-test-fixture" && ++removals === 1) return failure(1);
+      return "run";
+    },
+    logs: () => failure(125),
+  } });
+  // Supply the same multiline error shape as the real Docker transport, after the fake create landed.
+  const run = Object.assign(async (args, options) => {
+    try { return await docker(args, options); } catch (error) {
+      if (args[0] !== "create" || args[2] !== "alert-probe-test-api") throw error;
+      landed = [...docker.containers.values()].find((c) => c.name === args[2]).id;
+      throw failure(125);
+    }
+  }, docker);
+  const outcome = await probeRun(t, run);
+  assert.equal(outcome.passed, false);
+  assert.equal(outcome.cleanup.complete, false, "the transient removal failure remains a failure");
+  const published = [readFileSync(join(outcome.results, "cleanup.json"), "utf8"),
+    readFileSync(join(outcome.results, "fixture-app.log"), "utf8"), ...outcome.errors].join("\n");
+  assert.ok(!published.includes(canary) && !published.includes(foreign), "no Docker stderr line or foreign ID reaches public diagnostics");
+  assert.equal(outcome.cleanup.unacknowledged[0].error, "docker container create failed (exit 125); its output is not kept");
+  assert.ok(outcome.cleanup.failures.some((f) => f.error === "docker container rm failed (exit 1); its output is not kept"));
+  assert.match(published, /docker container logs failed \(exit 125\); its output is not kept/);
+  assert.ok(outcome.cleanup.recovered.some((entry) => entry.id === landed));
+  assert.equal(removals, 2);
+  assert.deepEqual(outcome.cleanup.remaining, { containers: 0, networks: 0 });
+  assert.equal(docker.containers.size + docker.networks.size, 0);
   checkCalls(docker);
 });
 
@@ -218,7 +285,7 @@ test("a resource Docker made before its create failed is recovered by its owner 
     const docker = fakeDocker({ faults });
     const outcome = await probeRun(t, docker);
     assert.equal(outcome.passed, false);
-    assert.match(outcome.errors.join("\n"), /lost acknowledgement/);
+    assert.ok(outcome.errors.join("\n").includes(`docker ${recovered[0]} create failed; its output is not kept`));
     assert.deepEqual(outcome.cleanup.created.map((e) => e.kind), registered, "nothing is registered without an acknowledged ID");
     assert.deepEqual(outcome.cleanup.recovered.map((e) => e.kind), recovered);
     assert.deepEqual(outcome.cleanup.unacknowledged.map((e) => [e.kind, e.outcome]), [[recovered[0], "removed"]]);
@@ -270,7 +337,8 @@ test("a create answered with a daemon error is not acknowledged: what it makes l
   const after = fakeDocker({ faults: { "network create": () => "late-error" } });
   const unseen = await probeRun(t, after);
   assert.equal(unseen.passed, false);
-  assert.match(unseen.errors.join("\n"), /Error response from daemon: Bad Gateway/);
+  assert.match(unseen.errors.join("\n"), /docker network create failed \(exit 1\); its output is not kept/);
+  assert.doesNotMatch(unseen.errors.join("\n"), /Bad Gateway/);
   assert.equal(unseen.cleanup.complete, false, "a daemon error does not prove the create had no effect");
   assert.deepEqual(unseen.cleanup.unacknowledged.map((e) => [e.kind, e.name, e.outcome]), [["network", "alert-probe-test-net", "unconfirmed"]]);
   assert.ok(after.calls.some(({ args }) => args.includes(`label=${unseen.cleanup.unacknowledged[0].label}`)), "it was looked for by its own label");
@@ -490,12 +558,12 @@ test("a run that spends its deadline starts no more work and still tears down an
     const docker = fakeDocker({ faults: { start: (args, _, opts, time) => {
       if (args[1] !== "-a") return "run";
       time.t += opts.timeout;
-      return new Error(`docker start -a: timeout after ${opts.timeout} ms`);
+      return Object.assign(new Error("client stalled"), { code: "ETIMEDOUT" });
     } } });
     const outcome = await probeRun(t, docker, { total, budget });
     const errors = outcome.errors.join("\n");
     assert.equal(outcome.passed, false);
-    assert.match(errors, /fixture: .*probe wrote no result: docker start -a: timeout/);
+    assert.match(errors, /fixture: .*probe wrote no result: docker start -a timed out after \d+ ms; its output is not kept/);
     if (!apiStarted) assert.match(errors, /api: .*the run deadline leaves no probe budget/);
     assert.equal(docker.calls.some(({ args }) => args[0] === "create" && args[2] === "alert-probe-test-api"), apiStarted);
     assert.equal(outcome.cleanup.complete, true, JSON.stringify(outcome.cleanup.failures));
@@ -520,10 +588,10 @@ test("the run deadline must leave its cleanup reserve", () => {
 });
 
 test("a stalled app log read is bounded and its removal still happens", async (t) => {
-  const docker = fakeDocker({ faults: { logs: (_, __) => new Error("docker logs: timeout after 30000 ms") } });
+  const docker = fakeDocker({ faults: { logs: () => Object.assign(new Error("client stalled"), { code: "ETIMEDOUT" }) } });
   const outcome = await probeRun(t, docker);
   assert.equal(outcome.passed, true, "a missing diagnostic log does not change the probe's outcome");
-  assert.match(readFileSync(join(outcome.results, "api-app.log"), "utf8"), /app log unavailable: docker logs: timeout/);
+  assert.equal(readFileSync(join(outcome.results, "api-app.log"), "utf8"), "app log unavailable: docker container logs timed out after 30000 ms; its output is not kept");
   assert.equal(docker.containers.size + docker.networks.size, 0);
   assert.ok(docker.calls.filter(({ args }) => args[0] === "logs").every(({ timeout }) => timeout <= 30000));
   checkCalls(docker);
@@ -556,7 +624,8 @@ test("what an attempt's label found is removed, or confirmed absent, by its own 
       const sweep = `label=${ownerKey}=alert-probe-test`;
       const omitting = Object.assign(async (args, opts) => ((args[0] === "ps" || args[1] === "ls") && args.includes(sweep) ? "" : docker(args, opts)), { time: docker.time });
       const owned = ownedResources({ docker: omitting, runId: "alert-probe-test", window: 50, clock: runClock({ now: () => docker.time.t, sleep: async (ms) => { docker.time.t += ms; } }) });
-      await assert.rejects(kind === "network" ? owned.network("alert-probe-test-net") : owned.container(["app"], "alert-probe-test-app"), /lost acknowledgement/);
+      await assert.rejects(kind === "network" ? owned.network("alert-probe-test-net") : owned.container(["app"], "alert-probe-test-app"),
+        { message: `docker ${kind} create failed; its output is not kept` });
       const [made] = (kind === "network" ? docker.networks : docker.containers).keys();
       const record = await owned.teardown();
       const [attempt] = record.unacknowledged;
@@ -584,7 +653,7 @@ test("what an attempt's label found is removed, or confirmed absent, by its own 
     return docker(args, opts);
   }, { time: docker.time });
   const owned = ownedResources({ docker: vanishing, runId: "alert-probe-test", window: 50, clock: runClock({ now: () => docker.time.t, sleep: async (ms) => { docker.time.t += ms; } }) });
-  await assert.rejects(owned.container(["app"], "alert-probe-test-app"), /lost acknowledgement/);
+  await assert.rejects(owned.container(["app"], "alert-probe-test-app"), { message: "docker container create failed; its output is not kept" });
   [made] = docker.containers.keys();
   const record = await owned.teardown();
   assert.deepEqual([record.unacknowledged[0].outcome, record.complete], ["removed", true]);
@@ -601,7 +670,7 @@ test("a network an attempt's own label found is removed by its ID even when the 
     return docker(args, opts);
   }, { time: docker.time });
   const owned = ownedResources({ docker: failing, runId: "alert-probe-test", window: 50, clock: runClock({ now: () => docker.time.t, sleep: async (ms) => { docker.time.t += ms; } }) });
-  await assert.rejects(owned.network("alert-probe-test-net"), /lost acknowledgement/);
+  await assert.rejects(owned.network("alert-probe-test-net"), { message: "docker network create failed; its output is not kept" });
   const [made] = docker.networks.keys();
   const record = await owned.teardown();
   const [attempt] = record.unacknowledged;
