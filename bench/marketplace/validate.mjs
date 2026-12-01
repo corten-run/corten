@@ -160,7 +160,7 @@ function replay({ folder, round, commit }) {
   const upstream = runtime(files.json("upstream-container.json"), s.tools.upstream.imageId, "api", 512 * 2 ** 20, { running: true });
   assert.equal(upstream.name, `${s.runId}-upstream`); assert.equal(upstream.network, network.name);
   pinned(upstream.image, nodeImage); pinned(s.tools.upstream.image, nodeImage);
-  assert.deepEqual(upstream.cmd, ["node", "/bench/marketplace/upstream.mjs"]);
+  same(upstream.cmd, ["node", "/bench/marketplace/upstream.mjs"], "upstream command differs");
   const fixtureMount = mount(upstream, "/fixtures", true), benchMount = mount(upstream, "/bench", true);
   assert.ok(benchMount.startsWith("/") && posix.normalize(benchMount) === benchMount && !benchMount.includes("\\") && posix.basename(benchMount) === "bench", "invalid native source root");
   const repoMount = posix.dirname(benchMount);
@@ -171,7 +171,7 @@ function replay({ folder, round, commit }) {
   assert.equal(cpu.name, `${s.runId}-cpu`); assert.equal(cpu.network, "none");
   pinned(cpu.image, nodeImage);
   mounts(cpu, [["/bench", benchMount], ["/sys/fs/cgroup", "/sys/fs/cgroup"]]);
-  assert.deepEqual(cpu.cmd, ["node", "-e", "setInterval(() => {}, 1000)"]);
+  same(cpu.cmd, ["node", "-e", "setInterval(() => {}, 1000)"], "CPU sidecar command differs");
   const toolImages = files.json("tools.json");
   // Saved keys are not printed: an extra or missing tool is refused without naming it.
   assert.ok(record(toolImages) && sameKeys(toolImages, ["upstream", "checker", "k6"]), "tools.json has a missing or unexpected tool");
@@ -186,12 +186,14 @@ function replay({ folder, round, commit }) {
   assertSameEvidence(toolImages.k6.entrypoint, ["k6"], "tool image receipt differs", "k6.entrypoint");
   assertSameEvidence(toolImages.upstream.entrypoint, ["docker-entrypoint.sh"], "tool image receipt differs", "upstream.entrypoint");
   assert.ok(toolImages.checker.entrypoint === null, "tool image receipt differs at checker.entrypoint");
-  assert.deepEqual(upstream.entrypoint, toolImages.upstream.entrypoint); assert.deepEqual(cpu.entrypoint, toolImages.upstream.entrypoint);
+  same(upstream.entrypoint, toolImages.upstream.entrypoint, "upstream entrypoint differs from the pinned image");
+  same(cpu.entrypoint, toolImages.upstream.entrypoint, "CPU sidecar entrypoint differs from the pinned image");
   function appRuntime(c, app, source, { running = true } = {}) {
     const a = s.apps[app], rawImage = images[app];
     runtime(c, a.imageId, "app", 2 ** 30, { running });
     assert.equal(c.name, `${s.runId}-${app}`); assert.equal(c.image, a.imageId); assert.equal(c.network, network.name);
-    assert.deepEqual(c.cmd, rawImage.cmd); assert.deepEqual(c.entrypoint, rawImage.entrypoint);
+    same(c.cmd, rawImage.cmd, "app command differs from the inspected image");
+    same(c.entrypoint, rawImage.entrypoint, "app entrypoint differs from the inspected image");
     const env = { MARKETPLACE_SOURCE: source, MARKETPLACE_FIXTURE_PATH: "/fixtures/marketplace.json", API_BASE: `http://${upstream.name}:8080`,
       PORT: "8080", HOSTS: `${c.name},localhost,127.0.0.1`, ...(s.options.group ? { PROFILE: qualificationSettings.nativeProfile, MAX_CONNECTIONS: String(qualificationSettings.maxConnections) } : {}) };
     for (const [k, v] of Object.entries(env)) assert.equal(c.env[k], v, `wrong app ${k}`);
@@ -202,9 +204,9 @@ function replay({ folder, round, commit }) {
   function checker(c, appContainer, source, script, output, memory) {
     runtime(c, s.tools.checker.imageId, "load", memory);
     assert.equal(c.image, s.tools.checker.imageId);
-    assert.deepEqual(c.entrypoint, toolImages.checker.entrypoint);
+    same(c.entrypoint, toolImages.checker.entrypoint, "checker entrypoint differs from the pinned image");
     assert.ok([`container:${appContainer.id}`, `container:${appContainer.name}`].includes(c.network), "checker did not use the checked app's network namespace");
-    assert.deepEqual(c.cmd, ["node", `/repo/bench/marketplace/${script}.mjs`, "http://127.0.0.1:8080", source, `http://${upstream.name}:8080`, `/results/${output}.json`]);
+    same(c.cmd, ["node", `/repo/bench/marketplace/${script}.mjs`, "http://127.0.0.1:8080", source, `http://${upstream.name}:8080`, `/results/${output}.json`], "checker command differs");
     assert.equal(c.state.Running, false); assert.equal(c.state.OOMKilled, false); assert.equal(c.state.ExitCode, 0);
     assert.ok(time(c.state.StartedAt) >= time(s.startedAt) && time(c.state.FinishedAt) >= time(c.state.StartedAt) && time(c.state.FinishedAt) <= firstLoad, "gate did not finish before load");
     assert.ok(time(appContainer.state.StartedAt) >= time(s.startedAt) && time(c.state.StartedAt) >= time(appContainer.state.StartedAt), "gate precedes the checked app's lifetime");
@@ -281,11 +283,11 @@ function replay({ folder, round, commit }) {
       const probe = runtime(files.json(`${base}/probe-container.json`), s.tools.upstream.imageId, "load", 256 * 2 ** 20, { running: true });
       assert.ok(!probeIds.has(probe.id), "cold start reused a probe container"); probeIds.add(probe.id);
       pinned(probe.image, nodeImage);
-      assert.deepEqual(probe.entrypoint, toolImages.upstream.entrypoint);
+      same(probe.entrypoint, toolImages.upstream.entrypoint, "cold probe entrypoint differs from the pinned image");
       assert.equal(probe.name, `${coldApp.name}-probe`);
       assert.ok(time(probe.state.StartedAt) >= time(run.startedAt) && time(probe.state.StartedAt) <= time(coldApp.state.StartedAt), "cold probe outside run/before app start");
       assert.equal(probe.network, network.name); mounts(probe, [["/bench", benchMount]]);
-      assert.deepEqual(probe.cmd, ["node", "/bench/catalog/cold.mjs", `http://${coldApp.name}:8080`, run.cold.path, String(s.options.startupTimeout)]);
+      same(probe.cmd, ["node", "/bench/catalog/cold.mjs", `http://${coldApp.name}:8080`, run.cold.path, String(s.options.startupTimeout)], "cold probe command differs");
       const lines = files.text(`${base}/cold.log`).trim().split("\n");
       assert.equal(lines[0], "catalog-probe-ready"); assert.equal(lines.length, 2, "incomplete/extra cold probe observations");
       const observed = JSON.parse(lines[1]);
@@ -317,7 +319,7 @@ function replay({ folder, round, commit }) {
         } else assert.equal(raw.upstream, null);
         const k6 = runtime(raw.load, s.tools.k6.imageId, "load", 2 * 2 ** 30);
         pinned(k6.image, k6Image);
-        assert.deepEqual(k6.entrypoint, toolImages.k6.entrypoint);
+        same(k6.entrypoint, toolImages.k6.entrypoint, "k6 entrypoint differs from the pinned image");
         assert.equal(k6.name, `${s.runId}-k6`); assert.ok(!loadIds.has(k6.id), "load phase reused a k6 container"); loadIds.add(k6.id);
         assert.equal(k6.network, network.name); mounts(k6, [["/bench", benchMount]]);
         assert.deepEqual(k6.env, loadEnvironment(s, profile, phase, coldApp.name));

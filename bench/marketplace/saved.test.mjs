@@ -310,6 +310,34 @@ test("a saved k6 image other than the pin is refused by the pin and hint, and a 
   assert.ok(validateSaved(args), "restored evidence replays");
 });
 
+test("marketplace command refusals name the role and field without printing saved argv", (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit };
+  writeSavedFixture(folder, commit, sourceTree(commit));
+  assert.ok(validateSaved(args));
+  const argv = ["/usr/local/bin/receipt-canary", "--mode=fixture", "first line\nRECEIPTCANARYSECOND"];
+  const base = "fixture/corten/p1-rotating-page";
+  for (const [path, role, field, peer] of [
+    ["upstream-container.json", "upstream", "entrypoint"], ["upstream-container.json", "upstream", "cmd"],
+    ["cpu-container.json", "CPU sidecar", "entrypoint"], ["cpu-container.json", "CPU sidecar", "cmd"],
+    ["fixture/corten/check-container.json", "checker", "entrypoint"], ["fixture/corten/check-container.json", "checker", "cmd"],
+    [base + "/cold-container.json", "app", "entrypoint"], [base + "/cold-container.json", "app", "cmd"],
+    [base + "/probe-container.json", "cold probe", "entrypoint"], [base + "/probe-container.json", "cold probe", "cmd"],
+    [base + "/fixed-receipt.json", "k6", "entrypoint", "load"], [base + "/fixed-receipt.json", "k6", "cmd", "load"],
+    ["images.json", "app", "cmd", "corten"],
+  ]) {
+    const file = join(folder, path), bytes = readFileSync(file), receipt = JSON.parse(bytes);
+    const message = role + " " + (field === "cmd" ? role === "k6" ? "argv" : "command" : field) + " differs";
+    (peer ? receipt[peer] : receipt)[field] = argv;
+    try {
+      writeFileSync(file, JSON.stringify(receipt));
+      assert.throws(() => validateSaved(args), (e) => e.code === "MARKETPLACE_EVIDENCE_INVALID"
+        && e.message.startsWith("invalid marketplace saved evidence: " + message)
+        && !inspect(e).includes("receipt-canary") && !inspect(e).includes("RECEIPTCANARYSECOND"), role + " " + field);
+    } finally { writeFileSync(file, bytes); }
+  }
+  assert.ok(validateSaved(args), "unaltered receipts still replay");
+});
+
 test("the stats sampler rejects malformed terminal displays and keeps the original rows", async (t) => {
   const folder = temporary(t);
   const child = () => {
