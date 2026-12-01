@@ -2,7 +2,7 @@
 // (1 CPU / 512 MiB each, fixed IPs) and an nginx load balancer on the feedbench network; then runs
 // failover.mjs in a node container (it kills and restarts instances on schedule) while a real
 // browser follows the same feed with corten.js through the load balancer.
-// Usage (from the repository root): node examples/listings-feed/bench/run.mjs [out=failover-<date>.json]
+// Usage (from the repository root): node examples/listings-feed/bench/run.mjs [out=filename.json]
 //   [clients=200] [wps=50] [n=5] [seconds=80] [keep=1] [resources=1]
 // Needs the image: docker build -f examples/listings-feed/Dockerfile -t corten-listings-feed .
 import { spawn, spawnSync } from "node:child_process";
@@ -10,10 +10,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
+import { runOptions } from "./run-options.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = Object.fromEntries(process.argv.slice(2).map((a) => a.split("=")));
-const out = join(here, "..", "results", args.out ?? `failover-${new Date().toISOString().slice(0, 10)}.json`);
+const { observe, output } = runOptions(args);
+const out = join(here, "..", "results", output);
 const env = { CLIENTS: args.clients ?? "200", WPS: args.wps ?? "50", N: args.n ?? "5", SECONDS: args.seconds ?? "80", WORKERS: args.workers ?? "4" };
 if (args.schedule) env.SCHEDULE = args.schedule;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -23,8 +25,7 @@ const docker = (...a) => {
   if (r.status !== 0 && !optional) throw new Error(`docker ${a.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 };
-if (Object.hasOwn(args, "resources") && args.resources !== "1") throw new Error("use resources=1 to enable resource observations");
-const resources = args.resources === "1" ? await import("./resources.mjs") : null;
+const resources = observe ? await import("./resources.mjs") : null;
 const readEngine = resources?.engineReader(
   (!process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST) || docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}"),
 );

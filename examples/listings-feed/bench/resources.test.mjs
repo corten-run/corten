@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { engineReader, observeResource, recordResource, startResources } from "./resources.mjs";
+import { runOptions } from "./run-options.mjs";
 
 const id = "a".repeat(64);
 const other = "b".repeat(64);
@@ -28,6 +29,16 @@ function mock(rows, paths = []) {
     return row;
   };
 }
+
+test("diagnostic and ordinary defaults are distinct, with an explicit filename in either mode", () => {
+  const now = new Date(first);
+  assert.deepEqual(runOptions({}, now), { observe: false, output: "failover-2026-12-01.json" });
+  assert.deepEqual(runOptions({ resources: "1" }, now), { observe: true, output: "failover-resources-2026-12-01.json" });
+  assert.deepEqual(runOptions({ out: "named.json" }, now), { observe: false, output: "named.json" });
+  assert.deepEqual(runOptions({ resources: "1", out: "named.json" }, now), { observe: true, output: "named.json" });
+  assert.throws(() => runOptions({ resources: undefined }, now), /resources=1/);
+  assert.throws(() => runOptions({ resources: "0" }, now), /resources=1/);
+});
 
 test("brackets the one-shot Docker read by full ID and running epoch", async () => {
   const paths = [];

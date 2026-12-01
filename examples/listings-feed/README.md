@@ -45,6 +45,8 @@ environment where the benchmark's fixed container names and network are not in u
 `resources=1` on a local Docker Unix socket or Windows named pipe to record resource observations
 for both app replicas, Postgres, NATS and nginx, from just before the load client starts until the
 browser's final read. This does not replace the end-of-run `stats` snapshot.
+Resource runs default to `failover-resources-<date>.json` rather than `failover-<date>.json`.
+Both accept an explicit `out=filename.json`.
 
 The optional diagnostic waits one second after each batch of reads. It counts stopped and
 unavailable observations separately and records successful samples in separate epochs when an
