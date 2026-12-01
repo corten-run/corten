@@ -23,7 +23,10 @@ or remove Corten's features to manufacture parity.
 
 The table is a selection for each workload, not a census of frameworks or a list of the
 fastest ones. The [original roster](https://github.com/corten-run/corten/commit/8f36cae06986443efe6c133f4ec74e58f11bd2ec)
-records the initial selection; use the [registry](registry.mjs) at a result's measured commit for its membership.
+records the initial selection. The [registry](registry.mjs) at a round's measured commit
+lists its intended cohort; the saved result says which apps actually ran and qualified.
+The performance-oriented labels for TanStack Start, Gin + templ and Remix are retained
+roster assignments, not rankings or the output of a documented scoring formula.
 For example, TanStack Start is a Full-stack Browser challenger; that tells you neither its
 share of users nor how it would perform on the marketplace workload. We do not reselect
 challengers before each campaign from a score of downloads, year-over-year growth, stars
@@ -35,7 +38,7 @@ the new app answers and the native implementation that will run the same work.
 | Comparison | What the current selection leaves out, and why |
 |---|---|
 | Catalog and JSON | axum + Maud compares a composed Rust stack on a page and an API. Extending it to richer groups would measure the additional stack we chose for forms, navigation or live recovery, not axum alone. Actix Web and another Node or Bun server would each need a separately maintained, qualified app; these groups already include Rust and Node servers. Gin + templ's selection is a reason to measure it, not evidence that it wins. |
-| Full-stack Browser | Phoenix LiveView and Blazor would answer a useful question about interactive server sessions, but an existing live-delivery result or an ASP.NET page is not that browser journey. A comparison would have to name the rendering mode and account for server-side session work. Some existing apps already use htmx (for example, the [Gin marketplace form](../fullstack/apps/gin/marketplace.templ)); this is not a standalone htmx or Datastar comparison. Nor do we infer results for Dioxus or Loco from a different Rust app. Adding any of these needs a native journey and its own parity checks. |
+| Full-stack Browser | Phoenix LiveView or a server-interactive Blazor app would answer a useful question about interactive server sessions, but an existing live-delivery result or an ASP.NET page is not that browser journey. A comparison would have to name the rendering mode and account for server-side session work. The [Gin item-page alert form](../fullstack/apps/gin/views.templ) already submits with htmx; that is not a standalone htmx or Datastar comparison. Nor do we infer results for Dioxus or Loco from a different Rust app. Adding any of these needs a native journey and its own parity checks. |
 | Client-heavy | React and Vue are the popular challengers in this group, not a claim that Angular is less used. Remix is among the other selected implementations of the same loaded-screen updates, not a claim that it is faster. Angular stays out of this roster rather than adding another app to every repeated operation without a qualified implementation. |
 
 Revisit membership when a proposal identifies a missing comparison worth its implementation
