@@ -84,7 +84,7 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
   assert.deepEqual(treeHashes(f.folder), before);
 });
 
-async function documentFixture(profile, check, { busyLanding = false, lateLanding = false, documentResources = false, retiredListener = false } = {}) {
+async function documentFixture(profile, check, { busyLanding = false, lateLanding = false } = {}) {
   const app = "react-router";
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
   const assets = '<link rel="stylesheet" href="/fixture.css"><script>window.__reactRouter = {};</script>'
@@ -138,14 +138,14 @@ async function documentFixture(profile, check, { busyLanding = false, lateLandin
       all: query.get("offers") === "all", message });
     if (profile.js && req.method === "GET" && !query.has("seller") && !message)
       html = html.replace('method="get"', 'method="get" onsubmit="window.filter(this);return false"');
-    const initial = documentResources && !session.documentResources && req.method === "GET" && url.pathname === profile.steps[0].path && !url.search;
+    const initial = profile.fixtureDocumentResources && !session.documentResources && req.method === "GET" && url.pathname === profile.steps[0].path && !url.search;
     if (initial) session.documentResources = true;
     const setup = initial ? `<script>
       document.addEventListener('document-control', () => {});
       document.querySelector('header').addEventListener('shell-control', () => {});
       window.controlObserver = new MutationObserver(() => {});
       window.controlObserver.observe(document.documentElement, { childList: true });
-    </script>` : retiredListener && url.pathname === profile.steps[1].path ? `<script>
+    </script>` : profile.fixtureRetiredListener && url.pathname === profile.steps[1].path ? `<script>
       document.querySelector('article input').addEventListener('invalid', () => {});
     </script>` : "";
     send(status, "text/html", html.replace(/<base [^>]+>/, assets).replace("<body>", '<body><header><a href="/">Away</a></header>')
@@ -157,7 +157,8 @@ async function documentFixture(profile, check, { busyLanding = false, lateLandin
     base = await listen(server);
     const source = await listen(upstream);
     browser = await chromium.launch({ headless: true });
-    const cell = await runJourney({ browser, app, base, profile, records, readback: { path: "/api/alerts" },
+    const { fixtureDocumentResources, fixtureRetiredListener, ...journeyProfile } = profile;
+    const cell = await runJourney({ browser, app, base, profile: journeyProfile, records, readback: { path: "/api/alerts" },
       counters: async () => {
         // The first counters sample after the cleanup link is the post-cleanup sample,
         // after the producer has settled the landing and taken its request slice.
@@ -287,7 +288,7 @@ test("JS document replacement qualifies independently of same-document retiremen
 
 test("JS initial document resources qualify only with native destruction and exact target receipts", { timeout: 60000 }, async (t) => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
-  await documentFixture(profile, async (cell, app) => {
+  await documentFixture({ ...profile, fixtureDocumentResources: true }, async (cell, app) => {
     const e = cell.evidence, initial = e.steps[0].resources;
     assert.equal(initial.unattributed.listeners, 2);
     assert.equal(initial.unattributed.subscriptions, 1);
@@ -318,12 +319,12 @@ test("JS initial document resources qualify only with native destruction and exa
     delete initial.unattributedDetails[0].documentTarget;
     f.save(false);
     assert.match((await f.check()).invalid.join("; "), /replacement proof differs/);
-  }, { documentResources: true });
+  });
 });
 
 test("JS document proof cannot clear a listener on a same-document retired root", { timeout: 60000 }, async (t) => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
-  await documentFixture(profile, async (cell, app) => {
+  await documentFixture({ ...profile, fixtureDocumentResources: true, fixtureRetiredListener: true }, async (cell, app) => {
     const e = cell.evidence, filter = e.steps.find((row) => row.action.kind === "filter");
     assert.equal(e.functionalChecksPassed, true, e.failures.join("; "));
     assert.equal(filter.resources.realm, e.steps[1].resources.realm);
@@ -334,7 +335,7 @@ test("JS document proof cannot clear a listener on a same-document retired root"
     const { f, projected } = savedDocumentFixture(t, cell, app, profile);
     assert.equal(projected.outcome, "failed");
     assert.deepEqual((await f.check()).invalid, []);
-  }, { documentResources: true, retiredListener: true });
+  });
 });
 
 test("JS journey with real live landing work survives saved replay only as unsupported", { timeout: 60000 }, async (t) => {
