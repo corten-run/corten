@@ -7770,13 +7770,12 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native range hints at full double precision.
 
-    Last checked: 2026-12-01 for stepped prefills. Chromium, Firefox and WebKit
-    (Playwright 1.65.1) submitted the corrected rendered value without JavaScript, where
-    all three blocked the old spelling; the handler reads the corrected text as the same
-    stored float. The endpoint evidence was checked separately on 2026-11-18: gallery POSTs
-    without JavaScript returned 422 at ordinary endpoints and 200 for inward values in all
-    three engines (Playwright 1.64.1); a separate probe confirmed the precise-end counterexample
-    in Chromium and WebKit.
+    Last checked: 2026-12-01, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
+    the corrected stepped prefill without JavaScript and blocked the old spelling. The handler
+    reads the corrected text as the same stored float; 2026-11-18, gallery POSTs without
+    JavaScript returned 422 at ordinary endpoints and 200 for inward values in all three engines
+    (Playwright 1.64.1). A separate probe confirmed the precise-end counterexample in Chromium
+    and WebKit.
 
 65. <a id="choice-locked-check"></a>**Checking and shipping use the lock; local builds update it.**
     `corten check` uses `--locked` on the full Cargo metadata it already reads, before formatting

@@ -1071,7 +1071,7 @@ mod tests {
         let from = Decimal::from_display("0.005").unwrap();
         let hundredth = Decimal::from_display("0.01").unwrap();
         let quarter_short = Decimal::from_display("0.75").unwrap();
-        let value = 1_000_000.125_f32;
+        let value = 1_000_000.0_f32 + 0.125;
         assert_eq!("1000000.105".parse(), Ok(value));
         assert_eq!("1000000.125".parse(), Ok(value));
         assert_eq!(unique_f32_index(value, 0.01, from, hundredth), None);
