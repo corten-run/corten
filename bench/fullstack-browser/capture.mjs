@@ -3,7 +3,7 @@ import { browserCaptureSchema, validateBrowserCapture } from "../workloads/brows
 import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
 import { navigationDestination, writeDestination } from "./navigation.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { replayActionBinding } from "./binding-window.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
@@ -89,7 +89,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   const steps = e.steps.map((row) => {
     assert.deepEqual(row.failures, []); assert.deepEqual(row.lifecycleFailures, []);
     assert.equal(row.resourcesAtDOM?.scope, row.dom?.scope, "DOM and resource scope differ");
-    if (!jsNavigation?.initialDocumentResources?.includes(row.action.id)) empty(row.resources.unattributed);
+    if (!accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
     assert.deepEqual(row.resources.unsupported, []);
     const env = { app, architecture: e.architecture, js: profile.js, form: row.formBefore };
     let retired = [];
