@@ -482,8 +482,8 @@ impl Operation<'_> {
     }
 
     /// Describes the required body an extractor reads, with its media type and an inline JSON
-    /// Schema. Call from [`Argument::describe`]. An operation has one request body; a later call
-    /// replaces it. This does not check the request or read the body.
+    /// Schema, kept as supplied. Call from [`Argument::describe`]. An operation has one request
+    /// body; a later call replaces it. This does not check the request or read the body.
     ///
     /// Give a concrete media type without parameters, such as `"application/vnd.example.packet"`.
     /// It is written in lowercase; an invalid media type panics when the document is built.
@@ -497,12 +497,11 @@ impl Operation<'_> {
 
     /// Describes an answer with a specific HTTP status, a media type and an inline JSON Schema.
     /// Call from [`Answers::describe`]. A later description for the same status replaces it.
-    /// The media type is as in [`Self::request_body`].
+    /// The media type and schema are as in [`Self::request_body`].
     ///
-    /// At a 4xx or 5xx status the document also lists the API's framework error format, as
-    /// an explicit status takes precedence over `default`. If both formats use the same media
-    /// type, its schema accepts either (`anyOf`). This does not change the answer sent: an API
-    /// still turns an empty or plain text failure into its own format.
+    /// At a 4xx or 5xx status the document also includes the operation's `default` failure
+    /// formats, as an explicit status takes precedence over `default`. If they can use the
+    /// same media type, its schema accepts either (`anyOf`). This does not change what is sent.
     ///
     /// Panics at document build for `HEAD`, an informational status, 204, 205, 304, or a
     /// status outside the HTTP range.
@@ -876,7 +875,6 @@ impl Document {
                 "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } },
             })
         };
-        describe_framework_failures(&mut self.paths, &failure);
         let mut responses = Map::new();
         for media in &self.own_failures {
             // The API's failure, or a body the handler (JSON) or the service it relays wrote.
@@ -887,42 +885,50 @@ impl Document {
             responses.insert(name.into(), own);
         }
         responses.insert("Failure".into(), failure);
+        describe_explicit_failures(&mut self.paths, &responses);
         let mut parts = json!({ "schemas": schemas, "responses": responses });
         if !self.schemes.is_empty() {
             parts["securitySchemes"] = Value::Object(self.schemes);
         }
-        let mut document = json!({
+        let document = json!({
             "openapi": "3.1.1",
             "info": { "title": self.title, "version": self.version },
             "paths": self.paths,
             "components": parts,
         });
-        components(&mut document);
         let mut text = serde_json::to_string_pretty(&document).expect("a JSON value writes");
         text.push('\n');
         text
     }
 }
 
-/// An explicit error status covers framework failures at that status too: OpenAPI clients
-/// won't fall back to `default` for it. The framework shape is known only at mount finish.
-fn describe_framework_failures(paths: &mut Map<String, Value>, failure: &Value) {
-    let formats = failure["content"].as_object().expect("a framework failure has content");
+const RESPONSE_REF: &str = "#/components/responses/";
+
+/// OpenAPI will not use `default` at an explicit status. Carry the formats from that
+/// operation's default response into each of its explicit error statuses.
+fn describe_explicit_failures(paths: &mut Map<String, Value>, defaults: &Map<String, Value>) {
     for path in paths.values_mut() {
         for operation in path.as_object_mut().expect("a path holds operations").values_mut() {
-            for (status, response) in operation["responses"].as_object_mut().expect("an operation has responses") {
+            let responses = operation["responses"].as_object_mut().expect("an operation has responses");
+            let name = responses["default"]["$ref"]
+                .as_str()
+                .and_then(|target| target.strip_prefix(RESPONSE_REF))
+                .expect("an operation refers to its default response");
+            let formats = defaults[name]["content"].as_object().expect("a default response has content");
+            for (status, response) in responses {
                 if !matches!(status.as_bytes(), [b'4' | b'5', b'0'..=b'9', b'0'..=b'9']) {
                     continue;
                 }
                 let content = response["content"].as_object_mut().expect("an explicit error has content");
-                for (media, format) in formats {
-                    if let Some(app) = content.get_mut(media) {
-                        if app != format {
-                            app["schema"] = json!({ "anyOf": [app["schema"].take(), format["schema"]] });
-                        }
-                    } else {
-                        content.insert(media.clone(), format.clone());
+                for (media, app) in &mut *content {
+                    // A concrete key also takes precedence over a relay's catch-all.
+                    let fallback = formats.get(media).or_else(|| formats.get("*/*"));
+                    if let Some(format) = fallback.filter(|format| **format != *app) {
+                        app["schema"] = json!({ "anyOf": [app["schema"].take(), format["schema"]] });
                     }
+                }
+                for (media, format) in formats {
+                    content.entry(media.clone()).or_insert_with(|| format.clone());
                 }
             }
         }
@@ -969,27 +975,6 @@ fn snake(name: &str) -> String {
     out
 }
 
-/// Each schema's `$ref` to `#/$defs/Name` (the generator's) made one to the document's
-/// `#/components/schemas/Name`.
-fn components(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, value) in map.iter_mut() {
-                match (key.as_str(), &mut *value) {
-                    ("$ref", Value::String(target)) => {
-                        if let Some(name) = target.strip_prefix("#/$defs/") {
-                            *target = format!("#/components/schemas/{name}");
-                        }
-                    }
-                    _ => components(value),
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(components),
-        _ => {}
-    }
-}
-
 /// Not a public API: what `#[corten::routes(api = .., openapi = ..)]` builds the document with.
 #[doc(hidden)]
 pub mod __private {
@@ -1007,7 +992,10 @@ pub mod __private {
         Document {
             title,
             version,
-            parameters: Parameters::default(),
+            parameters: Parameters {
+                generator: crate::json::schema::Generator::with_reference_prefix("#/components/schemas/"),
+                ..Parameters::default()
+            },
             paths: Map::new(),
             schemes: Map::new(),
             named: Vec::new(),
@@ -1057,7 +1045,7 @@ pub mod __private {
                 }
                 None => "Failure",
             };
-            responses.insert("default".into(), json!({ "$ref": format!("#/components/responses/{failure}") }));
+            responses.insert("default".into(), json!({ "$ref": format!("{}{failure}", super::RESPONSE_REF) }));
             let mut entry = Map::new();
             let doc = doc.trim();
             // The summary is the first paragraph, as rustdoc's is, with its lines joined; the

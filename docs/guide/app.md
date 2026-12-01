@@ -2674,17 +2674,20 @@ a failure of its own adds it to its `default` response: JSON for a `JsonResponse
 
 For a custom media type, use `Operation::request_body` from the extractor's `Argument` impl
 and `Operation::response_body` from the answer's `Answers` impl. Give each an inline JSON
-Schema for its body and the concrete media type without parameters. The document writes the
-type and subtype in lowercase. The sample compares them without regard to case and rejects
-parameters rather than silently ignoring them. These calls only describe the operation:
-the adapter still reads and writes the bytes.
+Schema for its body and the concrete media type without parameters. The document keeps the
+supplied schema, including its local references, and writes the type and subtype in
+lowercase. The sample compares them without regard to case and rejects parameters rather
+than silently ignoring them. These calls only describe the operation: the adapter still
+reads and writes the bytes.
 
 A response body description needs a status that can carry a body and is not for a `HEAD`
-handler. For an explicit 4xx or 5xx, the document includes both the answer's format and
-the framework's failure format (Problem Details, or JSON with `Api::errors`). If they share
-a media type, its schema allows either. The API's `default` still describes failures at
-unlisted statuses. To send an error body with `Media`, send a nonempty body with a media
-type other than `text/plain`; the API renders empty and plain text failures in its own format.
+handler. For an explicit 4xx or 5xx, the document includes the answer's format and every format
+in the operation's `default` response, including the framework's failure format and any
+handler failure it already describes. If they can use the same media type, its schema allows
+either. The `default` still describes failures at unlisted statuses. To keep an error body
+sent with `Media::new` as written, send a nonempty body and a `Content-Type` whose value does
+not start with the exact lowercase prefix `text/plain`. The API renders those empty or
+prefix-matching errors in its own format.
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
