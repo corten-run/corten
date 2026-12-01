@@ -17,7 +17,10 @@ export function installResourceObserver(traceCortenLanding = false) {
   const entries = [], roots = new Map(), rootIds = new WeakMap(), callbacks = new WeakMap();
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
-  const traceRegistration = traceCortenLanding && location.pathname === "/" ? console.debug.bind(console) : null;
+  const traceRegistration = traceCortenLanding && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
+    ? console.debug.bind(console) : null;
+  const navigationEntries = traceCortenLanding && typeof nav?.entries === "function" ? nav.entries.bind(nav) : null;
+  const includes = Array.prototype.includes;
   const closest = Element.prototype.closest, getRoot = Node.prototype.getRootNode;
   const documentElement = Object.getOwnPropertyDescriptor(Document.prototype, "documentElement").get;
   const NativeElement = Element, NativeShadowRoot = globalThis.ShadowRoot;
@@ -29,11 +32,14 @@ export function installResourceObserver(traceCortenLanding = false) {
   const namespaceURI = Object.getOwnPropertyDescriptor(NativeElement.prototype, "namespaceURI").get;
   const contains = Node.prototype.contains, matches = Element.prototype.matches;
   let targetSequence = 0;
-  const documentTarget = (target, kind) => {
+  const documentTarget = (target, kind, type) => {
     if (kind === "listeners") {
       if (target === doc) return "document";
       if (target === win) return "window";
       if (nav && target === nav) return "navigation";
+      // History listeners are still counted. A saved key or a prototype match
+      // cannot bind a disposed or lookalike entry to the live navigation list.
+      if (navigationEntries && type === "dispose" && includes.call(navigationEntries(), target)) return "history-entry";
     }
     if (!(target instanceof Element) || getRoot.call(target) !== doc || closest.call(target, "article.marketplace")) return null;
     if (target === documentElement.call(doc)) return "document-element";
@@ -65,7 +71,7 @@ export function installResourceObserver(traceCortenLanding = false) {
   const matchesDocumentTarget = (entry) => {
     if (!entry.documentTarget) return false;
     const target = entry.target.deref();
-    if (!entry.documentShadow) return documentTarget(target, entry.kind) === entry.documentTarget[2];
+    if (!entry.documentShadow) return documentTarget(target, entry.kind, entry.type) === entry.documentTarget[2];
     const [root, host] = entry.documentShadow, current = documentShadow(target);
     return current !== null && current[0] === root.deref() && current[1] === host.deref();
   };
@@ -84,21 +90,22 @@ export function installResourceObserver(traceCortenLanding = false) {
     return rootIds.get(root);
   };
   const realm = [...crypto.getRandomValues(new Uint32Array(4))].map((v) => v.toString(16).padStart(8, "0")).join("");
-  const entry = (kind, target = null) => {
+  const entry = (kind, target = null, eventType = null) => {
     const source = new Error().stack.split("\n").slice(2, 6).map((line) => line.replace(/https?:\/\/[^\s)]+/g, (value) => {
       try { const u = new URL(value); return u.pathname; } catch { return "[URL]"; }
     }));
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
+    if (eventType !== null) value.type = eventType;
     if (!tooling && !value.scope && (kind === "listeners" || kind === "subscriptions")) {
-      const type = documentTarget(target, kind);
+      const type = documentTarget(target, kind, eventType);
       const shadow = !type && kind === "listeners" ? documentShadow(target) : null;
       if (type || shadow) {
         if (!targetIds.has(target)) targetIds.set(target, ++targetSequence);
         value.documentTarget = [entries.length + 1, targetIds.get(target), type ?? "connected-element"];
         if (shadow) value.documentShadow = shadow.map((node) => new WeakRef(node));
         if (traceRegistration && type && type !== "connected-element")
-          traceRegistration("corten-landing-registration", value.documentTarget[0], value.documentTarget[1], type);
+          traceRegistration("corten-resource-registration", value.documentTarget[0], value.documentTarget[1], type);
       }
     }
     entries.push(value); return value;
@@ -116,7 +123,7 @@ export function installResourceObserver(traceCortenLanding = false) {
     // suppresses our event receipt. Do not reuse that removed registration.
     if (bindings.get(key)?.signal?.aborted) bindings.get(key).release();
     if (bindings.has(key)) return Reflect.apply(add, this, [type, bindings.get(key).wrapped, options]);
-    const owned = entry("listeners", this); owned.type = String(type);
+    const owned = entry("listeners", this, String(type));
     const signal = options?.signal, once = Boolean(options?.once);
     owned.signal = signal;
     const binding = { owned, signal, wrapped: null, release: null };

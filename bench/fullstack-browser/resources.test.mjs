@@ -2,11 +2,76 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chromium } from "@playwright/test";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { observeNetwork } from "./observe.mjs";
+
+test("Corten history listeners bind only to the exact live native entry", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext(); await context.addInitScript(installResourceObserver, true);
+    const page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => route.fulfill({ contentType: "text/html", body: "<article class=marketplace></article>" }));
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const read = () => page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+    await page.evaluate(() => {
+      history.pushState({}, "", "?before");
+      const entry = navigation.currentEntry;
+      const lookalike = new EventTarget();
+      Object.defineProperty(lookalike, "key", { value: entry.key });
+      window.historyControl = { entry, lookalike };
+      entry.addEventListener("dispose", () => {});
+      entry.addEventListener("other-event", () => {});
+      lookalike.addEventListener("dispose", () => {});
+    });
+    const first = await read();
+    assert.equal(first.unattributed.listeners, 3);
+    const targets = (s) => s.unattributedDetails.map((row) => row.documentTarget);
+    const [entry, unrelated, forged] = targets(first);
+    assert.equal(entry?.[2], "history-entry");
+    assert.equal(unrelated, undefined);
+    assert.equal(forged, undefined);
+    assert.equal(await page.evaluate(() => {
+      history.replaceState({}, "", "?after");
+      return navigation.entries().includes(window.historyControl.entry);
+    }), false);
+    const after = await read();
+    assert.equal(after.realm, first.realm);
+    assert.equal(after.unattributed.listeners, 3, "a strongly held retired entry is not erased");
+    assert.deepEqual(targets(after), [undefined, undefined, undefined]);
+  } finally { await browser.close(); }
+});
+
+test("Corten history receipts bind repeated checkpoints to the native executing module", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const script = `history.pushState({}, "", "?history");
+navigation.currentEntry.addEventListener("dispose", () => {});`;
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => new URL(route.request().url()).pathname === "/history.mjs"
+      ? route.fulfill({ contentType: "text/javascript", body: script })
+      : route.fulfill({ contentType: "text/html", body: '<article class=marketplace></article><script type=module src="/history.mjs"></script>' }));
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const first = await resources.checkpoint(), second = await resources.checkpoint();
+    const a = await lifecycle.cortenResourceReceipt(first), b = await lifecycle.cortenResourceReceipt(second);
+    assert.equal(a?.scriptSha256, createHash("sha256").update(script).digest("hex"));
+    assert.equal(a.registrations.length, 1);
+    assert.deepEqual(a.registrations[0].slice(3), ["history-entry", 1, 24]);
+    assert.deepEqual(a.registrations, b?.registrations);
+    assert.equal(a.observer, first.observer);
+    assert.equal(b.observer, second.observer);
+    assert.notEqual(a.observer, b.observer);
+    await page.evaluate(() => navigation.currentEntry.addEventListener("dispose", () => {}));
+    assert.equal(await lifecycle.cortenResourceReceipt(await resources.checkpoint()), null, "an unrelated executing script must not borrow the recorded module");
+  } finally { await browser.close(); }
+});
 
 test("only connected exact document targets carry identity at the next resource checkpoint", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });

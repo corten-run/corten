@@ -251,6 +251,12 @@ proof leaves a nonempty landing unsupported. Old nonempty records do not gain th
 Dead-realm counts, DOM and the event probe remain null. Same-document cleanup still runs
 the original event probe.
 
+The Corten observer also retains these native registration receipts at settled action
+checkpoints when it can bind every unowned entry to the executing module. A history
+listener's target must be the exact entry still in the browser's navigation entry list,
+not an object with the same key. The listener remains counted; these action receipts alone
+do not classify it or change acceptance.
+
 ## No-JS request boundary
 
 The alternative keeps `document` transport for no-JS workload actions, including form POSTs.

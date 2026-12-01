@@ -253,6 +253,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       }
       row.resources = await resources.checkpoint();
       lifecycle.recordDocument(row.dom, row.resources);
+      if (traceCortenLanding && row.resources.unattributedDetails?.length)
+        row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
       row.retired = resources.retired(previousResources, row.resources);
       if (previousResources && previousResources.realm !== row.resources.realm) {
         row.platformRetirement = { realm: previousResources.realm, retiredAt: at };
@@ -312,7 +314,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       lifecycle.recordDocument({ observer: documentLanding ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path: new URL(page.url()).pathname },
         native: await page.evaluate(nativeDOM) }, terminalResources);
       if (documentLanding && traceCortenLanding && terminalResources.unattributedDetails?.length)
-        evidence.nativeCleanup.cortenRuntimeLanding = await lifecycle.cortenLandingReceipt(terminalResources);
+        evidence.nativeCleanup.cortenRuntimeLanding = await lifecycle.cortenResourceReceipt(terminalResources);
     } catch (error) { evidence.gaps.push(`Terminal parser observation unavailable: ${error.message}`); }
     if (!documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
     if (evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
