@@ -142,7 +142,7 @@ async function listedContainers(stage, call, filters) {
   if (!ids.every(id => /^[0-9a-f]{64}$/.test(id))) throw new CleanupUnconfirmed(stage, "container inventory did not return full IDs");
   return ids;
 }
-async function removeFailedStart(name) {
+async function removeFailedStart(name, waitForCreate) {
   const deadline = performance.now() + 10_000;
   const cleanup = (stage, args) => {
     const timeout = Math.floor(deadline - performance.now());
@@ -169,19 +169,22 @@ async function removeFailedStart(name) {
       return;
     }
     const left = deadline - performance.now();
-    if (left <= 250) throw new CleanupUnconfirmed(lookup, "no owned container appeared");
+    if (!waitForCreate || left <= 250) throw new CleanupUnconfirmed(lookup, "no owned container appeared");
     await sleep(Math.min(250, left - 250));
   }
 }
 async function remove(name) {
-  if (failedStarts.get(name) === "pending") {
+  const start = failedStarts.get(name);
+  if (start === "pending" || start === "blocked") {
     try {
-      await removeFailedStart(name);
+      // A blocked name stays active for one fresh lookup in final teardown, never a new create.
+      await removeFailedStart(name, start === "pending");
       failedStarts.set(name, "removed");
+      active.delete(name);
     } catch (e) {
       failedStarts.set(name, "blocked");
       summary.cleanupFailures.push({ resource: name, error: e instanceof CleanupUnconfirmed ? e.message : "failed app start: cleanup unconfirmed" });
-    } finally { active.delete(name); } // Never fall back to name-based cleanup for this attempt.
+    }
     return;
   }
   // A failed create might not have created anything. A collision is never ours to stop.
