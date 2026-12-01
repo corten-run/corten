@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -6,7 +7,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "@playwright/test";
-import { observeSave, probeHeadings, replaceProbeSource, watchDevStream, withProbeLock, withProbePage } from "./reload-probe.mjs";
+import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
+import { linkedProbeGit, observeSave, probeHeadings, replaceProbeSource, watchDevStream, withProbeLock, withProbePage } from "./reload-probe.mjs";
+
+test("inherited Git selectors cannot present a primary checkout as a linked worktree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-reload-git-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const primary = join(dir, "primary"), linked = join(dir, "linked");
+  mkdirSync(primary);
+  const env = fixtureGitEnv();
+  const git = (args, options = {}) => execFileSync("git", args, { cwd: primary, env, encoding: "utf8", timeout: 5000, ...options }).trim();
+  git(["init", "--quiet"]);
+  git(["-c", "user.name=Probe test", "-c", "user.email=probe@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "test"]);
+  git(["worktree", "add", "--quiet", "--detach", linked]);
+  const verified = linkedProbeGit(linked, env);
+  const poison = { ...env, GIT_DIR: verified(["rev-parse", "--path-format=absolute", "--git-dir"]), GIT_WORK_TREE: primary };
+  const opts = { env: poison };
+  assert.equal(git(["rev-parse", "--show-toplevel"], opts), git(["rev-parse", "--show-toplevel"]));
+  assert.notEqual(git(["rev-parse", "--path-format=absolute", "--git-dir"], opts),
+    git(["rev-parse", "--path-format=absolute", "--git-common-dir"], opts));
+  assert.throws(() => linkedProbeGit(primary, poison), /inherited Git repository selectors/);
+  assert.throws(() => linkedProbeGit(primary, env), /dedicated linked worktree/);
+  assert.deepEqual(readdirSync(primary), [".git"], "verification must not create a source or lock");
+});
 
 test("stalled page creation closes the browser and releases source custody", { timeout: 1000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
@@ -79,37 +102,28 @@ test("a stalled browser preflight cannot hold source cleanup open", { timeout: 1
   }), /original visible heading/);
 });
 
-function fakeDevPage() {
+async function fakeDevPage() {
   const url = "http://127.0.0.1/corten/dev";
-  const frame = {};
-  const events = new EventEmitter();
-  const wait = (event, matches) => new Promise((resolve) => {
-    const accept = (value) => {
-      if (matches(value)) { events.off(event, accept); resolve(value); }
-    };
-    events.on(event, accept);
-  });
-  const page = Object.assign(events, fakePage(async () => {}), {
-    mainFrame: () => frame,
-    waitForEvent: (event, { predicate }) => wait(event, predicate),
-    waitForResponse: (matches) => wait("response", matches),
-  });
-  const navigate = () => events.emit("framenavigated", frame);
-  const requestStream = (type = "eventsource") => {
-    const request = { url: () => url, frame: () => frame, resourceType: () => type };
-    events.emit("request", request);
+  const session = Object.assign(new EventEmitter(), { send: async () => {} });
+  const page = Object.assign(fakePage(async () => {}), { context: () => ({ newCDPSession: async () => session }) });
+  let loader = 0, request = 0;
+  const frameId = "main";
+  const navigate = () => session.emit("Page.frameNavigated", { frame: { id: frameId, loaderId: String(++loader) } });
+  const sameDocument = () => session.emit("Page.navigatedWithinDocument", { frameId, url: "http://127.0.0.1/" });
+  const requestStream = (type = "EventSource") => {
+    const requestId = String(++request), loaderId = String(loader);
     return {
-      open: () => events.emit("response", {
-        request: () => request, status: () => 200, headers: () => ({ "content-type": "text/event-stream" }),
+      open: () => session.emit("Network.responseReceived", {
+        requestId, frameId, loaderId, type, response: { url, status: 200, mimeType: "text/event-stream" },
       }),
-      end: (event) => events.emit(event, request),
+      end: (event) => session.emit(event, { requestId }),
     };
   };
-  return { page, navigate, requestStream, stream: watchDevStream(page, url, 40) };
+  return { page, navigate, sameDocument, requestStream, stream: await watchDevStream(page, url, 40) };
 }
 
 test("only the document with the edited heading can prove post-save readiness", { timeout: 1000 }, async () => {
-  const { page, navigate, requestStream, stream } = fakeDevPage();
+  const { page, navigate, requestStream, stream } = await fakeDevPage();
   navigate();
   requestStream().open();
   // A stale heading can still be present at initial navigation while restoration builds.
@@ -126,7 +140,7 @@ test("only the document with the edited heading can prove post-save readiness", 
   requestStream().open();
   const reconnectFromOld = requestStream();
   const savedAt = stream.beforeSave();
-  assert.equal(savedAt, 3);
+  assert.equal(savedAt, "3");
   navigate();
   reconnectFromOld.open();
   const document = await stream.visibleAfter(savedAt, { waitFor: async () => {} }, 100);
@@ -139,24 +153,27 @@ test("only the document with the edited heading can prove post-save readiness", 
 });
 
 test("readiness requires an open EventSource, not SSE headers on a fetch", { timeout: 1000 }, async () => {
-  const { navigate, requestStream, stream } = fakeDevPage();
+  const { navigate, requestStream, stream } = await fakeDevPage();
   navigate();
-  requestStream("fetch").open();
+  requestStream("Fetch").open();
   assert.throws(() => stream.beforeSave(), /no open dev event stream/);
-  for (const end of ["requestfinished", "requestfailed"]) {
+  for (const end of ["Network.loadingFinished", "Network.loadingFailed"]) {
     const source = requestStream();
     source.open();
-    assert.equal(stream.beforeSave(), 1);
+    assert.equal(stream.beforeSave(), "1");
     source.end(end);
     assert.throws(() => stream.beforeSave(), /no open dev event stream/);
   }
 });
 
 test("a same-document heading update cannot start the clock result before a reload", { timeout: 1000 }, async () => {
-  const { page, navigate, requestStream, stream } = fakeDevPage();
+  const { page, navigate, sameDocument, requestStream, stream } = await fakeDevPage();
   navigate();
   requestStream().open();
-  await assert.rejects(observeSave(page, { before: "Old", after: "New", timeoutMs: 20, stream, save() {} }),
+  await assert.rejects(observeSave(page, { before: "Old", after: "New", timeoutMs: 20, stream, save() {
+    sameDocument();
+    requestStream().open();
+  } }),
     /save did not replace the dev document/);
   let ms = 0;
   const result = await observeSave(page, { before: "Old", after: "New", timeoutMs: 2000, stream, save() {

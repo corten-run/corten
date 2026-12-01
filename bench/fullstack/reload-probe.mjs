@@ -1,7 +1,24 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
+
+/** @param {string} root @param {NodeJS.ProcessEnv} [env] */
+export function linkedProbeGit(root, env = process.env) {
+  const clean = fixtureGitEnv({}, env);
+  if (Object.keys(clean).length !== Object.keys(env).length) {
+    throw new Error("Remove inherited Git repository selectors before running the source probe");
+  }
+  /** @param {string[]} argv @param {Buffer} [input] */
+  const git = (argv, input) => execFileSync("git", argv, { cwd: root, env: clean, encoding: "utf8", timeout: 5000, input }).trim();
+  if (realpathSync(git(["rev-parse", "--show-toplevel"])) !== realpathSync(root) ||
+      git(["rev-parse", "--path-format=absolute", "--git-dir"]) === git(["rev-parse", "--path-format=absolute", "--git-common-dir"])) {
+    throw new Error("Use a dedicated linked worktree for the temporary source edit");
+  }
+  return git;
+}
 
 /** @param {string} heading */
 export function probeHeadings(heading) {
@@ -89,46 +106,62 @@ function waitVisible(subject, timeoutMs, message) {
 }
 
 /** @param {import('@playwright/test').Page} page @param {string} url @param {number} timeoutMs */
-export function watchDevStream(page, url, timeoutMs) {
-  let generation = 0;
-  const requests = new WeakMap();
-  const subscribed = new Map();
-  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) generation += 1; });
-  page.on("request", (request) => {
-    if (request.url() === url && request.resourceType() === "eventsource" && request.frame() === page.mainFrame()) {
-      requests.set(request, generation);
-    }
+export async function watchDevStream(page, url, timeoutMs) {
+  const session = await bounded(() => page.context().newCDPSession(page), timeoutMs, "Opening the Chromium probe session timed out");
+  let loader = "", frameId = "";
+  const open = new Set();
+  /** @type {Set<() => void>} */
+  const watchers = new Set();
+  const notify = () => { for (const watcher of watchers) watcher(); };
+  // CDP reports same-document history changes separately, without a new document loader.
+  session.on("Page.frameNavigated", ({ frame }) => {
+    if (frame.parentId || (frame.id === frameId && frame.loaderId === loader)) return;
+    frameId = frame.id;
+    loader = frame.loaderId;
+    open.clear();
+    notify();
   });
-  const responseGeneration = (/** @type {import('@playwright/test').Response} */ response) =>
-    response.status() === 200 && /^text\/event-stream(?:\s*;|$)/i.test(response.headers()["content-type"] ?? "")
-      ? requests.get(response.request()) : undefined;
-  page.on("response", (response) => {
-    const active = responseGeneration(response);
-    if (active !== undefined) subscribed.set(response.request(), active);
+  session.on("Network.responseReceived", (event) => {
+    const { response } = event;
+    if (!loader || event.frameId !== frameId || event.loaderId !== loader || event.type !== "EventSource" ||
+        response.url !== url || response.status !== 200) return;
+    if (response.mimeType !== "text/event-stream") return;
+    open.add(event.requestId);
+    notify();
   });
-  const closed = (/** @type {import('@playwright/test').Request} */ request) => {
-    requests.delete(request);
-    subscribed.delete(request);
-  };
-  page.on("requestfinished", closed);
-  page.on("requestfailed", closed);
-  const isSubscribed = (/** @type {number} */ expected) => expected !== 0 && [...subscribed.values()].includes(expected);
-  const requireCurrent = (/** @type {number} */ expected) => {
-    if (generation !== expected) throw new Error("The document changed during the dev reload check");
-  };
-  async function ready(/** @type {number} */ expected, budget = timeoutMs) {
-    requireCurrent(expected);
-    if (!isSubscribed(expected)) {
-      await bounded(() => page.waitForResponse((response) => responseGeneration(response) === expected,
-        { timeout: budget }), budget, "The replacement document did not subscribe to dev reloads");
+  const closed = (/** @type {{requestId: string}} */ event) => { if (open.delete(event.requestId)) notify(); };
+  session.on("Network.loadingFinished", closed);
+  session.on("Network.loadingFailed", closed);
+  await bounded(() => Promise.all([session.send("Page.enable"), session.send("Network.enable")]),
+    timeoutMs, "Enabling Chromium's document and event-stream observers timed out");
+
+  /** @param {() => boolean} predicate @param {number} budget @param {string} message */
+  async function waitFor(predicate, budget, message) {
+    if (predicate()) return;
+    /** @type {() => void} */
+    let watcher;
+    try {
+      await bounded(() => new Promise((resolve) => {
+        watcher = () => { if (predicate()) resolve(undefined); };
+        watchers.add(watcher);
+      }), budget, message);
+    } finally {
+      watchers.delete(watcher);
     }
+  }
+  const requireCurrent = (/** @type {string} */ expected) => {
+    if (loader !== expected) throw new Error("The document changed during the dev reload check");
+  };
+  async function ready(/** @type {string} */ expected, budget = timeoutMs) {
     requireCurrent(expected);
-    if (!isSubscribed(expected)) throw new Error("The dev event stream closed before the document was ready");
+    await waitFor(() => loader !== expected || open.size > 0, budget, "The replacement document did not subscribe to dev reloads");
+    requireCurrent(expected);
+    if (!open.size) throw new Error("The dev event stream closed before the document was ready");
   }
   return {
     beforeSave() {
-      if (!isSubscribed(generation)) throw new Error("The current document has no open dev event stream");
-      return generation;
+      if (!open.size) throw new Error("The current document has no open dev event stream");
+      return loader;
     },
     async readyInitial(/** @type {string} */ present, /** @type {string} */ absent) {
       const deadline = performance.now() + timeoutMs;
@@ -140,22 +173,19 @@ export function watchDevStream(page, url, timeoutMs) {
       const document = documentWith(page, present, absent);
       // The preceding invocation may still be rebuilding the original source on startup.
       await waitVisible(document, remaining(), "The expected heading did not become visible for dev readiness");
-      const expected = generation;
+      const expected = loader;
       if (!expected) throw new Error("The probe did not observe the initial document load");
       await ready(expected, remaining());
       await waitVisible(document, remaining(), "The subscribed document did not show the expected heading");
       remaining();
       requireCurrent(expected);
     },
-    async visibleAfter(/** @type {number} */ previous, /** @type {import('@playwright/test').Locator} */ document,
+    async visibleAfter(/** @type {string} */ previous, /** @type {import('@playwright/test').Locator} */ document,
         /** @type {number} */ budget) {
       const deadline = performance.now() + budget;
-      if (generation <= previous) {
-        await bounded(() => page.waitForEvent("framenavigated", {
-          predicate: (frame) => frame === page.mainFrame() && generation > previous, timeout: budget,
-        }), budget, "The save did not replace the dev document");
-      }
-      const expected = generation;
+      await waitFor(() => !!loader && loader !== previous, budget, "The save did not replace the dev document");
+      const expected = loader;
+      if (!expected || expected === previous) throw new Error("The save did not replace the dev document");
       const remaining = Math.ceil(deadline - performance.now());
       if (remaining <= 0) throw new Error("The replacement document missed the visibility deadline");
       await waitVisible(document, remaining, "The edit did not replace the heading before the deadline");
@@ -180,14 +210,14 @@ export async function observeSave(page, { before, after, save, timeoutMs, stream
   }
   await waitVisible(documentWith(page, before, after), timeoutMs, "Expected only the original visible heading before the save");
   const url = page.url();
-  const previous = stream?.beforeSave() ?? 0;
+  const previous = stream?.beforeSave() ?? "";
 
   const start = now();
   save();
   const remaining = timeoutMs - (now() - start);
   if (remaining <= 0) throw new Error("Save observation deadline expired during the write");
   const document = documentWith(page, after, before);
-  let changed = 0;
+  let changed = "";
   if (stream) changed = await stream.visibleAfter(previous, document, remaining);
   else await waitVisible(document, remaining, "The edit did not replace the heading before the deadline");
   const elapsedMs = now() - start;
