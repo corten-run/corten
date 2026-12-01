@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { chromium, firefox } from "@playwright/test";
 import { retrying } from "../steady.mjs";
-import { alertsReadFixture, askingInPlace, captureAlertsDraw, pageRefresh, wholeAlertsNavigation } from "./page-refresh.mjs";
-import { base, within } from "./helpers.mjs";
+import { alertsReadFixture, askingInPlace, captureAlertsDraw, newsLeaveRead, pageRefresh, wholeAlertsNavigation } from "./page-refresh.mjs";
+import { base, steps, within, withPage } from "./helpers.mjs";
 
 for (const [name, wrong] of [
   ["an explicit retried alerts load stays pending without counting either document", ""],
@@ -326,6 +326,111 @@ test("a late alerts visit is seeded once and its real reread must stay in the do
       }
     } finally {
       try { await page?.close(); } finally { await new Promise((closed) => server.close(closed)); }
+    }
+  });
+});
+
+test("News leave proves the armed timer, exact visit and press cutoff", { timeout: 60_000 }, async (t) => {
+  const runtime = readFileSync(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
+  const receipt = "/alerts?saved=1";
+  for (const engine of [chromium, firefox]) await t.test(engine.name(), async (t) => {
+    const browser = await engine.launch({ timeout: 5000 });
+    try {
+      for (const mode of ["stay", "leave", "read before News draws", "zero interval", "late draw"]) await t.test(mode, async () => {
+        const hits = [];
+        const competitors = { page: Promise.withResolvers(), action: Promise.withResolvers() };
+        const afterPress = Promise.withResolvers();
+        const late = Promise.withResolvers();
+        const server = createServer(async (req, res) => {
+          if (req.url === "/corten.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(runtime);
+          res.setHeader("content-type", "text/html");
+          if (req.url === "/start") return res.end(
+            '<!doctype html><head><title>Start</title><script type="module" src="/corten.js"></script></head><header><a href="/news">News</a></header><main>Start</main>',
+          );
+          hits.push({ at: req.url, kind: req.headers.corten, note: req.headers["smoke-note"] });
+          res.setHeader("corten-page", "1");
+          if (req.url === "/news") {
+            // The independent GET (or the deliberate regression) starts while News is pending.
+            await afterPress.promise;
+            return res.end("<title>News | Watchlist</title><main>News</main>");
+          }
+          if (req.url === "/alerts?independent=1" || req.url === "/alerts?regression=1") afterPress.resolve();
+          const kind = req.headers.corten;
+          if (req.url === receipt && (kind === "page" || kind === "action")) competitors[kind].resolve();
+          if (req.url !== "/smoke/alerts/saving?saved=1") return res.end('<main><p id="alert-status">Saved.</p></main>');
+          await Promise.all(Object.values(competitors).map(({ promise }) => promise));
+          if (mode === "late draw") await late.promise;
+          const seconds = mode === "zero interval" ? 0 : 1;
+          res.end(`<title>Alerts | Watchlist</title><noscript data-corten-read-again="${seconds}" data-corten-head></noscript>
+            <main><p id="alert-status">Saving...</p><template data-corten-read-again="1" data-from="/alerts?saved=1"></template></main>`);
+        });
+        let owned;
+        try {
+          await within(5000, "listen for the News leave fixture", new Promise((ready, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", ready);
+          }));
+          const origin = `http://127.0.0.1:${server.address().port}`;
+          await withPage(browser, "News leave browser control", async (page) => {
+            owned = page;
+            await within(5000, "prepare the competing reads", page.addInitScript(({ receipt, mode }) => {
+              navigation.addEventListener("navigate", (event) => {
+                const { pathname, search } = new URL(event.destination.url);
+                if (pathname + search === receipt && event.navigationType === "push") {
+                  // Same receipt, earlier request, same runtime header family, but not this visit.
+                  void fetch(receipt, { headers: { corten: "page" } }).catch(() => {});
+                  void fetch(receipt, { headers: { corten: "action" } }).catch(() => {});
+                }
+                if (pathname === "/news") {
+                  // Run in the next task, after all navigate listeners saw the signal. A
+                  // microtask can run between listeners. The server still holds News.
+                  const { port1, port2 } = new MessageChannel();
+                  port1.onmessage = () => {
+                    port1.close();
+                    port2.close();
+                    const read = mode === "read before News draws"
+                      ? fetch("/alerts?regression=1", { headers: { corten: "nav" }, signal: event.signal })
+                      : fetch("/alerts?independent=1");
+                    void read.catch(() => {});
+                  };
+                  port2.postMessage(null);
+                }
+              });
+            }, { receipt, mode }));
+            await within(5000, "load the News leave fixture", page.goto(`${origin}/start`));
+            const run = newsLeaveRead(page, origin + receipt, mode !== "stay");
+            if (mode === "read before News draws") {
+              await assert.rejects(run, /an alerts read started after pressing News \(title: Alerts \| Watchlist\)/);
+            } else if (mode === "zero interval") {
+              await assert.rejects(run, /seeded alerts draw was not armed/);
+            } else if (mode === "late draw") {
+              await assert.rejects(run, /draw and qualify the alerts visit did not settle in 5 s/);
+            } else if (mode === "stay") {
+              assert.deepEqual(await run, { url: origin + receipt, pressed: false, title: "Alerts | Watchlist", type: "replace", answered: true });
+              await steps(5000, "the real timer read did not draw Saved.").poll(() =>
+                page.evaluate(() => document.getElementById("alert-status")?.textContent === "Saved."));
+            } else await run;
+          }, 5000);
+          assert.equal(owned.isClosed(), true);
+          assert.equal(hits.filter(({ at }) => at.startsWith("/smoke/alerts/saving?")).length, 1);
+          assert.ok(hits.some(({ at, kind }) => at === receipt && kind === "page"));
+          assert.ok(hits.some(({ at, kind }) => at === receipt && kind === "action"));
+          assert.ok(hits.every(({ note }) => note === undefined), "no smoke header may reach the server");
+          assert.equal(hits.filter(({ at, kind }) => at === receipt && kind === "nav").length, mode === "stay" ? 1 : 0);
+          if (mode === "leave") assert.ok(hits.some(({ at }) => at === "/alerts?independent=1"));
+          if (mode === "zero interval" || mode === "late draw") assert.ok(!hits.some(({ at }) => at === "/news"));
+        } finally {
+          afterPress.resolve();
+          late.resolve();
+          for (const gate of Object.values(competitors)) gate.resolve();
+          await within(5000, "close the News leave fixture server", new Promise((done) => {
+            server.close(done);
+            server.closeAllConnections();
+          }));
+        }
+      });
+    } finally {
+      await within(5000, "close the News leave fixture browser", browser.close());
     }
   });
 });

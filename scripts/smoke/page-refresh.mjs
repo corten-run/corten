@@ -1,5 +1,5 @@
 import { errors as playwrightErrors } from "@playwright/test";
-import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, reportChecksAfter } from "./helpers.mjs";
+import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, reportChecksAfter, withPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 /** Capture the document's slot before allowing the read. A new message element means the
@@ -212,6 +212,114 @@ export async function wholeAlertsNavigation(page, url) {
   });
 }
 
+/** The receipt of a write, whose normal page waits for it to land. */
+async function pendingAlert(page, origin) {
+  const from = await page.evaluate(async () => {
+    const res = await fetch("/alerts", { method: "POST", headers: { corten: "action", "content-type": "application/x-www-form-urlencoded" }, body: "id=ACME&above=175" });
+    return /data-from="([^"]+)"/.exec(await res.text())?.[1];
+  });
+  if (!from) throw new Error("the alerts write returned no receipt");
+  return new URL(from, origin).href;
+}
+
+/** Run in a disposable page: its clock and fetch observer live until that page closes.
+ * @param {import("@playwright/test").Page} page @param {string} url */
+export async function newsLeaveRead(page, url, leave = true) {
+  const step = (name, run) => steps(5000, `News leave: ${name} did not settle in 5 s`).step(run);
+  const now = Date.now();
+  const frozen = now + 60_000;
+  await step("install clock", () => page.clock.install({ time: now }));
+  await step("pause clock", () => page.clock.pauseAt(frozen));
+  const wait = await step("draw and qualify the alerts visit", () => page.evaluate(async ({ url, frozen, leave }) => {
+    const visit = {}, signals = new WeakMap();
+    let seed, seeded = false, pressed = false;
+    const starts = [];
+    navigation.addEventListener("navigate", (event) => {
+      signals.set(event.signal, event.navigationType);
+      if (event.info === visit) seed = event.signal;
+    });
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      const at = new URL(input instanceof Request ? input.url : String(input), location.href);
+      const signal = init?.signal;
+      if (!signal || signal.aborted || !signals.has(signal) || at.origin !== location.origin || at.pathname !== "/alerts" ||
+          (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() !== "GET")
+        return send(input, init);
+      if (!seeded && signal === seed && at.href === url && new Headers(init?.headers).get("corten") === "nav") {
+        seeded = true;
+        // Only this visit gets the real still-saving fixture, without its part tags. Nothing is
+        // tagged on the wire; an independent request even for the same URL is left alone.
+        at.pathname = "/smoke/alerts/saving";
+        const res = await send(at, init);
+        if (!res.ok || res.redirected) throw new Error("the still-saving alerts fixture did not answer directly");
+        const body = (await res.text()).replace(/<template data-corten-read-again[^>]*><\/template>/g, "")
+          .replace('<p id="alert-status">', '<p id="alert-status" data-smoke-news-leave>');
+        const headers = new Headers(res.headers);
+        headers.delete("content-encoding");
+        headers.delete("content-length");
+        return new Response(body, { status: res.status, headers });
+      }
+      const start = { url: at.href, pressed, title: document.title, type: signals.get(signal), answered: false };
+      starts.push(start);
+      const res = await send(input, init);
+      start.answered = res.ok;
+      return res;
+    };
+    // This receipt is about starts, not responses, which may arrive after the press for a read
+    // begun earlier. Neither route-delivery order nor the News title defines the cutoff.
+    window.__smokeNewsLeave = starts;
+    const { committed, finished } = navigation.navigate(url, { info: visit });
+    committed.catch(() => {});
+    await finished;
+    const tag = document.head.querySelector("noscript[data-corten-read-again]");
+    const delay = Number(tag?.getAttribute("data-corten-read-again")) * 1000;
+    if (!seeded || location.href !== url || document.querySelector("#alert-status[data-smoke-news-leave]")?.textContent !== "Saving..." ||
+        !Number.isFinite(delay) || !(delay > 0) || document.querySelector("main template[data-corten-read-again][data-from]") ||
+        Date.now() !== frozen || starts.length)
+      throw new Error("the seeded alerts draw was not armed on the paused clock");
+    if (leave) {
+      const news = document.querySelector('header a[href="/news"]');
+      if (!(news instanceof HTMLAnchorElement)) throw new Error("the News link is missing");
+      pressed = true;
+      news.click();
+    }
+    return delay;
+  }, { url, frozen, leave }));
+  if (!leave) {
+    await step("advance to just before the alerts timer", () => page.clock.runFor(wait - 1));
+    if (await step("check before the alerts timer", () => page.evaluate(() => window.__smokeNewsLeave.length)))
+      throw new Error("the alerts draw started a read before its timer was due");
+    await step("advance through the alerts timer", () => page.clock.runFor(1));
+    return steps(5000, "News leave: the armed draw's read was not answered in 5 s").poll(() => page.evaluate((url) => {
+      const starts = window.__smokeNewsLeave;
+      if (starts.length && (starts[0].url !== url || starts[0].pressed || starts[0].type !== "replace"))
+        throw new Error("the timer read was not a replacement of this alerts draw");
+      return starts[0]?.answered && starts[0];
+    }, url));
+  }
+  await step("advance through the alerts timer", () => page.clock.runFor(wait));
+  const readAfterPress = () => {
+    const read = window.__smokeNewsLeave.find((start) => start.pressed);
+    if (read) throw new Error(`an alerts read started after pressing News (title: ${read.title})`);
+    return location.pathname === "/news" && document.title === "News | Watchlist";
+  };
+  await steps(5000, "News leave: News was not drawn in the same document within 5 s").poll(() => page.evaluate(readAfterPress));
+  await step("advance past the next alerts timer", () => page.clock.runFor(2 * wait));
+  if (!await step("check for reads after pressing News", () => page.evaluate(readAfterPress))) throw new Error("News did not stay drawn");
+}
+
+/** Both arms start from a fresh document; the timer must actually read when we do not leave. */
+async function newsLeaveCheck(browser) {
+  for (const leave of [false, true]) {
+    await withPage(browser, leave ? "leave alerts for News" : "stay on the armed alerts draw", async (page) => {
+      const { step } = steps(10_000, "News leave: setup did not settle in 10 s");
+      await step(() => page.goto(new URL("/alerts", base).href));
+      const url = await step(() => pendingAlert(page, base));
+      await newsLeaveRead(page, url, leave);
+    }, 5000);
+  }
+}
+
 export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
   // A page that waits for a write (ReadAgain) reads itself again until the write is in,
   // however it was reached: a full load, or the runtime's navigation (a link, or a data-patch
@@ -219,13 +327,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
   // the history entry, and a navigation away stops it.
   // A write that has not landed: an alert saved as the form saves one, whose answer names the
   // page that waits for it (`/alerts?saved=..`); the store's reads see it 1.5 s later.
-  const pending = async () => {
-    const from = await page.evaluate(async () => {
-      const res = await fetch("/alerts", { method: "POST", headers: { corten: "action", "content-type": "application/x-www-form-urlencoded" }, body: "id=ACME&above=175" });
-      return /data-from="([^"]+)"/.exec(await res.text())?.[1];
-    });
-    return `${base}${from}`;
-  };
+  const pending = () => pendingAlert(page, base);
   /** Navigates the runtime's way, and waits until the page is there, still saving. @param {string} url */
   const go = async (url) => {
     await page.evaluate((url) => (/** @type {any} */ (window)).navigation.navigate(url), url);
@@ -602,23 +704,8 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
         drawn && !!initial.key && final.key === initial.key && final.entries === initial.before + 1,
         drawn ? `${initial.before} -> ${final.entries}; kept entry: ${final.key === initial.key}` : missing,
       );
-      // Away while a write lands: once the page is in and has armed its read again (the head's
-      // read-again tag), it is left at once, with no wait for its text. A write that landed before
-      // the page came in arms nothing, so another is tried.
-      let armed = false;
-      for (let tries = 0; tries < 3 && !armed; tries++) {
-        const leaving = await pending();
-        await page.evaluate(() => document.getElementById("alert-status")?.setAttribute("data-old", ""));
-        await page.evaluate((url) => (/** @type {any} */ (window)).navigation.navigate(url), leaving);
-        await page.waitForFunction((url) => location.href === url && !document.querySelector("#alert-status[data-old]"), leaving);
-        armed = await page.evaluate(() => !!document.head.querySelector("noscript[data-corten-read-again]"));
-      }
-      await page.click('header a[href="/news"]');
-      await page.waitForFunction(() => document.title === "News | Watchlist");
-      const left = reads.length;
-      await page.waitForTimeout(2200);
-      if (armed) check("navigating away stops the reads", reads.length === left, `${reads.length - left} more reads`);
-      else skip("navigating away stops the reads", "each write landed before its page came in");
+      await newsLeaveCheck(page.context().browser());
+      check("navigating away stops the reads", true);
     } else {
       for (const name of ["a page reached by the runtime's navigation reads itself again in place", "each read replaces the history entry", "navigating away stops the reads"]) skip(name, noSwaps);
     }

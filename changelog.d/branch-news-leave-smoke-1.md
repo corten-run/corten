@@ -1,0 +1,1 @@
+- The watchlist browser smoke now verifies that leaving a page stops it from starting another read, without depending on when a write lands. [#2217 The News leave smoke case needs a deterministic press and a request-identity check](https://github.com/corten-run/corten/issues/2217).
