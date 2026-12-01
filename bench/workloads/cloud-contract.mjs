@@ -326,6 +326,10 @@ export function validateState(s, round, options) {
   if (Object.hasOwn(s, "boundedBootstrapApt"))
     assert.ok(s.boundedBootstrapApt === true && dedicated && stagedFleet(s.fleet)
       && s.quietBootstrap === "prelogin" && s.control, "bounded bootstrap APT requires a controlled prelogin v5 reservation");
+  if (Object.hasOwn(s, "nobleSecurityMirror"))
+    assert.ok(s.nobleSecurityMirror === true && Object.hasOwn(s, "boundedBootstrapApt")
+      && s.host.image === "ubuntu-24-04-x64" && s.control?.monitor,
+    "Noble security mirror requires a monitored Noble reservation with bounded bootstrap APT");
   if (Object.hasOwn(s, "rootSessionDiagnostic"))
     assert.ok(s.rootSessionDiagnostic === true && dedicated && s.group === "catalog-page"
       && s.fleet.single?.group === s.group && !s.fleet.single.offlineHandoff && s.control?.monitor
@@ -892,6 +896,66 @@ CORTEN_GIT_CHECK
 )
 `;
 
+const nobleSecuritySource = String.raw`configure_noble_security_source() {
+  local targets
+  python3 -I - /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null <<'CORTEN_NOBLE_SECURITY' || return 1
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import os, re, sys
+
+path = Path(sys.argv[1])
+if path.is_symlink() or not path.is_file():
+    sys.exit(1)
+parts = re.split(rb"(\n(?:[ \t]*\n)+)", path.read_bytes())
+
+def fields(stanza, name):
+    return list(re.finditer(rb"(?im)^" + name + rb":[ \t]*([^\n]*(?:\n[ \t]+[^\n]+)*)", stanza))
+
+security = [i for i in range(0, len(parts), 2)
+            if [m[1].strip() for m in fields(parts[i], b"Suites")] == [b"noble-security"]]
+if len(security) != 1:
+    sys.exit(1)
+i, = security
+stanza = parts[i]
+uris = fields(stanza, b"URIs")
+types = fields(stanza, b"Types")
+signing = [m[1].strip() for m in fields(stanza, b"Signed-By")]
+keys = re.findall(rb"(?im)^([a-z][a-z0-9-]*):", stanza)
+if (len(uris) != 1 or len(types) != 1 or b"deb" not in types[0][1].split()
+    or signing != [b"/usr/share/keyrings/ubuntu-archive-keyring.gpg"]
+    or any(key.lower() not in {b"types", b"uris", b"suites", b"components", b"signed-by"} for key in keys)):
+    sys.exit(1)
+uri = uris[0]
+mirror = b"https://azure.archive.ubuntu.com/ubuntu/"
+if uri[1].rstrip(b" \t") in (b"http://security.ubuntu.com/ubuntu", b"http://security.ubuntu.com/ubuntu/"):
+    parts[i] = stanza[:uri.start(1)] + mirror + stanza[uri.end(1):]
+    # Keep the original source file intact if staging the replacement fails.
+    stage = NamedTemporaryFile(dir=path.parent, prefix=".ubuntu.sources-", delete=False)
+    try:
+        with stage:
+            stage.write(b"".join(parts))
+            os.fchmod(stage.fileno(), path.stat().st_mode & 0o777)
+        os.replace(stage.name, path)
+    finally:
+        Path(stage.name).unlink(missing_ok=True)
+elif uri[1].strip() != mirror:
+    sys.exit(1)
+CORTEN_NOBLE_SECURITY
+  targets=$(LC_ALL=C timeout -k 1 5 apt-get --print-uris update 2>/dev/null) || return 1
+  awk -F"'" -v prefix='https://azure.archive.ubuntu.com/ubuntu/dists/noble-security/' '
+    $2 ~ /\/noble-security\// {
+      if (index($2, prefix) != 1) mismatch = 1
+      if ($2 == prefix "InRelease") inrelease++
+    }
+    END { exit (mismatch || inrelease != 1) }
+  ' <<<"$targets"
+}
+if ! configure_noble_security_source; then
+  echo 'bootstrap: step=apt-security-source outcome=failed' >&2
+  exit 1
+fi
+echo 'bootstrap: step=apt-security-source outcome=ok'`;
+
 const boundedIndexUpdate = String.raw`run_index_update_attempt() {
   local result session status extra snapshot sid state pending check
   result=$(mktemp) || return 125
@@ -1060,7 +1124,7 @@ ${sshIngress ? "timeout -k 5 30 " : ""}systemctl disable --now apt-daily.timer a
 timeout 900 systemd-run --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service --wait /bin/true
 export DEBIAN_FRONTEND=noninteractive
 bootstrap_stage=package-prerequisites
-${Object.hasOwn(s, "boundedBootstrapApt") ? boundedIndexUpdate : "timeout 900 apt-get update -qq"}
+${Object.hasOwn(s, "nobleSecurityMirror") ? nobleSecuritySource + "\n" : ""}${Object.hasOwn(s, "boundedBootstrapApt") ? boundedIndexUpdate : "timeout 900 apt-get update -qq"}
 timeout 900 apt-get install -y -qq gnupg curl ca-certificates build-essential
 ${sshIngress ? `bootstrap_stage=ssh-ingress-install
 ${installSshIngress}

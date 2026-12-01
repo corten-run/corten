@@ -2972,8 +2972,16 @@ generated scripts with a private sshd and nftables table in Linux namespaces.
 The generated job records a fixed preparation stage, source line and original
 exit code on command failure, never the failed command or an environment dump.
 Only newly allocated controlled prelogin v5 reservations save
-`boundedBootstrapApt: true`. Their first index update uses the image's APT
-sources and trust configuration unchanged. HTTP and HTTPS use 10-second
+`boundedBootstrapApt: true`. New monitored Noble reservations also save
+`nobleSecurityMirror: true`. Before their first index update, the job switches
+only the standard `noble-security` stanza in `ubuntu.sources` to Canonical's
+HTTPS Azure archive mirror. Other suites, signing and TLS settings are unchanged.
+A bounded `apt-get --print-uris update` must resolve the mirror's exact
+`noble-security/InRelease` with no conflicting effective security target.
+A missing or nonstandard stanza or a failed URI check stops before the update
+with `apt-security-source outcome=failed`. Earlier reservations, including ones
+with only the bounded-update marker, retain their original sources and job bytes.
+HTTP and HTTPS use 10-second
 connection and data timeouts. `Acquire::Retries=0` disables APT's configured
 acquire retries, not all repeated HTTP requests. `--error-on=any` refuses partial
 fetch failures even if old indexes are present. The job invokes `apt-get` at
@@ -3188,6 +3196,17 @@ and source/image validation; this transport never resumes it from serialized JSO
 Real OS behavior of that publication step remains an integration/host check.
 
 ### Read-Only Review Export
+
+The monitored JSON and Mixed source audits send at most 256 KiB of audit frames
+between accepted renewals. When the next frame could breach that budget, the
+guardian requests a renewal and waits before sending more audit material. The
+existing 15-second lease still expires without a valid renewal. This bounds how
+much audit data can be ahead of a challenge even when the transport accepts
+writes faster than the controller reads them; it does not bypass the independent
+review or change timed work. Existing reservations keep their source-bound
+guardian, job and packer bytes; use their measured checkout for live operations.
+Existing retirement receipts can replay with the shipped previous guardian.
+That compatibility does not authorize a fresh retirement probe.
 
 The subject is produced **after launch**, not by a prelaunch source review. JSON
 waits after its check-only build and captures actual built-image identities;
