@@ -50,7 +50,7 @@ function localPath(value) {
   return value;
 }
 
-function savedFiles(folder, native = false) {
+export function savedFiles(folder, native = false) {
   localPath(folder);
   const root = resolve(repo, folder), entries = new Map();
   const identity = (s) => [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs, s.nlink];
@@ -1041,7 +1041,7 @@ async function validateNativeV2(input) {
     }
     const contextsComplete = validateContextReceipts(n.contexts, n.browserTerminal, execution);
     if (!contextsComplete) block("native-context-terminal-incomplete");
-    const proof = { files, manifest: reader.manifest, sources, tools, targets, execution, readCell, readbacks: true, responses: true, lifetimes: new Map(), prerequisites: new Map() };
+    const proof = { files, summary, manifest: reader.manifest, sources, tools, targets, execution, readCell, readbacks: true, responses: true, lifetimes: new Map(), prerequisites: new Map() };
     const contextIds = new Set(), readIds = new Set(), domObservers = new Set();
     proof.domObservers = domObservers;
     for (const app of candidates) for (const saved of summary.cells[app]) {
@@ -1118,14 +1118,17 @@ async function validateNativeV2(input) {
   return result;
 }
 
-function replaySaved(input = {}, nativeProof = null) {
+export function replaySaved(input = {}, nativeProof = null) {
   const result = { schema: "native-browser-saved-validation/v1", outcome: "invalid", qualificationPassed: false, readyForLoad: false, invalid: [], blocked: [], inventory: null, cells: [] };
   const block = (reason) => { if (!result.blocked.includes(reason)) result.blocked.push(reason); };
   try {
     exactKeys(input, ["folder", "round", "commit"], "Exactly folder, round and commit are required");
     const { folder, round, commit } = input;
     need(text(round) && /^w[1-9]\d*$/.test(round) && text(commit) && commitId.test(commit), "Explicit round wN and full lowercase producer commit ID required");
-    const files = nativeProof?.files ?? savedFiles(folder), summary = files.json("summary.json"), records = files.json("marketplace.json", false);
+    const files = nativeProof?.files ?? savedFiles(folder);
+    // The native cell reader is bound to the cell objects in the canonical summary it validated.
+    const summary = nativeProof ? nativeProof.summary : files.json("summary.json");
+    const records = files.json("marketplace.json", false);
     need(summary.schema === schema || nativeProof && summary.schema === recordSchema, "Unknown raw summary schema"); same(summary.group, "fullstack-browser", "Wrong benchmark group");
     const readCell = nativeProof?.readCell ?? ((cell) => cell);
     same(records, fixtureRecords(), "Saved numeric fixture differs from current canonical fixture");

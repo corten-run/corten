@@ -370,9 +370,10 @@ tags without interpreting saved paths as code. Recorded external paths are never
 
 Replay checks all ten candidates, all 24 current profiles and all ten native capture files,
 canonical producer JSON, fixture/plan/settings/options, dirty and image/build provenance,
-raw-case/capture hashes and manifest correspondence. It re-derives native DOM/request,
-resource retirement, no-JS/platform lifecycle and final browser/upstream conservation using
-the current proof functions and unchanged strict oracle. Stored derived summaries must
+raw-case/capture hashes and manifest correspondence. Native replay reuses the validated
+canonical summary and keeps each sealed cell record bound to its exact manifest root.
+It re-derives native DOM/request, resource retirement, no-JS/platform lifecycle and final
+browser/upstream conservation using the current proof functions and unchanged strict oracle. Stored derived summaries must
 match exactly. Independent SSR parser status, response hash and public path/query must
 agree with an unambiguous native browser document response. Missing receipts or ambiguous
 document identities remain blocked; malformed fields and conflicting receipts are invalid.

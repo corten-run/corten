@@ -11,7 +11,7 @@ import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { nativeAttemptCells, replayCell, validateSaved } from "./verify.mjs";
+import { nativeAttemptCells, replayCell, replaySaved, savedFiles, validateSaved } from "./verify.mjs";
 import { cellReader, recordSchema, retainCell } from "./cell-records.mjs";
 import { EvidenceStore, openEvidence } from "./native-evidence.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
@@ -86,6 +86,60 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
   assert.equal(cli.status, 1); assert.equal(cli.signal, null);
   const saved = JSON.parse(cli.stdout); assert.equal(saved.schema, result.schema); assert.equal(saved.status, "invalid"); assert.equal(saved.expectedExitCode, 1);
   assert.deepEqual(treeHashes(f.folder), before);
+});
+
+test("saved replay keeps two sealed cell roots bound to the validated summary", (t) => {
+  const f = fixture(t), app = "nuxt";
+  const cases = plan.cases.filter((p) => p.device === "desktop" && !p.js && p.locale === "en-US");
+  assert.equal(cases.length, 2);
+  for (const profile of cases) {
+    const { e } = failedRaw(f.summary, profile, app);
+    e.failures.push(`Synthetic ${profile.source} receipt`);
+  }
+  f.save(); // The strict projection sees the same observations before they are sealed.
+
+  const store = new EvidenceStore(f.folder), cells = f.summary.cells[app];
+  const indices = cases.map((profile) => cells.findIndex((c) => c.case === profile.key));
+  for (const index of indices) cells[index] = retainCell(store, app, index, cells[index]);
+  assert.notEqual(cells[indices[0]].evidence.sha256, cells[indices[1]].evidence.sha256);
+  const manifest = store.seal();
+  f.summary.schema = recordSchema;
+  f.save(false);
+
+  const input = { folder: f.folder, round: "w1", commit };
+  const open = () => {
+    const files = savedFiles(f.folder, true), summary = files.json("summary.json"), reader = openEvidence(f.folder);
+    return { reader, proof: { files, summary, manifest: reader.manifest, readCell: cellReader(summary, reader), prerequisites: new Map() } };
+  };
+  const before = treeHashes(f.folder), { reader, proof } = open();
+  const intact = replaySaved(input, proof);
+  assert.deepEqual(intact.invalid, []);
+  assert.equal(intact.outcome, "blocked", "missing native evidence still prevents qualification");
+  assert.equal(intact.qualificationPassed, false);
+  assert.deepEqual(intact.cells.filter((c) => c.app === app && c.outcome === "failed").map((c) => c.case), cases.map((c) => c.key));
+  assert.deepEqual(reader.finish(), manifest);
+  assert.deepEqual(treeHashes(f.folder), before);
+
+  const [first, second] = indices.map((index) => cells[index]);
+  [first.evidence, second.evidence] = [second.evidence, first.evidence];
+  f.save(false);
+  const swapped = treeHashes(f.folder);
+  assert.deepEqual(replaySaved(input, open().proof).invalid, ["Cell evidence root binding differs"]);
+  assert.deepEqual(treeHashes(f.folder), swapped);
+
+  [first.evidence, second.evidence] = [second.evidence, first.evidence];
+  f.save(false);
+  const stale = open().proof, summaryPath = join(f.folder, "summary.json"), replacement = join(f.folder, "replacement.json");
+  writeFileSync(replacement, readFileSync(summaryPath));
+  renameSync(replacement, summaryPath);
+  assert.deepEqual(treeHashes(f.folder), before, "replacement changes file identity, not bytes");
+  assert.deepEqual(replaySaved(input, stale).invalid, ["Evidence changed while validating"]);
+
+  const fresh = open().proof, bytes = readFileSync(summaryPath);
+  bytes[bytes.length - 1] = 0x20; // Semantically equivalent JSON, but not the producer encoding.
+  writeFileSync(summaryPath, bytes);
+  assert.deepEqual(replaySaved(input, fresh).invalid, ["Evidence changed while validating"]);
+  assert.throws(open, /Noncanonical\/malformed saved JSON summary\.json/);
 });
 
 async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false } = {}) {
