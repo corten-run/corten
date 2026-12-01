@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -30,6 +30,64 @@ const aptStage = "bootstrap_stage=package-prerequisites\n";
 const packageInstall = "timeout 900 apt-get install -y -qq gnupg curl ca-certificates build-essential\n";
 const oldIndexUpdate = "timeout 900 apt-get update -qq\n";
 const initialUpdate = (job) => job.slice(job.indexOf(aptStage) + aptStage.length, job.indexOf(packageInstall));
+
+test("the uploaded Noble job verifies the effective security mirror before update", {
+  skip: process.platform !== "linux" || !existsSync("/usr/bin/apt-get"),
+}, async (t) => {
+  const old = "http://security.ubuntu.com/ubuntu/";
+  const mirror = "https://azure.archive.ubuntu.com/ubuntu/";
+  const archive = "http://archive.ubuntu.com/ubuntu/";
+  const suites = ["noble", "noble-updates", "noble-backports"];
+  const stanza = (uri, suite) => `Types: deb\nURIs: ${uri}\nSuites: ${suite}\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n`;
+  for (const mode of ["standard", "already selected", "conflicting source", "combined suites", "missing source", "unsafe stanza"]) await t.test(mode, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "bootstrap-apt-source-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    mkdirSync(join(cwd, "parts"));
+    const sources = join(cwd, "parts", "ubuntu.sources");
+    const regular = stanza(archive, suites.join(" "));
+    const security = mode === "missing source" ? "" : stanza(mode === "already selected" ? mirror : old,
+      mode === "combined suites" ? "noble-security noble" : "noble-security");
+    const source = regular + "\n# security updates\n" + security + (mode === "unsafe stanza" ? "Trusted: yes\n" : "");
+    writeFileSync(sources, source);
+    if (mode === "conflicting source") writeFileSync(join(cwd, "parts", "old.list"),
+      `deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${old} noble-security main\n`);
+    const config = join(cwd, "apt.conf");
+    writeFileSync(config, `Dir::Etc::sourcelist "/dev/null";\nDir::Etc::sourceparts "${join(cwd, "parts")}";\n`);
+    // Only the source probe uses real APT. Never let this fixture download or install.
+    writeFileSync(join(cwd, "apt-get"), String.raw`#!/bin/bash
+set -eu
+if [[ "$*" == "--print-uris update" ]]; then
+  /usr/bin/apt-get "$@" > targets
+  cat targets
+else
+  test "$*" = "-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0 update -qq --error-on=any"
+  echo update >> updates
+fi
+`, { mode: 0o700 });
+    const saved = { ...savedBootstrap(), boundedBootstrapApt: true, nobleSecurityMirror: true };
+    const command = initialUpdate(uploadedFiles(saved)["job.sh"]).replace("/etc/apt/sources.list.d/ubuntu.sources", sources);
+    const run = spawnSync("/bin/bash", ["--norc", "-Eeuo", "pipefail", "-c", command], {
+      cwd, env: { PATH: cwd + ":/usr/bin:/bin", APT_CONFIG: config }, encoding: "utf8", timeout: 10_000,
+    });
+    assert.ifError(run.error);
+    const accepts = mode === "standard" || mode === "already selected";
+    assert.equal(run.status, accepts ? 0 : 1, run.stderr);
+    assert.match(accepts ? run.stdout : run.stderr, new RegExp(`^bootstrap: step=apt-security-source outcome=${accepts ? "ok" : "failed"}$`, "m"));
+    assert.equal(existsSync(join(cwd, "updates")), accepts, "only the verified target can reach update");
+    if (["missing source", "combined suites", "unsafe stanza"].includes(mode)) {
+      assert.equal(readFileSync(sources, "utf8"), source);
+      assert.equal(existsSync(join(cwd, "targets")), false);
+      return;
+    }
+    assert.equal(readFileSync(sources, "utf8"), source.replace(old, mirror), "only the security URI may change");
+    const targets = readFileSync(join(cwd, "targets"), "utf8");
+    const resolved = [...targets.matchAll(/^'([^']+\/InRelease)'/gm)].map((match) => match[1]).sort();
+    const expected = [...suites.map((suite) => archive + "dists/" + suite + "/InRelease"), mirror + "dists/noble-security/InRelease"];
+    if (mode === "conflicting source") expected.push(old + "dists/noble-security/InRelease");
+    assert.deepEqual(resolved, expected.sort());
+    if (accepts) assert.equal(readFileSync(join(cwd, "updates"), "utf8"), "update\n");
+  });
+});
 
 test("the saved APT marker changes only the first update, not unmarked job, packer or unit bytes", () => {
   // Synthetic monitored and offline reservations generated at 0cd9e3bea before adding the marker.
@@ -61,6 +119,34 @@ test("only true on a controlled prelogin v5 reservation selects the bounded APT 
   for (const ineligible of [state, savedBootstrap(false, false), { ...saved, quietBootstrap: "after-start" },
     { ...savedBootstrap(true), control: undefined }])
     assert.throws(() => uploadedFiles({ ...ineligible, boundedBootstrapApt: true }), /bounded bootstrap APT/);
+});
+
+test("Noble mirror marker is true-only and does not change earlier bounded APT job, packer or unit bytes", () => {
+  // Both profiles already saved boundedBootstrapApt before this independent marker existed.
+  const pinned = [
+    ["cf68c7194ff410e0e5129f7219f23840fb555c0dbb12339a6e25178f6e51c83a", "b35625e84f7bb2d7f6b54d09fcce1ea75a5256499093f29760839316b29acf0b", "e7c96e6a7ba149d0e36ca533614835b48c6455f29d1e6ec43ab70ad75804253f"],
+    ["4f421bc19c7fffd98a141ea1bc6ab2d62195dcc63cc02f6fb939d52a8466257e", "4dfee0d9f2e6d3ddf9a27f186d8b57b5910a51d59ff4af0abe8f4e7741efa65e", "8f720a01d90c302ee53118d0de4b0354cfd06cafb67f184e1ecf072d46232404"],
+  ];
+  for (const offline of [false, true]) {
+    const saved = { ...savedBootstrap(offline), boundedBootstrapApt: true };
+    const before = uploadedFiles(controllerState(saved, saved.round));
+    assert.deepEqual(Object.values(before).map((bytes) => createHash("sha256").update(bytes).digest("hex")), pinned[Number(offline)]);
+    assert.deepEqual(uploadedFiles({ __proto__: { nobleSecurityMirror: true }, ...saved }), before);
+    const marked = JSON.parse(JSON.stringify({ ...saved, nobleSecurityMirror: true }));
+    if (offline) {
+      assert.throws(() => controllerState(marked, marked.round), /Noble security mirror/);
+      continue;
+    }
+    const after = uploadedFiles(controllerState(marked, marked.round));
+    assert.match(after["job.sh"], /^configure_noble_security_source\(\) \{/m);
+    const start = after["job.sh"].indexOf("configure_noble_security_source() {");
+    const end = after["job.sh"].indexOf("run_index_update_attempt() {");
+    assert.ok(start >= 0 && end > start);
+    assert.deepEqual({ ...after, "job.sh": after["job.sh"].slice(0, start) + after["job.sh"].slice(end) }, before);
+    for (const nobleSecurityMirror of [false, null, undefined, "true", 1])
+      assert.throws(() => controllerState({ ...saved, nobleSecurityMirror }, saved.round), /Noble security mirror/);
+    assert.throws(() => uploadedFiles({ ...savedBootstrap(), nobleSecurityMirror: true }), /Noble security mirror/);
+  }
 });
 
 test("the uploaded APT step bounds retries and stops helpers before retry or install", { skip: process.platform !== "linux" }, (t) => {
