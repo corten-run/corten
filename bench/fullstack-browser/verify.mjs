@@ -644,7 +644,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       || resourceFailure(documentBound ? { ...sample, unattributed: {} } : sample);
     if (earlyFailure(e.resourceBaseline) || earlyFailure(c.before, Boolean(provedActions.cortenDocumentResources))
       || e.steps.some((row) => [row.resourcesAtDOM, row.resources].some((sample) =>
-      earlyFailure(sample, accountsForActionResources(provedActions, row.action.id))))
+      earlyFailure(sample, provedActions.cortenDocumentResources?.includes(row.action.id))))
       || e.steps.some((row) => row.lifecycleFailures.length || (row.retired?.owned
         ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !provedActions.actions.includes(row.action.id))))
       block("Observed landing failure cannot cover an earlier native resource failure");
@@ -752,7 +752,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     for (const reason of [...c.failures, ...requestProof.reasons, jsNavigation.reason]) explained.add(reason);
     for (const row of e.steps) if (row.retired?.owned === null && provedActions.actions.includes(row.action.id)) explained.add(row.retired.reason);
     if (e.steps.every((row) => !Object.values(row.resources?.unattributed ?? {}).some(Boolean)
-      || accountsForActionResources(provedActions, row.action.id)))
+      || provedActions.cortenDocumentResources?.includes(row.action.id)))
       explained.add("Native resources without provable marketplace ownership remain in the document-start ledger");
   }
   if (retainedFailure) {

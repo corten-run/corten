@@ -674,9 +674,10 @@ test("Corten action replay accounts for exact live history and a released hover 
   const cleanup = { before, navigation: { at: 60 } };
   const network = [{ dispatch: { type: "Script", ...binding, urlSha256, sameDocumentOrigin: true },
     response: { status: 200 }, body: { bodySha256: runtime, receivedAt: 9 }, terminal: { event: "Network.loadingFinished" } }];
-  const read = (x) => replayCortenActionResources(x.journal, x.cleanup, x.rows, x.network, []);
+  const read = (x, deadline = 8) => replayCortenActionResources(x.journal, x.cleanup, x.rows, x.network, [], deadline);
   const fixture = { journal, cleanup, rows, network };
   assert.deepEqual(read(fixture), ["initial", "filter"]);
+  assert.equal(read(fixture, 7), undefined, "ordered samples arrived after the action deadline");
   for (const [name, alter] of [
     ["HTTP 404 runtime", (x) => { x.network[0].response.status = 404; }],
     ["missing runtime response", (x) => { delete x.network[0].response; }],
@@ -768,6 +769,25 @@ test("late Home failure uses exact Corten action resource proof without hiding e
     detached.evidence.cleanup.nativePageScope = structuredClone(detached.evidence.nativeCleanup);
     assert.ok(replay(detached).blocked.includes("Observed landing failure cannot cover an earlier native resource failure"));
   }, { app: "corten", runtimeLanding: "stock", runtimeActions: true, lateLanding: true, afterCutoff: "crossing", owner: t });
+});
+
+test("late Home failure does not excuse generic initial document resources", { timeout: 90000 }, async (t) => {
+  const profile = { ...plan.cases.find((p) => p.key === "fixture-en-US-desktop-js"), fixtureDocumentResources: true };
+  await documentFixture(profile, (cell, app) => {
+    const { evidence: e } = cell, { f } = savedDocumentFixture(t, cell, app, profile);
+    const tail = replayLateHomeTail(e, settings.maxCleanupMs);
+    assert.ok(tail.network, tail.reason);
+    const proof = replayJSReplacement(e, profile, settings, { lateHome: tail });
+    assert.equal(proof.outcome, "proved", proof.reason);
+    assert.deepEqual(proof.initialDocumentResources, [profile.steps[0].id]);
+    assert.equal(proof.cortenDocumentResources, undefined);
+    const blocked = [], key = `${app}/${profile.key}`;
+    replayCell(cell, profile, app, f.summary, records, (r) => blocked.push(r), new Map(), {
+      readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(), lateHomes: new Set([key]),
+      lifetimes: new Map([[key, { workers: tail.workers, peer: tail.peer }]]),
+    });
+    assert.ok(blocked.includes("Observed landing failure cannot cover an earlier native resource failure"));
+  }, { app: "react-router", lateLanding: true, afterCutoff: "crossing", owner: t });
 });
 
 test("an exact aborted old-loader Home Fetch remains a measured Corten failure", { timeout: 90000 }, async (t) => {

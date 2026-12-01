@@ -258,13 +258,14 @@ not an object with the same key. The observer records the identity of an active 
 one-shot clock, not intervals or other timers. If this exact clock is still active at
 the DOM read, capture allows its dwell before the resource checkpoint, once and only
 within the existing action deadline. The recorded action timing is unchanged. Both
-resources remain counted. Replay
-accounts for them only when both checkpoints bind the same HTTP 200 Script body to
-the same native document and the timer has gone by the settled checkpoint. Every
+resources remain counted. Replay accounts for them only when both checkpoints bind
+the same HTTP 200 Script body to the same native document, and the settled checkpoint
+finds the timer gone within the action deadline. Every
 previously observed Marketplace scope must remain in that realm's census, and replaced
 roots must own nothing. It also checks the last checkpoint against pre-cleanup
-before requiring the normal native document retirement proof. An aborted Home request
-or a proved late Home dispatch remains a target failure, not a passing comparison.
+before requiring the normal native document retirement proof. Only this exact Corten
+proof can account for earlier unowned resources in a failed Home replay. An aborted
+Home request or a proved late Home dispatch remains a target failure, not a passing comparison.
 
 ## No-JS request boundary
 

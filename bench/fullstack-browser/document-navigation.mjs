@@ -238,7 +238,7 @@ function initialDocumentResources(rows, actions) {
 // Each snapshot must agree with a CDP runtime call site on its exact live
 // document. A same-document Marketplace replacement is still checked for
 // resources on the retired root; this accounts only for the global ledger.
-export function replayCortenActionResources(journal, cleanup, rows, network, actions) {
+export function replayCortenActionResources(journal, cleanup, rows, network, actions, actionTimeoutMs) {
   if (rows.every((row) => !row.cortenRuntimeAtDOM && !row.cortenRuntimeResources)) return;
   const observers = new Set(), seenRealms = new Set();
   const positive = (n) => Number.isSafeInteger(n) && n > 0;
@@ -275,6 +275,7 @@ export function replayCortenActionResources(journal, cleanup, rows, network, act
         && doc.frame === binding.frame && doc.loader === binding.loader && doc.identityObservation?.uniqueId === binding.uniqueId
         && doc.path === row.action.path && sameScope(dom, settled)
         && dom.document?.path === doc.path && isDeepStrictEqual(dom.document, settled.document)
+        && settled.at - row.dispatchStartedAt <= actionTimeoutMs
         && ordered(row.dispatchStartedAt, dom.at, settled.at, doc.observedAt, doc.identityObservation.startedAt,
           doc.identityObservation.finishedAt, journal.boundaries.terminalStartedAt), "Unmatched Corten action document");
       const scripts = network.filter(({ dispatch: d }) => d.type === "Script" && d.frame === binding.frame
@@ -463,7 +464,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
     const initial = initialDocumentResources(rows, actions);
     if (initial) proof.initialDocumentResources = initial;
     if (cleanup && e.architecture === "corten" && c.cortenRuntimeLanding) {
-      const covered = replayCortenActionResources(j, c, rows, network.requests, actions);
+      const covered = replayCortenActionResources(j, c, rows, network.requests, actions, actionTimeoutMs);
       if (covered) proof.cortenDocumentResources = covered;
     }
     if (landingCancellation) proof.landingCancellation = landingCancellation;
