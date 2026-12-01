@@ -30,10 +30,11 @@ export function replayCanceledHomeClose(e, context, window) {
   const inClose = (at) => order(e.requestLedgerEndedAt, at, errors.at) && start <= epoch(at) + 1;
   const [close] = h.observationFailures, suffix = h.events.slice(j.events.length);
   if (close?.phase !== "page-session-closed" || !inClose(close.at) || epoch(close.at) > finish + 1) return false;
-  return suffix.filter((r) => r?.event === "Target.targetDestroyed").length === 1
+  const destroyed = suffix.findIndex((r) => r?.event === "Target.targetDestroyed");
+  return destroyed >= 0
     && suffix.every((r, i) => r && inClose(r.receivedAt) && order(suffix[i - 1]?.receivedAt ?? 0, r.receivedAt)
-      && (r.event === "Target.targetDestroyed" && r.target === j.target.target
-        || r.event === "Target.targetInfoChanged" && r.target === j.target.target && r.context === j.target.context && r.type === "page"
+      && (r.event === "Target.targetDestroyed" && i === destroyed && r.target === j.target.target
+        || r.event === "Target.targetInfoChanged" && i < destroyed && r.target === j.target.target && r.context === j.target.context && r.type === "page"
         || r.event === "Page.frameDetached" && r.frame === j.target.target && r.reason === "remove"));
 }
 
