@@ -35,6 +35,15 @@ candidate/profile; a selected native control is not a complete group attempt.
 `expectedNativeExitCode(true)` returns 0; false returns 1; non-booleans throw.
 Native source or host observations confer no review/admission/operator authority.
 
+For a JS case that fails final same-realm cleanup, v2 replay can record an
+`observed-target-failure` only when it binds the detached root and live replacement,
+replays the retired DOM and bounded event observation, and finds the same nonzero
+resource counts at release and through the probe. All native preflight, process,
+independent observations and request/upstream reconciliation must still pass.
+Unknown ownership, late or unassigned work, and missing or contradictory cleanup
+receipts are not observed failures. The original counts and failure remain in the
+record; this never qualifies a case or changes the strict capture.
+
 ## Storage API
 
 `new EvidenceStore(folder)` exclusively creates `native-evidence/`. The folder is

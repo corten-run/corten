@@ -118,7 +118,7 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
 
 // JS actions may replace only a root or may replace the whole document. Do not
 // classify their requests with the no-JS rules or claim zeros for dead realms.
-export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, actionTimeoutMs }) {
+export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, actionTimeoutMs }, { observedCleanupFailure = false } = {}) {
   const unavailable = { outcome: "unknown", reason: null, actions: [], cleanup: false };
   try {
     const j = e.platformLifecycle, b = j?.boundaries, c = e.nativeCleanup, rows = e.steps;
@@ -195,7 +195,8 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         "Live JS landing retains resources or has unknown ownership");
       replacement({ before: c.before, after: c.after, observer: c.landingResources.observer, retirement: c.retired,
         at: c.navigation.at, end: c.landingSettledAt, path: "/", method: "GET", requests: c.requests, statuses: [200], landing: true });
-    } else need(c?.outcome === "observed", "JS cleanup lacks a live same-document probe or a proved replacement");
+    } else need(c?.outcome === "observed" || observedCleanupFailure && c?.outcome === "failed",
+      "JS cleanup lacks a live same-document probe or a proved replacement");
     need(actions.length > 0 || cleanup, "No JS document replacement observed");
     const proof = { outcome: "proved", reason: null, actions, cleanup };
     const assigned = reconcileRequests(e, null, proof);
