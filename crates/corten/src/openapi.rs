@@ -528,11 +528,15 @@ impl Operation<'_> {
     }
 
     fn read<T: FromJsonSchema + ?Sized>(&mut self) -> Value {
-        T::json_schema(&mut self.parameters.generator)
+        let mut schema = T::json_schema(&mut self.parameters.generator);
+        component_refs(&mut schema);
+        schema
     }
 
     fn written<T: ToJsonSchema + ?Sized>(&mut self) -> Value {
-        T::json_schema(&mut self.parameters.generator)
+        let mut schema = T::json_schema(&mut self.parameters.generator);
+        component_refs(&mut schema);
+        schema
     }
 }
 
@@ -866,6 +870,7 @@ impl Document {
             self.paths[path.as_str()][*method]["operationId"] = Value::String(name);
         }
         let mut schemas: Map<String, Value> = self.parameters.generator.definitions().into_iter().collect();
+        schemas.values_mut().for_each(component_refs);
         let failure = if own_errors {
             json!({ "description": "A failure, in the API's own JSON (Api::errors)", "content": { "application/json": { "schema": {} } } })
         } else {
@@ -920,15 +925,25 @@ fn describe_explicit_failures(paths: &mut Map<String, Value>, defaults: &Map<Str
                     continue;
                 }
                 let content = response["content"].as_object_mut().expect("an explicit error has content");
-                for (media, app) in &mut *content {
-                    // A concrete key also takes precedence over a relay's catch-all.
-                    let fallback = formats.get(media).or_else(|| formats.get("*/*"));
-                    if let Some(format) = fallback.filter(|format| **format != *app) {
-                        app["schema"] = json!({ "anyOf": [app["schema"].take(), format["schema"]] });
-                    }
-                }
                 for (media, format) in formats {
                     content.entry(media.clone()).or_insert_with(|| format.clone());
+                }
+                for (media, entry) in content {
+                    if media == "*/*" {
+                        continue;
+                    }
+                    // Every concrete key takes precedence over a relay's wildcard, including
+                    // an exact format carried over from the default response.
+                    let mut schemas = vec![&entry["schema"]];
+                    for format in [formats.get(media), formats.get("*/*")].into_iter().flatten() {
+                        let schema = &format["schema"];
+                        if !schemas.contains(&schema) {
+                            schemas.push(schema);
+                        }
+                    }
+                    if schemas.len() > 1 {
+                        entry["schema"] = json!({ "anyOf": schemas });
+                    }
                 }
             }
         }
@@ -975,6 +990,27 @@ fn snake(name: &str) -> String {
     out
 }
 
+/// Rebase references from the schema generator at emission. Caller-supplied body schemas
+/// do not pass through here: their references can point into their own nested resources.
+fn component_refs(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                match (key.as_str(), &mut *value) {
+                    ("$ref", Value::String(target)) => {
+                        if let Some(name) = target.strip_prefix("#/$defs/") {
+                            *target = format!("#/components/schemas/{name}");
+                        }
+                    }
+                    _ => component_refs(value),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(component_refs),
+        _ => {}
+    }
+}
+
 /// Not a public API: what `#[corten::routes(api = .., openapi = ..)]` builds the document with.
 #[doc(hidden)]
 pub mod __private {
@@ -992,10 +1028,7 @@ pub mod __private {
         Document {
             title,
             version,
-            parameters: Parameters {
-                generator: crate::json::schema::Generator::with_reference_prefix("#/components/schemas/"),
-                ..Parameters::default()
-            },
+            parameters: Parameters::default(),
             paths: Map::new(),
             schemes: Map::new(),
             named: Vec::new(),
@@ -1036,7 +1069,8 @@ pub mod __private {
             <H as crate::answer::Signature<T>>::Args::describe(&mut operation);
             <H as crate::answer::Signature<T>>::Out::describe(&mut operation);
             let Operation { body, mut responses, security, own_failure, .. } = operation;
-            let parameters = std::mem::take(&mut document.parameters.list);
+            let mut parameters = std::mem::take(&mut document.parameters.list);
+            parameters.iter_mut().for_each(super::component_refs);
             let prefixes = std::mem::take(&mut document.parameters.prefixes);
             let failure = match own_failure {
                 Some(media) => {

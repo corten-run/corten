@@ -5,8 +5,9 @@ use corten::{
     answer::{AnyInputs, Format, NotAFeed},
     extract::FromRequest,
     http::{header::CONTENT_TYPE, Bytes, HeaderValue, IntoResponse, Method, Request, Response, StatusCode},
+    json::schema::{Generator, ToJsonSchema},
     openapi::{Answers, Argument, Operation},
-    Answer, AnyAnswer, App, Json, JsonError, Media, Relay, Routes,
+    Answer, AnyAnswer, App, Json, JsonError, Media, Relay, Routes, ToJson,
 };
 use serde_json::{json, Value};
 
@@ -15,6 +16,7 @@ const MIXED_CASE_INPUT: &str = "Text/Vnd.Example.Label";
 const OUTPUT: &str = "text/vnd.example.receipt";
 const REJECTED_MEDIA: &str = "application/vnd.example.rejected+json";
 const JSON: &str = "application/json";
+const PROBLEM: &str = "application/problem+json";
 const CREATED: StatusCode = StatusCode::CREATED;
 const REJECTED: StatusCode = StatusCode::BAD_REQUEST;
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
@@ -105,6 +107,42 @@ mod api {
 
     #[route("/api/relayed-labels", post = receive_or_relay)]
     pub struct RelayedLabels;
+
+    #[route("/api/leaf", post = echo_leaf)]
+    pub struct EchoLeaf;
+}
+
+#[derive(corten::FromJson)]
+struct LeafInput {
+    value: String,
+}
+
+struct Leaf {
+    value: String,
+}
+
+impl ToJson for Leaf {
+    fn write_json(&self, out: &mut Vec<u8>) {
+        serde_json::to_writer(out, &json!({ "value": self.value })).unwrap();
+    }
+}
+
+impl ToJsonSchema for Leaf {
+    fn json_schema(generator: &mut Generator) -> Value {
+        generator.define::<Self>(
+            false,
+            "Leaf",
+            |_| json!({ "type": "object", "properties": { "value": { "type": "string" } }, "required": ["value"] }),
+        );
+        let mut schema = json!({ "$ref": "#/$defs/Leaf" });
+        // Handwritten schemas can resolve a literal reference before OpenAPI emits it.
+        schema["type"] = generator.resolve(&schema)["type"].clone();
+        schema
+    }
+}
+
+async fn echo_leaf(Json(input): Json<LeafInput>) -> Json<Leaf> {
+    Json(Leaf { value: input.value })
 }
 
 async fn receive(Label(label): Label) -> Result<Receipt, JsonError> {
@@ -142,12 +180,13 @@ impl Answers for LocalOrRelay {
 }
 
 async fn receive_or_relay(Label(label): Label) -> LocalOrRelay {
-    if label == "relay" {
-        let headers = [(CONTENT_TYPE, HeaderValue::from_static(REJECTED_MEDIA))].into_iter().collect();
-        LocalOrRelay(Err(Relay::new(REJECTED, headers, r#"{"from":"upstream"}"#.into())))
-    } else {
-        LocalOrRelay(Ok(Receipt(label)))
-    }
+    let media = match label.as_str() {
+        "relay" => REJECTED_MEDIA,
+        "relay-problem" => PROBLEM,
+        _ => return LocalOrRelay(Ok(Receipt(label))),
+    };
+    let headers = [(CONTENT_TYPE, HeaderValue::from_static(media))].into_iter().collect();
+    LocalOrRelay(Err(Relay::new(REJECTED, headers, r#"{"from":"upstream"}"#.into())))
 }
 
 #[corten::routes(api = Root, openapi = Doc)]
@@ -203,6 +242,16 @@ async fn external_media_matches_the_typed_route_and_keeps_default_failures() {
             "content": { (received_media): { "schema": receipt_schema() } }
         })
     );
+
+    let generated = &doc["paths"]["/api/leaf"]["post"];
+    assert_eq!(generated["requestBody"]["content"][JSON]["schema"], json!({ "$ref": "#/components/schemas/LeafInput" }));
+    assert_eq!(
+        generated["responses"]["200"]["content"][JSON]["schema"],
+        json!({ "$ref": "#/components/schemas/Leaf", "type": "object" })
+    );
+    for name in ["Leaf", "LeafInput"] {
+        assert_eq!(doc["components"]["schemas"][name]["properties"]["value"]["type"], "string");
+    }
 
     let empty = client.call(Method::POST, &api::Labels).body(sent_media, "").await;
     assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
@@ -311,13 +360,21 @@ async fn a_relay_can_use_the_same_media_type_as_an_explicit_error() {
     assert_eq!(relayed.headers()[CONTENT_TYPE], REJECTED_MEDIA);
     assert_eq!(relayed.text(), r#"{"from":"upstream"}"#);
 
+    let relayed_problem = client.call(Method::POST, &api::RelayedLabels).body(INPUT, "relay-problem").await;
+    assert_eq!(relayed_problem.status(), local.status());
+    assert_eq!(relayed_problem.headers()[CONTENT_TYPE], PROBLEM);
+    assert_eq!(relayed_problem.text(), r#"{"from":"upstream"}"#);
+
     let spec = client.get(&api::ApiDoc).await;
     let doc: Value = serde_json::from_str(spec.text()).unwrap();
     let responses = &doc["paths"]["/api/relayed-labels"]["post"]["responses"];
     assert_eq!(responses["default"], json!({ "$ref": "#/components/responses/FailureOrAny" }));
     let content = &responses[relayed.status().as_str()]["content"];
     let fallback = &doc["components"]["responses"]["FailureOrAny"]["content"];
+    let problem_schema = json!({ "$ref": "#/components/schemas/Problem" });
+    assert_eq!(fallback[PROBLEM]["schema"], problem_schema);
+    assert_eq!(fallback["*/*"]["schema"], json!({}));
     assert_eq!(content["*/*"], fallback["*/*"]);
-    assert_eq!(content["application/problem+json"], fallback["application/problem+json"]);
+    assert_eq!(content[PROBLEM]["schema"], json!({ "anyOf": [problem_schema, {}] }));
     assert_eq!(content[REJECTED_MEDIA]["schema"], json!({ "anyOf": [refusal_schema(), {}] }));
 }

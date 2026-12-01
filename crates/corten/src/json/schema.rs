@@ -91,25 +91,11 @@ pub struct Generator {
     defs: BTreeMap<String, Option<Value>>,
     /// Field types met with no schema for the side they were asked for (`true` for read).
     missing: BTreeSet<(&'static str, bool)>,
-    reference_prefix: Option<&'static str>,
 }
 
 impl Generator {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// A document that keeps generated definitions somewhere other than `$defs`.
-    pub(crate) fn with_reference_prefix(prefix: &'static str) -> Self {
-        Self { reference_prefix: Some(prefix), ..Self::default() }
-    }
-
-    fn reference_prefix(&self) -> &'static str {
-        self.reference_prefix.unwrap_or("#/$defs/")
-    }
-
-    fn reference(&self, name: &str) -> Value {
-        json!({ "$ref": format!("{}{name}", self.reference_prefix()) })
     }
 
     /// Checks a literal name against the shared rules in [`Generator::define`] in a const context
@@ -182,7 +168,7 @@ impl Generator {
         );
         let id = (read, typeid::of::<T>());
         if let Some(name) = self.by_id.get(&id) {
-            return self.reference(name);
+            return reference(name);
         }
         let mut unique = name.to_string();
         let mut n = 2;
@@ -194,7 +180,7 @@ impl Generator {
         self.defs.insert(unique.clone(), None);
         let schema = make(self);
         self.defs.insert(unique.clone(), Some(schema));
-        self.reference(&unique)
+        reference(&unique)
     }
 
     /// Records a field type with no schema on the side asked for. Not a public API.
@@ -242,7 +228,7 @@ impl Generator {
 
     /// The definition a `$ref` names.
     pub fn resolve<'a>(&'a self, schema: &'a Value) -> &'a Value {
-        match schema.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix(self.reference_prefix())) {
+        match schema.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix("#/$defs/")) {
             Some(name) => self.defs.get(name).and_then(Option::as_ref).unwrap_or(schema),
             None => schema,
         }
@@ -375,6 +361,10 @@ fn rewrite(schema: &mut Value, from: &Value) {
         Value::Array(items) => items.iter_mut().for_each(|v| rewrite(v, from)),
         _ => {}
     }
+}
+
+fn reference(name: &str) -> Value {
+    json!({ "$ref": format!("#/$defs/{name}") })
 }
 
 /// Not a public API: the pieces the derives build schemas from.
