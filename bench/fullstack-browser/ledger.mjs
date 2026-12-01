@@ -75,7 +75,7 @@ function bindSameDocumentReads(evidence, network) {
 }
 
 // Recompute from raw rows, never from an earlier positive qualification flag.
-export function reconcileRequests(evidence, navigation = null, jsNavigation = null) {
+export function reconcileRequests(evidence, navigation = null, jsNavigation = null, lateHome = []) {
   const result = { outcome: "unknown", reasons: [], assignments: [] };
   try {
     const alternate = navigation?.outcome === "proved";
@@ -111,6 +111,7 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
     include(evidence.nativeCleanup?.requests, "cleanup-navigation");
     if (!alternate && !(jsNavigation?.outcome === "proved" && jsNavigation.cleanup))
       include(evidence.nativeCleanup?.probe?.requests, "retired-event-probe");
+    include(lateHome, "late-home");
     for (const id of final.keys()) assert.ok(assigned.has(id), `Unassigned final native request ${id}`);
     assert.deepEqual(evidence.networkFailures, [], "Final network observer errors remain or were not retained");
     assert.deepEqual(evidence.runtimeErrors, [], "Final browser errors remain or were not retained");

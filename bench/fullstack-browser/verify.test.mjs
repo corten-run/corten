@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ import { createBrowserPlan } from "../workloads/browser.mjs";
 import { exportBrowserCaptures, projectCase, oracleSettings } from "./capture.mjs";
 import { createUpstream, UpstreamAudit, reconcileUpstream } from "./upstream.mjs";
 import { reconcileNativeNetwork, reconcileRequests } from "./ledger.mjs";
+import { lateHomeFailure, replayLateHomeTail } from "./late-home.mjs";
 import { classifyNoJSRequests, validatePlatformRetirement } from "./lifecycle.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
@@ -243,7 +244,7 @@ test("production saved replay closes sealed cell roots and unbound DOM transcrip
 });
 
 async function documentFixture(profile, check, {
-  app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false,
+  app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false, owner, observation,
 } = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
   const assets = '<link rel="stylesheet" href="/fixture.css">'
@@ -334,8 +335,48 @@ async function documentFixture(profile, check, {
     base = await listen(server);
     const source = await listen(upstream);
     browser = await chromium.launch({ headless: true });
+    if (afterCutoff) {
+      const { finish } = UpstreamAudit.prototype;
+      const { snapshot } = PlatformLifecycle.prototype;
+      let lifecycle;
+      owner.mock.method(PlatformLifecycle.prototype, "snapshot", function () {
+        const result = snapshot.call(this);
+        if (result.boundaries.endedAt !== undefined && result.documents.some((r) => r.path === "/")) lifecycle ??= this;
+        return result;
+      });
+      owner.mock.method(UpstreamAudit.prototype, "finish", async function () {
+        assert.ok(lateSent && !tailSent);
+        tailSent = true;
+        const method = afterCutoff === "POST" ? "POST" : "GET";
+        const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
+        const [finished, body] = await Promise.all([
+          page.waitForEvent("requestfinished", { predicate: (r) => r.url() === base + "/tail-cleanup", timeout: 5000 }),
+          page.evaluate(async (method) => (await fetch("/tail-cleanup", { method })).text(), method),
+        ]);
+        assert.equal(finished.method(), method);
+        assert.equal(body, "Tail work finished");
+        assert.ok(lifecycle, "The original native snapshot precedes the fixture's final request");
+        const sent = () => {
+          const d = lifecycle.events.find((r) => r.event === "Network.requestWillBeSent" && r.path === "/tail-cleanup");
+          return d && lifecycle.events.some((r) => r.event === "Network.loadingFinished" && r.request === d.request);
+        };
+        const deadline = performance.now() + 1000;
+        while (!sent() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+        assert.ok(sent(), "The native request terminal precedes the fixture's upstream sample");
+        if (afterCutoff === "closing") {
+          const context = page.context(), close = context.close.bind(context);
+          context.close = async (...args) => {
+            try { assert.equal(await page.evaluate(async () => (await fetch("/close-cleanup")).text()), "Closing work finished"); }
+            finally { await close(...args); }
+          };
+        }
+        return finish.call(this);
+      });
+    }
     const { fixtureDocumentResources, fixtureRetiredListener, ...journeyProfile } = profile;
+    if (observation) observation.caseStartedAt = Date.now();
     const cell = await runJourney({ browser, app, base, profile: journeyProfile, records, readback: { path: "/api/alerts" },
+      observation,
       counters: async () => {
         // The first counters sample after the cleanup link is the post-cleanup sample,
         // after the producer has settled the landing and taken its request slice.
@@ -343,25 +384,6 @@ async function documentFixture(profile, check, {
           lateSent = true;
           const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
           assert.equal(await page.evaluate(async () => (await fetch("/late-cleanup")).text()), "Late work finished");
-        } else if (afterCutoff && lateSent && !tailSent) {
-          // On this fixture the next sample is upstream.finish(), after the
-          // original platform snapshot but before the final request ledger.
-          tailSent = true;
-          const method = afterCutoff === "POST" ? "POST" : "GET";
-          const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
-          const [finished, body] = await Promise.all([
-            page.waitForEvent("requestfinished", { predicate: (r) => r.url() === base + "/tail-cleanup", timeout: 5000 }),
-            page.evaluate(async (method) => (await fetch("/tail-cleanup", { method })).text(), method),
-          ]);
-          assert.equal(finished.method(), method);
-          assert.equal(body, "Tail work finished");
-          if (afterCutoff === "closing") {
-            const context = page.context(), close = context.close.bind(context);
-            context.close = async (...args) => {
-              try { assert.equal(await page.evaluate(async () => (await fetch("/close-cleanup")).text()), "Closing work finished"); }
-              finally { await close(...args); }
-            };
-          }
         }
         if (lateDetached && !lateSent) {
           for (const page of browser.contexts().flatMap((c) => c.pages())) {
@@ -373,9 +395,18 @@ async function documentFixture(profile, check, {
         }
         return (await fetch(source + "/__browser/counters")).json();
       } });
+    if (observation) observation.caseEndedAt = Date.now();
     await check(cell, app);
   } finally {
-    if (browser) await browser.close();
+    if (browser) {
+      if (observation) {
+        const terminal = observation.browserTerminal = { closeStartedAt: Date.now(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null),
+          disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
+        browser.once("disconnected", () => { terminal.disconnectedAt = Date.now(); });
+        await browser.close();
+        terminal.closeCompletedAt = Date.now(); terminal.connectedAfter = browser.isConnected();
+      } else await browser.close();
+    }
     await Promise.all([server, upstream].filter((s) => s.listening).map((s) => {
       s.closeAllConnections(); return new Promise((r) => s.close(r));
     }));
@@ -845,10 +876,14 @@ test("a normal Home fetch after the native cutoff is retained only as tail evide
     assert.deepEqual(decoded.evidence.lateHomeTail, tail);
     assert.deepEqual(decoded.evidence.nativeCleanup.terminalResources, c.terminalResources);
     assert.deepEqual(reader.finish(), manifest);
-  }, { lateLanding: true, afterCutoff: true });
+    const tailProof = replayLateHomeTail(e, settings.maxCleanupMs);
+    assert.ok(tailProof.network, tailProof.reason);
+    const replacement = replayJSReplacement(e, profile, settings, { lateHome: tailProof });
+    assert.equal(replacement.outcome, "proved", replacement.reason);
+  }, { lateLanding: true, afterCutoff: true, owner: t });
 });
 
-test("the optional Home tail does not anchor a real late write", { timeout: 60000 }, async () => {
+test("the optional Home tail does not anchor a real late write", { timeout: 60000 }, async (t) => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
   await documentFixture(profile, async (cell) => {
     const e = cell.evidence;
@@ -858,7 +893,7 @@ test("the optional Home tail does not anchor a real late write", { timeout: 6000
       && r.urlSha256 === write.urlSha256 && r.receivedAt > e.platformLifecycle.boundaries.endedAt));
     assert.equal(e.lateHomeTail, undefined);
     assert.equal(cell.qualificationPassed, false);
-  }, { lateLanding: true, afterCutoff: "POST" });
+  }, { lateLanding: true, afterCutoff: "POST", owner: t });
 });
 
 test("a real Home GET after the optional anchor leaves no saved tail", { timeout: 60000 }, async (t) => {
@@ -879,7 +914,113 @@ test("a real Home GET after the optional anchor leaves no saved tail", { timeout
     assert.equal(e.cleanup.contextClosed, true);
     assert.equal(e.lateHomeTail, undefined);
     assert.equal(cell.qualificationPassed, false);
-  }, { lateLanding: true, afterCutoff: "closing" });
+  }, { lateLanding: true, afterCutoff: "closing", owner: t });
+});
+
+test("sealed Chromium late Home is a complete selected failure only with the exact tail", { timeout: 600000 }, async (t) => {
+  // Real loopback/CDP, readback and typed DOM receipts. Docker wrapper events
+  // are explicit synthetic controls, not evidence of a contender or host run.
+  const { captureSources } = await import("../workloads/isolated/contract.mjs");
+  const { captureBuildContext, captureSource, captureTools } = await import("./native-source.mjs");
+  const { captureLiveInputs } = await import("./run.mjs");
+  const { ExecutionLedger, participantSnapshot } = await import("./native-execution.mjs");
+  const base = mkdtempSync(join(tmpdir(), "browser-late-home-control-"));
+  t.after(() => { assert.equal(dirname(resolve(base)), resolve(tmpdir())); rmSync(base, { recursive: true, force: true }); });
+  const store = new EvidenceStore(base), app = "react-router", profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  const measured = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+  const startedAt = Date.now(), summary = unavailable(), task = summary.task, binding = captureSources(measured);
+  Object.assign(summary, { startedAt: new Date(startedAt).toISOString(), complete: true, failures: [] });
+  summary.code.commit = measured;
+  Object.assign(summary.options, { apps: [app], cases: [profile.key], build: true });
+  const input = captureLiveInputs(store, binding), tool = captureTools(store, { browserExecutable: chromium.executablePath() });
+  const targets = { [app]: { image: `${task}-${app}`, readback: { path: "/api/alerts" } } };
+  summary.targetsSha256 = sha256(JSON.stringify(targets));
+  summary.browser = { engine: "chromium", version: "loopback-control", playwright: tool.packages.find((p) => p.name === "playwright").version,
+    executable: chromium.executablePath(), executableSha256: tool.browser.sha256, launch: { headless: true } };
+  const context = captureBuildContext(store, measured, app), imageId = `sha256:${"b".repeat(64)}`, cid = "d".repeat(64);
+  const buildPath = join(repo, "bench", "fullstack", "apps", app), stamp = summary.startedAt;
+  summary.builds[app] = { image: targets[app].image, context: buildPath, dockerfile: join(buildPath, "Dockerfile"), commit: measured, dirty: false,
+    sourceSnapshot: sha256(JSON.stringify({ diff: "", untracked: [] })), originalImageId: imageId, passed: true, nativeContext: store.record(`build-${app}`, context) };
+  summary.images[app] = { id: imageId, repoDigests: [], created: stamp, architecture: "amd64", os: "linux",
+    builtCommit: measured, builtDirty: "false", imageSourceVerified: true, sourceTreeSha256: "c".repeat(64), buildContextSha256: context.body.sha256 };
+  const native = summary.native = { schema: "native-browser-run/v2", source: store.record("source", captureSource(store, measured)),
+    sourceBinding: store.record("source-binding", binding), inputsBefore: store.record("inputs-before", input), inputsAfter: store.record("inputs-after", input),
+    toolsBefore: store.record("tools-before", tool), toolsAfter: store.record("tools-after", tool),
+    execution: null, targets: store.record("targets", targets), contexts: [], browserTerminal: null, manifest: null };
+  const observation = { store, contexts: native.contexts, byContext: new Map(), byRequest: new Map(), app, case: profile.key, round: "w1", source: profile.source };
+  let cell;
+  await documentFixture(profile, (raw) => { cell = raw; }, { app, observation, owner: t, lateLanding: true, afterCutoff: true });
+  native.browserTerminal = observation.browserTerminal;
+  cell.evidence.provenance = { containerId: cid, imageId, startedAt: stamp, source: profile.source, stillSameProcess: true,
+    configuration: { cpus: 1, memoryBytes: 2 ** 30, marketplaceSource: profile.source, fixtureSha256: summary.fixtureSha256 } };
+  const image = { Id: imageId, Config: { Entrypoint: ["node"], Cmd: ["loopback-fixture"] } };
+  const docker = { Id: cid, Name: "/test-loopback", Image: imageId, Config: { ...image.Config, Env: [`MARKETPLACE_SOURCE=${profile.source}`],
+    Labels: { "agent.owner": "codex", "agent.task": task } }, RestartCount: 0, Mounts: [],
+    HostConfig: { NanoCpus: 1000000000, CpuQuota: 0, CpuPeriod: 0, CpusetCpus: "", Memory: 2 ** 30, MemorySwap: 2 ** 31,
+      ShmSize: 64 * 2 ** 20, PidsLimit: null, NetworkMode: "bridge" },
+    State: { Status: "created", Running: false, Paused: false, Restarting: false, OOMKilled: false, Dead: false, Pid: 0, ExitCode: 0, StartedAt: "", FinishedAt: "" } };
+  const exec = new ExecutionLedger(store, { task, commit: measured, startedAt });
+  const participant = { event: "participant", role: "application", app, case: profile.key };
+  exec.append({ event: "command", operation: "build", role: "artifact", app, case: null, code: 0, id: imageId, at: startedAt });
+  exec.append({ event: "created", kind: "image", id: imageId, owned: true, at: startedAt });
+  exec.append({ ...participant, phase: "created", at: startedAt, snapshot: participantSnapshot(docker, image) });
+  exec.append({ event: "command", operation: "start", role: "application", app, case: profile.key, code: 0, id: cid, at: startedAt });
+  Object.assign(docker.State, { Status: "running", Running: true, Pid: 123, StartedAt: stamp });
+  const running = participantSnapshot(docker, image), end = Date.now();
+  exec.append({ ...participant, phase: "running", at: startedAt, snapshot: running });
+  exec.append({ event: "browser-window", app, case: profile.key, startedAt: observation.caseStartedAt, endedAt: observation.caseEndedAt, at: observation.caseEndedAt });
+  exec.append({ ...participant, phase: "terminal", at: end, snapshot: running });
+  for (const [kind, id] of [["container", cid], ["image", imageId]]) exec.append({ event: "remove", kind, id, code: 0, at: end });
+  for (const kind of ["container", "network", "image", "volume"]) for (const scope of ["all", "owned"])
+    exec.append({ event: "inventory", kind, scope, code: 0, ids: [], at: end });
+  native.execution = exec.finish({ endedAt: end });
+  summary.finishedAt = new Date(end).toISOString();
+  const index = plan.cases.indexOf(profile);
+  const check = async (change) => {
+    const raw = structuredClone(cell), saved = structuredClone(summary);
+    change?.(raw.evidence);
+    saved.cells[app][index] = raw;
+    const exported = exportBrowserCaptures(saved, records);
+    const folder = mkdtempSync(join(base, "variant-"));
+    try {
+      const variant = new EvidenceStore(folder);
+      for (const ref of store.files.values()) copyFileSync(join(base, ref.path), join(folder, ref.path));
+      Object.assign(variant, { records: { ...store.records }, files: new Map(store.files), structured: new Set(store.structured), total: store.total });
+      saved.cells[app][index] = retainCell(variant, app, index, raw);
+      saved.schema = recordSchema;
+      saved.native.manifest = variant.seal();
+      mkdirSync(join(folder, "captures"));
+      for (const [candidate, capture] of Object.entries(exported.captures)) pretty(join(folder, "captures", `${candidate}.json`), capture);
+      pretty(join(folder, "captures", "manifest.json"), exported.manifest);
+      saved.strictCaptureExport = { manifest: "captures/manifest.json", functionalPassed: false, readyForLoad: false };
+      pretty(join(folder, "summary.json"), saved); writeFileSync(join(folder, "marketplace.json"), JSON.stringify(records));
+      return await validateSaved({ folder, round: "w1", commit: measured });
+    } finally { assert.equal(dirname(resolve(folder)), resolve(base)); rmSync(folder, { recursive: true, force: true }); }
+  };
+  const result = await check(), selected = (r) => r.cells.find((c) => c.app === app && c.case === profile.key);
+  const actual = selected(result);
+  assert.equal(actual?.disposition, "observed-target-failure", JSON.stringify({ invalid: result.invalid, blocked: result.blocked, cell: actual }));
+  assert.equal(actual.qualificationPassed, false);
+  assert.deepEqual(actual.derived.semanticFailures, [lateHomeFailure]);
+  assert.equal(result.selectedComplete, true);
+  for (const [name, change] of [
+    ["unmarked", (e) => { delete e.lateHomeTail; }],
+    ["wrong target census", (e) => { e.lateHomeTail.census.targets.find((r) => r.target === e.platformLifecycle.target.target).context = "unrelated"; }],
+    ["missing census", (e) => { delete e.lateHomeTail.census; }],
+    ["drifting native clock", (e) => { e.lateHomeTail.clock.at += 1; }],
+    ["missing native body", (e) => {
+      const body = e.harnessClosedLifecycle.events.findIndex((r, i) => i >= e.platformLifecycle.events.length && r.event === "native-response-body");
+      assert.ok(body >= 0);
+      e.harnessClosedLifecycle.events.splice(body, 1); e.lateHomeTail.eventCount--;
+    }],
+    ["original terminal ownership unknown", (e) => { e.nativeCleanup.terminalResources.unattributed.listeners++; }],
+  ]) await t.test(name, async () => {
+    const refused = await check(change);
+    assert.deepEqual(refused.invalid, [], refused.invalid.join("; "));
+    assert.equal(refused.selectedComplete, false);
+    assert.equal(selected(refused)?.disposition, "proof-missing");
+    assert.equal(selected(refused)?.qualificationPassed, false);
+  });
 });
 
 function failedRaw(summary, profile = plan.cases.find((p) => p.source === "api"), app = "nuxt") {

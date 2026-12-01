@@ -166,7 +166,7 @@ function initialDocumentResources(rows, actions) {
 
 // JS actions may replace only a root or may replace the whole document. Do not
 // classify their requests with the no-JS rules or claim zeros for dead realms.
-export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, actionTimeoutMs }, { observedCleanupFailure = false } = {}) {
+export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, actionTimeoutMs }, { observedCleanupFailure = false, lateHome = null } = {}) {
   const unavailable = { outcome: "unknown", reason: null, actions: [], cleanup: false };
   try {
     const j = e.platformLifecycle, b = j?.boundaries, c = e.nativeCleanup, rows = e.steps;
@@ -174,9 +174,9 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       && rows.length > 0, "No complete JS journey with native context configuration");
     need(ordered(b.applicationStartedAt, b.terminalStartedAt, b.endedAt, e.requestLedgerEndedAt)
       && b.endedAt - b.terminalStartedAt >= observationMs, "JS replacement native observation is unbounded");
-    const network = reconcileNativeNetwork(e, false);
+    const network = lateHome?.network ?? reconcileNativeNetwork(e, false);
     need(network.outcome === "reconciled", network.reasons.join("; "));
-    const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers, network);
+    const workers = lateHome?.workers ?? replayWorkerAbsence(j), peer = lateHome?.peer ?? replayPeerApplicability(j, workers, network);
     need(workers.status === "verified" && peer.status === "verified" && peer.applicability === "empty-set",
       `JS replacement worker/long-lived peer absence unproved: ${peer.blocked.join("; ")}`);
     function replacement({ before, after, observer, retirement, at, end, path, method, requests, statuses, landing = false }) {
@@ -235,7 +235,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       need(ordered(rows.at(-1).resources.at, c.before.at, c.navigation.at, c.after.at, c.landingSettledAt, c.landingResources.at, b.terminalStartedAt,
         b.endedAt, c.terminalResources.at, e.requestLedgerEndedAt) && c.landingResources.at - c.navigation.at <= maxCleanupMs,
       "JS cleanup landing/terminal observation is unbounded");
-      need(network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
+      need(lateHome || network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
         "Native request dispatched after JS cleanup landing settled");
       for (const s of [c.landingResources, c.terminalResources])
         need(s.scriptExecutionEnabled === true && s.document?.path === "/" && empty(s.unattributed) && s.unsupported?.length === 0
@@ -247,7 +247,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       "JS cleanup lacks a live same-document probe or a proved replacement");
     need(actions.length > 0 || cleanup, "No JS document replacement observed");
     const proof = { outcome: "proved", reason: null, actions, cleanup };
-    const assigned = reconcileRequests(e, null, proof);
+    const assigned = reconcileRequests(e, null, proof, lateHome?.rows);
     need(assigned.outcome === "reconciled", assigned.reasons.join("; "));
     const upstream = reconcileUpstream(e.upstreamLedger, { source: profile.source, actions: profile.steps.map((s) => s.id), steps: rows, observationMs });
     need(upstream.outcome === "reconciled", upstream.reasons.join("; "));

@@ -10,6 +10,7 @@ import { alertsFromReadback, candidates, nativeFailures, parseOptions, retainedF
 import { exportBrowserCaptures } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
+import { lateHomeFailure, replayLateHomeTail } from "./late-home.mjs";
 import { cleanupObserved, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
@@ -628,6 +629,19 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (e.cleanup?.nativePageScope !== undefined) same(e.cleanup.nativePageScope, c ?? null, "Harness/native cleanup sidecars differ");
   const retainedFailure = nativeProof?.allowObservedCleanupFailure === true && profile.js && cell.outcome === "failed"
     && retainedCleanupFailure(e, e.steps.at(-1), profile, records, nativeProof.domObservers);
+  const homeTail = nativeProof?.allowObservedCleanupFailure === true && profile.js && cell.outcome === "unsupported"
+    && cell.qualificationPassed === false && jsNavigation?.outcome === "unknown" && e.functionalChecksPassed === true
+    && e.domChecksPassed === true && !e.failures.length && nativeProof.lateHomes?.get(`${app}/${profile.key}`);
+  const home = homeTail && replayJSReplacement(e, profile, settings, { lateHome: homeTail });
+  const lateFailure = home?.outcome === "proved" && home.cleanup;
+  if (lateFailure) {
+    provedActions = home;
+    const earlier = [e.resourceBaseline, ...e.steps.flatMap((row) => [row.resourcesAtDOM, row.resources])];
+    if (earlier.some((sample) => !sample || resourceFailure(sample))
+      || e.steps.some((row) => row.lifecycleFailures.length || (row.retired?.owned
+        ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !home.actions.includes(row.action.id))))
+      block("Late Home work cannot cover an earlier native resource failure");
+  }
   if (retainedFailure) {
     nativeProof.domObservers?.add(c.probe.observer);
     nativeProof.domObservers?.add(c.dom.observer);
@@ -643,7 +657,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (retainedFailure && jsNavigation?.outcome === "unknown")
     provedActions = replayJSReplacement(e, profile, settings, { observedCleanupFailure: true });
   if (jsNavigation && provedActions.outcome !== "proved") block(`Native JS document replacement unproved: ${jsNavigation.reason}`);
-  if ((!replaced && !retainedFailure && (c?.outcome !== "observed" || !c?.probe || !c?.dom)) || e.cleanup?.contextClosed !== true)
+  if ((!replaced && !retainedFailure && !lateFailure && (c?.outcome !== "observed" || !c?.probe || !c?.dom)) || e.cleanup?.contextClosed !== true)
     block("Native closed-scope DOM/probe cleanup proof unavailable");
   if (c?.outcome === "observed") {
     need(c.probe && c.dom && c.retired?.probeAvailable && c.retired.owned, "Claimed native cleanup lacks fresh observations");
@@ -663,7 +677,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   else need(finite(e.requestLedgerEndedAt) && e.requestLedgerEndedAt >= latestObservation, "Final browser request boundary predates retained observations or is malformed");
   if (e.requestReconciliation !== undefined) same(e.requestReconciliation, requestProof, "Stored final request reconciliation differs from raw ledger");
   else block("Final request reconciliation not retained by producer");
-  if (requestProof.outcome !== "reconciled") block(`Final request coverage unknown: ${requestProof.reasons.join("; ")}`);
+  if (!lateFailure && requestProof.outcome !== "reconciled") block(`Final request coverage unknown: ${requestProof.reasons.join("; ")}`);
   const upstream = reconcileUpstream(e.upstreamLedger, { source: profile.source, actions: profile.steps.map((s) => s.id),
     steps: profile.steps.map((action) => ({ action, requests: e.steps.find((s) => s.action.id === action.id)?.requests ?? [] })), observationMs: settings.observationMs });
   if (e.upstreamLedger !== undefined) {
@@ -724,6 +738,11 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   // Runner can downgrade a captured case when clean image labels are unavailable.
   same(cell.qualificationPassed, qualified && image?.imageSourceVerified === true, "Cell qualification flag differs from raw outcome/image");
   const explained = new Set();
+  if (lateFailure) {
+    semanticFailures.push(lateHomeFailure);
+    for (const reason of [...c.failures, ...requestProof.reasons, jsNavigation.reason]) explained.add(reason);
+    for (const row of e.steps) if (row.retired?.owned === null && home.actions.includes(row.action.id)) explained.add(row.retired.reason);
+  }
   if (retainedFailure) {
     semanticFailures.push(retainedResourcesFailure);
     explained.add(retainedResourcesFailure);
@@ -734,7 +753,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   }
   if (e.gaps.some((gap) => !explained.has(gap)) || e.failures.length && (!nativeProof || !semanticFailures.length))
     block("Native case retains failures or evidence gaps");
-  return { requestOutcome: requestProof.outcome, upstreamOutcome: upstream.outcome, retirement: retirement.map((r) => ({ action: r.action, outcome: r.proof.outcome })), noJS: noJS?.outcome ?? null,
+  return { requestOutcome: lateFailure ? "reconciled" : requestProof.outcome, upstreamOutcome: upstream.outcome, retirement: retirement.map((r) => ({ action: r.action, outcome: r.proof.outcome })), noJS: noJS?.outcome ?? null,
     ...(nativeProof ? { semanticFailures, completeActions: e.steps.length === profile.steps.length } : {}) };
 }
 
@@ -827,7 +846,7 @@ export { reconcileNativeNetwork } from "./ledger.mjs";
 
 // This checks observational identities only; the installed leaf decodes reads.
 // Missing linkage stays unknown, while contradictory retained linkage rejects.
-export function validateDOMIdentity(dom, row, evidence, context, caseKey, observers, parser = false) {
+export function validateDOMIdentity(dom, row, evidence, context, caseKey, observers, parser = false, verifiedNetwork = null) {
   if (!dom?.responseEvidence || !context || !dom.readInterval || !dom.readWindow || !finite(evidence.clock?.timeOrigin)) return null;
   need(context.role === (parser ? "ssr-parser" : "application") && context.case === caseKey, "Wrong native DOM context role/case");
   same(dom.context, context.id, "Native DOM context differs");
@@ -845,7 +864,7 @@ export function validateDOMIdentity(dom, row, evidence, context, caseKey, observ
   same(dom.url?.path, row.action.path, "Native DOM route differs from action");
   const j = evidence.platformLifecycle, origin = dom.originatingResponse;
   if (!origin || !j?.events || !j.realms) return null;
-  const network = reconcileNativeNetwork(evidence); if (network.outcome !== "reconciled") return null;
+  const network = verifiedNetwork ?? reconcileNativeNetwork(evidence); if (network.outcome !== "reconciled") return null;
   const origins = network.requests.filter((r) => r.dispatch.type === "Document" && r.body?.originId === origin.requestId);
   need(origins.length === 1, "Missing/ambiguous originating native document");
   const { dispatch: d, response, terminal, body } = origins[0];
@@ -919,8 +938,8 @@ function nativeDOMDocument(dom, row, evidence, context, parser) {
   return { frameId: realm.frame, loaderId: realm.loader };
 }
 
-export function replayDOMObservation(reader, dom, row, evidence, context, caseKey, observers, parser = false) {
-  const identity = validateDOMIdentity(dom, row, evidence, context, caseKey, observers, parser);
+export function replayDOMObservation(reader, dom, row, evidence, context, caseKey, observers, parser = false, verifiedNetwork = null) {
+  const identity = validateDOMIdentity(dom, row, evidence, context, caseKey, observers, parser, verifiedNetwork);
   const nativeDocument = identity ? nativeDOMDocument(dom, row, evidence, context, parser) : null;
   if (!identity || !nativeDocument) {
     // Retained bytes still belong to the attempt, but without the native link
@@ -1053,7 +1072,8 @@ async function validateNativeV2(input) {
     }
     const contextsComplete = validateContextReceipts(n.contexts, n.browserTerminal, execution);
     if (!contextsComplete) block("native-context-terminal-incomplete");
-    const proof = { files, summary, manifest: reader.manifest, sources, tools, targets, execution, readCell, readbacks: true, responses: true, lifetimes: new Map(), prerequisites: new Map() };
+    const proof = { files, summary, manifest: reader.manifest, sources, tools, targets, execution, readCell, readbacks: true, responses: true,
+      lifetimes: new Map(), lateHomes: new Map(), prerequisites: new Map() };
     const contextIds = new Set(), readIds = new Set(), domObservers = new Set();
     proof.domObservers = domObservers;
     for (const app of candidates) for (const saved of summary.cells[app]) {
@@ -1071,8 +1091,17 @@ async function validateNativeV2(input) {
       const windows = execution.processWindows.filter((w) => w.app === app && w.case === cell.case), j = e.platformLifecycle;
       if (windows.length !== 1 || !finite(e.clock?.timeOrigin) || !j || Math.floor(e.clock.timeOrigin + j.boundaries.startedAt) < windows[0].startedAt
         || Math.ceil(e.clock.timeOrigin + j.boundaries.endedAt) > windows[0].endedAt + 1) block("native-case-process-window-unbound");
-      const network = reconcileNativeNetwork(e);
-      const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers, network); proof.lifetimes.set(`${app}/${cell.case}`, { workers, peer });
+      const key = `${app}/${cell.case}`, tail = e.lateHomeTail;
+      const epoch = (at) => e.clock?.timeOrigin + at;
+      const lateHome = tail && cell.outcome === "unsupported" && context && windows.length === 1
+        && epoch(tail.sealedAt) <= context.closeStartedAt + 1 && context.closeCompletedAt <= windows[0].endedAt
+        && e.harnessClosedLifecycle?.observationFailures?.every((r) => context.closeStartedAt <= epoch(r.at) + 1
+          && epoch(r.at) <= context.closeCompletedAt + 1)
+        && replayLateHomeTail(e, settings.maxCleanupMs);
+      if (lateHome?.network) proof.lateHomes.set(key, lateHome);
+      const network = lateHome?.network ?? reconcileNativeNetwork(e);
+      const workers = lateHome?.workers ?? replayWorkerAbsence(j), peer = lateHome?.peer ?? replayPeerApplicability(j, workers, network);
+      proof.lifetimes.set(key, { workers, peer });
       if (workers.status !== "verified" || peer.status !== "verified") block("native-worker-or-peer-proof-missing");
       if (network.outcome !== "reconciled") { proof.responses = false; block("native-semantic-network-proof-missing"); }
       for (const [r, phase, role] of readbackEntries(e)) {
@@ -1094,7 +1123,7 @@ async function validateNativeV2(input) {
             need(c?.role === "ssr-parser" && c.app === app && c.case === cell.case && c.id !== context?.id, "Independent parser context differs");
             need(!contextIds.has(c.id), "Reused independent parser context"); contextIds.add(c.id);
           }
-          const response = replayDOMObservation(reader, dom, row, e, c, cell.case, domObservers, parser);
+          const response = replayDOMObservation(reader, dom, row, e, c, cell.case, domObservers, parser, lateHome?.network);
           if (!response) {
             replayUnboundDOM(reader, dom, row, cell.case);
             proof.responses = false; block("public-dom-native-binding-missing"); continue;
