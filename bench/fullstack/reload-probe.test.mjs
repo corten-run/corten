@@ -1,11 +1,78 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "@playwright/test";
-import { observeSave } from "./reload-probe.mjs";
+import { observeSave, replaceProbeSource, saveAndWaitForReady } from "./reload-probe.mjs";
+
+test("an expired readiness wait fences a save still in browser preflight", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = join(dir, "source.txt");
+  const original = Buffer.from("Original");
+  writeFileSync(file, original);
+  const preflight = Promise.withResolvers();
+  const inPreflight = Promise.withResolvers();
+  const readiness = Promise.withResolvers();
+  const error = new Error("dev stream deadline");
+  let settled = false;
+  const done = saveAndWaitForReady(readiness.promise, async (save) => {
+    inPreflight.resolve();
+    await preflight.promise;
+    save();
+    return 10;
+  }, () => replaceProbeSource(file, original, Buffer.from("Edited"))).finally(() => { settled = true; });
+  const refusal = assert.rejects(done, (err) => err === error);
+  await inPreflight.promise;
+  readiness.reject(error);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, "the driver must not start cleanup while the observer is pending");
+  preflight.resolve();
+  await refusal;
+  assert.deepEqual(readFileSync(file), original, "the late browser check cannot write");
+});
+
+test("staging preserves the live file on a partial write and does not replace an outside edit", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = join(dir, "source.txt");
+  const original = Buffer.from("Original"), edited = Buffer.from("Edited"), outside = Buffer.from("Outside");
+  writeFileSync(file, original);
+  const error = new Error("stage write failed");
+  assert.throws(() => replaceProbeSource(file, original, edited, (fd) => {
+    writeFileSync(fd, "partial");
+    throw error;
+  }), (err) => err === error);
+  assert.deepEqual(readFileSync(file), original);
+  assert.deepEqual(readdirSync(dir), ["source.txt"]);
+  assert.throws(() => replaceProbeSource(file, original, edited, (fd, bytes) => {
+    writeFileSync(fd, bytes);
+    writeFileSync(file, outside);
+  }), /changed outside this probe/);
+  assert.deepEqual(readFileSync(file), outside);
+  assert.deepEqual(readdirSync(dir), ["source.txt"]);
+  replaceProbeSource(file, outside, edited);
+  assert.deepEqual(readFileSync(file), edited);
+});
+
+test("the recorded visibility time does not waive the validation deadline", async () => {
+  let ms = 0;
+  const old = { async waitFor({ state, timeout }) {
+    if (state === "hidden") {
+      assert.equal(timeout, 99);
+      ms = 101;
+    }
+  } };
+  const next = { isVisible: async () => false, async waitFor() { ms = 1; } };
+  const page = {
+    getByRole: (_, { name }) => name === "Old" ? old : next,
+    url: () => "http://127.0.0.1",
+  };
+  await assert.rejects(observeSave(page, { before: "Old", after: "New", save() {}, timeoutMs: 100 }, () => ms),
+    /deadline expired before validation/);
+});
 
 test("a save must change the visible heading in the existing tab", { timeout: 30_000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));

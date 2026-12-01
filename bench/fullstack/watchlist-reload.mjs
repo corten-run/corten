@@ -1,10 +1,10 @@
 // A standalone Watchlist dev-loop diagnostic, not part of any timed workload or ranking.
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { observeSave } from "./reload-probe.mjs";
+import { observeSave, replaceProbeSource, saveAndWaitForReady } from "./reload-probe.mjs";
 
 const [portArg, runsArg = "3", ...extra] = process.argv.slice(2);
 if (!/^\d{1,5}$/.test(portArg ?? "") || Number(portArg) < 1 || Number(portArg) > 65535 ||
@@ -32,10 +32,7 @@ const parts = original.toString("utf8").split(line);
 if (parts.length !== 2) throw new Error("The Watchlist source must contain exactly one original heading");
 let current = original;
 const save = (/** @type {Buffer} */ bytes) => {
-  if (!readFileSync(file).equals(current)) {
-    throw new Error("The Watchlist source changed outside this probe; leaving it alone");
-  }
-  writeFileSync(file, bytes);
+  replaceProbeSource(file, current, bytes);
   current = bytes;
 };
 
@@ -66,10 +63,11 @@ try {
     const bytes = Buffer.from(parts.join(`<h1>"${after}"</h1>`), "utf8");
     // Wait for the replacement document to subscribe before starting the next edit; this
     // readiness check is outside the observed time of both edits.
-    const [, elapsedMs] = await Promise.all([
+    const elapsedMs = await saveAndWaitForReady(
       live(generation),
-      observeSave(page, { before, after, save: () => save(bytes), timeoutMs }),
-    ]);
+      (write) => observeSave(page, { before, after, save: write, timeoutMs }),
+      () => save(bytes),
+    );
     result.push(elapsedMs);
     before = after;
   }
