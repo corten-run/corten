@@ -375,3 +375,108 @@ test("the API source fetches once per request, encodes the ID, follows no redire
     await new Promise((resolve) => upstream.close(resolve));
   }
 });
+
+for (const profile of ["defaults", "matched"]) for (const payload of ["catalog", "marketplace"]) {
+  test(`native JSON transport: ${profile} ${payload}`, { timeout: 17000 }, async (t) => {
+    const item = payload === "catalog"
+      ? { id: "record_1", title: "Record", subtitle: "", description: "", fields: [], tags: [], related: [] }
+      : record;
+    const traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+    const body = JSON.stringify(item);
+    const reads = [];
+    let mode = 200, primed, stalled;
+    const upstream = createServer((req, res) => {
+      reads.push({ method: req.method, path: req.url, socket: req.socket, traceparent: req.headers.traceparent });
+      if (mode === 421 && req.socket !== primed) return res.end(body); // A hidden retry would succeed.
+      if (mode === "drop") return req.socket.destroy();
+      if (["partial", "stall-body", "stall-404", "stall-503"].includes(mode)) {
+        const status = mode === "stall-404" ? 404 : mode === "stall-503" ? 503 : 200;
+        res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) + 1 });
+        const socket = req.socket;
+        if (status !== 200) stalled(socket);
+        res.write(body, () => {
+          if (mode === "partial") socket.end();
+          else if (status === 200) stalled(socket);
+        });
+        return;
+      }
+      if (mode === "stall-headers") return stalled(req.socket);
+      res.writeHead(mode, { "Content-Type": "application/json", ...(mode === 302 ? { Location: "/retry" } : {}) });
+      res.end(body);
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    try {
+      await serving({ PROFILE: profile, HOSTS: "127.0.0.1", CATALOG_SOURCE: "api", MARKETPLACE_SOURCE: "api",
+        API_BASE: `http://127.0.0.1:${upstream.address().port}` }, async (base) => {
+        const url = `${base}/api/${payload}/${item.id}`;
+        const headers = { traceparent };
+        const get = () => fetch(url, { headers, signal: AbortSignal.timeout(2000) });
+        const oneRead = (start, socket) => {
+          assert.deepEqual(reads.slice(start).map((r) => [r.method, r.path, r.traceparent]),
+            [["GET", `/${payload}/records/${item.id}`, payload === "marketplace" ? traceparent : undefined]]);
+          if (socket) assert.ok(reads[start].socket === socket, "expected the primed upstream socket");
+        };
+        const first = await get();
+        assert.equal(first.status, 200);
+        assert.equal(first.headers.get("cache-control"), "no-store");
+        assert.deepEqual(await first.json(), item);
+        oneRead(0); primed = reads[0].socket;
+
+        for (const [reply, expected] of [[421, 502], [404, 404], [503, 502], [302, 502], ["drop", 502], ["partial", 502]]) {
+          mode = reply;
+          const start = reads.length;
+          const result = await get();
+          await result.json();
+          if (reply === 421) t.diagnostic(`primed 421: app status ${result.status}, upstream GETs ${reads.length - start}, first reused ${reads[start]?.socket === primed}`);
+          assert.equal(result.status, expected, String(reply));
+          assert.equal(result.headers.get("cache-control"), "no-store");
+          oneRead(start, reply === 421 ? primed : null);
+        }
+        for (const [reply, expected] of [["stall-404", 404], ["stall-503", 502]]) {
+          mode = reply;
+          const start = reads.length;
+          const { promise: closed, resolve } = Promise.withResolvers();
+          stalled = (socket) => resolve(once(socket, "close", { signal: AbortSignal.timeout(2000) }));
+          const [result] = await Promise.all([get(), closed]);
+          assert.equal(result.status, expected);
+          await result.json();
+          oneRead(start);
+        }
+
+        for (mode of ["stall-headers", "stall-body"]) {
+          const start = reads.length;
+          const seen = new Promise((resolve) => { stalled = resolve; });
+          const client = request(url, { headers, agent: false, signal: AbortSignal.timeout(2000) });
+          client.on("error", () => {});
+          client.end();
+          try {
+            const socket = await Promise.race([seen, once(client, "close").then(() => { throw new Error("App connection closed before the upstream read"); })]);
+            const closed = once(socket, "close", { signal: AbortSignal.timeout(2000) });
+            client.destroy();
+            await closed;
+            oneRead(start);
+          } finally { client.destroy(); }
+        }
+        if (payload === "catalog") {
+          mode = "stall-body";
+          const start = reads.length;
+          const { promise: seen, resolve } = Promise.withResolvers();
+          stalled = (socket) => resolve(once(socket, "close", { signal: AbortSignal.timeout(13000) }));
+          const [result] = await Promise.all([fetch(url, { headers, signal: AbortSignal.timeout(13000) }), seen]);
+          assert.equal(result.status, profile === "matched" ? 503 : 504);
+          assert.ok((await result.json()).error);
+          oneRead(start);
+        }
+        mode = 200;
+        const start = reads.length;
+        const recovered = await get();
+        assert.equal(recovered.status, 200);
+        assert.deepEqual(await recovered.json(), item);
+        oneRead(start);
+      });
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise((resolve) => upstream.close(resolve));
+    }
+  });
+}

@@ -7,8 +7,10 @@ error bodies. GET and Express's implicit HEAD remain available; other methods re
 The error boundary follows Express's native case-insensitive route matching, including
 malformed IDs on upper- and mixed-case aliases.
 
-These JSON reads own a ten-second whole-read deadline and cancel their fetch, including
-body consumption, when the caller disconnects. The matched profile's existing request timeout
+These JSON routes make one upstream HTTP(S) GET with Node's keep-alive Agent, without
+redirecting or retrying a 421 on a reused socket. They request identity encoding and parse
+only a complete successful body. The ten-second whole-read deadline and caller disconnect
+abort that same request and its reader. The matched profile's existing request timeout
 still applies and returns JSON on these two routes. Page localization, native form APIs, legacy item routes
 and the choice of default/matched production middleware are unchanged.
 
