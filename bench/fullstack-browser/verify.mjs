@@ -637,7 +637,13 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   const lateFailure = home?.outcome === "proved" && home.cleanup;
   const canceledHome = observedLandingFailure && app === "corten" && !e.lateHomeTail
     && replayJSReplacement(e, profile, settings, { observedLandingCancellation: true });
-  const canceledFailure = canceledHome?.outcome === "proved" && canceledHome.cleanup && Boolean(canceledHome.landingCancellation);
+  const observedCancellation = canceledHome?.outcome === "proved" && canceledHome.cleanup && Boolean(canceledHome.landingCancellation);
+  // The native prefix is checked by observationTiming. Teardown may add lifecycle
+  // events, but neither observer can add or change network work after the cutoff.
+  const canceledFailure = observedCancellation && isDeepStrictEqual(e.requestLedger, e.harnessClosedRequestLedger)
+    && e.harnessClosedLifecycle?.events.slice(e.platformLifecycle.events.length).every(({ event }) =>
+      text(event) && !event.startsWith("Network.") && event !== "native-response-body" && event !== "native-document-body") === true;
+  if (observedCancellation && !canceledFailure) block("Retired Corten Home cancellation differs from closure network receipts");
   if (lateFailure || canceledFailure) {
     provedActions = lateFailure ? home : canceledHome;
     const earlyFailure = (sample, documentBound = false) => !sample

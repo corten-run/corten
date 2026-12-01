@@ -440,16 +440,17 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       need(lateHome || network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
         "Native request dispatched after JS cleanup landing settled");
       const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
-      if (observedLandingCancellation)
-        need(c.after.observer && c.after.observer !== c.landingResources.observer && c.after.observer !== c.terminalResources.observer,
-          "Corten cleanup lacks a distinct first live resource checkpoint");
-      for (const s of [c.landingResources, c.terminalResources, ...(observedLandingCancellation ? [c.after] : [])])
+      const firstAfter = observedLandingCancellation || lateHome ? c.after : null;
+      if (firstAfter)
+        need(typeof firstAfter.observer === "string" && firstAfter.observer && firstAfter.observer !== c.landingResources.observer
+          && firstAfter.observer !== c.terminalResources.observer, "JS cleanup lacks a distinct first live resource checkpoint");
+      for (const s of [c.landingResources, c.terminalResources, ...(firstAfter ? [firstAfter] : [])])
         need(s.scriptExecutionEnabled === true && s.document?.path === "/" && (cortenLanding || empty(s.unattributed)) && s.unsupported?.length === 0
           && s.scopes?.length === 1 && s.scopes[0].scope === s.scope && s.scopes[0].connected === true && empty(s.scopes[0].owned),
         "Live JS landing retains resources or has unknown ownership");
       const landing = replacement({ before: c.before, after: c.after, observer: c.landingResources.observer, retirement: c.retired,
         at: c.navigation.at, end: c.landingSettledAt, path: "/", method: "GET", requests: c.requests, statuses: [200], landing: true, cortenLanding });
-      if (cortenLanding) verifyCortenLanding(j, c, landing, observedLandingCancellation ? c.after : null);
+      if (cortenLanding) verifyCortenLanding(j, c, landing, firstAfter);
     } else need(c?.outcome === "observed" || observedCleanupFailure && c?.outcome === "failed",
       "JS cleanup lacks a live same-document probe or a proved replacement");
     need(actions.length > 0 || cleanup, "No JS document replacement observed");
