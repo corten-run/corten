@@ -47,8 +47,8 @@ test("shadow listeners bind only through their original light-document host outs
     await page.evaluate(() => {
       const article = document.querySelector("article"), shell = document.querySelector("header");
       const element = (parent) => parent.appendChild(document.createElement("div"));
-      const host = element(shell), root = host.attachShadow({ mode: "closed" });
-      const other = element(shell).attachShadow({ mode: "open" });
+      const host = element(document.documentElement), root = host.attachShadow({ mode: "closed" });
+      const other = element(document.documentElement).attachShadow({ mode: "open" });
       const inside = element(article).attachShadow({ mode: "open" });
       const nested = element(root).attachShadow({ mode: "open" });
       const shadow = element(root), light = element(shell), detached = document.createElement("div");
@@ -100,7 +100,64 @@ test("shadow listeners bind only through their original light-document host outs
     });
     await expectTargets(undefined, light);
     await page.evaluate(() => window.control.shell.append(window.control.host));
+    await expectTargets(undefined, light); // An ordinary ancestor could conceal a closed root.
+    assert.equal(await page.evaluate(() => {
+      const { shell, host } = window.control;
+      const root = shell.attachShadow({ mode: "closed", slotAssignment: "manual" });
+      const slot = root.appendChild(document.createElement("slot")); slot.assign(host);
+      return slot.assignedElements().includes(host) && host.assignedSlot === null;
+    }), true);
+    await expectTargets(undefined, light);
+    await page.evaluate(() => document.documentElement.append(window.control.host));
     await expectTargets(shadow, light);
+    await page.evaluate(() => {
+      const { article } = window.control; // The original tracked article no longer has its class.
+      document.documentElement.append(article);
+      const target = article.attachShadow({ mode: "closed" }).appendChild(document.createElement("div"));
+      target.addEventListener("ownership-control", () => {});
+    });
+    const tracked = await read();
+    assert.equal(tracked.unattributed.listeners, 6);
+    assert.deepEqual(tuples(tracked), [shadow, light, undefined, undefined, undefined, undefined]);
+  } finally { await browser.close(); }
+});
+
+test("shadow listener receipts refuse open, closed, and declarative Marketplace slots", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
+    const page = await context.newPage();
+    await page.route("http://browser.test/marketplace", (route) => route.fulfill({ contentType: "text/html", body: `
+      <!doctype html><article class="marketplace"></article>
+      <div id="declarative"><template shadowrootmode="closed">
+        <article class="marketplace"><slot style="--slot-proof: present"></slot></article>
+      </template></div>` }));
+    await page.goto("http://browser.test/marketplace");
+    const assignments = await page.evaluate(() => {
+      const element = (parent, name = "div") => parent.appendChild(document.createElement(name));
+      const watch = (host) => element(host.attachShadow({ mode: "closed" })).addEventListener("ownership-control", () => {});
+      const addSlot = (root) => {
+        const article = element(root, "article"); article.className = "marketplace";
+        return element(article, "slot");
+      };
+      const open = element(document.body), closed = element(document.body);
+      const openSlot = addSlot(open.attachShadow({ mode: "open" }));
+      const closedSlot = addSlot(closed.attachShadow({ mode: "closed" }));
+      const openHost = element(open), closedHost = element(closed);
+      const declarative = element(document.querySelector("#declarative"));
+      const outerHost = element(document.documentElement), outerRoot = outerHost.attachShadow({ mode: "open" });
+      const wrapper = element(outerRoot), innerSlot = addSlot(wrapper.attachShadow({ mode: "closed" }));
+      const target = element(wrapper);
+      target.addEventListener("ownership-control", () => {});
+      watch(openHost); watch(closedHost); watch(declarative);
+      return [openHost.assignedSlot === openSlot, closedSlot.assignedNodes()[0] === closedHost,
+        closedHost.assignedSlot === null, innerSlot.assignedNodes()[0] === target, target.assignedSlot === null,
+        declarative.assignedSlot === null && getComputedStyle(declarative).getPropertyValue("--slot-proof").trim() === "present"];
+    });
+    assert.deepEqual(assignments, [true, true, true, true, true, true]);
+    const sample = await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+    assert.equal(sample.unattributed.listeners, 4, "the observer must keep the unsupported listeners in the ledger");
+    assert.deepEqual(sample.unattributedDetails.map((detail) => detail.documentTarget), Array(4).fill(undefined));
   } finally { await browser.close(); }
 });
 

@@ -23,6 +23,9 @@ export function installResourceObserver() {
   const shadowHost = NativeShadowRoot && Object.getOwnPropertyDescriptor(NativeShadowRoot.prototype, "host")?.get;
   const ownerDocument = Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get;
   const isConnected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected").get;
+  const parentNode = Object.getOwnPropertyDescriptor(Node.prototype, "parentNode").get;
+  const localName = Object.getOwnPropertyDescriptor(NativeElement.prototype, "localName").get;
+  const namespaceURI = Object.getOwnPropertyDescriptor(NativeElement.prototype, "namespaceURI").get;
   const contains = Node.prototype.contains, matches = Element.prototype.matches;
   let targetSequence = 0;
   const documentTarget = (target, kind) => {
@@ -41,6 +44,11 @@ export function installResourceObserver() {
       const root = getRoot.call(target);
       if (!(root instanceof NativeShadowRoot)) return null;
       const host = shadowHost.call(root);
+      const html = documentElement.call(doc);
+      // assignedSlot hides closed roots. Prove neither direct parent can slot its child:
+      // a ShadowRoot is not an Element, and the standard HTML <html> cannot host a shadow root.
+      if (!html || localName.call(html) !== "html" || namespaceURI.call(html) !== "http://www.w3.org/1999/xhtml"
+        || parentNode.call(target) !== root || parentNode.call(host) !== html) return null;
       if (!(host instanceof NativeElement) || !isConnected.call(target) || !isConnected.call(host)
         || ownerDocument.call(target) !== doc || ownerDocument.call(root) !== doc || ownerDocument.call(host) !== doc
         || getRoot.call(target, { composed: true }) !== doc || getRoot.call(host) !== doc
