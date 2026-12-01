@@ -315,6 +315,8 @@ against the pins of the checkout that loads `verify.mjs`, and the k6 reference i
 k6 was recorded, so evidence measured before a pin moved fails from a newer checkout. `verify.mjs`
 reports that refusal as it is: the pin it expected and the measured commit to verify from, never
 the saved reference. Every other failure stays "native evidence invalid or contradictory".
+The underlying command checks still compare the full saved entrypoint, executable path and
+arguments exactly. Their diagnostic names the differing observation, not either saved value.
 Complete and timed evidence does not compare the upstream and checker references with the
 checkout's pins; replay it from a checkout of its measured commit all the same.
 This is not host-isolation or independent source-audit approval. Those remain
