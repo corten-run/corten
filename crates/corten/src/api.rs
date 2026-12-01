@@ -45,12 +45,12 @@ use std::marker::PhantomData;
 use crate::body::Body;
 use crate::response::IntoResponse;
 use crate::response::Response;
+use http::header;
 use http::HeaderMap;
 use http::HeaderName;
 use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
-use http::header;
 
 use crate::{
     html::json_string,
