@@ -31,6 +31,9 @@ test("opt-in runtime observation inserts just one bounded exact-container comman
   assert.equal(observed, ordinary, "all commands besides the version probe stay identical");
   t.diagnostic(ordinary);
 });
+for (const [index, scenario] of ["replacement", "oversized output"].entries()) {
+  test("runtime observation refuses " + scenario, () => run("success", 87 + index, scenario));
+}
 for (const [i, mode] of ["interrupt before parity", "interrupt during parity start"].entries()) {
   test(mode, () => run(mode, 81 + i));
 }
@@ -88,6 +91,7 @@ import { records } from ${JSON.stringify(pathToFileURL(join(here, "fixtures.mjs"
 const spawn = cp.spawn, read = fs.readFileSync, write = fs.writeFileSync, append = fs.appendFileSync, containers = new Map();
 const imageId = 'sha256:' + 'a'.repeat(64);
 const upstreamImage = ${JSON.stringify(upstreamImage)}, mode = ${JSON.stringify(mode)}, cleanupCanary = ${JSON.stringify(cleanupCanary)};
+const runtimeVersions = ${JSON.stringify(runtimeVersions)};
 const stall = ${JSON.stringify(stall ? { command: stall.command, source: stall.source, ms: stall.ms, at: stall.at, startup: !!stall.startup, unwritable: !!stall.unwritable,
   replace: !!stall.replace } : null)};
 const stallScript = ${stall ? stall.script.toString() : "null"};
@@ -189,7 +193,7 @@ cp.spawn = (binary, args, options) => {
         code = 125; error = 'container name already in use';
       } else {
         containers.set(name, { source: args.find(a => a.startsWith('CATALOG_SOURCE='))?.split('=')[1],
-          results: args.find(a => a.endsWith(':/results'))?.slice(0, -':/results'.length) }); output = name;
+          results: args.find(a => a.endsWith(':/results'))?.slice(0, -':/results'.length) }); output = idOf(name);
       }
       if (mode === 'interrupt during parity start' && name === runId + '-gin') process.emit('SIGINT');
       if (name.endsWith('-upstream')) {
@@ -225,12 +229,19 @@ cp.spawn = (binary, args, options) => {
     else if (args[0] === 'start' && args[1] === runId + '-upstream' && containers.has(args[1])) {
       if (mode === 'start error') { code = 1; error = 'failed to start upstream process'; }
     } else if (args[0] === 'start' && mode === 'success') {
-      write(containers.get(args.at(-1)).results + '/checks.json', JSON.stringify({ jsonRecords: 500, profiles: Array(8).fill({}) }));
+      const results = containers.get(args.at(-1)).results;
+      write(results + '/checks.json', JSON.stringify({ jsonRecords: 500, profiles: Array(8).fill({}) }));
+      if (runtimeVersions === 'replacement' && results.includes('fixture')) containers.get(runId + '-nextjs').replaced = true;
     } else if (args[0] === 'start') { code = 1; error = 'AssertionError: desktop-light js=false record_1: article styles at 0'; }
     else if (args[0] === 'exec' && mode === 'success') {
       const name = resolve(args[1]);
       if (!fullId.test(args[1]) || name !== runId + '-nextjs' || containers.get(name).source !== 'fixture'
         || args.slice(2).join(' ') !== 'node --version') throw Error('runtime probe was not bound to the fixture container');
+      if (runtimeVersions === 'oversized output') {
+        // A valid suffix would parse if the command runner returned trimmed or truncated stdout.
+        child.stdout.write(' '.repeat(4090));
+        child.stdout.write(' '.repeat(8));
+      }
       output = 'v26.13.1';
     }
     else if (args[0] === 'logs') { if (containers.get(resolve(args[1])).source === 'fixture') error = 'open /fixtures/catalog.json: permission denied'; }
@@ -290,8 +301,11 @@ syncBuiltinESMExports();
       assert.deepEqual(summary.cleanupFailures, []);
       assert.equal(trace.journal.length, trace.commandDeadlines.length);
       const probe = trace.journal.flatMap((args, index) => args[0] === "exec" ? [index] : []);
-      assert.equal(probe.length, runtimeVersions ? 1 : 0);
-      if (runtimeVersions) {
+      assert.equal(probe.length, runtimeVersions && runtimeVersions !== "replacement" ? 1 : 0);
+      if (typeof runtimeVersions === "string") {
+        assert.deepEqual(summary.apps.nextjs.runtimeObservation, { status: "unavailable",
+          reason: runtimeVersions === "replacement" ? "unbound-container" : "probe-output-limit" });
+      } else if (runtimeVersions) {
         const [index] = probe, containerId = idOf(summary.runId + "-nextjs");
         assert.deepEqual(summary.apps.nextjs.runtimeObservation, { status: "observed", imageId: "sha256:" + "a".repeat(64),
           containerId, engine: "node", version: "26.13.1" });

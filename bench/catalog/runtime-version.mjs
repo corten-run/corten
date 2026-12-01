@@ -11,10 +11,10 @@ const simple = (engine, argv, prefix = "") => ({
 const node = simple("node", ["node", "--version"], "v");
 const python = simple("python", ["python", "--version"], "Python ");
 const php = {
-  argv: ["php", "-r", 'echo PHP_VERSION, " ", PHP_ZTS ? "ZTS" : "NTS";'],
+  argv: ["frankenphp", "version"],
   parse(text) {
-    const match = /^(\d{1,4}\.\d{1,4}\.\d{1,4}) (ZTS|NTS)$/.exec(text);
-    return match ? { engine: "php", version: match[1], threadSafety: match[2] } : null;
+    const match = /^FrankenPHP v(\d{1,4}\.\d{1,4}\.\d{1,4}) PHP (\d{1,4}\.\d{1,4}\.\d{1,4}) Caddy v\d{1,4}\.\d{1,4}\.\d{1,4}(?: h1:[A-Za-z0-9+/]{43}=)?$/.exec(text);
+    return match ? { engine: "php", version: match[2], frankenphp: match[1] } : null;
   },
 };
 const jvm = {
@@ -60,22 +60,23 @@ const imageId = /^sha256:[a-f0-9]{64}$/;
 const containerId = /^[a-f0-9]{64}$/;
 const unavailable = (reason) => ({ status: "unavailable", reason });
 
-// The checker already snapshots the app container. Don't resolve its reusable name again.
-export async function observeRuntime(docker, { app, image, runtime, runId }) {
+// Require the checker snapshot to match the container acknowledged by the detached start.
+export async function observeRuntime(docker, { app, image, runtime, runId, startedId }) {
   const probe = probes.get(app);
   if (!probe) return unavailable("no-runtime-probe");
   if (typeof image !== "string" || !imageId.test(image)
-    || typeof runtime?.Id !== "string" || !containerId.test(runtime.Id)
+    || typeof startedId !== "string" || !containerId.test(startedId) || runtime?.Id !== startedId
     || runtime.Image !== image || runtime.Config?.Labels?.["run.corten.catalog"] !== runId
     || typeof runId !== "string" || !runId || runtime.State?.Running !== true) {
     return unavailable("unbound-container");
   }
   let output;
   try {
-    output = await docker(["exec", runtime.Id, ...probe.argv], { timeout: 10_000 });
+    output = await docker(["exec", startedId, ...probe.argv], { timeout: 10_000, maxStdoutBytes: 4096 });
   } catch (error) {
+    if (error?.code === "CATALOG_STDOUT_LIMIT") return unavailable("probe-output-limit");
     return unavailable(error?.exit?.expired === true ? "probe-deadline" : "probe-failed");
   }
-  const observed = typeof output === "string" && output.length <= 4096 ? probe.parse(output.trim()) : null;
-  return observed ? { status: "observed", imageId: image, containerId: runtime.Id, ...observed } : unavailable("unrecognized-version");
+  const observed = typeof output === "string" ? probe.parse(output) : null;
+  return observed ? { status: "observed", imageId: image, containerId: startedId, ...observed } : unavailable("unrecognized-version");
 }

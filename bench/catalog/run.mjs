@@ -88,8 +88,7 @@ const fail = (app, source, stage, error) => {
 };
 const owned = async (args, name, opts) => {
   active.add(name);
-  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], opts);
-  return name;
+  return await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], opts);
 };
 const ownedByRun = (labels) => labels?.[label] === runId;
 // A failed bounded command saves its receipt BEFORE owned cleanup removes the container.
@@ -440,7 +439,7 @@ try {
       mkdirSync(out, { recursive: true });
       try {
         log(`checking ${app} ${source}`);
-        await startApp(appArgs(name, source, entry.imageId), name, join(out, "app-start.failure.json"));
+        const startedId = await startApp(appArgs(name, source, entry.imageId), name, join(out, "app-start.failure.json"));
         const base = await portOf(name);
         await ready(base);
         // Chromium starts a separate process group. A host Node/group kill cannot
@@ -479,7 +478,7 @@ try {
           assert.equal(checked.jsonRecords, 500, "incomplete JSON checks");
           assert.equal(checked.profiles.length, 8, "incomplete browser profiles");
           if (observeRuntime && source === "fixture") {
-            entry.runtimeObservation = await observeRuntime(docker, { app, image: entry.imageId, runtime: boundary.runtime, runId });
+            entry.runtimeObservation = await observeRuntime(docker, { app, image: entry.imageId, runtime: boundary.runtime, runId, startedId });
           }
         }
       } catch (e) { fail(app, source, "checks", e); }
