@@ -251,7 +251,7 @@ async function documentFixture(profile, check, {
     + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>'
       : app === "corten" ? '<script type="application/json">{"corten":{}}</script>' : '<script>window.__reactRouter = {};</script>')
     + (profile.js ? '<script defer src="/fixture.js"></script>' : '<link rel="modulepreload" href="/disabled.mjs">');
-  let base, landingServed = false, lateSent = false, tailSent = false;
+  let base, landingServed = false, lateSent = false, tailSent = false, tailPageErrors = 0;
   // Loopback conformance apparatus, not a contender or an authenticated image.
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, base), itemId = url.pathname.split("/").at(-1), record = records[itemId];
@@ -370,6 +370,19 @@ async function documentFixture(profile, check, {
             finally { await close(...args); }
           };
         }
+        if (afterCutoff === "pageerror") {
+          const { captureLateHomeAnchor } = PlatformLifecycle.prototype;
+          owner.mock.method(PlatformLifecycle.prototype, "captureLateHomeAnchor", async function (...args) {
+            const message = "Uncaught loopback error before late Home anchor";
+            const [error] = await Promise.all([
+              page.waitForEvent("pageerror", { predicate: (e) => e.message === message, timeout: 5000 }),
+              page.evaluate((text) => { queueMicrotask(() => { throw new Error(text); }); }, message),
+            ]);
+            assert.equal(error.message, message);
+            tailPageErrors++;
+            return captureLateHomeAnchor.apply(this, args);
+          });
+        }
         return finish.call(this);
       });
     }
@@ -396,6 +409,7 @@ async function documentFixture(profile, check, {
         return (await fetch(source + "/__browser/counters")).json();
       } });
     if (observation) observation.caseEndedAt = Date.now();
+    if (afterCutoff === "pageerror") assert.equal(tailPageErrors, 1);
     await check(cell, app);
   } finally {
     if (browser) {
@@ -878,6 +892,10 @@ test("a normal Home fetch after the native cutoff is retained only as tail evide
     assert.deepEqual(reader.finish(), manifest);
     const tailProof = replayLateHomeTail(e, settings.maxCleanupMs);
     assert.ok(tailProof.network, tailProof.reason);
+    const removed = structuredClone(e);
+    lateHomeTeardownDetach(removed, "remove");
+    const removedProof = replayLateHomeTail(removed, settings.maxCleanupMs);
+    assert.ok(removedProof.network, removedProof.reason);
     const replacement = replayJSReplacement(e, profile, settings, { lateHome: tailProof });
     assert.equal(replacement.outcome, "proved", replacement.reason);
   }, { lateLanding: true, afterCutoff: true, owner: t });
@@ -916,6 +934,32 @@ test("a real Home GET after the optional anchor leaves no saved tail", { timeout
     assert.equal(cell.qualificationPassed, false);
   }, { lateLanding: true, afterCutoff: "closing", owner: t });
 });
+
+test("a real pageerror after the request ledger snapshot leaves no saved Home tail", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell) => {
+    const e = cell.evidence;
+    assert.deepEqual(e.runtimeErrors, [], "The original request ledger predates the uncaught error");
+    assert.equal(e.cleanup.contextClosed, true);
+    assert.equal(e.lateHomeTail, undefined);
+    assert.equal(cell.qualificationPassed, false);
+  }, { lateLanding: true, afterCutoff: "pageerror", owner: t });
+});
+
+function lateHomeTeardownDetach(e, reason) {
+  const { events, observationFailures, target } = e.harnessClosedLifecycle;
+  const existing = events.slice(e.lateHomeTail.eventCount).find((r) => r.event === "Page.frameDetached" && r.frame === target.target);
+  if (existing) {
+    assert.equal(existing.reason, "remove");
+    existing.reason = reason;
+  } else {
+    // CDP can close the whole page without a root detach event. Place the
+    // independent remove/swap control at the retained page-session close time.
+    const receivedAt = observationFailures.find((r) => r.phase === "page-session-closed").at;
+    const index = events.findIndex((r) => r.receivedAt > receivedAt);
+    events.splice(index < 0 ? events.length : index, 0, { event: "Page.frameDetached", receivedAt, frame: target.target, reason });
+  }
+}
 
 test("sealed Chromium late Home is a complete selected failure only with the exact tail", { timeout: 1200000 }, async (t) => {
   // Real loopback/CDP, readback and typed DOM receipts. Docker wrapper events
@@ -1006,6 +1050,12 @@ test("sealed Chromium late Home is a complete selected failure only with the exa
   assert.deepEqual(actual.derived.semanticFailures, [lateHomeFailure]);
   assert.equal(result.selectedComplete, true);
   for (const [name, change] of [
+    ["unobserved child execution context", (e) => {
+      const contexts = e.lateHomeTail.census.observedContexts;
+      const context = 1 + Math.max(...contexts.map((r) => r.context));
+      contexts.push({ context, uniqueId: "unobserved-child-context", frame: "unobserved-child-frame", default: true });
+    }],
+    ["post-seal frame swap", (e) => { lateHomeTeardownDetach(e, "swap"); }],
     ["unmarked", (e) => { delete e.lateHomeTail; }],
     ["wrong target census", (e) => { e.lateHomeTail.census.targets.find((r) => r.target === e.platformLifecycle.target.target).context = "unrelated"; }],
     ["missing census", (e) => { delete e.lateHomeTail.census; }],
