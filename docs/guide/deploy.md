@@ -706,6 +706,7 @@ Buffered compression uses only a body already held in memory. The compressor doe
 custom `Body::new` to completion just because it declares its length. Use `Media::stream` or
 `Media::stream_sized` for a download Corten can compress chunk by chunk. If the app sets
 `Transfer-Encoding` itself, Corten does not add a content coding on top of it.
+The separate ETag step can still read an eligible exact-size body before compression.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for

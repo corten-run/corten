@@ -751,7 +751,7 @@ pub(crate) fn settle_refused(res: &mut Response) {
 }
 
 /// The empty answer sent in place of one whose exact-size body failed as it was read after the
-/// cache rules ran ([`settle`]): to be tagged ([`tag`]) or compressed. It is Corten's, not the
+/// cache rules ran ([`settle`]), to be tagged ([`tag`]). It is Corten's, not the
 /// handler's, and nothing it says is the answer's: marked [`Unshared`] and settled here, since no
 /// stage after this one settles it, `private, no-store` (an empty answer no cache may keep in place
 /// of the page), with none of the caching headers a CDN reads first, and without the answer's
@@ -759,7 +759,7 @@ pub(crate) fn settle_refused(res: &mut Response) {
 /// It is a [`crate::NoStore`] answer too ([`Marks`]), so an app that relays it inline and rewrites
 /// its `Cache-Control` still sends it `private, no-store`.
 #[cold]
-pub(crate) fn unread(mut parts: http::response::Parts) -> Response {
+fn unread(mut parts: http::response::Parts) -> Response {
     for name in [header::ETAG, header::LAST_MODIFIED, header::CONTENT_LENGTH, header::CONTENT_ENCODING, header::CONTENT_RANGE] {
         parts.headers.remove(name);
     }

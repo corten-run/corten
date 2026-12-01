@@ -1980,7 +1980,7 @@ file's 416, the 421 for another host, the 403 for a cross-site write, the 500 fo
 header is not one (`private, no-store` when the answer was `NoStore` or a `Cache::no_store()` part
 of the same tuple asks for it, whatever order the parts are in), a document with no `<Corten />` or a
 kept page that cannot be read, the empty answer sent in place of one whose body failed as Corten
-read it to tag or compress it (`private, no-store`, without the answer's validators), and a debug
+read it to tag it (`private, no-store`, without the answer's validators), and a debug
 build's error about the app's code, which keeps a `NoStore` answer's `private, no-store` where it
 replaces one. A handler that passes such a failure on with `?`, or gives it another status, keeps
 the mark, as one does that met an extractor's rejection as a value (`Result<Json<T>, BodyRejection>`,

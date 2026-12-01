@@ -8039,16 +8039,12 @@ impl http_body::Body for CutOff {
     }
 }
 
-/// An exact-size answer whose body fails as Corten reads it after the cache rules ran, to tag it
-/// for an `If-None-Match` or to compress it, goes out empty in its place. That empty answer is
-/// Corten's, not the handler's, so no cache keeps it: `private, no-store`, with none of the caching
-/// headers a CDN reads first that a staged middleware wrote, no validator and no stated length,
-/// though the handler's answer was one a CDN could keep. Asked for with a tag (a page), and as an
-/// API answer worth compressing (it has a tag of its own, so it is not tagged first), directly and
-/// from another app whose staged middleware relays it inline and rewrites its `Cache-Control`,
-/// which still sends it `private, no-store`: it is a `NoStore` answer, not one that only says so.
+/// A body that fails while Corten reads it to make an ETag becomes an empty no-store answer,
+/// directly and through an inline relay that rewrites Cache-Control. A custom body Corten does
+/// not need to tag keeps its own headers and reports the error when the body is read, even if
+/// the client accepts compression.
 #[tokio::test]
-async fn an_answer_whose_body_fails_after_the_cache_rules_is_never_kept() {
+async fn a_failed_tag_read_is_not_cached_but_compression_does_not_read_a_custom_body() {
     let cut = |kind: &'static str, tag: Option<&'static str>| {
         move || async move {
             let mut res = crate::response::Response::builder().header(header::CONTENT_TYPE, kind);
@@ -8071,26 +8067,34 @@ async fn an_answer_whose_body_fails_after_the_cache_rules_is_never_kept() {
         .api::<ApiItems>(|items| items.route::<ApiItem>(crate::Methods::reads(get(|| async { "item" }))))
         .middleware((CdnRecaches(Some("public, max-age=60")), RelaysAnotherApp(other)))
         .router();
-    #[cfg_attr(not(feature = "compress"), allow(unused_mut))]
-    let mut cases = vec![("tagged", "/page", &[("if-none-match", "W/\"0000000000000000\"")][..])];
-    #[cfg(feature = "compress")]
-    cases.push(("compressed", "/api/items/7", &[("accept-encoding", "gzip"), ("accept", "application/json")][..]));
     let mut wrong = Vec::new();
     for (router, how) in [(&router, "direct"), (&relaying, "relayed inline")] {
-        for &(item, uri, asked) in &cases {
-            let item = format!("{item}, {how}");
-            let (status, headers, body) = sent_by_ann(router, "GET", uri, asked, b"").await;
-            if status != StatusCode::OK || !body.is_empty() {
-                wrong.push(format!("{item}: {status}, {body:?}"));
-            }
-            wrong.extend(kept_from_cdns(&headers, "private, no-store").into_iter().map(|what| format!("{item}: {what}")));
-            for name in [header::ETAG, header::CONTENT_LENGTH, header::CONTENT_ENCODING] {
-                if let Some(value) = headers.get(&name) {
-                    if !(name == header::CONTENT_LENGTH && value == "0") {
-                        wrong.push(format!("{item}: {name} {value:?}"));
-                    }
+        let asked = &[("if-none-match", "W/\"0000000000000000\"")];
+        let (status, headers, body) = sent_by_ann(router, "GET", "/page", asked, b"").await;
+        if status != StatusCode::OK || !body.is_empty() {
+            wrong.push(format!("tagged, {how}: {status}, {body:?}"));
+        }
+        wrong.extend(kept_from_cdns(&headers, "private, no-store").into_iter().map(|what| format!("tagged, {how}: {what}")));
+        for name in [header::ETAG, header::CONTENT_LENGTH, header::CONTENT_ENCODING] {
+            if let Some(value) = headers.get(&name) {
+                if !(name == header::CONTENT_LENGTH && value == "0") {
+                    wrong.push(format!("tagged, {how}: {name} {value:?}"));
                 }
             }
+        }
+        for coding in ["identity", "gzip"] {
+            let req = Request::get("/api/items/7")
+                .header(header::ACCEPT, "application/json")
+                .header(header::ACCEPT_ENCODING, coding)
+                .header(header::COOKIE, "name=ann")
+                .body(Body::empty())
+                .unwrap();
+            let res = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{how}, {coding}");
+            assert_eq!(res.headers()[header::ETAG], "\"v1\"", "{how}, {coding}");
+            assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{how}, {coding}");
+            let error = res.into_body().collect().await.expect_err("the body's error must reach its reader");
+            assert_eq!(error.to_string(), "cut off", "{how}, {coding}");
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
