@@ -131,6 +131,17 @@ test("server deployment descriptions match the refreshed production runtimes", (
   }
 });
 
+test("both Laravel recipes pin the PHP 8.6 base and install mbstring", () => {
+  const base = "dunglas/frankenphp:1.14.0-php8.6-trixie@sha256:36b5ff13ee2be31da01b095c2bdcd348040aed1b638148f4ca1ca97ff1ab927b";
+  for (const suite of ["fullstack", "live"]) {
+    const recipe = readFileSync(new URL(`../${suite}/apps/laravel/Dockerfile`, import.meta.url), "utf8");
+    const lines = recipe.split(/\r?\n/);
+    assert.equal(lines.find((line) => line.startsWith("FROM ")), `FROM ${base} AS tools`, suite);
+    const install = lines.find((line) => line.startsWith("RUN install-php-extensions "));
+    assert.ok(install?.trim().split(/\s+/).includes("mbstring"), `${suite}: install mbstring`);
+  }
+});
+
 test("native profile facts and pending alternatives are concrete and group-scoped", () => {
   assert.match(manifest("localized-marketplace", "django").configuration.server, /Granian WSGI/);
   assert.deepEqual(manifest("localized-marketplace", "django").configuration.builds.app.args, { PROFILE: "matched" });
