@@ -522,7 +522,8 @@ Bounds with a step stay off an end by starting a step inside it: above 0 in tent
 If the minimum has more decimal places, `Bounds::input_value` can show the same stored value
 at a point on that finer grid, using fixed decimal notation. If the bounds or the point need
 more precision than native decimal validation retains, it uses the ordinary step formatting,
-which may round the displayed value or leave it off the grid.
+which may round the displayed value or leave it off the grid. Browsers can disagree on whether
+a finely spaced value is valid even when the server reads it on a step.
 Integers cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the

@@ -7758,9 +7758,12 @@ rules something out.
     and distance from the minimum to fit 18 digits. Chromium and WebKit truncate long fixed
     hints and can block a longer equivalent exponent spelling: with `min=1e-19`, `step=1e-18`,
     they accept `0.009007199254740991` but block `90071992547409911e-19`, which reads as the
-    same `f64`. Firefox refuses both for this grid. When the drawn bounds or a point need more
-    precision, keep the ordinary step formatting, which may round the display or leave it off
-    the grid. Standalone `Entry` attributes keep their formatting.
+    same `f64`. Firefox refuses both for this grid. The limit bounds what Corten synthesizes,
+    not what every browser will submit. Within it, with `min=1.0000000000000002` and `step=1`,
+    Firefox refuses both `2` and the exact grid point `2.0000000000000002`; Chromium and WebKit
+    accept both. When the drawn bounds or a point need more precision, keep the ordinary step
+    formatting, which may round the display or leave it off the grid. Standalone `Entry`
+    attributes keep their formatting.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.

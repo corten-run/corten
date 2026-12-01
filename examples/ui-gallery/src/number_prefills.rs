@@ -20,12 +20,15 @@ struct WideId;
 struct FineId;
 #[derive(Id)]
 struct PreciseId;
+#[derive(Id)]
+struct NearTwoId;
 
 const MEASURE: Bounds<f64> = Bounds::new(0.5, 10.0).step(1.0);
 const GAUGE: Bounds<f32> = Bounds::new(0.025, 2e6).step(0.12);
 const WIDE: Bounds<f64> = Bounds::new(-5e-19, 2.0).step(1e-11);
 const FINE: Bounds<f64> = Bounds::new(1e-18, 2.0).step(1e-17);
 const PRECISE: Bounds<f64> = Bounds::new(1e-19, 2.0).step(1e-18);
+const NEAR_TWO: Bounds<f64> = Bounds::new(1.0000000000000002, 10.0).step(1.0);
 const MEASURE_VALUE: f64 = 1.5;
 const GAUGE_VALUE: f32 = 1_000_000.0 + 0.125;
 const WIDE_VALUE: f64 = 1.0;
@@ -42,6 +45,7 @@ pub(super) async fn page(req: Req) -> HtmlResult {
         value: 0.009007199254740991.into(),
         ..Number::new(PreciseId, f.wide, PRECISE, "Lower precise", "Raise precise")
     };
+    let near_two = Number { value: 2.0.into(), ..Number::new(NearTwoId, f.wide, NEAR_TWO, "Lower near two", "Raise near two") };
     req.page(html! {
         <!DOCTYPE html>
         <html lang="en">
@@ -64,6 +68,8 @@ pub(super) async fn page(req: Req) -> HtmlResult {
                     </form>
                     <label for={PreciseId}>"Precise grid"</label>
                     <NumberField field={&precise} />
+                    <label for={NearTwoId}>"Near two"</label>
+                    <NumberField field={&near_two} />
                 </main>
             </body>
         </html>
