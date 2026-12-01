@@ -62,7 +62,10 @@ export async function withoutJs(browser, signsIn) {
   // (#1264). Followed only when shown, so a link that is not fails the checks, not the run.
   const plainLink = await plain.isVisible("#picks a");
   check("without JavaScript a slow part's placeholder is a link, not a line that waits", !(await plain.isVisible("#picks span")) && plainLink);
-  if (plainLink) await Promise.all([plain.waitForNavigation({ timeout: 5000 }), plain.click("#picks a", { timeout: 3000 })]).catch(() => {});
+  if (plainLink) {
+    await plain.locator("#picks a").describe("the slow part's link without JavaScript").click({ noWaitAfter: true, timeout: 10_000 });
+    await plain.waitForURL(new URL("/?picks=true", base).href, { waitUntil: "domcontentloaded", timeout: 10_000 });
+  }
   check(
     "the page it links to has the slow part read in",
     new URL(plain.url()).search === "?picks=true" && (await plain.$$("ul#picks li")).length === 2 && (await plain.$("template[data-corten-read-now]")) === null,
