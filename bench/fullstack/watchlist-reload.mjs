@@ -13,7 +13,10 @@ if (!/^\d{1,5}$/.test(portArg ?? "") || Number(portArg) < 1 || Number(portArg) >
 }
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const git = (...argv) => execFileSync("git", argv, { cwd: root, encoding: "utf8", timeout: 5000 }).trim();
+/** @param {string[]} argv @param {Buffer} [input] */
+const gitOutput = (argv, input) =>
+  execFileSync("git", argv, { cwd: root, encoding: "utf8", timeout: 5000, input }).trim();
+const git = (...argv) => gitOutput(argv);
 // Require a linked checkout, not the operator's primary checkout.
 if (realpathSync(git("rev-parse", "--show-toplevel")) !== realpathSync(root) ||
     git("rev-parse", "--path-format=absolute", "--git-dir") ===
@@ -26,9 +29,13 @@ const lock = join(dirname(file), ".watchlist-reload");
 
 const receipt = await withProbeLock(lock, async () => {
   const commit = git("rev-parse", "HEAD");
-  git("diff", "--quiet", commit, "--", relative);
   if (!lstatSync(file).isFile()) throw new Error("The Watchlist source must be a regular file");
   const original = readFileSync(file);
+  // Check the bytes we will edit, not an earlier read of the worktree. Git applies the path's
+  // clean conversions (including checkout line endings) before comparing with the committed blob.
+  if (gitOutput(["hash-object", `--path=${relative}`, "--stdin"], original) !== git("rev-parse", `${commit}:${relative}`)) {
+    throw new Error("The captured Watchlist source differs from the committed source");
+  }
   const heading = "Watchlist";
   const sampleHeading = probeHeadings(heading);
   const line = `<h1>"${heading}"</h1>`;
@@ -49,18 +56,12 @@ const receipt = await withProbeLock(lock, async () => {
       const stream = watchDevStream(page, `${url}corten/dev`, timeoutMs);
       const initial = await page.goto(url, { timeout: timeoutMs });
       if (initial?.status() !== 200 || page.url() !== url) throw new Error("The original Watchlist page did not load");
-      await stream.ready(0, heading, sampleHeading(1));
+      await stream.readyInitial(heading, sampleHeading(1));
       let before = heading;
       for (let run = 1; run <= Number(runsArg); run += 1) {
         const after = sampleHeading(run);
         const bytes = Buffer.from(parts.join(`<h1>"${after}"</h1>`), "utf8");
-        let generation = 0;
-        const elapsedMs = await observeSave(page, { before, after, timeoutMs, save() {
-          generation = stream.beforeSave();
-          save(bytes);
-        } });
-        // Readiness is not included in either save's observed time.
-        await stream.ready(generation, after, before);
+        const elapsedMs = await observeSave(page, { before, after, timeoutMs, stream, save: () => save(bytes) });
         result.push(elapsedMs);
         before = after;
       }

@@ -2797,7 +2797,8 @@ edits and a second probe in the same checkout. The lock does not stop a separate
 the last comparison and the replacement are not atomic with respect to an unrelated write.
 
 Ctrl+C or abrupt process termination can leave the edited source and `.watchlist-reload` lock.
-Stop the dev server and confirm no probe is running before inspecting the checkout. Check
+A reported restore error can leave the edit even when the lock is gone. After any failed run,
+stop the dev server, confirm no probe is running, and check
 `git diff -- examples/watchlist/src/home.rs` and the worktree's other changes. If nothing else
 needs to be kept, discard the disposable checkout and start with a fresh one. Do not remove a
 lock to bypass a probe that might still be running.

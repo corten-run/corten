@@ -79,52 +79,91 @@ test("a stalled browser preflight cannot hold source cleanup open", { timeout: 1
   }), /original visible heading/);
 });
 
-test("only the document with the edited heading can prove post-save readiness", { timeout: 1000 }, async () => {
+function fakeDevPage() {
   const url = "http://127.0.0.1/corten/dev";
   const frame = {};
   const events = new EventEmitter();
+  const wait = (event, matches) => new Promise((resolve) => {
+    const accept = (value) => {
+      if (matches(value)) { events.off(event, accept); resolve(value); }
+    };
+    events.on(event, accept);
+  });
   const page = Object.assign(events, fakePage(async () => {}), {
     mainFrame: () => frame,
-    waitForResponse: (matches) => new Promise((resolve) => {
-      const accept = (response) => {
-        if (matches(response)) { events.off("response", accept); resolve(response); }
-      };
-      events.on("response", accept);
-    }),
+    waitForEvent: (event, { predicate }) => wait(event, predicate),
+    waitForResponse: (matches) => wait("response", matches),
   });
   const navigate = () => events.emit("framenavigated", frame);
-  const requestStream = () => {
-    const request = { url: () => url, frame: () => frame };
+  const requestStream = (type = "eventsource") => {
+    const request = { url: () => url, frame: () => frame, resourceType: () => type };
     events.emit("request", request);
-    return () => events.emit("response", {
-      request: () => request, status: () => 200, headers: () => ({ "content-type": "text/event-stream" }),
-    });
+    return {
+      open: () => events.emit("response", {
+        request: () => request, status: () => 200, headers: () => ({ "content-type": "text/event-stream" }),
+      }),
+      end: (event) => events.emit(event, request),
+    };
   };
-  const stream = watchDevStream(page, url, 20);
+  return { page, navigate, requestStream, stream: watchDevStream(page, url, 40) };
+}
+
+test("only the document with the edited heading can prove post-save readiness", { timeout: 1000 }, async () => {
+  const { page, navigate, requestStream, stream } = fakeDevPage();
   navigate();
-  requestStream()();
+  requestStream().open();
   // A stale heading can still be present at initial navigation while restoration builds.
   const restored = Promise.withResolvers();
   page.locator = () => ({ filter: () => ({ waitFor: () => restored.promise }) });
-  const initial = stream.ready(0, "Old", "New");
+  const initial = stream.readyInitial("Old", "New");
   navigate();
-  requestStream()();
+  requestStream().open();
   restored.resolve();
   await initial;
   page.locator = fakePage(async () => {}).locator;
   // The source restore from a preceding run can reload and subscribe during preflight.
   navigate();
-  requestStream()();
+  requestStream().open();
   const reconnectFromOld = requestStream();
   const savedAt = stream.beforeSave();
   assert.equal(savedAt, 3);
   navigate();
-  reconnectFromOld();
-  await assert.rejects(stream.ready(savedAt, "New", "Old"), /replacement document did not subscribe/);
-  requestStream()();
-  await stream.ready(savedAt, "New", "Old");
-  page.locator = () => ({ filter: () => ({ waitFor: async () => { navigate(); requestStream()(); } }) });
-  await assert.rejects(stream.ready(savedAt, "New", "Old"), /document changed/);
+  reconnectFromOld.open();
+  const document = await stream.visibleAfter(savedAt, { waitFor: async () => {} }, 100);
+  await assert.rejects(stream.ready(document), /replacement document did not subscribe/);
+  requestStream().open();
+  await stream.ready(document);
+  navigate();
+  requestStream().open();
+  await assert.rejects(stream.ready(document), /document changed/);
+});
+
+test("readiness requires an open EventSource, not SSE headers on a fetch", { timeout: 1000 }, async () => {
+  const { navigate, requestStream, stream } = fakeDevPage();
+  navigate();
+  requestStream("fetch").open();
+  assert.throws(() => stream.beforeSave(), /no open dev event stream/);
+  for (const end of ["requestfinished", "requestfailed"]) {
+    const source = requestStream();
+    source.open();
+    assert.equal(stream.beforeSave(), 1);
+    source.end(end);
+    assert.throws(() => stream.beforeSave(), /no open dev event stream/);
+  }
+});
+
+test("a same-document heading update cannot start the clock result before a reload", { timeout: 1000 }, async () => {
+  const { page, navigate, requestStream, stream } = fakeDevPage();
+  navigate();
+  requestStream().open();
+  await assert.rejects(observeSave(page, { before: "Old", after: "New", timeoutMs: 20, stream, save() {} }),
+    /save did not replace the dev document/);
+  let ms = 0;
+  const result = await observeSave(page, { before: "Old", after: "New", timeoutMs: 2000, stream, save() {
+    ms = 12; // The stand-in's locator accepts immediately, even before a navigation.
+    queueMicrotask(() => { ms = 1000; navigate(); requestStream().open(); });
+  } }, () => ms);
+  assert.equal(result, 1000);
 });
 
 test("visibility after the observation deadline does not yield a sample", async () => {

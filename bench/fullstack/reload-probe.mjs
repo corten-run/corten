@@ -90,24 +90,47 @@ function waitVisible(subject, timeoutMs, message) {
 
 /** @param {import('@playwright/test').Page} page @param {string} url @param {number} timeoutMs */
 export function watchDevStream(page, url, timeoutMs) {
-  let generation = 0, subscribed = 0;
+  let generation = 0;
   const requests = new WeakMap();
+  const subscribed = new Map();
   page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) generation += 1; });
   page.on("request", (request) => {
-    if (request.url() === url && request.frame() === page.mainFrame()) requests.set(request, generation);
+    if (request.url() === url && request.resourceType() === "eventsource" && request.frame() === page.mainFrame()) {
+      requests.set(request, generation);
+    }
   });
   const responseGeneration = (/** @type {import('@playwright/test').Response} */ response) =>
-    response.status() === 200 && response.headers()["content-type"]?.startsWith("text/event-stream") === true
+    response.status() === 200 && /^text\/event-stream(?:\s*;|$)/i.test(response.headers()["content-type"] ?? "")
       ? requests.get(response.request()) : undefined;
-  page.on("response", (response) => { subscribed = Math.max(subscribed, responseGeneration(response) ?? 0); });
+  page.on("response", (response) => {
+    const active = responseGeneration(response);
+    if (active !== undefined) subscribed.set(response.request(), active);
+  });
+  const closed = (/** @type {import('@playwright/test').Request} */ request) => {
+    requests.delete(request);
+    subscribed.delete(request);
+  };
+  page.on("requestfinished", closed);
+  page.on("requestfailed", closed);
+  const isSubscribed = (/** @type {number} */ expected) => expected !== 0 && [...subscribed.values()].includes(expected);
+  const requireCurrent = (/** @type {number} */ expected) => {
+    if (generation !== expected) throw new Error("The document changed during the dev reload check");
+  };
+  async function ready(/** @type {number} */ expected, budget = timeoutMs) {
+    requireCurrent(expected);
+    if (!isSubscribed(expected)) {
+      await bounded(() => page.waitForResponse((response) => responseGeneration(response) === expected,
+        { timeout: budget }), budget, "The replacement document did not subscribe to dev reloads");
+    }
+    requireCurrent(expected);
+    if (!isSubscribed(expected)) throw new Error("The dev event stream closed before the document was ready");
+  }
   return {
     beforeSave() {
-      if (generation === 0 || generation !== subscribed) throw new Error("The current document has not subscribed to dev reloads");
+      if (!isSubscribed(generation)) throw new Error("The current document has no open dev event stream");
       return generation;
     },
-    // Select the document only after the visible change. Recheck the heading after its own
-    // subscription, while still in that generation; an unrelated navigation proves nothing.
-    async ready(/** @type {number} */ previous, /** @type {string} */ present, /** @type {string} */ absent) {
+    async readyInitial(/** @type {string} */ present, /** @type {string} */ absent) {
       const deadline = performance.now() + timeoutMs;
       const remaining = () => {
         const ms = Math.ceil(deadline - performance.now());
@@ -118,16 +141,28 @@ export function watchDevStream(page, url, timeoutMs) {
       // The preceding invocation may still be rebuilding the original source on startup.
       await waitVisible(document, remaining(), "The expected heading did not become visible for dev readiness");
       const expected = generation;
-      if (expected <= previous) throw new Error("The save did not replace the dev document");
-      if (subscribed !== expected) {
-        const budget = remaining();
-        await bounded(() => page.waitForResponse((response) => responseGeneration(response) === expected,
-          { timeout: budget }), budget, "The replacement document did not subscribe to dev reloads");
-      }
+      if (!expected) throw new Error("The probe did not observe the initial document load");
+      await ready(expected, remaining());
       await waitVisible(document, remaining(), "The subscribed document did not show the expected heading");
       remaining();
-      if (generation !== expected) throw new Error("The document changed while checking its dev subscription");
+      requireCurrent(expected);
     },
+    async visibleAfter(/** @type {number} */ previous, /** @type {import('@playwright/test').Locator} */ document,
+        /** @type {number} */ budget) {
+      const deadline = performance.now() + budget;
+      if (generation <= previous) {
+        await bounded(() => page.waitForEvent("framenavigated", {
+          predicate: (frame) => frame === page.mainFrame() && generation > previous, timeout: budget,
+        }), budget, "The save did not replace the dev document");
+      }
+      const expected = generation;
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) throw new Error("The replacement document missed the visibility deadline");
+      await waitVisible(document, remaining, "The edit did not replace the heading before the deadline");
+      requireCurrent(expected);
+      return expected;
+    },
+    ready,
   };
 }
 
@@ -136,25 +171,31 @@ export function watchDevStream(page, url, timeoutMs) {
  * observation, including the write and Playwright's visibility polling, not a paint timestamp.
  * The caller owns a disposable source tree and supplies a synchronous save of a unique heading.
  * @param {import('@playwright/test').Page} page
- * @param {{before: string, after: string, save: () => void, timeoutMs: number}} edit
+ * @param {{before: string, after: string, save: () => void, timeoutMs: number, stream?: ReturnType<typeof watchDevStream>}} edit
  * @param {() => number} now
  */
-export async function observeSave(page, { before, after, save, timeoutMs }, now = () => performance.now()) {
+export async function observeSave(page, { before, after, save, timeoutMs, stream }, now = () => performance.now()) {
   if (!before || !after || before === after || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("Save observation needs two distinct headings and a positive timeout");
   }
   await waitVisible(documentWith(page, before, after), timeoutMs, "Expected only the original visible heading before the save");
   const url = page.url();
+  const previous = stream?.beforeSave() ?? 0;
 
   const start = now();
   save();
   const remaining = timeoutMs - (now() - start);
   if (remaining <= 0) throw new Error("Save observation deadline expired during the write");
-  await waitVisible(documentWith(page, after, before), remaining, "The edit did not replace the heading before the deadline");
+  const document = documentWith(page, after, before);
+  let changed = 0;
+  if (stream) changed = await stream.visibleAfter(previous, document, remaining);
+  else await waitVisible(document, remaining, "The edit did not replace the heading before the deadline");
   const elapsedMs = now() - start;
   if (elapsedMs >= timeoutMs) throw new Error("Save observation deadline expired before visibility was recorded");
   if (page.url() !== url) {
     throw new Error("The edit did not replace the heading on the original page");
   }
+  // Readiness is outside the measured interval, but must belong to the same document.
+  if (stream) await stream.ready(changed);
   return elapsedMs;
 }
