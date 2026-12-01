@@ -1,0 +1,1 @@
+- The benchmark guide explains what its challenger lists mean and which comparisons they leave out. [#1856 Challenger selection rests on one survey's share, so it misses what downloads, growth and stars show: TanStack Start out-downloads Astro, SvelteKit and Nuxt and is not in the 2026 Stack Overflow table](https://github.com/corten-run/corten/issues/1856).
