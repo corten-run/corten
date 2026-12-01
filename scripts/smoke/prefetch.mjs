@@ -7,12 +7,13 @@ export async function abandonedPrefetch(browser, before = true) {
   const replacement = Promise.withResolvers();
   try {
     if (before) await page.addInitScript(() => {
-      if (!("NavigationPrecommitController" in window)) return;
-      window.navigation.addEventListener("navigate", (raw) => {
+      const navigation = window.navigation;
+      if (!navigation || !("NavigationPrecommitController" in window)) return;
+      navigation.addEventListener("navigate", (raw) => {
         const event = /** @type {NavigateEvent} */ (raw);
         if (new URL(event.destination.url).search !== "?superseded-prefetch") return;
         event.intercept({ precommitHandler: () => {
-          const { committed, finished } = window.navigation.navigate("/news?replaced-prefetch");
+          const { committed, finished } = navigation.navigate("/news?replaced-prefetch");
           committed.catch(() => {});
           finished.catch(() => {});
         } });

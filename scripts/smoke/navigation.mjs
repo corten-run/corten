@@ -280,8 +280,9 @@ export async function guardedNavigation(page, browser, bug) {
   // /account is guarded (Area::guard): signed out, a navigation there follows the redirect to the
   // watchlist, where the sign-in button is.
   await page.addInitScript(() => {
-    if (location.pathname !== "/news" || !("NavigationPrecommitController" in window)) return;
-    window.navigation.addEventListener("navigate", (event) => {
+    const navigation = window.navigation;
+    if (location.pathname !== "/news" || !navigation || !("NavigationPrecommitController" in window)) return;
+    navigation.addEventListener("navigate", (event) => {
       if (new URL(/** @type {NavigateEvent} */ (event).destination.url).pathname !== "/account") return;
       const signal = /** @type {NavigateEvent} */ (event).signal;
       const active = new Set();
