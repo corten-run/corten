@@ -879,7 +879,7 @@ test("an inconsistent memory pair rereads only peak in the same census", async (
   assert.equal((await f.finish()).status, "verified");
 });
 
-for (const failure of ["still low", "missing", "malformed", "replaced before", "replaced during", "vanished", "expired"]) {
+for (const failure of ["still low", "missing", "malformed", "replaced before", "replaced during", "vanished", "expired before", "expired during"]) {
   test(`a memory peak reread refuses when ${failure}`, async (t) => {
     const f = await fixture(t), group = `/sys/fs/cgroup${f.scope}`, samples = f.samples().length;
     let peaks = 0, inode = 1;
@@ -895,17 +895,21 @@ for (const failure of ["still low", "missing", "malformed", "replaced before", "
       if (path !== group + "/memory.peak") return;
       if (++peaks === 1) {
         if (failure === "replaced before") inode++;
-        if (failure === "expired") f.clock += 1000;
+        if (failure === "expired before") f.clock += 1000;
         return "9\n";
       }
       if (failure === "missing") throw missing();
       if (failure === "replaced during") inode++;
       if (failure === "vanished") inode = 0;
+      if (failure === "expired during") {
+        // Advance only the monotonic clock so wall-clock continuity cannot mask a missing post-read check.
+        f.clock += 1000; f.wallOffset -= 1000;
+      }
       return failure === "malformed" ? "not a count\n" : failure === "still low" ? "8\n" : "20\n";
     };
     await f.tick();
     assert.equal(f.samples().length, samples);
-    assert.equal(peaks, ["replaced before", "expired"].includes(failure) ? 1 : 2);
+    assert.equal(peaks, ["replaced before", "expired before"].includes(failure) ? 1 : 2);
     inode = 1;
     assert.equal((await f.finish()).status, "blocked");
     assert.equal(f.terminal.observerFailures.count, 1);
