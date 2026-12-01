@@ -642,6 +642,10 @@ without all matching dispatch hops. Retained HTTP frame commits and parsed
 document identities must reconcile with completed document Network receipts;
 deleting the entire main Network stream cannot turn those observations into an
 empty-set success. This reconciles existing observations, not new coverage flags.
+For a Corten JS same-document route, the peer check may reuse the live result of
+`reconcileNativeNetwork` for this exact journal to bind the parser read to its
+original completed Document. The action's HTML Fetch is not a Document receipt.
+A serialized result cannot supply that binding.
 Neither leaf proves retired DOM/event probes or relaxes strict browser capture.
 
 ## Core composition

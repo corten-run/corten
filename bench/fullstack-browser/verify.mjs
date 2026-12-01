@@ -1059,9 +1059,10 @@ async function validateNativeV2(input) {
       const windows = execution.processWindows.filter((w) => w.app === app && w.case === cell.case), j = e.platformLifecycle;
       if (windows.length !== 1 || !finite(e.clock?.timeOrigin) || !j || Math.floor(e.clock.timeOrigin + j.boundaries.startedAt) < windows[0].startedAt
         || Math.ceil(e.clock.timeOrigin + j.boundaries.endedAt) > windows[0].endedAt + 1) block("native-case-process-window-unbound");
-      const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers); proof.lifetimes.set(`${app}/${cell.case}`, { workers, peer });
+      const network = reconcileNativeNetwork(e);
+      const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers, network); proof.lifetimes.set(`${app}/${cell.case}`, { workers, peer });
       if (workers.status !== "verified" || peer.status !== "verified") block("native-worker-or-peer-proof-missing");
-      if (reconcileNativeNetwork(e).outcome !== "reconciled") { proof.responses = false; block("native-semantic-network-proof-missing"); }
+      if (network.outcome !== "reconciled") { proof.responses = false; block("native-semantic-network-proof-missing"); }
       for (const [r, phase, role] of readbackEntries(e)) {
         if (!r?.responseEvidence) { proof.readbacks = false; block("independent-readback-response-missing"); continue; }
         need(!readIds.has(r.requestId), "Reused independent native read identity"); readIds.add(r.requestId);

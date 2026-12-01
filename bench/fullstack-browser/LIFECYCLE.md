@@ -94,8 +94,9 @@ Missing whole network streams, missing committed loaders and deleted asset respo
 unknown coverage, not proof of no work. Page/Network enable receipts are required as well as
 the declared coverage flags. The Chromium apparatus tests exercise these deletions against
 actual journals and keep intact native redirect/parser/preload cases positive.
-Reconciliation is bidirectional: every completed HTTP document and parser inventory also
-needs its unique matching native commit. Empty commit streams cannot classify no-JS work.
+Reconciliation is bidirectional: every completed HTTP document needs its unique native commit
+and its own parser URL inventory. A parser read at a changed address within the same Document
+must instead meet the JS route check below. Empty commit streams cannot classify no-JS work.
 A redirect continuation requires its preceding dispatch under the same request/frame/loader/
 resource identity and the actual CDP `redirectResponse` URL hash, public path/scheme and status.
 The hash binds the complete URL without retaining its query or headers. URL equality alone
@@ -174,6 +175,27 @@ ordinary resource observations and its framework's native request transport. The
 binds each replacement to its native document request, matched context destruction,
 replacement loader, and terminal unique-context probe. It uses strict JS request
 reconciliation, not the no-JS parser or disabled-preload exceptions.
+
+### Corten same-document routes
+
+Corten's contents link, filter and sort GET forms, and show-all link can fetch HTML and
+update the live address without a Chromium Document navigation. The parser inventory keeps
+the original Document's dispatch, commit and inventory. A changed live address needs one
+completed same-origin native HTML GET from the previous observed address in the same frame,
+loader and continuously live default context. The complete URL digests include the query.
+The Fetch keeps its own type and bounded body receipt; it never replaces the DOM's original
+Document response reference. Native retirement uses this check only for parser coverage.
+The Browser ledger independently binds that Fetch to the named action, expected public query,
+DOM checkpoint and matching final browser response. Missing, duplicate, late or unrelated
+route evidence refuses. Script-disabled actions and actual replacements still need native Documents.
+The JS peer check reuses those action-bound matches only for that exact journal, including
+its original completed Documents. It still checks workers, sockets, streams and unfinished
+requests independently. A saved match or a match from another journal is not proof.
+
+Read-only r163 evidence at measured source `6bb99172405e13fead92709ad4ceb729dd4babe3`
+showed these four reads in each of 12 Corten JS cells. This is evidence for the route check,
+not a new measurement or qualification of r163. Resource ownership, live landing, peer,
+upstream and cleanup requirements are unchanged.
 
 When the actual cleanup link replaces the document, landing work must settle within the
 cleanup deadline and before terminal observation. This variant supports the landing document
