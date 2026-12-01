@@ -148,7 +148,7 @@ function step(input, by, wide) {
   } catch {
     return false; // step="any" has no step
   }
-  return commit(input, before);
+  return stepped(input, before);
 }
 
 /** @param {HTMLInputElement} input @param {string} value @param {boolean} wide */
@@ -160,7 +160,10 @@ function set(input, value, wide) {
     if (bound !== undefined) return selectWhole(input, before, whole(before), bound);
   }
   input.value = value;
-  commit(input, before);
+  if (input.value !== "" && input.step !== "any") {
+    input.value = Number(input.value).toFixed((input.step.split(".")[1] ?? "").length);
+  }
+  changed(input, before);
 }
 
 /**
@@ -168,7 +171,7 @@ function set(input, value, wide) {
  * fractional grid on a whole step). When the value changed, tells the page as typing would.
  * @param {HTMLInputElement} input @param {string} before
  */
-function commit(input, before) {
+function stepped(input, before) {
   const step = input.step, value = input.value;
   const point = step.indexOf(".");
   if (value && point !== -1 && !/e/i.test(value) && !/e/i.test(step)) {

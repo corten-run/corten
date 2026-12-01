@@ -38,9 +38,9 @@ holding the text the form sent, so a refused entry is shown back as typed, read 
 `t.parse_money(&input.price, USD)` in the page's locale into `Minor` units ([Views](views.md)).
 ui-gallery's listing has both.
 
-Step controls pad ordinary decimals with trailing zeroes without rounding away
-digits. For example, from a minimum of 0.5 with a step of 1, the increase button
-keeps the browser's 1.5 instead of rounding it to 2.
+The step buttons and Page Up and Down can add trailing zeroes, but do not round
+away digits. For example, from a minimum of 0.5 with a step of 1, the increase
+button keeps the browser's 1.5 instead of rounding it to 2.
 
 For an integer field, End goes to the last whole step from the minimum. On an integer
 grid whose step or either endpoint falls outside JavaScript's safe integer range,
