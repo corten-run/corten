@@ -1056,13 +1056,11 @@ pub enum Failure {
     WrongMethod,
     /// A route has this URL, and no route in the app has a handler for this method (`PROPFIND`,
     /// `QUERY`, or `PUT` in an app that routes none), nor takes every method (`any`): the router's
-    /// 501, with no `Allow` (RFC 9110 9.1). Only the router's is this, and only while its body is
-    /// still empty with a size known to be zero and a middleware has not turned it into another
-    /// status. A middleware's body that is not plain text is kept as written; a plain-text one is
-    /// [`Failure::Rejected`] with status 501, as a handler's plain-text `501` is; an empty body
-    /// of unknown size (a wrapping or streaming middleware) is sent as a bare 501 with no error
-    /// page. A `501` a handler or a middleware answers (`Error::status(NOT_IMPLEMENTED)`, or the
-    /// bare status) is [`Failure::Failed`].
+    /// 501, with no `Allow` (RFC 9110 9.1). Only the router's is this, and only while the body has
+    /// ended with a size known to be zero and a middleware has not changed the status. Unencoded
+    /// plain text held in memory is [`Failure::Rejected`] with status 501; other bodies, including
+    /// streams whose size is unknown or that have not ended, are kept as written. An otherwise
+    /// empty `501` a handler or middleware answers is [`Failure::Failed`].
     UnknownMethod,
     /// A write another site sent (403), refused before anything else ran.
     CrossSite,
@@ -4354,13 +4352,14 @@ fn no_assets(path: &'static str) -> crate::assets::AssetUrl<'static> {
 /// handler's own (a refusal, a failure no handler answered) is never shared, by the app's cache
 /// rule or another app's that relays it inline. A plain-text failure a browser gets the error page
 /// for (an extractor's rejection is marked where it was made) is only that: a handler's own is
-/// its answer.
+/// its answer. A 416's `Content-Range` describes the selected representation, not the error body.
 fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Response {
     marks.put(&mut res);
     if kept.is_empty() {
         return res;
     }
     use http::header::Entry;
+    let range_refusal = res.status() == StatusCode::RANGE_NOT_SATISFIABLE;
     let headers = res.headers_mut();
     if !marks.no_store && kept.get_all(header::CACHE_CONTROL).iter().any(|line| crate::cache::mentions_no_store(line.as_bytes()))
     {
@@ -4380,14 +4379,14 @@ fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Re
                     | header::CONTENT_ENCODING
                     | header::CONTENT_LANGUAGE
                     | header::CONTENT_DISPOSITION
-                    | header::CONTENT_RANGE
                     | header::TRANSFER_ENCODING
                     | header::TRAILER
                     | header::ETAG
                     | header::LAST_MODIFIED
                     | header::CACHE_CONTROL
                     | header::VARY
-            ) || matches!(key.as_str(), "content-digest" | "repr-digest")
+            ) || (key == header::CONTENT_RANGE && !range_refusal)
+                || matches!(key.as_str(), "content-digest" | "repr-digest")
                 || key.as_str().starts_with("corten-");
             if !replaced {
                 if let Entry::Vacant(entry) = headers.entry(key) {

@@ -451,6 +451,30 @@ async fn page_failure_media_type_uses_the_whole_type_without_case() {
 }
 
 #[tokio::test]
+async fn error_page_keeps_the_resource_length_in_a_416_response() {
+    for status in [StatusCode::RANGE_NOT_SATISFIABLE, StatusCode::BAD_REQUEST] {
+        let routes = Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .status(status)
+                    .header("content-type", "Text/Plain")
+                    .header("content-range", "bytes */1234")
+                    .body(Body::from("invalid range"))
+                    .unwrap()
+            }),
+        );
+        let (actual, headers, _) = call_with(app(routes, None), "GET", "/", None, Some("text/html")).await;
+        assert_eq!(actual, status);
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+        assert_eq!(
+            headers.get("content-range").map(|v| v.to_str().unwrap()),
+            (status == StatusCode::RANGE_NOT_SATISFIABLE).then_some("bytes */1234")
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_extractor_rejection_gets_the_error_page_in_a_browser_and_its_text_in_dev() {
     let routes = || Table::new().route("/n/{n}", get(|Num(n): Num<u32>| async move { n.to_string() }));
     let html = Some("text/html,application/xhtml+xml");
