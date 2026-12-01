@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -564,10 +564,14 @@ test("Catalog jobs whose replay parses bindings install the bench package's clas
 });
 
 function parityEntries(app) {
-  return [...new Set(workflow.jobs.parity.steps.flatMap(({ if: condition, run }) => {
+  return [...new Set(workflow.jobs.parity.steps.flatMap(({ if: condition, run, "working-directory": directory }) => {
     if (!run) return [];
     const command = run.replaceAll("${{ matrix.app }}", app);
-    const entries = [...command.matchAll(/(?:^|\s)(bench\/[^\s]+\.mjs)(?=\s|$)/g)].map(([, path]) => path);
+    const entries = directory
+      ? [...command.matchAll(/^[ \t]*node[ \t]+([^\r\n]*)/gm)].flatMap(([, args]) =>
+        [...args.matchAll(/(?:^|\s)([\w./-]+\.mjs)(?=\s|$)/g)]
+          .map(([, path]) => posix.join(directory.replaceAll("${{ matrix.app }}", app), path)))
+      : [...command.matchAll(/(?:^|\s)(bench\/[^\s]+\.mjs)(?=\s|$)/g)].map(([, path]) => path);
     if (!entries.length || !condition) return entries;
     // A diagnostic that also runs after an earlier step failed: its app selection is the same.
     const selection = /^always\(\) && (matrix\.app == '[^']+') && \((?:steps\.[\w-]+\.outcome == '(?:success|failure)'(?: \|\| )?)+\)$/.exec(condition)?.[1] ?? condition;
@@ -580,6 +584,8 @@ function parityEntries(app) {
 }
 
 test("every local module used by Catalog parity selects each consuming matrix app", async () => {
+  assert.ok(parityEntries("nextjs").includes("bench/fullstack/apps/nextjs/production.test.mjs"),
+    "trace the app-relative test that imports the Browser DOM verifier");
   const missing = [];
   for (const app of allApps) {
     const entries = parityEntries(app);
