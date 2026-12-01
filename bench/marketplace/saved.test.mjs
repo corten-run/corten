@@ -338,6 +338,34 @@ test("marketplace command refusals name the role and field without printing save
   assert.ok(validateSaved(args), "unaltered receipts still replay");
 });
 
+test("later receipts refuse changed commands and entrypoints privately in both API and CLI", async (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit };
+  const summary = writeSavedFixture(folder, commit, sourceTree(commit));
+  const base = join(folder, "fixture/corten/p1-rotating-page");
+  const file = join(base, "fixed-receipt.json"), original = readFileSync(file);
+  assert.equal(JSON.parse(original).app.id, JSON.parse(readFileSync(join(base, "cold-container.json"))).id);
+  const cli = () => spawnSync(process.execPath, ["bench/marketplace/validate.mjs", folder, args.round, commit], { encoding: "utf8", timeout: 30000 });
+  const message = "invalid marketplace saved evidence: container configuration changed";
+  for (const field of ["cmd", "entrypoint"]) await t.test(field, () => {
+    const later = JSON.parse(original);
+    later.app[field] = ["/usr/local/bin/continuity-canary", "--mode=demo\nCONTINUITYSECOND"];
+    try {
+      writeFileSync(file, JSON.stringify(later));
+      const run = cli();
+      assert.equal(run.status, 1);
+      assert.equal(run.stdout, "");
+      assert.equal(run.stderr.trimEnd(), message);
+      assert.throws(() => validateSaved(args), (e) => e.code === "MARKETPLACE_EVIDENCE_INVALID"
+        && e.message === message && e.cause?.message === "container configuration changed"
+        && !/continuity-canary|CONTINUITYSECOND/.test(inspect(e, { depth: null })));
+    } finally { writeFileSync(file, original); }
+  });
+  assert.deepEqual(validateSaved(args), summary);
+  const restored = cli();
+  assert.equal(restored.status, 0); assert.equal(restored.stderr, "");
+  assert.match(restored.stdout, /raw saved evidence valid/);
+});
+
 test("the stats sampler rejects malformed terminal displays and keeps the original rows", async (t) => {
   const folder = temporary(t);
   const child = () => {

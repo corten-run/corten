@@ -539,7 +539,7 @@ function stepShell() {
       const bin = join(dir, "bin");
       mkdirSync(bin);
       writeFileSync(join(bin, "docker"), [
-        "#!/bin/sh", 'echo "docker $*" >> calls.log', 'case "$FAKE_DOCKER" in',
+        "#!/bin/sh", 'echo "docker $*" >> calls.log', 'echo preflight-canary.example', 'echo PREFLIGHTSECOND >&2', 'case "$FAKE_DOCKER" in',
         "  present) echo sha256:0123 ;;",
         '  absent) echo "Error response from daemon: No such image: cb-marketplace-react-router:latest" >&2; exit 1 ;;',
         '  error) echo "Error response from daemon: Bad Gateway" >&2; exit 1 ;;',
@@ -566,16 +566,17 @@ test("the probe step skips only an image the failed gate did not build, and fail
     ["success", "error", 0, ["node"], null],
     ["failure", "present", 0, ["docker", "node"], null],
     ["failure", "absent", 0, ["docker"], null],
-    ["failure", "error", 1, ["docker"], /exit 1\b[^]*Bad Gateway/],
-    ["failure", "hang", 1, ["docker"], /exit 124\b/],
+    ["failure", "error", 1, ["docker"], 1],
+    ["failure", "hang", 1, ["docker"], 124],
   ]) {
     const outcome = shell(docker === "hang" ? short : run, results, { gate, docker });
     const what = `gate ${gate}, image check ${docker}: ${outcome.output}`;
     assert.equal(outcome.status, status, what);
     assert.deepEqual(outcome.calls.map((call) => call.split(" ")[0]), commands, what);
     if (commands.includes("node")) assert.match(outcome.calls.at(-1), new RegExp(` ${results} .*--deadline \\d+$`), what);
-    if (preflight) assert.match(outcome.preflight ?? "", preflight, what);
+    if (preflight) assert.equal(outcome.preflight, `docker image inspect cb-marketplace-react-router: exit ${preflight} (124 is a timeout)\n`, what);
     else assert.equal(outcome.preflight, null, what);
+    assert.doesNotMatch([outcome.output, outcome.preflight].join("\n"), /preflight-canary|PREFLIGHTSECOND|Bad Gateway/);
     if (docker === "hang") assert.ok(outcome.ms < 20_000, `the stalled check ended after ${outcome.ms} ms`);
   }
 });

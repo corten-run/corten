@@ -130,7 +130,7 @@ function replay({ folder, round, commit }) {
     if (used.has(c.id)) assert.deepEqual(used.get(c.id), identity, "container identity changed");
     used.set(c.id, identity);
     const { state: ignored, ...config } = c;
-    if (configurations.has(c.id)) assert.deepEqual(configurations.get(c.id), config, "container configuration changed");
+    if (configurations.has(c.id)) same(configurations.get(c.id), config, "container configuration changed");
     configurations.set(c.id, config);
     for (const m of c.mounts.filter((m) => m.type === "volume")) {
       id(m.name);

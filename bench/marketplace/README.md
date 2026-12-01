@@ -753,7 +753,10 @@ returned that is not confirmed as the run's is never named, a failure on it is r
 message, and what survived teardown is counted rather than listed. Failed Docker calls report the
 operation and exit status when known, or a timeout/deadline, without the client's output.
 The alert probe drains failed client output into private subprocess pipes and discards it; neither
-the job log nor an uploaded file keeps it. Successful reads of an owned app's logs are unchanged.
+the job log nor an uploaded file keeps it. After a failed marketplace gate, CI uses the image
+inspection output to recognize a missing image, but records only the command and exit status
+if inspection fails for another reason. These changes do not sanitize raw probe results,
+browser diagnostics, or application logs collected successfully.
 The app and upstream join the network by its ID. Extra `--label` keys may not be the
 owner key `run.corten.marketplace.alert-probe` or a key in its dot-delimited namespace
 (`run.corten.marketplace.alert-probe.*`); other keys, even with the same literal prefix, are
