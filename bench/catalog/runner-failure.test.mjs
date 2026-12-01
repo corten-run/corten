@@ -18,7 +18,8 @@ for (const [index, mode] of ["cached", "absent", "wrong platform", "daemon error
   "app start stall", "app start held", "app logs stall", "app logs receipt unwritable", "startup logs stall twice", "app logs replaced",
   "late app create", "late app create absent", "late app create foreign name", "late app create foreign ID",
   "late app create different ID", "late app create malformed listing", "late app create stalled lookup", "late app create lookup refused",
-  "late app create transient lookup", "late app create transient lookup foreign",
+  "late app create broken name filter", "late app create broken name filter foreign", "late app create broken name filter renamed",
+  "late app create broken name filter other", "late app create broken name filter sweep failed",
   "late app create removal refused", "late app create final inventory failed"].entries()) {
   test(`runner upstream image: ${mode}`, () => run(mode, index));
 }
@@ -193,11 +194,12 @@ cp.spawn = (binary, args, options) => {
       if (name) {
         const row = info(name);
         if (name === lateName && fullId.test(args.at(-1))) {
-          if (variation === 'foreign ID' || variation === 'transient lookup foreign') {
+          if (variation === 'foreign ID' || variation === 'broken name filter foreign') {
             containers.get(name).foreign = true;
             row.Config.Labels['run.corten.catalog'] = 'foreign-owner';
           }
           if (variation === 'different ID') row.Id = 'f'.repeat(64);
+          if (variation === 'broken name filter renamed') row.Name = '/' + runId + '-other';
         }
         output = JSON.stringify([row]);
       } else { code = 1; error = 'Error: No such container: ' + args.at(-1); }
@@ -217,14 +219,17 @@ cp.spawn = (binary, args, options) => {
       const attempt = lateName && filter === 'name=^/' + lateName + '$';
       if (attempt && ++lookups === 1 && ['absent', 'foreign name', 'stalled lookup'].includes(variation))
         advance = variation === 'stalled lookup' ? 7000 : 10001;
-      if (attempt && lookups === 2 && variation.startsWith('transient lookup')) advance += 4000;
-      else if (attempt && lookups === 2 && !['absent', 'foreign name', 'stalled lookup'].includes(variation))
+      if (attempt && lookups === 2 && !['absent', 'foreign name', 'stalled lookup'].includes(variation))
         containers.set(lateName, { source: 'fixture' });
       output = [...containers.keys()].filter(name => (!filter || filter === 'name=^/' + name + '$') && (!owned || !containers.get(name).foreign))
-        .map(name => args.includes('--no-trunc') ? idOf(name) : name).join('\\n');
-      if (attempt && lookups >= 2 && variation === 'malformed listing') output += '\\nshortid';
-      if (attempt && lookups === 1 && variation.startsWith('transient lookup')) {
-        containers.set(lateName, { source: 'fixture' }); // Visible to subsequent queries, not acknowledged by this one.
+        .map(name => args.at(-1).includes('{{.Names}}') ? idOf(name) + '\\t' + name : args.includes('--no-trunc') ? idOf(name) : name).join('\\n');
+      const sweep = !filter && owned && args.at(-1).includes('{{.Names}}');
+      if (sweep && variation.startsWith('broken name filter')) advance += 4000;
+      if (sweep && variation.endsWith('sweep failed')) { code = 45; error = cleanupCanary; }
+      if (((attempt && lookups >= 2) || sweep) && variation === 'malformed listing') output += '\\nshortid';
+      if (attempt && variation.startsWith('broken name filter')) {
+        containers.set(lateName, { source: 'fixture' }); // The label inventory can see it.
+        if (variation.endsWith('other')) containers.set(runId + '-other', {});
         code = 42; error = cleanupCanary;
       }
       if (attempt && lookups === 2 && variation === 'lookup refused') {
@@ -334,13 +339,16 @@ function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, comm
     "late app create malformed listing": /inventory did not return full IDs/,
     "late app create stalled lookup": /^failed app start lookup: deadline; cleanup unconfirmed$/,
     "late app create lookup refused": /^failed app start lookup: exit 42; cleanup unconfirmed$/,
-    "late app create transient lookup": /^failed app start lookup: exit 42; cleanup unconfirmed$/,
-    "late app create transient lookup foreign": /^failed app start lookup: exit 42; cleanup unconfirmed$/,
+    "late app create broken name filter": /^failed app start lookup: exit 42; cleanup unconfirmed$/,
+    "late app create broken name filter foreign": /^failed app start lookup: exit 42; cleanup unconfirmed$/,
+    "late app create broken name filter renamed": /^failed app start lookup: exit 42; cleanup unconfirmed$/,
+    "late app create broken name filter other": /^failed app start lookup: exit 42; cleanup unconfirmed$/,
+    "late app create broken name filter sweep failed": /^failed app start lookup: exit 42; cleanup unconfirmed$/,
     "late app create removal refused": /^failed app start removal: exit 44; cleanup unconfirmed$/,
     "late app create final inventory failed": /^final container inventory: exit 43; cleanup unconfirmed$/,
   }[mode];
-  const transientOwned = mode.endsWith("transient lookup");
-  const attemptedRemoval = !failed || transientOwned || mode.endsWith("removal refused") || mode.endsWith("final inventory failed");
+  const sweepOwned = mode.endsWith("broken name filter") || mode.endsWith("other");
+  const attemptedRemoval = !failed || sweepOwned || mode.endsWith("removal refused") || mode.endsWith("final inventory failed");
   const canReuse = !failed || mode.endsWith("final inventory failed");
   if (attemptedRemoval) {
     assert.ok(removal > 0);
@@ -351,34 +359,39 @@ function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, comm
   else {
     assert.equal(api, -1, "never reuse the name of an unresolved create");
     assert.deepEqual(journal.filter(args => args[0] === "rm").map(args => args.at(-1)).sort(),
-      [idOf(`${summary.runId}-upstream`), ...(transientOwned ? [id] : mode.endsWith("removal refused") ? [id, id] : [])].sort());
+      [idOf(`${summary.runId}-upstream`), ...(sweepOwned ? [id] : mode.endsWith("removal refused") ? [id, id] : [])].sort());
     assert.equal(journal.some(args => args[0] === "logs" && args.at(-1) === id), false);
   }
   assert.ok(journal.every(args => args[0] !== "rm" || /^[0-9a-f]{64}$/.test(args.at(-1))));
   assert.equal(journal.some(args => args[0] === "inspect" && args.at(-1) === "shortid"), false);
-  if (/malformed listing|lookup refused/.test(mode))
+  if (/malformed listing|lookup refused|sweep failed/.test(mode))
     assert.equal(journal.some(args => args[0] === "inspect" && args.at(-1) === id), false);
   assert.equal(journal.some(args => args[0] === "events"), false);
   const lookups = journal.flatMap((args, i) => args[0] === "ps" && args.includes("--no-trunc") && args.includes(`name=^/${name}$`) ? [commandDeadlines[i]] : []);
   assert.ok(lookups.length && lookups.every(ms => ms > 0 && ms <= 10000));
-  if (mode.endsWith("absent") || mode.endsWith("foreign name")) assert.equal(lookups.length, 2, "one initial lookup and one final teardown lookup");
+  if (mode.endsWith("absent") || mode.endsWith("foreign name")) assert.equal(lookups.length, 1);
   if (mode.endsWith("stalled lookup")) {
-    assert.equal(lookups.length, 3);
+    assert.equal(lookups.length, 2);
     assert.ok(lookups[1] > 0 && lookups[1] <= 3000, "the second lookup gets the remaining budget only");
   }
-  if (mode.includes("transient lookup")) {
-    assert.equal(lookups.length, 2, "one failed lookup, one final teardown lookup");
+  if (mode.includes("broken name filter")) {
+    assert.equal(lookups.length, 1, "do not repeat the broken name filter");
     const inspection = journal.findIndex(args => args[0] === "inspect" && args.at(-1) === id);
     const networkRemoval = journal.findIndex(args => args[0] === "network" && args[1] === "rm");
-    assert.ok(inspection > 0 && networkRemoval > inspection, "verify the candidate before network teardown");
-    const finalLookup = journal[inspection - 1];
-    assert.ok(finalLookup.includes(`name=^/${name}$`) && finalLookup.includes(`label=run.corten.catalog=${summary.runId}`));
-    assert.ok(commandDeadlines[inspection] > 0 && commandDeadlines[inspection] <= 6000, "inspect shares the final lookup's budget");
-    if (transientOwned) {
+    const inventories = journal.flatMap((args, i) => args[0] === "ps" && args.includes(`label=run.corten.catalog=${summary.runId}`) && !args.some(a => a.startsWith("name=")) ? [i] : []);
+    assert.equal(inventories.length, 2);
+    assert.ok(inventories[0] < networkRemoval && inventories[1] > networkRemoval);
+    assert.deepEqual(journal[inventories[0]], ["ps", "-a", "--no-trunc", "--filter", `label=run.corten.catalog=${summary.runId}`, "--format", "{{.ID}}\t{{.Names}}"]);
+    if (!mode.endsWith("sweep failed")) {
+      assert.ok(inventories[0] < inspection && inspection < networkRemoval, "verify the candidate before network teardown");
+      assert.ok(commandDeadlines[inspection] > 0 && commandDeadlines[inspection] <= 6000, "inspect shares the label inventory's budget");
+    }
+    if (sweepOwned) {
       assert.ok(removal < networkRemoval);
       assert.ok(commandDeadlines[removal] > 0 && commandDeadlines[removal] <= commandDeadlines[inspection]);
-      assert.equal(summary.cleanupFailures.length, 1, "retain the initial refusal despite later cleanup");
-    } else assert.match(summary.cleanupFailures[1]?.error ?? "", /not owned by this run/);
+      assert.equal(summary.cleanupFailures.length, mode.endsWith("other") ? 2 : 1, "retain the initial refusal despite later cleanup");
+    } else assert.match(summary.cleanupFailures[1]?.error ?? "", mode.endsWith("sweep failed")
+      ? /^failed app start label inventory: exit 45; cleanup unconfirmed$/ : /not owned by this run/);
   }
   assert.ok(!JSON.stringify(summary).includes(cleanupCanary), "new cleanup failures must not publish daemon stderr");
   if (failed) assert.match(summary.cleanupFailures[0]?.error ?? "", failed);
@@ -386,7 +399,7 @@ function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, comm
   if (mode.endsWith("final inventory failed")) {
     assert.equal(existsSync(join(folder, "cleanup.json")), false, "no invented empty inventory after a failed query");
   } else {
-    const containers = /different ID|malformed listing|removal refused/.test(mode) ? [id] : [];
+    const containers = mode.endsWith("other") ? [idOf(`${summary.runId}-other`)] : /different ID|renamed|malformed listing|removal refused|sweep failed/.test(mode) ? [id] : [];
     assert.deepEqual(JSON.parse(readFileSync(join(folder, "cleanup.json"), "utf8")), { runId: summary.runId, containers, networks: [] });
     if (containers.length) assert.match(summary.cleanupFailures.at(-1).error, /owned containers remain/);
   }

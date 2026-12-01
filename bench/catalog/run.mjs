@@ -142,14 +142,30 @@ async function listedContainers(stage, call, filters) {
   if (!ids.every(id => /^[0-9a-f]{64}$/.test(id))) throw new CleanupUnconfirmed(stage, "container inventory did not return full IDs");
   return ids;
 }
-async function removeFailedStart(name, waitForCreate) {
-  const deadline = performance.now() + 10_000;
-  const cleanup = (stage, args) => {
+function cleanupWindow(deadline) {
+  return (stage, args) => {
     const timeout = Math.floor(deadline - performance.now());
     if (timeout <= 0) throw new CleanupUnconfirmed(stage, "window expired");
     return cleanupDocker(stage, args, { cleanup: true, timeout });
   };
-  const lookup = "failed app start lookup", inspectStage = "failed app start inspect";
+}
+async function removeStartId(cleanup, name, id) {
+  const stage = "failed app start inspect";
+  let inspectFailure;
+  const found = await ownedContainer(async args => {
+    try { return await cleanup(stage, args); }
+    catch (e) { inspectFailure = e; throw e; }
+  }, name, ownedByRun, { id });
+  if (!found.id) throw inspectFailure ?? new CleanupUnconfirmed(stage,
+    found.refusal === "not owned by this run" ? "not owned by this run" : "ownership not confirmed");
+  await cleanup("failed app start removal", ["rm", "-f", "-v", id]);
+}
+function recordStartCleanup(resource, e) {
+  summary.cleanupFailures.push({ resource, error: e instanceof CleanupUnconfirmed ? e.message : "failed app start: cleanup unconfirmed" });
+}
+async function removeFailedStart(name) {
+  const deadline = performance.now() + 10_000, cleanup = cleanupWindow(deadline);
+  const lookup = "failed app start lookup";
   const filters = [`name=^/${name}$`, `label=${label}=${runId}`];
   // A client can settle before its daemon-side create appears. Only the removal of a
   // confirmed ID settles this attempt; an empty inventory is not proof it cannot land.
@@ -157,34 +173,41 @@ async function removeFailedStart(name, waitForCreate) {
     const ids = await listedContainers(lookup, args => cleanup(lookup, args), filters);
     if (ids.length) {
       if (ids.length !== 1) throw new CleanupUnconfirmed(lookup, "container inventory did not return one exact candidate");
-      const [id] = ids;
-      let inspectFailure;
-      const found = await ownedContainer(async args => {
-        try { return await cleanup(inspectStage, args); }
-        catch (e) { inspectFailure = e; throw e; }
-      }, name, ownedByRun, { id });
-      if (!found.id) throw inspectFailure ?? new CleanupUnconfirmed(inspectStage,
-        found.refusal === "not owned by this run" ? "not owned by this run" : "ownership not confirmed");
-      await cleanup("failed app start removal", ["rm", "-f", "-v", id]);
-      return;
+      return removeStartId(cleanup, name, ids[0]);
     }
     const left = deadline - performance.now();
-    if (!waitForCreate || left <= 250) throw new CleanupUnconfirmed(lookup, "no owned container appeared");
+    if (left <= 250) throw new CleanupUnconfirmed(lookup, "no owned container appeared");
     await sleep(Math.min(250, left - 250));
   }
 }
+async function sweepBlockedStarts() {
+  if (![...failedStarts.values()].includes("blocked")) return;
+  const stage = "failed app start label inventory", cleanup = cleanupWindow(performance.now() + 10_000);
+  const text = await cleanup(stage, ["ps", "-a", "--no-trunc", "--filter", `label=${label}=${runId}`, "--format", "{{.ID}}\t{{.Names}}"]);
+  const candidates = new Map();
+  for (const row of text ? text.split(/\r?\n/) : []) {
+    const match = /^([0-9a-f]{64})\t(\S+)$/.exec(row);
+    if (!match) throw new CleanupUnconfirmed(stage, "invalid container inventory");
+    const [, id, name] = match;
+    if (failedStarts.get(name) !== "blocked") continue;
+    if (candidates.has(name)) throw new CleanupUnconfirmed(stage, "ambiguous container inventory");
+    candidates.set(name, id);
+  }
+  for (const [name, id] of candidates) {
+    try { await removeStartId(cleanup, name, id); }
+    catch (e) { recordStartCleanup(name, e); }
+  }
+}
 async function remove(name) {
-  const start = failedStarts.get(name);
-  if (start === "pending" || start === "blocked") {
+  if (failedStarts.get(name) === "pending") {
     try {
-      // A blocked name stays active for one fresh lookup in final teardown, never a new create.
-      await removeFailedStart(name, start === "pending");
+      await removeFailedStart(name);
       failedStarts.set(name, "removed");
-      active.delete(name);
     } catch (e) {
       failedStarts.set(name, "blocked");
-      summary.cleanupFailures.push({ resource: name, error: e instanceof CleanupUnconfirmed ? e.message : "failed app start: cleanup unconfirmed" });
+      recordStartCleanup(name, e);
     }
+    active.delete(name); // Unresolved starts go through the label sweep, never name-based teardown.
     return;
   }
   // A failed create might not have created anything. A collision is never ours to stop.
@@ -546,6 +569,9 @@ finally {
   }
   for (const name of [...active].reverse()) {
     try { await remove(name); } catch (e) { summary.cleanupFailures.push({ resource: name, error: e.message }); }
+  }
+  if (failedStarts.size) {
+    try { await sweepBlockedStarts(); } catch (e) { recordStartCleanup(runId, e); }
   }
   try {
     const found = await docker(["network", "ls", "--filter", `name=^${network}$`, "--format", "{{.ID}}"], { cleanup: true });

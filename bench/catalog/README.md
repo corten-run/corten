@@ -236,11 +236,12 @@ only after inspecting that ID and confirming the exact ID, name and run label. E
 command starts only within the window, with the remaining time as its deadline and the
 ordinary bounded stop grace. An empty search is not proof the daemon will never finish.
 If removal cannot be confirmed, the runner keeps the cleanup failure and does not reuse
-that name. Before removing the network, final teardown makes one more lookup for each
-unresolved name with a fresh 10-second budget shared by lookup, inspection and removal.
-It applies the same ID, name and run-label checks and keeps the first failure even if
-removal now succeeds. The final labelled inventory still runs separately, uses full container IDs
-after a failed start, and reports a failed query or surviving resources. The startup
+that name. If any starts remain unresolved, teardown lists containers once by run label
+before removing the network, without repeating the name filter. It considers only
+the unresolved names and shares one fresh 10-second budget across the inventory and
+all inspections and removals. It applies the same ID, name and run-label checks and keeps
+the first failure even if removal now succeeds. The final labelled inventory still runs
+separately, uses full container IDs after a failed start, and reports a failed query or surviving resources. The startup
 receipt still describes the original command and first inspection, not this later cleanup.
 The new lookup, inspection, removal and final container inventory failures record only the
 stage, a fixed reason or bounded exit status, and that cleanup is unconfirmed. They do not
