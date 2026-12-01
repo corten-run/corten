@@ -196,10 +196,10 @@ local build and behavior checks, not a new timed result.
 The standalone Phoenix item-page app moves from `ex_cldr` 2.47.5 to
 [2.47.6](https://hex.pm/api/packages/ex_cldr/releases/2.47.6). The
 [upstream patch](https://github.com/elixir-cldr/cldr/blob/v2.47.6/CHANGELOG.md)
-fixes parsing a rule-based number format with a grouping separator and allows
-Elixir's built-in JSON module as the CLDR default. Phoenix's separate Jason setting,
-other lock entries and the separate Live Phoenix app stay unchanged. This changes
-an input for new builds, not saved results; it does not imply a speedup.
+fixes parsing Maltese rule-based number formats with a grouping separator.
+Phoenix's Jason setting, other lock entries and the separate Live Phoenix app
+stay unchanged. This changes an input for new builds, not saved results; it does
+not imply a speedup.
 
 ## Python adapter refresh (2026-11-30)
 
