@@ -448,34 +448,43 @@ public sealed class MarketplaceTests
     }
 
     [Theory]
-    [InlineData("/api/catalog/record_1", true)]
-    [InlineData("/api/catalog/record_1", false)]
-    [InlineData("/api/marketplace/item_1", false)]
-    public async Task NativeJsonDoesNotReplayAReceivedGet(string path, bool redirect)
+    [InlineData("/api/catalog/record_1", "redirect")]
+    [InlineData("/api/catalog/record_1", "eof")]
+    [InlineData("/api/marketplace/item_1", "eof")]
+    [InlineData("/api/catalog/record_1", "reuse")]
+    [InlineData("/api/marketplace/item_1", "reuse")]
+    public async Task NativeJsonKeepsOneReadPerGet(string path, string mode)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(15));
-        var seen = new List<string>();
+        var seen = new List<(string Line, int Socket)>();
+        var body = path.StartsWith("/api/catalog/")
+            ? """{"id":"record_1","title":"Title","subtitle":"Subtitle","description":"Description","tags":[],"fields":[],"related":[]}"""
+            : JsonSerializer.Serialize(Sample(), MarketplaceSource.Json);
         async Task Serve()
         {
             try
             {
-                while (!stop.IsCancellationRequested)
+                for (int socket = 1; !stop.IsCancellationRequested; socket++)
                 {
                     using var connection = await listener.AcceptTcpClientAsync(stop.Token);
                     using var stream = connection.GetStream();
                     using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-                    var start = await reader.ReadLineAsync(stop.Token);
-                    if (start is null) continue;
-                    while (!string.IsNullOrEmpty(await reader.ReadLineAsync(stop.Token))) { }
-                    seen.Add(start);
-                    if (seen.Count == 1 && !redirect) continue; // Received the full GET before closing.
-                    var reply = seen.Count == 1
-                        ? "HTTP/1.1 302 Found\r\nLocation: /unexpected-retry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        : "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    await stream.WriteAsync(Encoding.ASCII.GetBytes(reply), stop.Token);
+                    while (await reader.ReadLineAsync(stop.Token) is { } start)
+                    {
+                        while (!string.IsNullOrEmpty(await reader.ReadLineAsync(stop.Token))) { }
+                        seen.Add((start, socket));
+                        if (seen.Count == 1 && mode == "eof") break; // Close after receiving the full GET.
+                        var reply = mode == "reuse"
+                            ? $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\n\r\n{body}"
+                            : seen.Count == 1
+                                ? "HTTP/1.1 302 Found\r\nLocation: /unexpected-retry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                : "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        await stream.WriteAsync(Encoding.UTF8.GetBytes(reply), stop.Token);
+                        if (mode != "reuse") break;
+                    }
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -489,7 +498,12 @@ public sealed class MarketplaceTests
                 builder => builder.UseContentRoot(Directory.GetCurrentDirectory()));
             using var client = app.CreateClient();
             using var response = await client.GetAsync(path, stop.Token);
-            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            Assert.Equal(mode == "reuse" ? HttpStatusCode.OK : HttpStatusCode.InternalServerError, response.StatusCode);
+            if (mode == "reuse")
+            {
+                using var next = await client.GetAsync(path, stop.Token);
+                Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+            }
         }
         finally
         {
@@ -498,7 +512,8 @@ public sealed class MarketplaceTests
             await server;
         }
         var expected = path.Replace("/api/catalog/", "/catalog/records/").Replace("/api/marketplace/", "/marketplace/records/");
-        Assert.Equal(new[] { $"GET {expected} HTTP/1.1" }, seen);
+        var first = ($"GET {expected} HTTP/1.1", 1);
+        Assert.Equal(mode == "reuse" ? new[] { first, first } : new[] { first }, seen);
     }
 
     [Theory]

@@ -12,13 +12,14 @@ public sealed class CatalogSource
     public const string JsonClient = "CatalogJson";
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     readonly HttpClient http;
-    readonly HttpClient json;
+    readonly IHttpClientFactory factory;
+    HttpClient? json;
     readonly Dictionary<string, CatalogRecord>? fixture;
 
     public CatalogSource(IHttpClientFactory factory)
     {
         http = factory.CreateClient(nameof(CatalogSource));
-        json = factory.CreateClient(JsonClient);
+        this.factory = factory;
         if (Environment.GetEnvironmentVariable("CATALOG_SOURCE") == "fixture")
         {
             using var file = File.OpenRead(Environment.GetEnvironmentVariable("CATALOG_FIXTURE_PATH") ?? "/fixtures/catalog.json");
@@ -42,7 +43,9 @@ public sealed class CatalogSource
     {
         if (fixture is not null) return fixture.GetValueOrDefault(id);
         using var res = await http.GetAsync($"/catalog/records/{Uri.EscapeDataString(id)}");
-        return await Read(res, default);
+        if (res.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        res.EnsureSuccessStatusCode();
+        return Validate(await res.Content.ReadFromJsonAsync<CatalogRecord>(Json) ?? throw new JsonException("Missing catalog record"));
     }
 
     public async Task<CatalogRecord?> GetJson(string id, CancellationToken cancel)
@@ -50,12 +53,7 @@ public sealed class CatalogSource
         cancel.ThrowIfCancellationRequested();
         if (fixture is not null) return fixture.GetValueOrDefault(id);
         using var request = RecordRequest.Get($"/catalog/records/{Uri.EscapeDataString(id)}");
-        using var res = await json.SendAsync(request, cancel);
-        return await Read(res, cancel);
-    }
-
-    static async Task<CatalogRecord?> Read(HttpResponseMessage res, CancellationToken cancel)
-    {
+        using var res = await (json ??= factory.CreateClient(JsonClient)).SendAsync(request, cancel);
         if (res.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         res.EnsureSuccessStatusCode();
         return Validate(await res.Content.ReadFromJsonAsync<CatalogRecord>(Json, cancel) ?? throw new JsonException("Missing catalog record"));
