@@ -422,12 +422,12 @@ test("fixed public offers field is not a private substring exception outside its
 test("only the pinned Livewire production script version leaves the typed DOM unchanged", async (t) => {
   const lock = JSON.parse(readFileSync(new URL("../fullstack/apps/laravel/composer.lock", import.meta.url), "utf8"));
   const livewire = lock.packages.find((entry) => entry.name === "livewire/livewire");
-  const revision = "8d7f8fc6138274a2f3384c9db354ca012215a259";
-  assert.equal(livewire.version, "v4.4.8");
+  const revision = "33bd7d18b52d787b107bb7da9911be3c392b88c3";
+  assert.equal(livewire.version, "v4.4.10");
   assert.equal(livewire.source.reference, revision);
   assert.equal(livewire.dist.reference, revision);
   // The exact public /livewire.js marker in dist/manifest.json at that revision.
-  const version = "a964a3c8", prefix = "http://localhost/livewire-0123abcd";
+  const version = "eb714c1b", prefix = "http://localhost/livewire-0123abcd";
   const src = `${prefix}/livewire.min.js?id=${version}`;
   const csrf = "synthetic-livewire-private";
   const script = (source = src, module = prefix, update = `${prefix}/update`) =>
@@ -437,7 +437,7 @@ test("only the pinned Livewire production script version leaves the typed DOM un
     f.setBody(html.replace("</body>", markup + "</body>"));
     const { observation } = await f.read();
     const result = sealedBrowserDOM(t, observation);
-    assert.doesNotMatch(JSON.stringify(observation), /livewire-0123abcd|a964a3c8|synthetic-livewire-private|synthetic-private/);
+    assert.doesNotMatch(JSON.stringify(observation), /livewire-0123abcd|eb714c1b|a964a3c8|synthetic-livewire-private|synthetic-private/);
     return { observation, result };
   };
   const control = await project(script(`${prefix}/livewire.min.js`));
@@ -449,6 +449,7 @@ test("only the pinned Livewire production script version leaves the typed DOM un
   assert.deepEqual(pinned.observation.events, control.observation.events);
 
   for (const [label, markup, html] of [
+    ["previous-lock-marker", script(src.replace(version, "a964a3c8"))],
     ["wrong-version", script(src.replace(version, "fedcba98"))],
     ["arbitrary-query-value", script(src.replace(version, "replace-this-value"))],
     ["extra-query", script(src + "&amp;extra=1")],
