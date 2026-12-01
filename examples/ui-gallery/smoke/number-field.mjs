@@ -1,6 +1,6 @@
 import { base, check } from "./helpers.mjs";
 
-async function endTwice(input, last) {
+async function endTwice(input, last, events = "input,change") {
   const counts = await input.evaluateHandle(i => {
     const events = [];
     for (const type of ["input", "change"]) i.addEventListener(type, () => events.push(type));
@@ -9,8 +9,8 @@ async function endTwice(input, last) {
   try {
     await input.press("End");
     await input.press("End");
-    check("End reaches " + last + " and fires input/change only once",
-      await input.inputValue() === last && (await counts.jsonValue()).join(",") === "input,change");
+    check("End leaves " + last + (events ? " and fires input/change only once" : " without firing input/change"),
+      await input.inputValue() === last && (await counts.jsonValue()).join(",") === events);
   } finally { await counts.dispose(); }
 }
 
@@ -36,6 +36,9 @@ export async function integerSteps(browser) {
       check("the near-step cap remains the original native maximum", await near.getAttribute("max") === "0.3000000001");
       if (script) {
         await endTwice(volume, "0.75");
+        await near.evaluate(i => { i.value = "3e-1"; });
+        await endTwice(near, "3e-1", "");
+        await near.fill("0.1");
         await endTwice(near, "0.3");
         check("End's decimal target is natively valid", await volume.evaluate(i => i.validity.valid));
         await endTwice(copies, "100000000");

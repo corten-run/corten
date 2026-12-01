@@ -54,6 +54,8 @@ the handler checks the submitted text with the same typed `Bounds` with or witho
 For ordinary decimal steps, End picks the last step at or below the drawn maximum.
 For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5, it goes to
 0.75, not 0.9. If native validation refuses that step, End leaves the entry alone.
+The Increase button can still look enabled there: on a decimal grid it follows
+the drawn maximum, and a click does nothing when no higher native step fits.
 On very fine grids browsers can disagree with the handler; the HTML bounds do not
 change, and the handler still checks the result.
 
