@@ -2674,11 +2674,21 @@ a failure of its own adds it to its `default` response: JSON for a `JsonResponse
 
 For a custom media type, use `Operation::request_body` from the extractor's `Argument` impl
 and `Operation::response_body` from the answer's `Answers` impl. Give each an inline JSON
-Schema for its body and use the same media type and status as the adapter. These calls only
-describe the operation: the adapter still reads and writes the bytes, and Corten still
-documents the API's ordinary failures under `default`.
+Schema for its body and the concrete media type without parameters. The document writes the
+type and subtype in lowercase. The sample compares them without regard to case and rejects
+parameters rather than silently ignoring them. These calls only describe the operation:
+the adapter still reads and writes the bytes.
+
+A response body description needs a status that can carry a body and is not for a `HEAD`
+handler. For an explicit 4xx or 5xx, the document includes both the answer's format and
+the framework's failure format (Problem Details, or JSON with `Api::errors`). If they share
+a media type, its schema allows either. The API's `default` still describes failures at
+unlisted statuses. To send an error body with `Media`, send a nonempty body with a media
+type other than `text/plain`; the API renders empty and plain text failures in its own format.
 
 ```rust
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
 # #[cfg(feature = "types")]
 # {
 use corten::{
@@ -2686,7 +2696,7 @@ use corten::{
     extract::FromRequest,
     http::{header::CONTENT_TYPE, Bytes, IntoResponse, Request, Response, StatusCode},
     openapi::{Answers, Argument, Operation},
-    Answer, AnyAnswer, Error, Media,
+    Answer, AnyAnswer, Media,
 };
 use serde_json::json;
 
@@ -2695,13 +2705,15 @@ const RECEIVED: StatusCode = StatusCode::ACCEPTED;
 struct Packet(Bytes);
 
 impl FromRequest<()> for Packet {
-    type Rejection = Error;
+    type Rejection = Response;
 
-    async fn from_request(req: Request, state: &()) -> Result<Self, Error> {
-        if req.headers().get(CONTENT_TYPE).is_none_or(|value| value != PACKET) {
-            return Err(Error::status(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+    async fn from_request(req: Request, state: &()) -> Result<Self, Response> {
+        let media = req.headers().get(CONTENT_TYPE).and_then(|value| value.to_str().ok());
+        if !media.is_some_and(|value| value.eq_ignore_ascii_case(PACKET)) {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
         }
-        Ok(Self(Bytes::from_request(req, state).await?))
+        // Forward the reader's rejection as an HTTP response, not as a new Error (500).
+        Bytes::from_request(req, state).await.map(Self).map_err(IntoResponse::into_response)
     }
 }
 
@@ -2729,6 +2741,22 @@ impl Answers for Packet {
         operation.response_body(RECEIVED, "Packet accepted", PACKET, json!({}));
     }
 }
+# #[corten::routes(api = Root, openapi = Doc)]
+# mod api {
+#     #[route("/api")]
+#     pub struct Root;
+#     #[route("/api/openapi.json")]
+#     pub struct Doc;
+#     #[route("/api/packets", post = receive)]
+#     pub struct Packets;
+# }
+# async fn receive(packet: Packet) -> Packet { packet }
+# let client = corten::App::new(corten::Routes::new()).api(|api| api::api(api).body_limit(4)).test();
+# let response = client.call(corten::http::Method::POST, &api::Packets).body("Application/Vnd.Example.Packet", "bytes").await;
+# assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+# assert_eq!(response.headers()[CONTENT_TYPE], "application/problem+json");
+# assert!(response.text().contains("length limit exceeded"));
+# }
 # }
 ```
 

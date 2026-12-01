@@ -358,6 +358,7 @@ pub trait Answers {
 /// One operation (a route's handler for one method) as it is described: what its arguments and
 /// answer add.
 pub struct Operation<'a> {
+    method: &'static str,
     parameters: &'a mut Parameters,
     /// The document's security schemes, by name (`components.securitySchemes`).
     schemes: &'a mut Map<String, Value>,
@@ -483,15 +484,40 @@ impl Operation<'_> {
     /// Describes the required body an extractor reads, with its media type and an inline JSON
     /// Schema. Call from [`Argument::describe`]. An operation has one request body; a later call
     /// replaces it. This does not check the request or read the body.
+    ///
+    /// Give a concrete media type without parameters, such as `"application/vnd.example.packet"`.
+    /// It is written in lowercase; an invalid media type panics when the document is built.
     pub fn request_body(&mut self, media: &str, schema: Value) {
+        self.body(&body_media_type(media), schema);
+    }
+
+    fn body(&mut self, media: &str, schema: Value) {
         self.body = Some(json!({ "required": true, "content": { media: { "schema": schema } } }));
     }
 
     /// Describes an answer with a specific HTTP status, a media type and an inline JSON Schema.
     /// Call from [`Answers::describe`]. A later description for the same status replaces it.
-    /// This does not change the answer sent or the API's `default` failure response.
+    /// The media type is as in [`Self::request_body`].
+    ///
+    /// At a 4xx or 5xx status the document also lists the API's framework error format, as
+    /// an explicit status takes precedence over `default`. If both formats use the same media
+    /// type, its schema accepts either (`anyOf`). This does not change the answer sent: an API
+    /// still turns an empty or plain text failure into its own format.
+    ///
+    /// Panics at document build for `HEAD`, an informational status, 204, 205, 304, or a
+    /// status outside the HTTP range.
     pub fn response_body(&mut self, status: http::StatusCode, description: &str, media: &str, schema: Value) {
-        self.response(status.as_str(), description, Some((media, schema)));
+        assert!(self.method != "head", "corten: an OpenAPI HEAD response cannot describe a body");
+        assert!(
+            (200..600).contains(&status.as_u16())
+                && !matches!(
+                    status,
+                    http::StatusCode::NO_CONTENT | http::StatusCode::RESET_CONTENT | http::StatusCode::NOT_MODIFIED
+                ),
+            "corten: OpenAPI response status {} cannot describe a body",
+            status.as_str()
+        );
+        self.response(status.as_str(), description, Some((&body_media_type(media), schema)));
     }
 
     fn response(&mut self, status: &str, description: &str, content: Option<(&str, Value)>) {
@@ -509,6 +535,18 @@ impl Operation<'_> {
     fn written<T: ToJsonSchema + ?Sized>(&mut self) -> Value {
         T::json_schema(&mut self.parameters.generator)
     }
+}
+
+/// A concrete type/subtype as an OpenAPI content key. The lowercase spelling lets an explicit
+/// response and the framework's failure use the same entry even when their spelling differs.
+fn body_media_type(media: &str) -> String {
+    assert!(
+        media.split_once('/').is_some_and(|(ty, sub)| {
+            ty != "*" && sub != "*" && crate::http::is_token(ty.as_bytes()) && crate::http::is_token(sub.as_bytes())
+        }),
+        "corten: OpenAPI body media type {media:?} must be a concrete type/subtype without parameters"
+    );
+    media.to_ascii_lowercase()
 }
 
 /// A handler's arguments, each an [`Argument`].
@@ -556,7 +594,7 @@ impl<R: crate::route::FromUrl + ?Sized> Argument for crate::Params<R> {
 impl<T: FromJsonSchema> Argument for crate::Json<T> {
     fn describe(operation: &mut Operation<'_>) {
         let schema = operation.read::<T>();
-        operation.request_body("application/json", schema);
+        operation.body("application/json", schema);
     }
 }
 
@@ -586,13 +624,13 @@ impl<T: Argument> Argument for Option<T> {
 
 impl<T> Argument for crate::Form<T> {
     fn describe(operation: &mut Operation<'_>) {
-        operation.request_body("application/x-www-form-urlencoded", json!({ "type": "object" }));
+        operation.body("application/x-www-form-urlencoded", json!({ "type": "object" }));
     }
 }
 
 impl<T> Argument for crate::Upload<T> {
     fn describe(operation: &mut Operation<'_>) {
-        operation.request_body("multipart/form-data", json!({ "type": "object" }));
+        operation.body("multipart/form-data", json!({ "type": "object" }));
     }
 }
 
@@ -601,7 +639,7 @@ macro_rules! raw_body {
     ($($ty:ty),*) => {
         $(impl Argument for $ty {
             fn describe(operation: &mut Operation<'_>) {
-                operation.request_body("*/*", json!({}));
+                operation.body("*/*", json!({}));
             }
         })*
     };
@@ -662,7 +700,7 @@ impl<T: Argument> Argument for crate::Caller<T> {
 impl<T: ToJsonSchema> Answers for crate::Json<T> {
     fn describe(operation: &mut Operation<'_>) {
         let schema = operation.written::<T>();
-        operation.response_body(http::StatusCode::OK, "OK", "application/json", schema);
+        operation.response("200", "OK", Some(("application/json", schema)));
     }
 }
 
@@ -838,6 +876,7 @@ impl Document {
                 "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } },
             })
         };
+        describe_framework_failures(&mut self.paths, &failure);
         let mut responses = Map::new();
         for media in &self.own_failures {
             // The API's failure, or a body the handler (JSON) or the service it relays wrote.
@@ -862,6 +901,31 @@ impl Document {
         let mut text = serde_json::to_string_pretty(&document).expect("a JSON value writes");
         text.push('\n');
         text
+    }
+}
+
+/// An explicit error status covers framework failures at that status too: OpenAPI clients
+/// won't fall back to `default` for it. The framework shape is known only at mount finish.
+fn describe_framework_failures(paths: &mut Map<String, Value>, failure: &Value) {
+    let formats = failure["content"].as_object().expect("a framework failure has content");
+    for path in paths.values_mut() {
+        for operation in path.as_object_mut().expect("a path holds operations").values_mut() {
+            for (status, response) in operation["responses"].as_object_mut().expect("an operation has responses") {
+                if !matches!(status.as_bytes(), [b'4' | b'5', b'0'..=b'9', b'0'..=b'9']) {
+                    continue;
+                }
+                let content = response["content"].as_object_mut().expect("an explicit error has content");
+                for (media, format) in formats {
+                    if let Some(app) = content.get_mut(media) {
+                        if app != format {
+                            app["schema"] = json!({ "anyOf": [app["schema"].take(), format["schema"]] });
+                        }
+                    } else {
+                        content.insert(media.clone(), format.clone());
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -973,6 +1037,7 @@ pub mod __private {
         let methods: &[&str] = if method == "any" { &["get", "put", "post", "delete", "patch"] } else { &[method] };
         for &method in methods {
             let mut operation = Operation {
+                method,
                 parameters: &mut document.parameters,
                 schemes: &mut document.schemes,
                 security: Vec::new(),
@@ -1375,6 +1440,7 @@ mod tests {
             let mut parameters = crate::route::__private::Parameters::default();
             let mut schemes = serde_json::Map::new();
             let mut operation = super::Operation {
+                method: "get",
                 parameters: &mut parameters,
                 schemes: &mut schemes,
                 security: Vec::new(),
@@ -1394,6 +1460,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn custom_body_descriptions_require_a_body_bearing_status_and_a_concrete_media_type() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut parameters = crate::route::__private::Parameters::default();
+        let mut schemes = serde_json::Map::new();
+        let mut operation = super::Operation {
+            method: "post",
+            parameters: &mut parameters,
+            schemes: &mut schemes,
+            security: Vec::new(),
+            body: None,
+            responses: serde_json::Map::new(),
+            own_failure: None,
+        };
+        let media = "application/vnd.example.packet";
+        for code in [100, 101, 199, 204, 205, 304, 600, 999] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let rejected = catch_unwind(AssertUnwindSafe(|| operation.response_body(status, "Packet", media, json!({}))));
+            assert!(rejected.is_err(), "a response body was described for {status}");
+        }
+        for media in ["application", "application/*", "application/json; charset=utf-8"] {
+            assert!(catch_unwind(AssertUnwindSafe(|| operation.request_body(media, json!({})))).is_err(), "{media}");
+            let rejected = catch_unwind(AssertUnwindSafe(|| operation.response_body(StatusCode::OK, "Packet", media, json!({}))));
+            assert!(rejected.is_err(), "{media}");
+        }
+        assert!(operation.body.is_none() && operation.responses.is_empty());
+        for code in [200, 307, 400, 500, 599] {
+            let status = StatusCode::from_u16(code).unwrap();
+            operation.response_body(status, "Packet", media, json!({}));
+            assert_eq!(operation.responses[status.as_str()]["content"], json!({ (media): { "schema": {} } }));
+        }
+    }
+
     /// A feed is described as server-sent events, which no route in the tested document answers
     /// (#964 review).
     #[cfg(feature = "feed")]
@@ -1402,6 +1502,7 @@ mod tests {
         let mut parameters = crate::route::__private::Parameters::default();
         let mut schemes = serde_json::Map::new();
         let mut operation = super::Operation {
+            method: "get",
             parameters: &mut parameters,
             schemes: &mut schemes,
             security: Vec::new(),
