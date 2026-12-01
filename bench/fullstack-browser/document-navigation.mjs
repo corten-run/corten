@@ -12,6 +12,55 @@ const same = (a, b, reason) => need(isDeepStrictEqual(a, b), reason);
 const ordered = (...times) => times.every((t, i) => Number.isFinite(t) && t >= 0 && (!i || t >= times[i - 1]));
 const sameScope = (a, b) => a?.realm === b?.realm && a?.scope === b?.scope;
 
+// Native (zero-based) call sites of the stable registrations in this exact
+// Corten runtime body. A new body is unknown until its own sites are reviewed.
+const cortenRuntime = "9f3fb77249dfcef18ed8e8f4cdb63b1df5a961398730dcb5e5cac3c67dc9087d";
+const cortenSites = Object.entries({
+  document: [2162, 2796, 26170, 32209, 32307, 32368, 37992, 37992],
+  window: [39441, 45037, 45067],
+  navigation: [34177, 37827],
+  "document-element": [13610],
+}).flatMap(([target, columns]) => columns.map((column) => JSON.stringify([
+  target === "document-element" ? "subscriptions" : "listeners", target, 1, column,
+]))).sort();
+
+function verifyCortenLanding(journal, cleanup, { binding, native }) {
+  const r = cleanup.cortenRuntimeLanding, landing = cleanup.landingResources, terminal = cleanup.terminalResources;
+  need(r && Object.keys(r).sort().join(",") === "context,frame,loader,observedAt,observer,realm,registrations,scope,scriptSha256,uniqueId,urlSha256"
+    && typeof landing.observer === "string" && landing.observer && typeof terminal.observer === "string" && terminal.observer
+    && r.observer === landing.observer && r.observer !== terminal.observer && typeof r.scope === "string" && r.scope && r.scope === landing.scope
+    && r.realm === binding.realm && r.context === binding.context && r.uniqueId === binding.uniqueId
+    && r.frame === binding.frame && r.loader === binding.loader
+    && ordered(landing.at, r.observedAt, journal.boundaries.terminalStartedAt)
+    && journal.events.some((row) => row.event === "Target.getTargets" && row.phase === "terminal"
+      && row.observedContexts?.some((c) => c.default === true && c.context === r.context && c.uniqueId === r.uniqueId && c.frame === r.frame)),
+  "Corten landing registration receipt lacks the live native document binding");
+  const scripts = native.filter(({ dispatch }) => dispatch.type === "Script" && dispatch.urlSha256 === r.urlSha256);
+  need(r.scriptSha256 === cortenRuntime && scripts.length === 1 && scripts[0].body?.bodySha256 === r.scriptSha256,
+  "Corten landing registrations do not bind the measured runtime body");
+  need(Array.isArray(r.registrations) && r.registrations.length === cortenSites.length,
+    "Corten landing registration set is incomplete or changed");
+  const ids = new Set(), targets = new Map();
+  const sites = r.registrations.map((row) => {
+    need(Array.isArray(row) && row.length === 6, "Malformed Corten landing registration");
+    const [kind, registration, target, type, line, column] = row;
+    need(Number.isSafeInteger(registration) && registration > 0 && !ids.has(registration)
+      && Number.isSafeInteger(target) && target > 0 && (!targets.has(type) || targets.get(type) === target)
+      && (targets.has(type) || ![...targets.values()].includes(target)), "Unconfirmed Corten landing registration target");
+    ids.add(registration); targets.set(type, target);
+    return JSON.stringify([kind, type, line, column]);
+  });
+  same(sites.sort(), cortenSites, "Corten landing registration sites changed");
+  const counts = Object.fromEntries(keys.map((key) => [key, r.registrations.filter(([kind]) => kind === key).length]));
+  for (const sample of [landing, terminal]) {
+    need(Array.isArray(sample.unattributedDetails), "Corten landing registration details unavailable");
+    same(sample.unattributedDetails.map(({ kind, documentTarget }) => [kind, documentTarget]),
+      r.registrations.map(([kind, registration, target, type]) => [kind, [registration, target, type]]),
+      "Corten landing registrations changed or have unknown targets");
+    same(sample.unattributed, counts, "Live JS landing retains resources or has unknown ownership");
+  }
+}
+
 function quiet(sample) {
   need(sample?.scriptExecutionEnabled === false && sample.realm && sample.scope && empty(sample.unattributed)
     && Array.isArray(sample.unsupported) && !sample.unsupported.length && Array.isArray(sample.scopes)
@@ -207,6 +256,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && r.dispatch.method === "GET" && r.dispatch.sameDocumentOrigin === true && r.dispatch.initiator?.type === "parser"
         && r.dispatch.initiator.urlSha256 === final.dispatch.urlSha256 && r.response?.status >= 200 && r.response.status < 300),
       "JS landing has work other than the successful document and its ordinary parser assets");
+      return { binding, native };
     }
     const actions = [];
     for (const [i, row] of rows.entries()) {
@@ -237,12 +287,14 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       "JS cleanup landing/terminal observation is unbounded");
       need(lateHome || network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
         "Native request dispatched after JS cleanup landing settled");
+      const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
       for (const s of [c.landingResources, c.terminalResources])
-        need(s.scriptExecutionEnabled === true && s.document?.path === "/" && empty(s.unattributed) && s.unsupported?.length === 0
+        need(s.scriptExecutionEnabled === true && s.document?.path === "/" && (cortenLanding || empty(s.unattributed)) && s.unsupported?.length === 0
           && s.scopes?.length === 1 && s.scopes[0].scope === s.scope && s.scopes[0].connected === true && empty(s.scopes[0].owned),
         "Live JS landing retains resources or has unknown ownership");
-      replacement({ before: c.before, after: c.after, observer: c.landingResources.observer, retirement: c.retired,
+      const landing = replacement({ before: c.before, after: c.after, observer: c.landingResources.observer, retirement: c.retired,
         at: c.navigation.at, end: c.landingSettledAt, path: "/", method: "GET", requests: c.requests, statuses: [200], landing: true });
+      if (cortenLanding) verifyCortenLanding(j, c, landing);
     } else need(c?.outcome === "observed" || observedCleanupFailure && c?.outcome === "failed",
       "JS cleanup lacks a live same-document probe or a proved replacement");
     need(actions.length > 0 || cleanup, "No JS document replacement observed");

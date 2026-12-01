@@ -127,7 +127,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   evidence.bindingInstance = randomUUID();
   const context = await observedContext(browser, { javaScriptEnabled: profile.js, viewport: environment.viewport, serviceWorkers: "block", reducedMotion: "reduce" }, observation, "application");
   if (observation) evidence.context = observation.byContext.get(context).id;
-  await context.addInitScript(installResourceObserver);
+  const traceCortenLanding = app === "corten" && profile.js;
+  if (!traceCortenLanding) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings;
   const runtimeErrors = [];
@@ -150,6 +151,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+    if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();
@@ -309,6 +311,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       if (documentLanding) evidence.nativeCleanup.landingResources = terminalResources;
       lifecycle.recordDocument({ observer: documentLanding ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path: new URL(page.url()).pathname },
         native: await page.evaluate(nativeDOM) }, terminalResources);
+      if (documentLanding && traceCortenLanding && terminalResources.unattributedDetails?.length)
+        evidence.nativeCleanup.cortenRuntimeLanding = await lifecycle.cortenLandingReceipt(terminalResources);
     } catch (error) { evidence.gaps.push(`Terminal parser observation unavailable: ${error.message}`); }
     if (!documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
     if (evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
