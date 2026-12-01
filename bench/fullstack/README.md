@@ -2770,6 +2770,35 @@ node bench/fullstack/flood-memory.mjs results/flood-x cb-corten [runs=3] [floods
 node bench/fullstack/alloc-faults.mjs results/faults-x cb-corten cb-corten-next   # page faults and CPU a request
 ```
 
+### Watchlist save to visible reload
+
+The standalone Watchlist diagnostic measures a warm source edit, not a production request,
+cold build, or comparison across frameworks. Use a dedicated, disposable linked Git worktree.
+Install the root Node dependencies and Playwright Chromium there. From that checkout:
+
+```sh
+cargo build --locked -p corten-cli -p watchlist
+(cd examples/watchlist && HOST=127.0.0.1 ../../target/debug/corten dev --port 18483)
+```
+
+Once the dev server is listening, run this in a second terminal at the same worktree root:
+
+```sh
+node bench/fullstack/watchlist-reload.mjs 18483 3
+```
+
+Use a free loopback port, no other editor or dev server in that checkout, and stop the server
+afterward. The diagnostic saves distinct headings to the Rust source file and watches for each to
+replace the old heading in the same tab without forcing a reload. It waits for the new document's
+dev event stream before the next edit and restores the original file on normal exit or handled
+failure. It refuses a dirty source file and does not overwrite an unexpected concurrent change.
+
+The output retains individual host-clock samples and the checkout and browser identifiers.
+Each sample includes the file write, development rebuild and browser observation. It includes
+Playwright polling and is not a timestamp from the first painted frame. Save any output outside
+Git with the host and toolchain details; do not put these diagnostic samples in a production ranking.
+There is no cross-framework save-to-reload result yet.
+
 ## What the repository keeps
 
 1. A round keeps its summaries and its log as files: `summary.json`, which the tables above come

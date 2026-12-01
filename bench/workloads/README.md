@@ -298,8 +298,9 @@ ASP.NET Core. Unit tests use a deliberately small test server, not a comparative
 
 `retainedFamilies` in the registry keeps existing runner/test entry points for cold start, CPU/memory/
 latency, HTML/CSS/JS/WASM bytes, browser readiness/actions, clean/incremental/development builds,
-editor/test-build/disk/core scaling and supported hardware instruction counts. Save-to-reload
-is retained as explicitly not implemented: no save-to-browser-reload harness exists yet.
+editor/test-build/disk/core scaling and supported hardware instruction counts. The comparative
+save-to-reload family remains unimplemented. The [standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)
+observes a Rust edit in `corten dev` only; it supplies no comparative or grouped result.
 Each needs a workload-specific port or an explicit historical/unsupported/not-run label;
 grouping never removes it or invents new measurements. No new cadence is defined here.
 The registry tests check each retained family's entry point even when no adapter passes.
