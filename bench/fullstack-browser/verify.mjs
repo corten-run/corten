@@ -424,15 +424,16 @@ function receiptChronology(e, windows, block, caseKey) {
 }
 
 const retainedResourcesFailure = "Retired native scope still owns browser resources";
+const unclearOwnership = (sample) => sample.unsupported.length > 0 || Object.values(sample.unattributed).some(Boolean);
 
-function retainedCleanupFailure(e, last, profile, records) {
+function retainedCleanupFailure(e, last, profile, records, domObservers) {
   const c = e.nativeCleanup;
   if (c?.outcome !== "failed" || !isDeepStrictEqual(c.failures, [retainedResourcesFailure])
     || !isDeepStrictEqual(e.failures, c.failures) || !e.functionalChecksPassed || !e.domChecksPassed
     || e.cleanup?.contextClosed !== true || !e.cleanup.nativePageScope
     || !c.before || !c.after || !c.released || !c.retired?.owned || !c.probe?.owned || !c.probe.afterResources
     || !c.dom || c.domError || !last?.resources || !last.dom?.native?.form
-    || !Array.isArray(c.requests) || !Array.isArray(c.probe.requests)
+    || !Array.isArray(c.requests) || !Array.isArray(c.probe.requests) || c.probe.requests.length
     || !Array.isArray(c.probe.errors) || c.probe.errors.length || !Array.isArray(c.probe.dispatched)
     || c.platformProbe != null || c.landingResources != null || c.terminalResources != null) return false;
   const { before, after, released, probe, dom } = c, prior = last.resources;
@@ -443,8 +444,7 @@ function retainedCleanupFailure(e, last, profile, records) {
     && text(after.scope) && after.scope !== before.scope && after.scope === released.scope
     && [after, released].every((s) => s.scopes.some((row) => row.scope === s.scope && row.connected)),
   "Retained cleanup root identity differs from the same-realm resource observations");
-  if (![before, after, released].every((r) => r.scriptExecutionEnabled === true
-    && !r.unsupported.length && Object.values(r.unattributed).every((n) => n === 0))) return false;
+  if (![before, after, released].every((r) => r.scriptExecutionEnabled === true && !unclearOwnership(r))) return false;
   need([prior, before, after, released, probe, dom].every((r) => text(r.observer))
     && new Set([prior, before, after, released, probe, dom].map((r) => r.observer)).size === 6
     && dom.scope === before.scope && probe.scope === before.scope && probe.kind === "retired-page-event"
@@ -453,6 +453,10 @@ function retainedCleanupFailure(e, last, profile, records) {
     && dom.path === before.document.path && dom.form?.action === dom.path && dom.form.method === "POST"
     && isDeepStrictEqual(dom.form.fields, last.dom.native.form.fields) && dom.form.enhancement === null,
   "Retained cleanup DOM/probe identity differs from the retired root");
+  const otherObservers = [e.resourceBaseline, ...e.steps.flatMap((row) => [row.dom, row.document, row.resourcesAtDOM, row.resources]),
+    ...readbackEntries(e).map(([read]) => read), ...(e.platformLifecycle?.documents ?? [])];
+  for (const { observer } of [probe, dom])
+    need(!domObservers?.has(observer) && !otherObservers.some((row) => row?.observer === observer), "Reused native cleanup observer");
   const times = [prior.at, before.at, c.navigation.at, after.at, c.detachedAt, released.at, probe.at, probe.afterAt];
   if (times.some((t) => t === undefined || t === null)) return false;
   need(times.every((t, i) => finite(t) && (!i || t >= times[i - 1])), "Retained cleanup observations out of order");
@@ -478,15 +482,11 @@ function retainedCleanupFailure(e, last, profile, records) {
   if (!text(frame) || !text(loader) || network.requests.some((r) => r.dispatch.receivedAt < c.navigation.at
     && (r.body?.receivedAt ?? r.terminal.receivedAt) > c.navigation.at)) return false;
   const settled = network.requests.filter((r) => r.dispatch.receivedAt >= c.navigation.at);
-  const inPhase = (r, start, end) => r.dispatch.receivedAt >= start && r.dispatch.receivedAt <= end
-    && (r.body?.receivedAt ?? r.terminal.receivedAt) <= end;
-  const landing = settled.filter((r) => inPhase(r, c.navigation.at, released.at));
-  const probed = settled.filter((r) => inPhase(r, probe.at, probe.afterAt) && !landing.includes(r));
   const keysOf = (rows, select) => rows.map((r) => JSON.stringify(select(r))).sort();
-  return settled.length === landing.length + probed.length
-    && settled.every((r) => r.dispatch.frame === frame && r.dispatch.loader === loader && r.dispatch.type !== "Document")
-    && isDeepStrictEqual(keysOf(landing, (r) => r.phaseKey), keysOf(c.requests, semanticRequestKey))
-    && isDeepStrictEqual(keysOf(probed, (r) => r.phaseKey), keysOf(probe.requests, semanticRequestKey));
+  // Native work must end in the landing phase, even if the saved probe slice is empty.
+  return settled.every((r) => r.dispatch.frame === frame && r.dispatch.loader === loader && r.dispatch.type !== "Document"
+    && r.dispatch.receivedAt < probe.at && (r.body?.receivedAt ?? r.terminal.receivedAt) <= released.at)
+    && isDeepStrictEqual(keysOf(settled, (r) => r.phaseKey), keysOf(c.requests, semanticRequestKey));
 }
 
 export function replayCell(cell, profile, app, summary, records, block, endpoints, nativeProof = null) {
@@ -621,7 +621,16 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (c?.released) resource(c.released);
   if (e.cleanup?.nativePageScope !== undefined) same(e.cleanup.nativePageScope, c ?? null, "Harness/native cleanup sidecars differ");
   const retainedFailure = nativeProof?.allowObservedCleanupFailure === true && profile.js && cell.outcome === "failed"
-    && retainedCleanupFailure(e, e.steps.at(-1), profile, records);
+    && retainedCleanupFailure(e, e.steps.at(-1), profile, records, nativeProof.domObservers);
+  if (retainedFailure) {
+    nativeProof.domObservers?.add(c.probe.observer);
+    nativeProof.domObservers?.add(c.dom.observer);
+    const earlier = [e.resourceBaseline, ...e.steps.flatMap((row) => [row.resourcesAtDOM, row.resources])];
+    if (earlier.some((sample) => sample && unclearOwnership(sample))
+      || e.steps.some((row) => row.lifecycleFailures.length || (row.retired?.owned
+        ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !row.platformRetirement)))
+      block("Final cleanup cannot cover an earlier native resource failure");
+  }
   if (retainedFailure && !jsNavigation && e.steps.some((row) => row.platformRetirement || row.retired?.owned === null))
     block("Native JS document replacement proof unavailable");
   // Keep the saved strict proof above. For the failed v2 disposition, recheck the earlier actions separately.
@@ -1028,6 +1037,7 @@ async function validateNativeV2(input) {
     if (!contextsComplete) block("native-context-terminal-incomplete");
     const proof = { files, manifest: reader.manifest, sources, tools, targets, execution, readCell, readbacks: true, responses: true, lifetimes: new Map(), prerequisites: new Map() };
     const contextIds = new Set(), readIds = new Set(), domObservers = new Set();
+    proof.domObservers = domObservers;
     for (const app of candidates) for (const saved of summary.cells[app]) {
       const cell = readCell(saved, app);
       const e = cell.evidence;

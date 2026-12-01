@@ -91,7 +91,8 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
 async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false } = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
   const assets = '<link rel="stylesheet" href="/fixture.css">'
-    + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>' : '<script>window.__reactRouter = {};</script>')
+    + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>'
+      : app === "corten" ? '<script type="application/json">{"corten":{}}</script>' : '<script>window.__reactRouter = {};</script>')
     + (profile.js ? '<script defer src="/fixture.js"></script>' : '<link rel="modulepreload" href="/disabled.mjs">');
   let base, landingServed = false, lateSent = false;
   // Loopback conformance apparatus, not a contender or an authenticated image.
@@ -100,12 +101,16 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
     const send = (status, type, body) => { res.writeHead(status, { "content-type": type }); res.end(body); };
     if (url.pathname === "/") landingServed = true;
     if (url.pathname === "/late-cleanup") return send(200, "text/plain", "Late work finished");
+    if (url.pathname === "/probe-post" && req.method === "POST") return send(200, "text/plain", "Probe work finished");
     if (url.pathname === "/fixture.css") return send(200, "text/css", "body{color:black}");
     if (url.pathname === "/fixture.js") return send(200, "text/javascript", `
       if (${profile.fixtureMeasuredFinalCleanup === true}) {
         window.leaveWithListener = () => {
           const article = document.querySelector("article.marketplace");
-          article.querySelector("input").addEventListener("invalid", () => {});
+          article.querySelector("input").addEventListener("invalid", () => {
+            if (${profile.fixtureProbePost === true}) Promise.resolve().then(() =>
+              setTimeout(() => fetch("/probe-post", { method: "POST" }), 40));
+          });
           article.remove();
           window.detachedForCleanup = true;
         };
@@ -408,7 +413,7 @@ function failedRaw(summary, profile = plan.cases.find((p) => p.source === "api")
   return { cell, e: cell.evidence, profile };
 }
 
-test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup from missing evidence", { timeout: 60000 }, async (t) => {
+test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup from missing evidence", { timeout: 90000 }, async (t) => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
   await documentFixture({ ...profile, fixtureMeasuredFinalCleanup: true }, async (cell, app) => {
     const e = cell.evidence, c = e.nativeCleanup;
@@ -419,6 +424,12 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
     assert.equal(c.probe.afterResources.listeners, 1);
     assert.deepEqual(c.probe.dispatched, ["invalid"]);
     assert.equal(c.before.realm, c.after.realm);
+    assert.equal(e.architecture, "corten");
+    const filterIndex = e.steps.findIndex((row) => row.action.kind === "filter");
+    const filter = e.steps[filterIndex];
+    assert.equal(filter.resources.realm, e.steps[filterIndex - 1].resources.realm);
+    assert.equal(filter.retired.connected, false);
+    assert.equal(filter.retired.owned.listeners, 0);
     assert.ok(e.steps.some((row) => row.platformRetirement) && e.jsDocumentNavigationProof.outcome === "unknown");
     const { f, projected } = savedDocumentFixture(t, cell, app, profile);
     assert.equal(projected.outcome, "failed");
@@ -433,11 +444,11 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
       assert.deepEqual(reader.finish(), manifest);
       return { summary, unpacked };
     };
-    const read = (owner, raw, { readbacks = true, allowObservedCleanupFailure = true, v2 = true } = {}) => {
+    const read = (owner, raw, { readbacks = true, allowObservedCleanupFailure = true, v2 = true, domObservers = new Set() } = {}) => {
       const { summary, unpacked } = sealed(owner, raw), journal = unpacked.evidence.platformLifecycle;
       const workers = replayWorkerAbsence(journal), peer = replayPeerApplicability(journal, workers);
       assert.deepEqual(unpacked.evidence.nativeCleanup?.retired?.owned, raw.evidence.nativeCleanup?.retired?.owned);
-      const proof = v2 ? { readbacks, allowObservedCleanupFailure, lifetimes: new Map([[app + "/" + profile.key, { workers, peer }]]) } : null;
+      const proof = v2 ? { readbacks, allowObservedCleanupFailure, domObservers, lifetimes: new Map([[app + "/" + profile.key, { workers, peer }]]) } : null;
       const blocked = [], derived = replayCell(unpacked, profile, app, summary, records, (r) => blocked.push(r), new Map(), proof);
       return nativeAttemptCells([{ app, case: profile.key, outcome: unpacked.outcome, blocked, derived }], summary)[0];
     };
@@ -457,6 +468,14 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
       ["count does not reconcile through the probe", (e) => { e.nativeCleanup.probe.afterResources.listeners = 0; }, /cleanup proof unavailable/],
       ["probe runtime error", (e) => e.nativeCleanup.probe.errors.push("synthetic gap"), /cleanup proof unavailable/],
       ["observer gap", (e) => e.gaps.push("synthetic observer gap"), /retains failures or evidence gaps/],
+      ["earlier unattributed timer hidden by saved flags", (e) => {
+        e.steps[0].resources.unattributed.timers = 1;
+      }, /earlier native resource failure/],
+      ["earlier same-realm retired listener hidden by saved flags", (e) => {
+        const filter = e.steps.find((row) => row.action.kind === "filter");
+        filter.retired.owned = { ...filter.retired.owned, listeners: 1 };
+        filter.resources.scopes.find((row) => row.scope === filter.retired.scope).owned = { ...filter.retired.owned };
+      }, /earlier native resource failure/],
       ["missing earlier replacement claim", (e) => delete e.jsDocumentNavigationProof, /JS document replacement proof unavailable/],
       ["unassigned request", (e) => {
         e.requestLedger.push({ ...e.requestLedger[0], id: "unassigned-during-cleanup" });
@@ -472,12 +491,14 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
       change(raw.evidence);
       raw.evidence.cleanup.nativePageScope = structuredClone(raw.evidence.nativeCleanup);
       const result = read(t, raw, options);
-      assert.ok(result.blocked.some((r) => why.test(r)), result.blocked.join("; "));
+      assert.ok(result.blocked.some((r) => why.test(r)), JSON.stringify({ disposition: result.disposition, attemptComplete: result.attemptComplete, blocked: result.blocked }));
       assert.equal(result.attemptComplete, false);
       assert.equal(result.qualificationPassed, false);
       assert.notEqual(result.disposition, "observed-target-failure");
     });
     for (const [name, change, why] of [
+      ["cleanup probe reuses the first action DOM observer", (e) => { e.nativeCleanup.probe.observer = e.steps[0].dom.observer; }, /Reused native cleanup observer/],
+      ["cleanup DOM reuses an independent read observer", (e) => { e.nativeCleanup.dom.observer = e.storeBefore.observer; }, /Reused native cleanup observer/],
       ["foreign probe identity", (e) => { e.nativeCleanup.probe.scope = "different-root"; }, /DOM\/probe identity differs/],
       ["erased retired count", (e) => { e.nativeCleanup.retired.owned = { ...e.nativeCleanup.retired.owned, listeners: 0 }; }, /retirement differs from raw ledger/],
       ["torn cleanup sidecar", (e) => { e.cleanup.nativePageScope = null; }, /cleanup sidecars differ/],
@@ -487,9 +508,15 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
       change(raw.evidence);
       assert.throws(() => read(t, raw), why);
     });
+    await t.test("cleanup shares the v2 observer inventory across cells", (t) => {
+      const domObservers = new Set();
+      assert.equal(read(t, cell, { domObservers }).attemptComplete, true);
+      assert.throws(() => read(t, cell, { domObservers }), /Reused native cleanup observer/);
+    });
     await t.test("a real late GET cannot be reassigned to the probe", async (t) => {
       await documentFixture({ ...profile, fixtureMeasuredFinalCleanup: true }, async (raw) => {
         const e = raw.evidence, c = e.nativeCleanup;
+        e.provenance = cell.evidence.provenance;
         const native = reconcileNativeNetwork(e, false);
         assert.equal(native.outcome, "reconciled", native.reasons.join("; "));
         assert.ok(native.requests.find((r) => r.dispatch.path === "/late-cleanup").dispatch.receivedAt > c.probe.afterAt);
@@ -503,9 +530,36 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
         const replayed = read(t, raw);
         assert.ok(replayed.blocked.includes("Native closed-scope DOM/probe cleanup proof unavailable"));
         assert.equal(replayed.attemptComplete, false);
-      }, { lateDetached: true });
+      }, { app, lateDetached: true });
     });
-  });
+    await t.test("a successful native POST inside the detached event probe prevents completeness", async (t) => {
+      await documentFixture({ ...profile, fixtureMeasuredFinalCleanup: true, fixtureProbePost: true }, async (raw) => {
+        const e = raw.evidence, c = e.nativeCleanup;
+        e.provenance = cell.evidence.provenance;
+        const network = reconcileNativeNetwork(e, false);
+        assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
+        const post = network.requests.find((r) => r.dispatch.path === "/probe-post");
+        assert.equal(post?.dispatch.method, "POST");
+        assert.equal(post.response.status, 200);
+        assert.ok(c.probe.at <= post.dispatch.receivedAt && post.body.receivedAt <= c.probe.afterAt);
+        assert.deepEqual(c.probe.owned, c.probe.afterResources);
+        assert.equal(c.probe.beforeSha256, c.probe.afterSha256);
+        assert.deepEqual(c.probe.requests.map(({ path }) => path), ["/probe-post"]);
+        for (const reassign of [false, true]) {
+          if (reassign) {
+            c.requests.push(c.probe.requests.pop());
+            e.cleanup.nativePageScope = c;
+            e.requestReconciliation = reconcileRequests(e, null, e.jsDocumentNavigationProof);
+            assert.equal(e.requestReconciliation.outcome, "reconciled");
+          }
+          const result = read(t, raw);
+          assert.equal(result.attemptComplete, false, JSON.stringify({ reassign, disposition: result.disposition, blocked: result.blocked }));
+          assert.ok(result.blocked.includes("Native closed-scope DOM/probe cleanup proof unavailable"),
+            JSON.stringify({ reassign, disposition: result.disposition, blocked: result.blocked, gaps: e.gaps }));
+        }
+      }, { app });
+    });
+  }, { app: "corten" });
 });
 
 test("native binding-clock journal survives saved validation as an honest incomplete diagnostic", { timeout: 60000 }, async (t) => {

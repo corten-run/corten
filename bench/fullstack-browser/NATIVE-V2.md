@@ -40,9 +40,12 @@ For a JS case that fails final same-realm cleanup, v2 replay can record an
 replays the retired DOM and bounded event observation, and finds the same nonzero
 resource counts at release and through the probe. All native preflight, process,
 independent observations and request/upstream reconciliation must still pass.
-Unknown ownership, late or unassigned work, and missing or contradictory cleanup
-receipts are not observed failures. The original counts and failure remain in the
-record; this never qualifies a case or changes the strict capture.
+The probe must have no saved or native traffic and cannot reuse another native
+observer. Earlier unattributed resources or retained resources on another retired
+root still block this disposition, even if the saved failure or gap is missing.
+Late or unassigned work and missing or contradictory cleanup receipts also block.
+The original counts and failure remain; this never qualifies a case or changes
+the strict capture.
 
 ## Storage API
 
