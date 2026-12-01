@@ -441,9 +441,13 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         "Native request dispatched after JS cleanup landing settled");
       const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
       const firstAfter = observedLandingCancellation || lateHome ? c.after : null;
-      if (firstAfter)
-        need(typeof firstAfter.observer === "string" && firstAfter.observer && firstAfter.observer !== c.landingResources.observer
-          && firstAfter.observer !== c.terminalResources.observer, "JS cleanup lacks a distinct first live resource checkpoint");
+      if (firstAfter) {
+        need(typeof firstAfter.observer === "string" && firstAfter.observer
+          && ![c.before.observer, c.landingResources.observer, c.terminalResources.observer].includes(firstAfter.observer),
+        "JS cleanup lacks a distinct first live resource checkpoint");
+        if (empty(firstAfter.unattributed))
+          same(firstAfter.unattributedDetails, [], "First live JS landing has contradictory registration details");
+      }
       for (const s of [c.landingResources, c.terminalResources, ...(firstAfter ? [firstAfter] : [])])
         need(s.scriptExecutionEnabled === true && s.document?.path === "/" && (cortenLanding || empty(s.unattributed)) && s.unsupported?.length === 0
           && s.scopes?.length === 1 && s.scopes[0].scope === s.scope && s.scopes[0].connected === true && empty(s.scopes[0].owned),

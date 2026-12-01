@@ -777,13 +777,19 @@ test("late Home failure uses exact Corten action resource proof without hiding e
     before.scopes.push({ scope: `${before.realm}:7777`, connected: false, owned: { ...before.scopes[0].owned, listeners: 1 } });
     detached.evidence.cleanup.nativePageScope = structuredClone(detached.evidence.nativeCleanup);
     assert.ok(replay(detached).blocked.includes("Observed landing failure cannot cover an earlier native resource failure"));
-    for (const corrupt of [
-      (sample) => sample.unsupported.push("Unknown independent resource"),
-      (sample) => { sample.unattributed.listeners++; },
+    for (const [corrupt, reason] of [
+      [(sample) => sample.unsupported.push("Unknown independent resource"), /unknown ownership/],
+      [(sample) => { sample.unattributed.listeners++; }, /unknown ownership|registrations changed/],
+      [(sample) => {
+        for (const key of Object.keys(sample.unattributed)) sample.unattributed[key] = 0;
+        sample.unattributedDetails.push({ kind: "timers", documentTarget: [9001, 9002, "one-shot-clock"] });
+      }, /contradictory registration details/],
+      [(sample, cleanup) => { sample.observer = cleanup.before.observer; }, /distinct first live resource checkpoint/],
     ]) {
       const changed = structuredClone(cell);
-      corrupt(changed.evidence.nativeCleanup.after);
+      corrupt(changed.evidence.nativeCleanup.after, changed.evidence.nativeCleanup);
       changed.evidence.cleanup.nativePageScope = structuredClone(changed.evidence.nativeCleanup);
+      assert.match(replayJSReplacement(changed.evidence, profile, settings, { lateHome: tail }).reason, reason);
       const refused = replay(changed);
       assert.deepEqual(refused.derived.semanticFailures, []);
       assert.ok(refused.blocked.length);
