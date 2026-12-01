@@ -38,6 +38,7 @@ const { aggregate, cpuSettings, imageBuildTimeoutMs, probeCpu, leanApps, leanPro
 const { groupDescriptor, groupResultSchema, qualificationIdentity, timingPlan } = grouping;
 const { containerEvidence, rawSchema, verifyFailedCheck, verifyCheckBoundary, checkBoundaryEvidence, imageCommandEvidence } = observations;
 const options = parseArgs(process.argv.slice(2), inventory);
+const observeRuntime = options.runtimeVersions ? (await import("./runtime-version.mjs")).observeRuntime : undefined;
 const group = options.group === undefined ? null : groupDescriptor(options.group);
 const effectiveLeanApps = contract.recordedLeanApps({ group });
 const plan = timingPlan(options, sources, targets);
@@ -378,6 +379,7 @@ try {
   writeFileSync(join(folder, "fixture.json"), fixture);
   for (const app of options.apps) {
     const entry = summary.apps[app] = { label: inventory[app].label, image: `cb-catalog-${app}`, checks: {}, runs: {}, phases: {} };
+    if (observeRuntime) entry.runtimeObservation = { status: "unavailable", reason: "fixture-parity-not-complete" };
     try {
       if (options.build) {
         log(`building ${app}`);
@@ -476,6 +478,9 @@ try {
         if (!checked.failure) {
           assert.equal(checked.jsonRecords, 500, "incomplete JSON checks");
           assert.equal(checked.profiles.length, 8, "incomplete browser profiles");
+          if (observeRuntime && source === "fixture") {
+            entry.runtimeObservation = await observeRuntime(docker, { app, image: entry.imageId, runtime: boundary.runtime, runId });
+          }
         }
       } catch (e) { fail(app, source, "checks", e); }
       finally {

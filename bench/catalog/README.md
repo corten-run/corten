@@ -347,6 +347,16 @@ node --test bench/catalog/check.test.mjs
 node bench/catalog/run.mjs c1 --build --check-only
 ```
 
+For a standalone parity run, add `--runtime-versions` to `--check-only` to record app runtime
+observations in each app's `runtimeObservation` in `summary.json`. The runner asks the successful
+fixture container once, by full container ID and matching built image ID and run label. Without
+`--build`, the observation describes the reused image, not the current recipe. A missing probe,
+failed parity, probe failure, or unknown output records a reason rather than substituting the host
+or a declared version. No raw command output is retained. The .NET values are installed shared
+runtimes, not evidence of which version the host resolved. Phoenix reports Elixir, OTP major and
+ERTS, not OTP patch. Build-toolchain versions for native apps need separate evidence. The flag
+is not available on grouped or timed runs; these observations do not qualify a result.
+
 Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
 host for CI parity and diagnostics, not the host measured by a catalog round. Its job times
 are not benchmark results. Runner steps use the exact Node in `.node-version`. The harness's and

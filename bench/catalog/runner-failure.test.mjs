@@ -25,6 +25,12 @@ for (const [index, mode] of ["cached", "absent", "wrong platform", "daemon error
 }
 
 test("successful runner command trace", (t) => t.diagnostic(run("success", 80)));
+test("opt-in runtime observation inserts just one bounded exact-container command", (t) => {
+  const ordinary = run("success", 85);
+  const observed = run("success", 86, true);
+  assert.equal(observed, ordinary, "all commands besides the version probe stay identical");
+  t.diagnostic(ordinary);
+});
 for (const [i, mode] of ["interrupt before parity", "interrupt during parity start"].entries()) {
   test(mode, () => run(mode, 81 + i));
 }
@@ -59,7 +65,7 @@ const stalls = {
   "app logs replaced": { ...logsStall, replace: true },
 };
 
-function run(mode, index) {
+function run(mode, index, runtimeVersions = false) {
   const round = `c${Date.now()}${process.pid}${index}`;
   const folder = join(here, "results", round);
   const scratch = mkdtempSync(join(tmpdir(), "catalog-runner-errors-"));
@@ -221,6 +227,12 @@ cp.spawn = (binary, args, options) => {
     } else if (args[0] === 'start' && mode === 'success') {
       write(containers.get(args.at(-1)).results + '/checks.json', JSON.stringify({ jsonRecords: 500, profiles: Array(8).fill({}) }));
     } else if (args[0] === 'start') { code = 1; error = 'AssertionError: desktop-light js=false record_1: article styles at 0'; }
+    else if (args[0] === 'exec' && mode === 'success') {
+      const name = resolve(args[1]);
+      if (!fullId.test(args[1]) || name !== runId + '-nextjs' || containers.get(name).source !== 'fixture'
+        || args.slice(2).join(' ') !== 'node --version') throw Error('runtime probe was not bound to the fixture container');
+      output = 'v26.13.1';
+    }
     else if (args[0] === 'logs') { if (containers.get(resolve(args[1])).source === 'fixture') error = 'open /fixtures/catalog.json: permission denied'; }
     else if (args[0] === 'ps') {
       const filter = args.find(a => a.startsWith('name='));
@@ -265,7 +277,8 @@ syncBuiltinESMExports();
 `);
   try {
     const apps = mode.startsWith("interrupt") ? "gin,nextjs" : mode === "success" ? "nextjs" : "gin";
-    const result = spawnSync(process.execPath, ["--import", pathToFileURL(hook).href, join(here, "run.mjs"), round, "--apps", apps, "--check-only"], {
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(hook).href, join(here, "run.mjs"), round, "--apps", apps, "--check-only",
+      ...(runtimeVersions ? ["--runtime-versions"] : [])], {
       cwd: repo, encoding: "utf8", windowsHide: true, timeout: 15000, env: { ...process.env, DOCKER_DEFAULT_PLATFORM: "linux/amd64" },
     });
     assert.equal(result.status, mode === "success" ? 0 : 1, result.stderr + result.stdout);
@@ -276,6 +289,20 @@ syncBuiltinESMExports();
       assert.equal(summary.complete, true);
       assert.deepEqual(summary.cleanupFailures, []);
       assert.equal(trace.journal.length, trace.commandDeadlines.length);
+      const probe = trace.journal.flatMap((args, index) => args[0] === "exec" ? [index] : []);
+      assert.equal(probe.length, runtimeVersions ? 1 : 0);
+      if (runtimeVersions) {
+        const [index] = probe, containerId = idOf(summary.runId + "-nextjs");
+        assert.deepEqual(summary.apps.nextjs.runtimeObservation, { status: "observed", imageId: "sha256:" + "a".repeat(64),
+          containerId, engine: "node", version: "26.13.1" });
+        assert.deepEqual(trace.journal[index], ["exec", containerId, "node", "--version"]);
+        assert.equal(trace.commandDeadlines[index], 10_000);
+        trace.journal.splice(index, 1);
+        trace.commandDeadlines.splice(index, 1);
+      } else {
+        assert.equal(Object.hasOwn(summary.options, "runtimeVersions"), false);
+        assert.equal(Object.hasOwn(summary.apps.nextjs, "runtimeObservation"), false);
+      }
       assert.ok(trace.journal.every(args => !args.includes("--no-trunc")));
       let normalized = JSON.stringify([trace.journal, trace.commandDeadlines]);
       for (const suffix of ["upstream", "nextjs", "nextjs-check"]) normalized = normalized.replaceAll(idOf(`${summary.runId}-${suffix}`), `ID_${suffix}`);

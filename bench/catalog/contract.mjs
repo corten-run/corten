@@ -204,6 +204,7 @@ export function parseArgs(args, available) {
     seen.add(flag);
     if (flag === "--build") options.build = true;
     else if (flag === "--check-only") options.checkOnly = true;
+    else if (flag === "--runtime-versions") options.runtimeVersions = true;
     else if (flag === "--group") options.group = groupDescriptor(rest[++i]).group;
     else if (flag === "--apps") {
       const names = rest[++i]?.split(",");
@@ -216,6 +217,9 @@ export function parseArgs(args, available) {
       if (!/^\d+$/.test(value ?? "") || !Number.isSafeInteger(n) || n < min || n > max) throw new Error(`${flag} must be an integer from ${min} through ${max}`);
       options[key] = n;
     } else throw new Error(`unknown option ${flag}`);
+  }
+  if (options.runtimeVersions && (!options.checkOnly || options.group !== undefined)) {
+    throw new Error("--runtime-versions requires standalone --check-only");
   }
   if (options.group !== undefined) {
     assert.ok(!seen.has("--apps"), "--group cannot be combined with --apps");
