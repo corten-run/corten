@@ -123,34 +123,53 @@ async function collectLogs(name, file, stage, opts = {}) {
     await docker(["logs", found.id], { file, capture: false, receipt: true, ...opts });
   } catch (e) { await saveReceipt(`${file}.failure.json`, stage, name, e, found); throw e; }
 }
-async function listedContainers(call, filters) {
+class CleanupUnconfirmed extends Error {
+  constructor(stage, reason) { super(`${stage}: ${reason}; cleanup unconfirmed`); }
+}
+// Unlike the original startup/log receipt, new cleanup diagnostics never carry Docker text.
+async function cleanupDocker(stage, args, opts) {
+  try { return await docker(args, opts); }
+  catch (error) {
+    const exit = error?.exit;
+    const reason = exit?.expired === true ? "deadline" : exit?.interrupted === true ? "interrupted"
+      : Number.isInteger(exit?.code) && exit.code > 0 && exit.code <= 255 ? `exit ${exit.code}` : "command failed";
+    throw new CleanupUnconfirmed(stage, reason);
+  }
+}
+async function listedContainers(stage, call, filters) {
   const text = await call(["ps", "-a", "--no-trunc", ...filters.flatMap(filter => ["--filter", filter]), "--format", "{{.ID}}"]);
   const ids = text ? text.split(/\r?\n/) : [];
-  assert.ok(ids.every(id => /^[0-9a-f]{64}$/.test(id)), "container inventory did not return full IDs");
+  if (!ids.every(id => /^[0-9a-f]{64}$/.test(id))) throw new CleanupUnconfirmed(stage, "container inventory did not return full IDs");
   return ids;
 }
 async function removeFailedStart(name) {
   const deadline = performance.now() + 10_000;
-  const cleanup = args => {
+  const cleanup = (stage, args) => {
     const timeout = Math.floor(deadline - performance.now());
-    assert.ok(timeout > 0, "detached app start cleanup window expired");
-    return docker(args, { cleanup: true, timeout });
+    if (timeout <= 0) throw new CleanupUnconfirmed(stage, "window expired");
+    return cleanupDocker(stage, args, { cleanup: true, timeout });
   };
+  const lookup = "failed app start lookup", inspectStage = "failed app start inspect";
   const filters = [`name=^/${name}$`, `label=${label}=${runId}`];
   // A client can settle before its daemon-side create appears. Only the removal of a
   // confirmed ID settles this attempt; an empty inventory is not proof it cannot land.
   for (;;) {
-    const ids = await listedContainers(cleanup, filters);
+    const ids = await listedContainers(lookup, args => cleanup(lookup, args), filters);
     if (ids.length) {
-      assert.equal(ids.length, 1, "detached app inventory did not return one exact candidate");
+      if (ids.length !== 1) throw new CleanupUnconfirmed(lookup, "container inventory did not return one exact candidate");
       const [id] = ids;
-      const found = await ownedContainer(cleanup, name, ownedByRun, { id });
-      if (!found.id) throw new Error(`refusing failed app start cleanup: ${found.refusal}${found.problem ? ` (${found.problem})` : ""}`);
-      await cleanup(["rm", "-f", "-v", id]);
+      let inspectFailure;
+      const found = await ownedContainer(async args => {
+        try { return await cleanup(inspectStage, args); }
+        catch (e) { inspectFailure = e; throw e; }
+      }, name, ownedByRun, { id });
+      if (!found.id) throw inspectFailure ?? new CleanupUnconfirmed(inspectStage,
+        found.refusal === "not owned by this run" ? "not owned by this run" : "ownership not confirmed");
+      await cleanup("failed app start removal", ["rm", "-f", "-v", id]);
       return;
     }
     const left = deadline - performance.now();
-    if (left <= 250) throw new Error("detached app start cleanup unconfirmed: no owned container appeared");
+    if (left <= 250) throw new CleanupUnconfirmed(lookup, "no owned container appeared");
     await sleep(Math.min(250, left - 250));
   }
 }
@@ -161,7 +180,7 @@ async function remove(name) {
       failedStarts.set(name, "removed");
     } catch (e) {
       failedStarts.set(name, "blocked");
-      summary.cleanupFailures.push({ resource: name, error: e.message });
+      summary.cleanupFailures.push({ resource: name, error: e instanceof CleanupUnconfirmed ? e.message : "failed app start: cleanup unconfirmed" });
     } finally { active.delete(name); } // Never fall back to name-based cleanup for this attempt.
     return;
   }
@@ -534,11 +553,13 @@ finally {
     }
   } catch (e) { summary.cleanupFailures.push({ resource: network, error: e.message }); }
   try {
+    const inventory = "final container inventory";
     const containers = failedStarts.size
-      ? await listedContainers(args => docker(args, { cleanup: true }), [`label=${label}=${runId}`])
+      ? await listedContainers(inventory, args => cleanupDocker(inventory, args, { cleanup: true }), [`label=${label}=${runId}`])
       : (await docker(["ps", "-a", "--filter", `label=${label}=${runId}`, "--format", "{{.ID}}"], { cleanup: true })).split("\n").filter(Boolean);
     const networks = (await docker(["network", "ls", "--filter", `label=${label}=${runId}`, "--format", "{{.ID}}"], { cleanup: true })).split("\n").filter(Boolean);
     writeFileSync(join(folder, "cleanup.json"), JSON.stringify({ runId, containers, networks }, null, 2));
+    if (failedStarts.size && containers.length) throw new CleanupUnconfirmed(inventory, "owned containers remain");
     assert.deepEqual(containers, [], "owned containers remain");
     assert.deepEqual(networks, [], "owned networks remain");
   } catch (e) { summary.cleanupFailures.push({ resource: runId, error: e.message }); }

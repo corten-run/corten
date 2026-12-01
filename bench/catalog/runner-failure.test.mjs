@@ -12,11 +12,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
 // The fake daemon's immutable container ID for a name.
 const idOf = (name) => createHash("sha256").update(name).digest("hex");
+const cleanupCanary = "synthetic-private-daemon-stderr";
 
 for (const [index, mode] of ["cached", "absent", "wrong platform", "daemon error", "registry error", "start error", "prepare timeout",
   "app start stall", "app start held", "app logs stall", "app logs receipt unwritable", "startup logs stall twice", "app logs replaced",
   "late app create", "late app create absent", "late app create foreign name", "late app create foreign ID",
-  "late app create different ID", "late app create malformed listing", "late app create stalled lookup",
+  "late app create different ID", "late app create malformed listing", "late app create stalled lookup", "late app create lookup refused",
   "late app create removal refused", "late app create final inventory failed"].entries()) {
   test(`runner upstream image: ${mode}`, () => run(mode, index));
 }
@@ -75,7 +76,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { records } from ${JSON.stringify(pathToFileURL(join(here, "fixtures.mjs")).href)};
 const spawn = cp.spawn, read = fs.readFileSync, write = fs.writeFileSync, append = fs.appendFileSync, containers = new Map();
 const imageId = 'sha256:' + 'a'.repeat(64);
-const upstreamImage = ${JSON.stringify(upstreamImage)}, mode = ${JSON.stringify(mode)};
+const upstreamImage = ${JSON.stringify(upstreamImage)}, mode = ${JSON.stringify(mode)}, cleanupCanary = ${JSON.stringify(cleanupCanary)};
 const stall = ${JSON.stringify(stall ? { command: stall.command, source: stall.source, ms: stall.ms, at: stall.at, startup: !!stall.startup, unwritable: !!stall.unwritable,
   replace: !!stall.replace } : null)};
 const stallScript = ${stall ? stall.script.toString() : "null"};
@@ -217,10 +218,14 @@ cp.spawn = (binary, args, options) => {
       output = [...containers.keys()].filter(name => (!filter || filter === 'name=^/' + name + '$') && (!owned || !containers.get(name).foreign))
         .map(name => args.includes('--no-trunc') ? idOf(name) : name).join('\\n');
       if (attempt && lookups === 2 && variation === 'malformed listing') output += '\\nshortid';
-      if (!filter && owned && variation === 'final inventory failed') { code = 1; error = 'inventory unavailable'; }
+      if (attempt && lookups === 2 && variation === 'lookup refused') {
+        containers.get(lateName).foreign = true; // The failing query printed the now-foreign ID.
+        code = 42; error = cleanupCanary;
+      }
+      if (!filter && owned && variation === 'final inventory failed') { code = 43; error = cleanupCanary; }
     } else if (args[0] === 'rm') {
       const name = resolve(args.at(-1));
-      if (name && name === lateName && variation === 'removal refused') { code = 1; error = 'remove refused'; }
+      if (name && name === lateName && variation === 'removal refused') { code = 44; error = cleanupCanary; }
       else {
         containers.delete(name);
         if (name === lateName && args.includes('-v')) lateName = undefined;
@@ -318,9 +323,10 @@ function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, comm
     "late app create foreign ID": /not owned by this run/,
     "late app create different ID": /not owned by this run/,
     "late app create malformed listing": /inventory did not return full IDs/,
-    "late app create stalled lookup": /timeout after \d+ ms/,
-    "late app create removal refused": /remove refused/,
-    "late app create final inventory failed": /inventory unavailable/,
+    "late app create stalled lookup": /^failed app start lookup: deadline; cleanup unconfirmed$/,
+    "late app create lookup refused": /^failed app start lookup: exit 42; cleanup unconfirmed$/,
+    "late app create removal refused": /^failed app start removal: exit 44; cleanup unconfirmed$/,
+    "late app create final inventory failed": /^final container inventory: exit 43; cleanup unconfirmed$/,
   }[mode];
   const attemptedRemoval = !failed || mode.endsWith("removal refused") || mode.endsWith("final inventory failed");
   const canReuse = attemptedRemoval && !mode.endsWith("removal refused");
@@ -338,7 +344,8 @@ function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, comm
   }
   assert.ok(journal.every(args => args[0] !== "rm" || /^[0-9a-f]{64}$/.test(args.at(-1))));
   assert.equal(journal.some(args => args[0] === "inspect" && args.at(-1) === "shortid"), false);
-  if (mode.endsWith("malformed listing")) assert.equal(journal.some(args => args[0] === "inspect" && args.at(-1) === id), false);
+  if (/malformed listing|lookup refused/.test(mode))
+    assert.equal(journal.some(args => args[0] === "inspect" && args.at(-1) === id), false);
   assert.equal(journal.some(args => args[0] === "events"), false);
   const lookups = journal.flatMap((args, i) => args[0] === "ps" && args.includes("--no-trunc") && args.includes(`name=^/${name}$`) ? [commandDeadlines[i]] : []);
   assert.ok(lookups.length && lookups.every(ms => ms > 0 && ms <= 10000));
@@ -347,6 +354,7 @@ function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, comm
     assert.equal(lookups.length, 2);
     assert.ok(lookups[1] > 0 && lookups[1] <= 3000, "the second lookup gets the remaining budget only");
   }
+  assert.ok(!JSON.stringify(summary).includes(cleanupCanary), "new cleanup failures must not publish daemon stderr");
   if (failed) assert.match(summary.cleanupFailures[0]?.error ?? "", failed);
   else assert.deepEqual(summary.cleanupFailures, []);
   if (mode.endsWith("final inventory failed")) {

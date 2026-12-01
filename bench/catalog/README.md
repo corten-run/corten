@@ -239,6 +239,9 @@ If removal cannot be confirmed, the runner keeps the cleanup failure and does no
 that name. The final labelled inventory still runs separately, uses full container IDs
 after a failed start, and reports a failed query or surviving resources. The startup
 receipt still describes the original command and first inspection, not this later cleanup.
+The new lookup, inspection, removal and final container inventory failures record only the
+stage, a fixed reason or bounded exit status, and that cleanup is unconfirmed. They do not
+copy Docker output into the summary.
 Successful starts and the timed Docker commands keep their command lines and deadlines.
 Receipts cover the detached parity and preflight starts and these log collections, not the
 measured cold-start create and start. Commands in a timed phase, such as k6's `docker start
