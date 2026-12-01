@@ -1,0 +1,8 @@
+comparison change-get placement 9 workload get
+A base-p20288 6b970ff3f0a66ba7f62b3ab16ee49acd0e893bc32c0e497052c48f17a5bace35
+B head-p20288 da1b425ae0c97b796aa30ddc67aabf6c20c13aa70fdf2835e37e6df9f65afd02
+run 814f65a1-c4dc-4ba8-abe5-514b8fe8436b
+plan f5c4b8fef2f80276be160a60145144fb0877921862c93906b4450e3eb8224ef4
+seq 70
+started 2026-12-01T05:29:22Z
+ended 2026-12-01T05:30:39Z

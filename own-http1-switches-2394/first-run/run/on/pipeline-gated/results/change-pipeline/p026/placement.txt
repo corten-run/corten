@@ -1,0 +1,8 @@
+comparison change-pipeline placement 26 workload pipeline
+A base-p21776 b552a3f6b0db0b13139bcabe2a61a364cff491409e08eeb4f7074cfb2cee4617
+B head-p21776 572cdf32d955f1c706eec67f39aa1ce40fa13afd9fcfc28dbc33b8d19864f1cc
+run 94cb2753-553a-4466-86b7-b57b2617272c
+plan d4c214f3083173ec426347c232fd613ca1ed97904983021325133fc4ba02f59a
+seq 10
+started 2026-11-30T23:57:25Z
+ended 2026-11-30T23:58:44Z

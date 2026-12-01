@@ -1,0 +1,813 @@
+{
+ "name": "own-http1-switches-rerun",
+ "part": "gated",
+ "workload": "get",
+ "dry": null,
+ "K": 51,
+ "declaredK": 51,
+ "sizedFrom": "own-http1-switches, run 1a99bd5d-1e99-4952-b171-06294bca045e, pilot-get",
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026113001,
+ "rank": 32,
+ "lowerRank": 20,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944,
+  37648,
+  11488,
+  22192,
+  32832,
+  6672,
+  17376,
+  32176,
+  1856,
+  12560,
+  27360,
+  38064,
+  11840,
+  22544,
+  33248,
+  7088,
+  17728,
+  32528,
+  2272
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424,
+  27008,
+  14400,
+  832,
+  29200,
+  16656,
+  7248,
+  35664,
+  23072,
+  9504,
+  37920,
+  25440,
+  12848,
+  3376,
+  31856,
+  19312,
+  5696,
+  34240,
+  21632
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    13,
+    13,
+    13,
+    12
+   ],
+   "pageQuarters": [
+    13,
+    12,
+    14,
+    12
+   ],
+   "pages": [
+    6,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    15,
+    12,
+    12,
+    12
+   ],
+   "pageQuarters": [
+    13,
+    12,
+    14,
+    12
+   ],
+   "pages": [
+    5,
+    5,
+    5,
+    5,
+    5,
+    6,
+    5,
+    5,
+    5,
+    5
+   ],
+   "min": 832,
+   "max": 39424
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192,
+   1648,
+   2912,
+   3216,
+   464,
+   1792,
+   2160,
+   3488,
+   736,
+   1040,
+   2368,
+   3760,
+   1008,
+   1312,
+   2704,
+   4032,
+   256,
+   1712,
+   2976
+  ],
+  "distinctDiffs": 51,
+  "diffQuarters": [
+   13,
+   13,
+   13,
+   12
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-get",
+  "change-get"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-get",
+   "i": 29
+  },
+  {
+   "seq": 2,
+   "comparison": "change-get",
+   "i": 29
+  },
+  {
+   "seq": 3,
+   "comparison": "change-get",
+   "i": 46
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-get",
+   "i": 46
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-get",
+   "i": 36
+  },
+  {
+   "seq": 6,
+   "comparison": "change-get",
+   "i": 36
+  },
+  {
+   "seq": 7,
+   "comparison": "change-get",
+   "i": 45
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-get",
+   "i": 45
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-get",
+   "i": 22
+  },
+  {
+   "seq": 10,
+   "comparison": "change-get",
+   "i": 22
+  },
+  {
+   "seq": 11,
+   "comparison": "change-get",
+   "i": 47
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-get",
+   "i": 47
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-get",
+   "i": 32
+  },
+  {
+   "seq": 14,
+   "comparison": "change-get",
+   "i": 32
+  },
+  {
+   "seq": 15,
+   "comparison": "change-get",
+   "i": 19
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-get",
+   "i": 19
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-get",
+   "i": 2
+  },
+  {
+   "seq": 18,
+   "comparison": "change-get",
+   "i": 2
+  },
+  {
+   "seq": 19,
+   "comparison": "change-get",
+   "i": 35
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-get",
+   "i": 35
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-get",
+   "i": 26
+  },
+  {
+   "seq": 22,
+   "comparison": "change-get",
+   "i": 26
+  },
+  {
+   "seq": 23,
+   "comparison": "change-get",
+   "i": 6
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-get",
+   "i": 6
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-get",
+   "i": 50
+  },
+  {
+   "seq": 26,
+   "comparison": "change-get",
+   "i": 50
+  },
+  {
+   "seq": 27,
+   "comparison": "change-get",
+   "i": 15
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-get",
+   "i": 15
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-get",
+   "i": 43
+  },
+  {
+   "seq": 30,
+   "comparison": "change-get",
+   "i": 43
+  },
+  {
+   "seq": 31,
+   "comparison": "change-get",
+   "i": 12
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-get",
+   "i": 12
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-get",
+   "i": 9
+  },
+  {
+   "seq": 34,
+   "comparison": "change-get",
+   "i": 9
+  },
+  {
+   "seq": 35,
+   "comparison": "change-get",
+   "i": 42
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-get",
+   "i": 42
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-get",
+   "i": 48
+  },
+  {
+   "seq": 38,
+   "comparison": "change-get",
+   "i": 48
+  },
+  {
+   "seq": 39,
+   "comparison": "change-get",
+   "i": 49
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-get",
+   "i": 49
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-get",
+   "i": 39
+  },
+  {
+   "seq": 42,
+   "comparison": "change-get",
+   "i": 39
+  },
+  {
+   "seq": 43,
+   "comparison": "change-get",
+   "i": 8
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-get",
+   "i": 8
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-get",
+   "i": 7
+  },
+  {
+   "seq": 46,
+   "comparison": "change-get",
+   "i": 7
+  },
+  {
+   "seq": 47,
+   "comparison": "change-get",
+   "i": 40
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-get",
+   "i": 40
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-get",
+   "i": 21
+  },
+  {
+   "seq": 50,
+   "comparison": "change-get",
+   "i": 21
+  },
+  {
+   "seq": 51,
+   "comparison": "change-get",
+   "i": 13
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-get",
+   "i": 13
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-get",
+   "i": 18
+  },
+  {
+   "seq": 54,
+   "comparison": "change-get",
+   "i": 18
+  },
+  {
+   "seq": 55,
+   "comparison": "change-get",
+   "i": 10
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-get",
+   "i": 10
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-get",
+   "i": 16
+  },
+  {
+   "seq": 58,
+   "comparison": "change-get",
+   "i": 16
+  },
+  {
+   "seq": 59,
+   "comparison": "change-get",
+   "i": 51
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-get",
+   "i": 51
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-get",
+   "i": 34
+  },
+  {
+   "seq": 62,
+   "comparison": "change-get",
+   "i": 34
+  },
+  {
+   "seq": 63,
+   "comparison": "change-get",
+   "i": 24
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-get",
+   "i": 24
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-get",
+   "i": 38
+  },
+  {
+   "seq": 66,
+   "comparison": "change-get",
+   "i": 38
+  },
+  {
+   "seq": 67,
+   "comparison": "change-get",
+   "i": 30
+  },
+  {
+   "seq": 68,
+   "comparison": "aa-get",
+   "i": 30
+  },
+  {
+   "seq": 69,
+   "comparison": "aa-get",
+   "i": 4
+  },
+  {
+   "seq": 70,
+   "comparison": "change-get",
+   "i": 4
+  },
+  {
+   "seq": 71,
+   "comparison": "change-get",
+   "i": 27
+  },
+  {
+   "seq": 72,
+   "comparison": "aa-get",
+   "i": 27
+  },
+  {
+   "seq": 73,
+   "comparison": "aa-get",
+   "i": 14
+  },
+  {
+   "seq": 74,
+   "comparison": "change-get",
+   "i": 14
+  },
+  {
+   "seq": 75,
+   "comparison": "change-get",
+   "i": 37
+  },
+  {
+   "seq": 76,
+   "comparison": "aa-get",
+   "i": 37
+  },
+  {
+   "seq": 77,
+   "comparison": "aa-get",
+   "i": 11
+  },
+  {
+   "seq": 78,
+   "comparison": "change-get",
+   "i": 11
+  },
+  {
+   "seq": 79,
+   "comparison": "change-get",
+   "i": 3
+  },
+  {
+   "seq": 80,
+   "comparison": "aa-get",
+   "i": 3
+  },
+  {
+   "seq": 81,
+   "comparison": "aa-get",
+   "i": 1
+  },
+  {
+   "seq": 82,
+   "comparison": "change-get",
+   "i": 1
+  },
+  {
+   "seq": 83,
+   "comparison": "change-get",
+   "i": 5
+  },
+  {
+   "seq": 84,
+   "comparison": "aa-get",
+   "i": 5
+  },
+  {
+   "seq": 85,
+   "comparison": "aa-get",
+   "i": 28
+  },
+  {
+   "seq": 86,
+   "comparison": "change-get",
+   "i": 28
+  },
+  {
+   "seq": 87,
+   "comparison": "change-get",
+   "i": 31
+  },
+  {
+   "seq": 88,
+   "comparison": "aa-get",
+   "i": 31
+  },
+  {
+   "seq": 89,
+   "comparison": "aa-get",
+   "i": 17
+  },
+  {
+   "seq": 90,
+   "comparison": "change-get",
+   "i": 17
+  },
+  {
+   "seq": 91,
+   "comparison": "change-get",
+   "i": 33
+  },
+  {
+   "seq": 92,
+   "comparison": "aa-get",
+   "i": 33
+  },
+  {
+   "seq": 93,
+   "comparison": "aa-get",
+   "i": 25
+  },
+  {
+   "seq": 94,
+   "comparison": "change-get",
+   "i": 25
+  },
+  {
+   "seq": 95,
+   "comparison": "change-get",
+   "i": 44
+  },
+  {
+   "seq": 96,
+   "comparison": "aa-get",
+   "i": 44
+  },
+  {
+   "seq": 97,
+   "comparison": "aa-get",
+   "i": 20
+  },
+  {
+   "seq": 98,
+   "comparison": "change-get",
+   "i": 20
+  },
+  {
+   "seq": 99,
+   "comparison": "change-get",
+   "i": 23
+  },
+  {
+   "seq": 100,
+   "comparison": "aa-get",
+   "i": 23
+  },
+  {
+   "seq": 101,
+   "comparison": "aa-get",
+   "i": 41
+  },
+  {
+   "seq": 102,
+   "comparison": "change-get",
+   "i": 41
+  }
+ ],
+ "base": "c9f3d7c90e9d97751eb13f56a6bc09785ce618c2",
+ "head": "f370cc06f15f77453bd71af60b3951e6b61b2fba",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "Kind 2: one staged bodyless GET at a time on Corten's HTTP/1.1 connection, through the changed parse, dispatch and response-write loop. Read only for the +1% margin, no floor.",
+ "plan": "89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370",
+ "inputs": "17917e16b0a4fbb748926693965b9e8afa397bb0114a206a117f3c00c791a8ba",
+ "sized": {
+  "from": "1a99bd5d-1e99-4952-b171-06294bca045e",
+  "K": 51,
+  "models": [
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "smoothed",
+    "failing": 9209,
+    "rank": 32
+   }
+  ],
+  "model": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz"
+ },
+ "request": {
+  "path": "/baseline11?a=1&b=2",
+  "batch": 1,
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release --features own-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

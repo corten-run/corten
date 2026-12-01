@@ -1,0 +1,55 @@
+plan own-http1-switches-off, sha256 f5c4b8fef2f80276be160a60145144fb0877921862c93906b4450e3eb8224ef4: base c9f3d7c90e9d97751eb13f56a6bc09785ce618c2, head 66beb9449504e50e162f98877abde9861d32a6d5
+sizing: K = 5: smoothed 190173 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: smoothed 194574 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: smoothed 197075 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: smoothed 172443 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: smoothed 181874 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: smoothed 188168 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: smoothed 154195 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: smoothed 166461 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: smoothed 122473 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 14: smoothed 137658 (the 11th) failing draws of 200000, against at most 10000
+sizing: K = 15: smoothed 150920 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 16: smoothed 108163 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 17: smoothed 122709 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 18: smoothed 82238 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 19: smoothed 95712 (the 14th) failing draws of 200000, against at most 10000
+sizing: K = 20: smoothed 109634 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 21: smoothed 73097 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 22: smoothed 85512 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 23: smoothed 54824 (the 16th) failing draws of 200000, against at most 10000
+sizing: K = 24: smoothed 65536 (the 17th) failing draws of 200000, against at most 10000
+sizing: K = 25: smoothed 76505 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 26: smoothed 49589 (the 18th) failing draws of 200000, against at most 10000
+sizing: K = 27: smoothed 58887 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 28: smoothed 37279 (the 19th) failing draws of 200000, against at most 10000
+sizing: K = 29: smoothed 44927 (the 20th) failing draws of 200000, against at most 10000
+sizing: K = 30: smoothed 28043 (the 20th) failing draws of 200000, against at most 10000
+sizing: K = 31: smoothed 33962 (the 21st) failing draws of 200000, against at most 10000
+sizing: K = 32: smoothed 40923 (the 22nd) failing draws of 200000, against at most 10000
+sizing: K = 33: smoothed 25672 (the 22nd) failing draws of 200000, against at most 10000
+sizing: K = 34: smoothed 30895 (the 23rd) failing draws of 200000, against at most 10000
+sizing: K = 35: smoothed 19264 (the 23rd) failing draws of 200000, against at most 10000
+sizing: K = 36: smoothed 23414 (the 24th) failing draws of 200000, against at most 10000
+sizing: K = 37: smoothed 14378 (the 24th) failing draws of 200000, against at most 10000
+sizing: K = 38: smoothed 17830 (the 25th) failing draws of 200000, against at most 10000
+sizing: K = 39: smoothed 21971 (the 26th) failing draws of 200000, against at most 10000
+sizing: K = 40: smoothed 13594 (the 26th) failing draws of 200000, against at most 10000
+sizing: K = 41: smoothed 16601 (the 27th) failing draws of 200000, against at most 10000
+sizing: K = 42: smoothed 10291 (the 27th) failing draws of 200000, against at most 10000
+sizing: K = 43: smoothed 12736 (the 28th) failing draws of 200000, against at most 10000
+sizing: K = 44: smoothed 7716 (the 28th) failing draws of 200000, against at most 10000
+sizing from pilot-get of run c10ca5f2-453d-43ec-8d56-b146a3c91a31 (plan f5c4b8fef2f80276be160a60145144fb0877921862c93906b4450e3eb8224ef4): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 0.059, p 0.479; Spearman's correlation with run order rho -3.5e-2, p 0.735; zero inside -0.55% to +0.14%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 1.62%; Shapiro-Wilk p 0.007, Anderson-Darling p 0.004; models kept: smoothed
+K = 44, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): smoothed 7716 (the 28th); at the K's before it: 41: smoothed 16601 (the 27th); 42: smoothed 10291 (the 27th); 43: smoothed 12736 (the 28th)
+gated get: K = 44 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-get and change-get
+thresholds: the margin (+1%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 28th smallest of the 44 placement medians, the lower bound the 17th; the order is drawn from seed 2026113004
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088 15888 26592 37296 11072 21776 36576 6320 16960 31760 1504 16304 26944 37648 11488 22192 32832 6672 17376 32176 1856 12560 27360 38064
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096 11408 37584 26896 16224 1440 31712 16928 6256 36528 20528 12080 39424 27008 14400 832 29200 16656 7248 35664 23072 9504 37920 25440
+88 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 11, 11, 11, 11, by quarter of a page: 12, 11, 11, 10; q: 12, 12, 12, 8 and 12, 9, 13, 10
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 44 distinct values, 11, 11, 11, 11 by quarter of a page (at least 5 asked in each)
+inputs: sha256 17917e16b0a4fbb748926693965b9e8afa397bb0114a206a117f3c00c791a8ba over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/cycles-switches/run/off/get-gated/plan

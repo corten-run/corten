@@ -1,0 +1,2 @@
+ALLOCATOR jemalloc
+READY api on 18082 own_http1=off

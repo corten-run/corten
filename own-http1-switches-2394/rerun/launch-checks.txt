@@ -1,0 +1,37 @@
+launch checks 2026-12-01T06:13:11Z
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+1.100.0-x86_64-unknown-linux-gnu (default)
+first run build logs:
+      8 rustc 1.100.0 (0ef1bc386 2026-11-09)
+/root/.cargo:
+total 76
+drwx------ 4 root root  4096 Dec  1 03:54 .
+drwx------ 7 root root  4096 Dec  1 06:13 ..
+-rw------- 1 root root 57344 Dec  1 03:54 .global-cache
+-rw------- 1 root root     0 Nov 30 11:04 .package-cache
+-rw------- 1 root root     0 Nov 30 11:04 .package-cache-mutate
+drwx------ 2 root root  4096 Nov 30 11:01 bin
+-rw------- 1 root root   300 Nov 30 11:01 env
+drwx------ 5 root root  4096 Nov 30 11:04 registry
+user cargo config:
+ls: cannot access '/root/.cargo/config*': No such file or directory
+.cargo dirs under /root (depth 3):
+/root/.cargo
+/root/cycles-switches/repo/.cargo
+first repo .cargo/config.toml (tracked, unmodified):
+9e5c9a52c1308ca90dd7a0a472372ac324e6b4599b9ff89d2519692bc17e5971  /root/cycles-switches/repo/.cargo/config.toml
+cron.d:
+e2scrub_all
+timers:
+NEXT                            LEFT LAST                              PASSED UNIT                         ACTIVATES
+Tue 2026-12-01 07:09:47 UTC    56min Tue 2026-12-01 06:00:10 UTC    13min ago droplet-agent-update.timer   droplet-agent-update.service
+Tue 2026-12-01 11:09:26 UTC 4h 56min Mon 2026-11-30 11:09:26 UTC      19h ago systemd-tmpfiles-clean.timer systemd-tmpfiles-clean.service
+Wed 2026-12-02 00:00:00 UTC      17h Tue 2026-12-01 00:00:10 UTC       6h ago dpkg-db-backup.timer         dpkg-db-backup.service
+Wed 2026-12-02 07:25:42 UTC 1 day 1h Tue 2026-12-01 02:24:39 UTC 3h 48min ago man-db.timer                 man-db.service
+Sun 2026-12-06 03:10:46 UTC   4 days -                                      - e2scrub_all.timer            e2scrub_all.service
+Mon 2026-12-07 00:18:13 UTC   5 days -                                      - fstrim.timer                 fstrim.service
+
+6 timers listed.
+Pass --all to see loaded but inactive timers, too.
+port 9099 listener stopped

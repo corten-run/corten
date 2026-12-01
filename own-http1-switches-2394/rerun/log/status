@@ -1,0 +1,23 @@
+asked 2026-12-01T07:18:49Z
+prepare: waited 0 s for SSH sessions to end
+PLAN-STARTED on 2026-12-01T07:18:51Z
+on-pipeline-gated: plan exit 0 2026-12-01T07:18:53Z
+on-get-gated: plan exit 0 2026-12-01T07:18:55Z
+on-post-gated: plan exit 0 2026-12-01T07:18:57Z
+before on-pipeline-gated build: waited 0 s for SSH sessions to end
+on-pipeline-gated: build exit 0 2026-12-01T07:21:40Z: BUILD-DONE
+before on-pipeline-gated run: waited 0 s for SSH sessions to end
+on-pipeline-gated: run start 2026-12-01T07:21:40Z
+on-pipeline-gated: run exit 0 2026-12-01T09:12:35Z: RUN-ENDED complete: every comparison complete; results/report.md
+before on-get-gated build: waited 0 s for SSH sessions to end
+on-get-gated: build exit 0 2026-12-01T09:15:31Z: BUILD-DONE
+before on-get-gated run: waited 0 s for SSH sessions to end
+on-get-gated: run start 2026-12-01T09:15:31Z
+on-get-gated: run exit 0 2026-12-01T11:30:14Z: RUN-ENDED complete: every comparison complete; results/report.md
+before on-post-gated build: waited 0 s for SSH sessions to end
+on-post-gated: build exit 0 2026-12-01T11:33:06Z: BUILD-DONE
+before on-post-gated run: waited 0 s for SSH sessions to end
+on-post-gated: run start 2026-12-01T11:33:07Z
+on-post-gated: run exit 0 2026-12-01T13:42:32Z: RUN-ENDED complete: every comparison complete; results/report.md
+PLAN-ENDED on 2026-12-01T13:42:32Z
+ALL-ENDED 2026-12-01T13:42:32Z

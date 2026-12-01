@@ -1,0 +1,8 @@
+comparison change-get placement 8 workload get
+A base-p5552 95cb5de24d2b3f115264aee52eaec7e954c44bf6996ed5c390b3cba83cfedefc
+B head-p5552 3d88deb5929dfbd9d26350c01c2f71c12c9c1feeaedf63beaf2a745b6a985236
+run 7fd16bfc-52da-4233-a17f-40af8bd1943b
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 43
+started 2026-12-01T10:13:05Z
+ended 2026-12-01T10:14:22Z

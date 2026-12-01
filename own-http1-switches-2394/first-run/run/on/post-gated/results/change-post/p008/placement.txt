@@ -1,0 +1,8 @@
+comparison change-post placement 8 workload post
+A base-p5552 61d2a20f38fede708bdb526f8accd69d0b0b9d478d81429c84232f30306bb151
+B head-p5552 fbc25dc40a0b8dd465cefa24a82c03e26293a2ba909b76e12db01bdad8d8fdbb
+run a8a4f38b-3d5a-4a69-b2d8-e12a60c13a84
+plan d4c214f3083173ec426347c232fd613ca1ed97904983021325133fc4ba02f59a
+seq 14
+started 2026-11-30T19:29:05Z
+ended 2026-11-30T19:30:23Z

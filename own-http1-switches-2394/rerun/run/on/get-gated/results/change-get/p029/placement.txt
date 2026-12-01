@@ -1,0 +1,8 @@
+comparison change-get placement 29 workload get
+A base-p16960 3403bb4aeb7ce683cf0ed4fcc0a28cb638f05c8fb2600b716eb49673e0e20a46
+B head-p16960 9fa830cbefd96bd3e0d84aa37b835fad65a4eac54abdde9f7e8bc2cc05e4a060
+run 7fd16bfc-52da-4233-a17f-40af8bd1943b
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 2
+started 2026-12-01T09:20:22Z
+ended 2026-12-01T09:21:39Z

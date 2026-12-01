@@ -1,0 +1,45 @@
+{
+  "plan": 1,
+  "name": "own-http1-switches-rerun",
+  "base": "c9f3d7c90e9d97751eb13f56a6bc09785ce618c2",
+  "head": "f370cc06f15f77453bd71af60b3951e6b61b2fba",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.0",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release --features own-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api"
+  },
+  "host": { "cpuModel": null, "cpus": { "server": 2, "load": [4, 5], "driver": 7 } },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 8,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "pipeline",
+      "declared": "Kind 2: sixteen pipelined GETs to the shortest unstaged answer, exercising batching at the changed loop's flush and fairness boundary. Read only for the +1% margin, no floor.",
+      "request": { "path": "/pipeline", "batch": 16, "headers": [] },
+      "status": 200, "mask": [], "K": 42,
+      "sizedFrom": "own-http1-switches, run 46129da9-2d91-4af1-9c68-60d04651562a, pilot-pipeline",
+      "seed": 2026113003, "reads": ["margin"], "reduction": null, "recordsSpread": false
+    },
+    {
+      "name": "get",
+      "declared": "Kind 2: one staged bodyless GET at a time on Corten's HTTP/1.1 connection, through the changed parse, dispatch and response-write loop. Read only for the +1% margin, no floor.",
+      "request": { "path": "/baseline11?a=1&b=2", "batch": 1, "headers": [] },
+      "status": 200, "mask": [], "K": 51,
+      "sizedFrom": "own-http1-switches, run 1a99bd5d-1e99-4952-b171-06294bca045e, pilot-get",
+      "seed": 2026113001, "reads": ["margin"], "reduction": null, "recordsSpread": false
+    },
+    {
+      "name": "post",
+      "declared": "Kind 2: one staged POST at a time with a two-byte Content-Length body, using the changed loop where it polls the body reader and completes the response. Both sides stay on Corten's HTTP/1.1 connection. Read only for the +1% margin, no floor.",
+      "request": { "path": "/baseline11?a=1&b=2", "method": "POST", "headers": ["Content-Type: text/plain"], "body": "20", "batch": 1 },
+      "status": 200, "mask": [], "K": 49,
+      "sizedFrom": "own-http1-switches, run bf86535b-78b6-4c74-8ea1-42b25e8684b9, pilot-post",
+      "seed": 2026113002, "reads": ["margin"], "reduction": null, "recordsSpread": false
+    }
+  ]
+}

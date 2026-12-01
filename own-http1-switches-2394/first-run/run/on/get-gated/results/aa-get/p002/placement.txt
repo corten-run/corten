@@ -1,0 +1,8 @@
+comparison aa-get placement 2 workload get
+A base-p15120 c5a30c2bb0b9b867cff92d1ec981be28bacdf4725c7ea3a4a5ce4e81c143cfc0
+B base-p12160 744797336c400663fda094f2b295073f6a69fe1aafdb5c1802ae1bdd48b99f9b
+run dfdcdda3-a7fa-46d3-aaf7-64eea6783009
+plan d4c214f3083173ec426347c232fd613ca1ed97904983021325133fc4ba02f59a
+seq 17
+started 2026-11-30T14:53:31Z
+ended 2026-11-30T14:54:50Z

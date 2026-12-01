@@ -1,0 +1,8 @@
+comparison change-pipeline placement 22 workload pipeline
+A base-p15888 2e4ee6431e76e724074bb3d3b7bad85d9505ab64de68677209d7977483d794be
+B head-p15888 1aabc996f903dc51a79590e87c737c9316dfcf06c8cd17194c188feaaa6b1003
+run 447cdee6-58c9-4faf-b3c7-dd9a8cda9e08
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 70
+started 2026-12-01T08:53:19Z
+ended 2026-12-01T08:54:36Z

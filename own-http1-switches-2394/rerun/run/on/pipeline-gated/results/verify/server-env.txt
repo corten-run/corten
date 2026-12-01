@@ -1,0 +1,4 @@
+BIN=/root/cycles-switches-2/run/on/pipeline-gated/bin/base
+HOME=/root
+PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PORT=18083

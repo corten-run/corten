@@ -1,0 +1,288 @@
+## pair w1 base
+# started on Tue Dec  1 01:05:15 2026
+
+6324539316,,cycles:u,3002967484,100.00,,
+3389419331,,cycles:k,3002967484,100.00,,
+13432498426,,instructions:u,3002967484,100.00,2.12,insn per cycle
+711292000,,L1-icache-load-misses,3002967484,100.00,,
+Running 3s test @ http://127.0.0.1:18081/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.90ms  677.16us  18.34ms   74.39%
+    Req/Sec   310.94k    17.45k  377.70k    88.33%
+  1855616 requests in 3.02s, 327.39MB read
+Requests/sec: 614144.26
+Transfer/sec:    108.35MB
+RESULT 1855616 0 0 0 0 0
+## pair w1 head
+# started on Tue Dec  1 01:05:19 2026
+
+6304697920,,cycles:u,2994717714,100.00,,
+3358635588,,cycles:k,2994717714,100.00,,
+12962559508,,instructions:u,2994717714,100.00,2.06,insn per cycle
+724774543,,L1-icache-load-misses,2994717714,100.00,,
+Running 3s test @ http://127.0.0.1:18082/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.94ms    1.26ms  30.45ms   73.76%
+    Req/Sec   301.21k    18.79k  378.67k    91.67%
+  1797600 requests in 3.03s, 317.15MB read
+Requests/sec: 594167.79
+Transfer/sec:    104.83MB
+RESULT 1797600 0 0 0 0 0
+## pair 1 base
+# started on Tue Dec  1 01:05:23 2026
+
+6301630058,,cycles:u,2995521098,100.00,,
+3383361739,,cycles:k,2995521098,100.00,,
+13394824940,,instructions:u,2995521098,100.00,2.13,insn per cycle
+705221511,,L1-icache-load-misses,2995521098,100.00,,
+Running 3s test @ http://127.0.0.1:18081/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.87ms  410.32us   5.83ms   50.73%
+    Req/Sec   310.11k     8.90k  320.32k    78.33%
+  1850400 requests in 3.03s, 326.47MB read
+Requests/sec: 611582.59
+Transfer/sec:    107.90MB
+RESULT 1850400 0 0 0 0 0
+## pair 1 head
+# started on Tue Dec  1 01:05:28 2026
+
+6248127841,,cycles:u,2991843717,100.00,,
+3392913691,,cycles:k,2991843717,100.00,,
+13164029583,,instructions:u,2991843717,100.00,2.11,insn per cycle
+718970622,,L1-icache-load-misses,2991843717,100.00,,
+Running 3s test @ http://127.0.0.1:18082/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   716.48us  539.40us   9.84ms   25.59%
+    Req/Sec   306.00k     7.82k  315.15k    80.00%
+  1825568 requests in 3.02s, 322.08MB read
+Requests/sec: 604156.23
+Transfer/sec:    106.59MB
+RESULT 1825568 0 0 0 0 0
+## pair 2 head
+# started on Tue Dec  1 01:05:32 2026
+
+6257383202,,cycles:u,2995887546,100.00,,
+3361180602,,cycles:k,2995887546,100.00,,
+12871597546,,instructions:u,2995887546,100.00,2.06,insn per cycle
+712358447,,L1-icache-load-misses,2995887546,100.00,,
+Running 3s test @ http://127.0.0.1:18082/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.92ms  424.05us   5.86ms   50.16%
+    Req/Sec   299.15k     5.22k  305.45k    80.00%
+  1784992 requests in 3.02s, 314.93MB read
+Requests/sec: 591520.38
+Transfer/sec:    104.36MB
+RESULT 1784992 0 0 0 0 0
+## pair 2 base
+# started on Tue Dec  1 01:05:36 2026
+
+6331883038,,cycles:u,2995772646,100.00,,
+3370327489,,cycles:k,2995772646,100.00,,
+13176066533,,instructions:u,2995772646,100.00,2.08,insn per cycle
+707275768,,L1-icache-load-misses,2995772646,100.00,,
+Running 3s test @ http://127.0.0.1:18081/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   680.33us  548.30us   5.78ms   19.07%
+    Req/Sec   304.94k    21.58k  321.45k    90.00%
+  1820160 requests in 3.02s, 321.13MB read
+Requests/sec: 602402.98
+Transfer/sec:    106.28MB
+RESULT 1820160 0 0 0 0 0
+## pair 3 base
+# started on Tue Dec  1 01:05:41 2026
+
+6291594614,,cycles:u,2999608656,100.00,,
+3380514086,,cycles:k,2999608656,100.00,,
+13334063227,,instructions:u,2999608656,100.00,2.12,insn per cycle
+707216451,,L1-icache-load-misses,2999608656,100.00,,
+Running 3s test @ http://127.0.0.1:18081/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.89ms  421.51us   3.00ms   52.18%
+    Req/Sec   308.75k    10.17k  320.16k    86.67%
+  1842000 requests in 3.03s, 324.98MB read
+Requests/sec: 608005.07
+Transfer/sec:    107.27MB
+RESULT 1842000 0 0 0 0 0
+## pair 3 head
+# started on Tue Dec  1 01:05:45 2026
+
+6318339371,,cycles:u,2999484680,100.00,,
+3354059440,,cycles:k,2999484680,100.00,,
+13106396087,,instructions:u,2999484680,100.00,2.07,insn per cycle
+719556399,,L1-icache-load-misses,2999484680,100.00,,
+Running 3s test @ http://127.0.0.1:18082/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.90ms  417.46us   2.94ms   50.25%
+    Req/Sec   304.40k    10.65k  313.54k    83.33%
+  1817568 requests in 3.02s, 320.67MB read
+Requests/sec: 602293.23
+Transfer/sec:    106.26MB
+RESULT 1817568 0 0 0 0 0
+## pair 4 head
+# started on Tue Dec  1 01:05:49 2026
+
+6294461121,,cycles:u,2995485767,100.00,,
+3348690159,,cycles:k,2995485767,100.00,,
+13039799685,,instructions:u,2995485767,100.00,2.07,insn per cycle
+715378690,,L1-icache-load-misses,2995485767,100.00,,
+Running 3s test @ http://127.0.0.1:18082/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   679.99us  527.60us   7.44ms   16.71%
+    Req/Sec   303.07k    14.46k  313.21k    93.33%
+  1808336 requests in 3.03s, 319.04MB read
+Requests/sec: 597711.67
+Transfer/sec:    105.45MB
+RESULT 1808336 0 0 0 0 0
+## pair 4 base
+# started on Tue Dec  1 01:05:53 2026
+
+6492648411,,cycles:u,3003035487,100.00,,
+3219598793,,cycles:k,3003035487,100.00,,
+11720462470,,instructions:u,3003035487,100.00,1.81,insn per cycle
+650505509,,L1-icache-load-misses,3003035487,100.00,,
+Running 3s test @ http://127.0.0.1:18081/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.09ms    1.15ms  26.33ms   61.41%
+    Req/Sec   271.22k    68.85k  386.88k    76.67%
+  1618960 requests in 3.03s, 285.63MB read
+Requests/sec: 534269.85
+Transfer/sec:     94.26MB
+RESULT 1618960 0 0 0 0 0
+## pair 5 base
+# started on Tue Dec  1 01:05:58 2026
+
+6445529783,,cycles:u,2999303867,100.00,,
+3247930858,,cycles:k,2999303867,100.00,,
+12104079819,,instructions:u,2999303867,100.00,1.88,insn per cycle
+660513594,,L1-icache-load-misses,2999303867,100.00,,
+Running 3s test @ http://127.0.0.1:18081/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.05ms  640.67us   3.93ms   71.02%
+    Req/Sec   280.27k    59.36k  314.34k    83.33%
+  1671984 requests in 3.02s, 294.99MB read
+Requests/sec: 553380.92
+Transfer/sec:     97.63MB
+RESULT 1671984 0 0 0 0 0
+## pair 5 head
+# started on Tue Dec  1 01:06:02 2026
+
+6335998173,,cycles:u,2995772835,100.00,,
+3327777070,,cycles:k,2995772835,100.00,,
+12997058407,,instructions:u,2995772835,100.00,2.05,insn per cycle
+707370905,,L1-icache-load-misses,2995772835,100.00,,
+Running 3s test @ http://127.0.0.1:18082/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.90ms  445.73us   5.86ms   53.66%
+    Req/Sec   301.86k    17.85k  318.55k    90.00%
+  1802400 requests in 3.02s, 318.00MB read
+Requests/sec: 597329.91
+Transfer/sec:    105.39MB
+RESULT 1802400 0 0 0 0 0
+## pair 6 head
+# started on Tue Dec  1 01:06:06 2026
+
+6284492940,,cycles:u,2999725708,100.00,,
+3403092936,,cycles:k,2999725708,100.00,,
+13257687047,,instructions:u,2999725708,100.00,2.11,insn per cycle
+724239493,,L1-icache-load-misses,2999725708,100.00,,
+Running 3s test @ http://127.0.0.1:18082/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.89ms  403.33us   2.87ms   49.31%
+    Req/Sec   308.08k     4.69k  314.34k    73.33%
+  1838560 requests in 3.04s, 324.38MB read
+Requests/sec: 604482.86
+Transfer/sec:    106.65MB
+RESULT 1838560 0 0 0 0 0
+## pair 6 base
+# started on Tue Dec  1 01:06:10 2026
+
+6254221739,,cycles:u,2994707139,100.00,,
+3430360734,,cycles:k,2994707139,100.00,,
+13435229394,,instructions:u,2994707139,100.00,2.15,insn per cycle
+715200196,,L1-icache-load-misses,2994707139,100.00,,
+Running 3s test @ http://127.0.0.1:18081/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.95ms    1.52ms  34.70ms   79.79%
+    Req/Sec   310.99k    20.11k  402.26k    95.00%
+  1855968 requests in 3.03s, 327.45MB read
+Requests/sec: 612616.62
+Transfer/sec:    108.08MB
+RESULT 1855968 0 0 0 0 0
+## pair 7 base
+# started on Tue Dec  1 01:06:15 2026
+
+6331063868,,cycles:u,2999596010,100.00,,
+3348465243,,cycles:k,2999596010,100.00,,
+13341227508,,instructions:u,2999596010,100.00,2.11,insn per cycle
+729019824,,L1-icache-load-misses,2999596010,100.00,,
+Running 3s test @ http://127.0.0.1:18081/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.89ms  414.23us   3.04ms   51.35%
+    Req/Sec   308.93k     6.36k  317.09k    71.67%
+  1842992 requests in 3.02s, 325.16MB read
+Requests/sec: 610724.14
+Transfer/sec:    107.75MB
+RESULT 1842992 0 0 0 0 0
+## pair 7 head
+# started on Tue Dec  1 01:06:19 2026
+
+6292717140,,cycles:u,2995383479,100.00,,
+3360435085,,cycles:k,2995383479,100.00,,
+13220636716,,instructions:u,2995383479,100.00,2.10,insn per cycle
+734115138,,L1-icache-load-misses,2995383479,100.00,,
+Running 3s test @ http://127.0.0.1:18082/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   643.81us  523.53us   5.82ms   12.99%
+    Req/Sec   307.01k     6.94k  314.67k    86.67%
+  1833424 requests in 3.02s, 323.47MB read
+Requests/sec: 607560.37
+Transfer/sec:    107.19MB
+RESULT 1833424 0 0 0 0 0
+## pair 8 head
+# started on Tue Dec  1 01:06:23 2026
+
+6357839529,,cycles:u,2999455833,100.00,,
+3312744873,,cycles:k,2999455833,100.00,,
+13166919656,,instructions:u,2999455833,100.00,2.07,insn per cycle
+720410064,,L1-icache-load-misses,2999455833,100.00,,
+Running 3s test @ http://127.0.0.1:18082/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.90ms  409.26us   3.02ms   50.09%
+    Req/Sec   306.16k     5.57k  314.02k    75.00%
+  1825952 requests in 3.02s, 322.15MB read
+Requests/sec: 605088.11
+Transfer/sec:    106.76MB
+RESULT 1825952 0 0 0 0 0
+## pair 8 base
+# started on Tue Dec  1 01:06:27 2026
+
+6324966647,,cycles:u,2995489777,100.00,,
+3359171818,,cycles:k,2995489777,100.00,,
+13629224130,,instructions:u,2995489777,100.00,2.15,insn per cycle
+724514003,,L1-icache-load-misses,2995489777,100.00,,
+Running 3s test @ http://127.0.0.1:18081/pipeline
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   662.00us  488.71us   5.77ms   17.30%
+    Req/Sec   315.44k     6.98k  324.85k    81.67%
+  1882816 requests in 3.01s, 332.18MB read
+Requests/sec: 624737.37
+Transfer/sec:    110.22MB
+RESULT 1882816 0 0 0 0 0

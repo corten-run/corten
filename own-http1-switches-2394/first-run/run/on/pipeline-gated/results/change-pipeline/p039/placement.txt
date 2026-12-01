@@ -1,0 +1,8 @@
+comparison change-pipeline placement 39 workload pipeline
+A base-p17376 8cf850b7813f60ac15dff07dcaebcedc2fcfbe8ad7385e1302d2d5ea3dabea4b
+B head-p17376 b9e6c5d418bd8c749b8a10188b8857f82a09aab824e383d2f221a5f8a1ba0f3f
+run 94cb2753-553a-4466-86b7-b57b2617272c
+plan d4c214f3083173ec426347c232fd613ca1ed97904983021325133fc4ba02f59a
+seq 59
+started 2026-12-01T01:01:18Z
+ended 2026-12-01T01:02:37Z

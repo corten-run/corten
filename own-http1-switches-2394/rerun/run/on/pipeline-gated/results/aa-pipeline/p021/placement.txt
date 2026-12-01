@@ -1,0 +1,8 @@
+comparison aa-pipeline placement 21 workload pipeline
+A base-p1088 6b1f4839c603eae3a726ca70e3fb645a068501f1f33f73d7ee91328443ec5a13
+B base-p22096 acb5865afe384dedae8b773f68fa131615f7ea333016847daf98bc3e9476cd73
+run 447cdee6-58c9-4faf-b3c7-dd9a8cda9e08
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 32
+started 2026-12-01T08:04:28Z
+ended 2026-12-01T08:05:45Z

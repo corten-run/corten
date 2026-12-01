@@ -1,0 +1,8 @@
+comparison change-get placement 42 workload get
+A base-p12560 f60ddc0ac1e04cf8cd40fec0b91277f0e3e85f53ad2463cbb21920ee04ac06af
+B head-p12560 936cf631d48cdd50f0de4a644a48dff4a055bd407adcfe1c49f313e91cfc429e
+run 7fd16bfc-52da-4233-a17f-40af8bd1943b
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 35
+started 2026-12-01T10:02:48Z
+ended 2026-12-01T10:04:05Z

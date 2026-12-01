@@ -1,0 +1,8 @@
+comparison change-get placement 5 workload get
+A base-p10304 ac3a736dc12c66988c5cd43c839bbadacebb858b1aaa29e218fa91e26f3bea0b
+B head-p10304 f1a457468e7d13bb18a786a70446d674dfc4be6dd26e597dbead98030fa02a9e
+run 7fd16bfc-52da-4233-a17f-40af8bd1943b
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 83
+started 2026-12-01T11:04:30Z
+ended 2026-12-01T11:05:47Z

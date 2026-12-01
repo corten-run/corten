@@ -1,0 +1,8 @@
+comparison change-pipeline placement 18 workload pipeline
+A base-p5904 6c7ddfcdc615c27366b8eff6400b43e27046e48154546d7deeccbde391d0d0c6
+B head-p5904 7d648b846493517b656e22696f0e027298c7c68a2d00c64c81d70f9b889af3b3
+run 447cdee6-58c9-4faf-b3c7-dd9a8cda9e08
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 34
+started 2026-12-01T08:07:02Z
+ended 2026-12-01T08:08:19Z

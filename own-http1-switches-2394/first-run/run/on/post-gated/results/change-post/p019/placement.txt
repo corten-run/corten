@@ -1,0 +1,8 @@
+comparison change-post placement 19 workload post
+A base-p16608 368368397b18eabad18e1c120f4f309ecb11febcd0bbef8af7d21f12102a9182
+B head-p16608 0ca5ccec725cbec93f6e12aab15d36eb09f4f855104c4eccf7427fb0669df36b
+run a8a4f38b-3d5a-4a69-b2d8-e12a60c13a84
+plan d4c214f3083173ec426347c232fd613ca1ed97904983021325133fc4ba02f59a
+seq 22
+started 2026-11-30T19:39:30Z
+ended 2026-11-30T19:40:48Z

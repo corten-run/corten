@@ -1,0 +1,8 @@
+comparison change-pipeline placement 4 workload pipeline
+A base-p40624 9e6c7dde326eca1753f26b065dff7811c8ad1ef7f494c8f39dabfe0c5a659203
+B head-p40624 95f92de195eb6eac5dd230ff400847c6ff0ac314b7e3ba0076af429003f24c81
+run 447cdee6-58c9-4faf-b3c7-dd9a8cda9e08
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 47
+started 2026-12-01T08:23:45Z
+ended 2026-12-01T08:25:02Z

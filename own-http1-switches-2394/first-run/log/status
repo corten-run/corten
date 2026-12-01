@@ -1,0 +1,55 @@
+asked 2026-11-30T12:04:12Z
+PLAN-STARTED on 2026-11-30T12:04:12Z
+on-get-pilot: plan exit 0 2026-11-30T12:04:13Z: written: /root/cycles-switches/run/on/get-pilot/plan
+on-get-pilot: build exit 0 2026-11-30T12:06:49Z: BUILD-DONE
+on-get-pilot: waited 0 s for SSH sessions to end; 0 left
+on-get-pilot: run start 2026-11-30T12:06:49Z
+on-get-pilot: run exit 0 2026-11-30T14:23:55Z: RUN-ENDED complete: every comparison complete; results/report.md
+on-get pilot: pilot.mjs exit 0 2026-11-30T14:24:39Z
+on-get-gated: plan exit 0 2026-11-30T14:25:22Z: written: /root/cycles-switches/run/on/get-gated/plan
+on-get-gated: build exit 0 2026-11-30T14:28:41Z: BUILD-DONE
+on-get-gated: waited 0 s for SSH sessions to end; 0 left
+on-get-gated: run start 2026-11-30T14:28:41Z
+on-get-gated: run exit 0 2026-11-30T16:45:38Z: RUN-ENDED complete: every comparison complete; results/report.md
+on-get gated: report.mjs exit 0 2026-11-30T16:45:38Z
+on-post-pilot: plan exit 0 2026-11-30T16:45:39Z: written: /root/cycles-switches/run/on/post-pilot/plan
+on-post-pilot: build exit 0 2026-11-30T16:48:05Z: BUILD-DONE
+on-post-pilot: waited 0 s for SSH sessions to end; 0 left
+on-post-pilot: run start 2026-11-30T16:48:05Z
+on-post-pilot: run exit 0 2026-11-30T19:04:07Z: RUN-ENDED complete: every comparison complete; results/report.md
+on-post pilot: pilot.mjs exit 0 2026-11-30T19:04:47Z
+on-post-gated: plan exit 0 2026-11-30T19:05:27Z: written: /root/cycles-switches/run/on/post-gated/plan
+on-post-gated: build exit 0 2026-11-30T19:08:33Z: BUILD-DONE
+on-post-gated: waited 0 s for SSH sessions to end; 0 left
+on-post-gated: run start 2026-11-30T19:08:34Z
+on-post-gated: run exit 0 2026-11-30T21:19:55Z: RUN-ENDED complete: every comparison complete; results/report.md
+on-post gated: report.mjs exit 0 2026-11-30T21:19:56Z
+on-pipeline-pilot: plan exit 0 2026-11-30T21:19:56Z: written: /root/cycles-switches/run/on/pipeline-pilot/plan
+on-pipeline-pilot: build exit 0 2026-11-30T21:22:21Z: BUILD-DONE
+on-pipeline-pilot: waited 0 s for SSH sessions to end; 0 left
+on-pipeline-pilot: run start 2026-11-30T21:22:21Z
+on-pipeline-pilot: run exit 0 2026-11-30T23:38:28Z: RUN-ENDED complete: every comparison complete; results/report.md
+on-pipeline pilot: pilot.mjs exit 0 2026-11-30T23:38:57Z
+on-pipeline-gated: plan exit 0 2026-11-30T23:39:26Z: written: /root/cycles-switches/run/on/pipeline-gated/plan
+on-pipeline-gated: build exit 0 2026-11-30T23:42:28Z: BUILD-DONE
+on-pipeline-gated: waited 0 s for SSH sessions to end; 0 left
+on-pipeline-gated: run start 2026-11-30T23:42:28Z
+on-pipeline-gated: run exit 0 2026-12-01T01:35:11Z: RUN-ENDED complete: every comparison complete; results/report.md
+on-pipeline gated: report.mjs exit 0 2026-12-01T01:35:12Z
+PLAN-ENDED on 2026-12-01T01:35:12Z
+before switch-off plan: waited 0 s for SSH sessions to end; 0 left
+PLAN-STARTED off 2026-12-01T01:35:12Z
+off-get-pilot: plan exit 0 2026-12-01T01:35:12Z: written: /root/cycles-switches/run/off/get-pilot/plan
+off-get-pilot: build exit 0 2026-12-01T01:37:42Z: BUILD-DONE
+off-get-pilot: waited 0 s for SSH sessions to end; 0 left
+off-get-pilot: run start 2026-12-01T01:37:42Z
+off-get-pilot: run exit 0 2026-12-01T03:53:40Z: RUN-ENDED complete: every comparison complete; results/report.md
+off-get pilot: pilot.mjs exit 0 2026-12-01T03:54:12Z
+off-get-gated: plan exit 0 2026-12-01T03:54:43Z: written: /root/cycles-switches/run/off/get-gated/plan
+off-get-gated: build exit 0 2026-12-01T03:57:29Z: BUILD-DONE
+off-get-gated: waited 0 s for SSH sessions to end; 0 left
+off-get-gated: run start 2026-12-01T03:57:29Z
+off-get-gated: run exit 0 2026-12-01T05:53:49Z: RUN-ENDED complete: every comparison complete; results/report.md
+off-get gated: report.mjs exit 0 2026-12-01T05:53:49Z
+PLAN-ENDED off 2026-12-01T05:53:49Z
+ALL-ENDED 2026-12-01T05:53:49Z

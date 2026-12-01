@@ -1,0 +1,15 @@
+plan own-http1-switches-rerun, sha256 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370: base c9f3d7c90e9d97751eb13f56a6bc09785ce618c2, head f370cc06f15f77453bd71af60b3951e6b61b2fba
+sizing from pilot-post of run bf86535b-78b6-4c74-8ea1-42b25e8684b9 (plan d4c214f3083173ec426347c232fd613ca1ed97904983021325133fc4ba02f59a): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 0.084, p 0.334; Spearman's correlation with run order rho -8.8e-2, p 0.386; zero inside -0.04% to +0.56%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 1.81%; Shapiro-Wilk p 1.7e-4, Anderson-Darling p 0.006; models kept: smoothed
+K = 49: failing draws of 200000 (seed 1983) against at most 10000: smoothed 9402 (the 31st): passes
+gated post: K = 49 placements (the plan's number, which it says was sized from: own-http1-switches, run bf86535b-78b6-4c74-8ea1-42b25e8684b9, pilot-post), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-post and change-post
+thresholds: the margin (+1%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 31st smallest of the 49 placement medians, the lower bound the 19th; the order is drawn from seed 2026113002
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088 15888 26592 37296 11072 21776 36576 6320 16960 31760 1504 16304 26944 37648 11488 22192 32832 6672 17376 32176 1856 12560 27360 38064 11840 22544 33248 7088 17728
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096 11408 37584 26896 16224 1440 31712 16928 6256 36528 20528 12080 39424 27008 14400 832 29200 16656 7248 35664 23072 9504 37920 25440 12848 3376 31856 19312 5696
+98 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 13, 12, 12, 12, by quarter of a page: 13, 12, 13, 11; q: 13, 12, 12, 12 and 13, 10, 14, 12
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 49 distinct values, 13, 12, 12, 12 by quarter of a page (at least 6 asked in each)
+inputs: sha256 d00bb3217fbbe5a396ccbee60054c9b119ebe42fe97033cdd0501585c78f009b over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/cycles-switches-2/run/on/post-gated/plan

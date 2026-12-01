@@ -1,0 +1,8 @@
+comparison change-get placement 24 workload get
+A base-p37296 bbecae3ce1b077293e6b7ec28ad3b6b8068fa41409f2ee851f77f31cb0198c1a
+B head-p37296 2482edb39a10aed56e0d0bc9870f8dc8d0878c735277a19acec042ecb25101d7
+run 7fd16bfc-52da-4233-a17f-40af8bd1943b
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 63
+started 2026-12-01T10:38:48Z
+ended 2026-12-01T10:40:05Z

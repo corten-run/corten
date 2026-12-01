@@ -1,0 +1,8 @@
+comparison aa-get placement 5 workload get
+A base-p10304 ac3a736dc12c66988c5cd43c839bbadacebb858b1aaa29e218fa91e26f3bea0b
+B base-p12880 478ca0ef6dbaa2d3507087640e428011af882e843218caf22c18fb97f0eee949
+run 7fd16bfc-52da-4233-a17f-40af8bd1943b
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 84
+started 2026-12-01T11:05:47Z
+ended 2026-12-01T11:07:05Z

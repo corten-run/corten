@@ -1,0 +1,8 @@
+comparison aa-get placement 48 workload get
+A base-p7088 2bd9a021b2c59c1d6c080259ecd95dc4f18095a7ddd101a4499e29b6d36d079e
+B base-p19312 e97601320c7bf9d6ba2c5554aadfcd4766f1b1efd8961cdda0b987aac691c4b6
+run 7fd16bfc-52da-4233-a17f-40af8bd1943b
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 37
+started 2026-12-01T10:05:22Z
+ended 2026-12-01T10:06:39Z

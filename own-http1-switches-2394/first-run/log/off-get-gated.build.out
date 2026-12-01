@@ -1,0 +1,17 @@
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+== base: c9f3d7c90e9d97751eb13f56a6bc09785ce618c2, 03:54:44
+warning: `request-cost-probe` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 55.48s
+base: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+base beb86db59bd0bf65b2f648435e3c77e8f98af3a8b358bea1d2fe21cb6b01b513 4863400 bytes
+base built in 56 s
+== head: 66beb9449504e50e162f98877abde9861d32a6d5, 03:55:40
+warning: `request-cost-probe` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 57.12s
+head: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+head 96d52a017eced7f54d41906e3361e71956e2bd8d3730e0f1e9f4cf1451eb6632 5005136 bytes
+head built in 58 s
+base: 0 input sections of .text aligned beyond 16 bytes
+head: 0 input sections of .text aligned beyond 16 bytes
+134 binaries, no two of one side with the same sha256; placements linked and checked in 50 s
+BUILD-DONE

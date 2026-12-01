@@ -1,0 +1,8 @@
+comparison aa-post placement 46 workload post
+A base-p22544 5ce98e699d0228bcc056f3c6f6a7fb088daf8c9a0fd9b0dd2333e8181cf64981
+B base-p3376 9303b0c93d55d4d43bde2c2ad1641ff2cec2b39e3a3e3bb23a3e5f325aee54bf
+run 6951ce7f-34b5-4e95-8478-ebe82bc4c0d8
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 20
+started 2026-12-01T12:01:00Z
+ended 2026-12-01T12:02:17Z

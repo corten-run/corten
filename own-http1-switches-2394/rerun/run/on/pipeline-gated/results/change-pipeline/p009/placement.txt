@@ -1,0 +1,8 @@
+comparison change-pipeline placement 9 workload pipeline
+A base-p20288 cb067b7d987fb8437bd44e811963f7ad8fd254147cd874d91f796b27329e24b4
+B head-p20288 5d04baed9cb3f632af341a744ab2ccf206c0fe156957a2d96d45e7040f78ddbc
+run 447cdee6-58c9-4faf-b3c7-dd9a8cda9e08
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 62
+started 2026-12-01T08:43:02Z
+ended 2026-12-01T08:44:19Z

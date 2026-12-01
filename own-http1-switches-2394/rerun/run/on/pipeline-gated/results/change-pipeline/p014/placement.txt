@@ -1,0 +1,8 @@
+comparison change-pipeline placement 14 workload pipeline
+A base-p36880 465ef9ee7ebe60c0dbfa0e2bcb3723aac20c1f381ff9cefe4e0c1c0898ec6a11
+B head-p36880 94ad5800f83459a9402f3e203556aa6d5c207b64d76c65752d5633c755f34cc2
+run 447cdee6-58c9-4faf-b3c7-dd9a8cda9e08
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 30
+started 2026-12-01T08:01:54Z
+ended 2026-12-01T08:03:11Z

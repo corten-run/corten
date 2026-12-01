@@ -1,0 +1,29 @@
+{
+  "plan": 1,
+  "name": "own-http1-switches-off",
+  "base": "c9f3d7c90e9d97751eb13f56a6bc09785ce618c2",
+  "head": "66beb9449504e50e162f98877abde9861d32a6d5",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.0",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release --features own-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc $BIN $PORT api"
+  },
+  "host": { "cpuModel": null, "cpus": { "server": 2, "load": [4, 5], "driver": 7 } },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 8,
+  "placementSeconds": 600,
+  "pilot": { "K": 100 },
+  "workloads": [
+    {
+      "name": "get",
+      "declared": "Kinds 1 and 3: one staged bodyless GET at a time on hyper's HTTP/1.1 connection. Request dispatch changes shared reference counts and the answer future carries a different layout. Read only for the +1% margin, no floor.",
+      "request": { "path": "/baseline11?a=1&b=2", "batch": 1, "headers": [] },
+      "status": 200, "mask": [], "K": "pilot", "seed": 2026113004,
+      "reads": ["margin"], "reduction": null, "recordsSpread": false
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+comparison change-pipeline placement 37 workload pipeline
+A base-p32832 51f5d9573dbd4df456f57144139ce3d1d560667292383acb3c18e4adf4793761
+B head-p32832 0d8c0f27eb57cb8d84efbf14ebe8bfdb80504f97c887766a5eba732b8e6074eb
+run 447cdee6-58c9-4faf-b3c7-dd9a8cda9e08
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 63
+started 2026-12-01T08:44:19Z
+ended 2026-12-01T08:45:36Z

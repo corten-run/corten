@@ -1,0 +1,8 @@
+comparison change-get placement 47 workload get
+A base-p33248 f2f91f5374c28ebd42a56e8e0ae72fddbbd1ed32a3a2cf94a4da8506de0ecae7
+B head-p33248 cc206f20943f998893dc436fd80a46b37b4157a8922dc36b5ab769e6fecd3419
+run 7fd16bfc-52da-4233-a17f-40af8bd1943b
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 11
+started 2026-12-01T09:31:56Z
+ended 2026-12-01T09:33:13Z

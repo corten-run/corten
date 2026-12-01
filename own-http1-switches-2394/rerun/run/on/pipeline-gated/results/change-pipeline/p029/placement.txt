@@ -1,0 +1,8 @@
+comparison change-pipeline placement 29 workload pipeline
+A base-p16960 c5107021f0db301887b0708dac4259404cf03c13fd40e20acf51bafad3101688
+B head-p16960 9f5ccc7de6aad68b66fd1e7f7ae1fc26da01c8279bef1589a49c034d109f4ad7
+run 447cdee6-58c9-4faf-b3c7-dd9a8cda9e08
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 7
+started 2026-12-01T07:32:21Z
+ended 2026-12-01T07:33:38Z

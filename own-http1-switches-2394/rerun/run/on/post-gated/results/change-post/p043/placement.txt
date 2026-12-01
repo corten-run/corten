@@ -1,0 +1,8 @@
+comparison change-post placement 43 workload post
+A base-p27360 74e1be2f04400ed727fba67441b109bb7f3bbf755f315eecb934b9c9cdb08add
+B head-p27360 b78015f124e9c92fd155fdfb0413b52cfac86402450a4f1d085dfa7533bcb8b2
+run 6951ce7f-34b5-4e95-8478-ebe82bc4c0d8
+plan 89a8d5685224d88f8e4ca9ff00bd3b252340681ccf7bee4259200346edc5e370
+seq 82
+started 2026-12-01T13:20:41Z
+ended 2026-12-01T13:21:58Z

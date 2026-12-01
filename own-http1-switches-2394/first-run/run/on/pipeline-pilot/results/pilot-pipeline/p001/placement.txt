@@ -1,0 +1,8 @@
+comparison pilot-pipeline placement 1 workload pipeline
+A base-p320 485e87e0c144f87e8871dffd20363bdf82da47c262d6acebdf35b5aed985a7ce
+B base-p22848 7b7f334532af39ef56dadb1fc7bac905c00c0fbf9dc6d548ced0f1862c717d72
+run 46129da9-2d91-4af1-9c68-60d04651562a
+plan d4c214f3083173ec426347c232fd613ca1ed97904983021325133fc4ba02f59a
+seq 54
+started 2026-11-30T22:36:35Z
+ended 2026-11-30T22:37:54Z
