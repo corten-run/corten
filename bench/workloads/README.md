@@ -302,8 +302,8 @@ editor/test-build/disk/core scaling and supported hardware instruction counts. S
 is retained as explicitly not implemented: no save-to-browser-reload harness exists yet.
 Each needs a workload-specific port or an explicit historical/unsupported/not-run label;
 grouping never removes it or invents new measurements. No new cadence is defined here.
-The registry tests check the retained roster even when no adapter passes. They also check
-which diagnostics are Corten-only, including both distributed listings-feed commands.
+The registry tests check each retained family's entry point even when no adapter passes.
+They also check which diagnostics are Corten-only, including both distributed listings-feed commands.
 
 A group's published result commits its report and provenance, and a summary only if it fits
 and is approved for disclosure. The collected archive and other raw output stay outside the

@@ -90,30 +90,36 @@ test("every auxiliary family remains backed by its original entry point", () => 
     "render-allocation-and-json-cost",
     "tcp-nodelay",
   ];
-  const expected = [
-    ...cortenOnly,
-    "browser-readiness-actions",
-    "clean-incremental-dev-build",
-    "client-runtime",
-    "cold-efficiency-latency",
-    "docker-rebuild",
-    "editor-diagnostics",
-    "hardware-instructions",
-    "html-css-js-wasm-bytes",
-    "save-to-reload",
-    "test-build-disk-core-scaling",
-  ];
-  assert.deepEqual(retainedFamilies.map((f) => f.id).sort(), expected.sort());
+  const expected = {
+    "browser-readiness-actions": "bench/fullstack/browser.mjs",
+    "clean-incremental-dev-build": "bench/fullstack/build.mjs",
+    "client-runtime": "bench/browser/README.md",
+    "cold-efficiency-latency": "bench/marketplace/run.mjs",
+    "cost-under-load": "bench/fullstack/cost-under-load.mjs",
+    "default-cost": "bench/fullstack/cost-by-default.mjs",
+    "distributed-failover": "examples/listings-feed/bench/failover.mjs",
+    "distributed-reliability": "examples/listings-feed/bench/run.mjs",
+    "docker-rebuild": "bench/fullstack/docker-rebuild.mjs",
+    "editor-diagnostics": "bench/fullstack/rust-analyzer.mjs",
+    "hardware-instructions": "bench/fullstack/count.mjs",
+    "html-css-js-wasm-bytes": "bench/fullstack/bytes.mjs",
+    "render-allocation-and-json-cost": "examples/card-market/src/app.rs",
+    "save-to-reload": undefined,
+    "tcp-nodelay": "bench/nodelay/README.md",
+    "test-build-disk-core-scaling": "bench/fullstack/build.mjs",
+  };
+  assert.deepEqual(retainedFamilies.map((f) => f.id).sort(), Object.keys(expected).sort());
   assert.deepEqual(retainedFamilies.filter((f) => f.scope === "corten-only").map((f) => f.id).sort(), cortenOnly);
   for (const family of retainedFamilies) {
-    if (family.status === "not-implemented") { assert.ok(family.reason); assert.equal(family.entry, undefined); }
-    else assert.ok(existsSync(new URL(`../../${family.entry}`, import.meta.url)), family.id);
+    assert.equal(family.entry, expected[family.id], family.id);
+    if (family.entry === undefined) {
+      assert.equal(family.status, "not-implemented", family.id);
+      assert.ok(family.reason, family.id);
+    } else {
+      assert.notEqual(family.status, "not-implemented", family.id);
+      assert.ok(existsSync(new URL(`../../${family.entry}`, import.meta.url)), family.id);
+    }
   }
-  assert.equal(retainedFamilies.find((f) => f.id === "test-build-disk-core-scaling").entry, "bench/fullstack/build.mjs");
-  assert.equal(retainedFamilies.find((f) => f.id === "editor-diagnostics").entry, "bench/fullstack/rust-analyzer.mjs");
-  assert.equal(retainedFamilies.find((f) => f.id === "save-to-reload").status, "not-implemented");
-  assert.equal(retainedFamilies.find((f) => f.id === "distributed-failover").entry, "examples/listings-feed/bench/failover.mjs");
-  assert.equal(retainedFamilies.find((f) => f.id === "distributed-reliability").entry, "examples/listings-feed/bench/run.mjs");
 });
 
 test("explicit marketplace integration preserves old reservations and propagates exact approved selection", () => {
