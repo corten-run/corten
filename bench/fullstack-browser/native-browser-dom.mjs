@@ -316,7 +316,7 @@ async function readNativeBoundary(page, identity, collect, observer, startedAt) 
     });
     session = await budget(() => opening); check();
     const send = (method, params = {}) => budget(() => session.send(method, params));
-    await send("DOM.enable"); commands.push({ method: "DOM.enable" });
+    await send("DOM.enable", { includeWhitespace: "all" }); commands.push({ method: "DOM.enable" });
     const invalidate = () => { changed = true; };
     for (const event of ["attributeModified", "attributeRemoved", "characterDataModified", "childNodeCountUpdated", "childNodeInserted", "childNodeRemoved",
       "documentUpdated", "shadowRootPushed", "shadowRootPopped", "distributedNodesUpdated", "pseudoElementAdded", "pseudoElementRemoved"]) session.on(`DOM.${event}`, invalidate);

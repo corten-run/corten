@@ -450,6 +450,11 @@ receipts are the actual depth-1, pierce-false native
 responses, projected immediately. Null children means not yet populated; every
 positive child count must acquire its exact child list. Template fragments need
 explicit population even when a whole-document CDP query claims deep traversal.
+The capture session enables CDP DOM with `includeWhitespace: "all"`. With the
+default filter, Chromium can return a sole whitespace-only or empty text child
+inline while reporting zero children. The option keeps those text nodes in the
+same exact population check and existing bounds, without recording their text
+in the structural receipt or changing its format.
 Replay consumes each command and typed member, checks per-response reachability
 and order, globally unique node/backend IDs, complete acyclic document/template
 population, all native child counts, allowed UA roots, native document/frame and
