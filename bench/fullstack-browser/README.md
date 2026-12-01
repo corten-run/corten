@@ -631,6 +631,15 @@ DOM-observer subscriptions are counted per observed target, including multiple m
 roots, repeat observation, native `unobserve` and `disconnect`. Callback-created work inherits
 ownership only when the delivered targets identify one scope; mixed-scope work stays unattributed.
 
+In newly captured JS evidence, the initial document's listeners on its own Window, Document,
+Navigation or connected document-tree elements outside the Marketplace root, and observers on
+its exact document element, can follow that document's native destruction proof. Replay requires
+matching target and registration identities from the initial observations, an unchanged Marketplace
+scope in the observations before a later journey action replaces the document, and the usual
+native context, loader, network and terminal proof. Counts
+stay recorded. Missing identities, later documents, same-document retirement and all other unknown
+work still block qualification. Older evidence does not gain this proof.
+
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches
 the actual registered event types (default action prevented) plus a retired-page event, then

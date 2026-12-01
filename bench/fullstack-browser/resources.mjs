@@ -9,6 +9,20 @@ export function installResourceObserver() {
   if (globalThis.__fullstackBrowserAudit) return;
   const entries = [], roots = new Map(), rootIds = new WeakMap(), callbacks = new WeakMap();
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
+  const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
+  const closest = Element.prototype.closest, getRoot = Node.prototype.getRootNode;
+  const documentElement = Object.getOwnPropertyDescriptor(Document.prototype, "documentElement").get;
+  let targetSequence = 0;
+  const documentTarget = (target, kind) => {
+    if (kind === "listeners") {
+      if (target === doc) return "document";
+      if (target === win) return "window";
+      if (nav && target === nav) return "navigation";
+    }
+    if (!(target instanceof Element) || getRoot.call(target) !== doc || closest.call(target, "article.marketplace")) return null;
+    if (target === documentElement.call(doc)) return "document-element";
+    return kind === "listeners" ? "connected-element" : null;
+  };
   let activeScope = null, sequence = 0;
   const capture = (options) => typeof options === "boolean" ? options : Boolean(options?.capture);
   const scopeOf = (target) => {
@@ -30,6 +44,13 @@ export function installResourceObserver() {
     }));
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
+    if (!tooling && !value.scope && (kind === "listeners" || kind === "subscriptions")) {
+      const type = documentTarget(target, kind);
+      if (type) {
+        if (!targetIds.has(target)) targetIds.set(target, ++targetSequence);
+        value.documentTarget = [entries.length + 1, targetIds.get(target), type];
+      }
+    }
     entries.push(value); return value;
   };
   const invoke = (owned, callback, receiver, args) => {
@@ -120,6 +141,7 @@ export function installResourceObserver() {
       if (state) {
         let owned = state.targets.get(target);
         if (!owned) { owned = entry("subscriptions", target); state.targets.set(target, owned); state.subscriptions.add(owned); }
+        else if (!owned.active) delete owned.documentTarget; // A new observation cannot reuse a released registration.
         owned.active = true;
       }
       return value;
@@ -168,9 +190,17 @@ export function installResourceObserver() {
   Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: {
     checkpoint() {
       const root = document.querySelector("article.marketplace") ?? document.body; const scope = root ? register(root) : null;
-      return { realm, scope, document: { path: location.pathname, locale: document.documentElement.lang }, scopes: [...roots].map(([id, ref]) => ({ scope: id, connected: ref.deref()?.isConnected ?? false, owned: counts(id) })),
-        tooling: { basis: "Observed Playwright InjectedScript setup call stacks", owned: counts(null, true) },
-        unattributed: counts(null), unattributedDetails: entries.filter((e) => e.active && !e.scope && !e.tooling).map((e) => ({ kind: e.kind, source: e.source })),
+      const scopes = [...roots].map(([id, ref]) => ({ scope: id, connected: ref.deref()?.isConnected ?? false, owned: counts(id) }));
+      const tooling = { basis: "Observed Playwright InjectedScript setup call stacks", owned: counts(null, true) };
+      const unattributed = counts(null);
+      const unattributedDetails = entries.filter((e) => e.active && !e.scope && !e.tooling).map((e) => {
+        const detail = { kind: e.kind, source: e.source };
+        if (e.documentTarget && documentTarget(e.target.deref(), e.kind) === e.documentTarget[2])
+          detail.documentTarget = [...e.documentTarget];
+        return detail;
+      });
+      return { realm, scope, document: { path: location.pathname, locale: document.documentElement.lang }, scopes, tooling,
+        unattributed, unattributedDetails,
         unsupported: entries.filter((e) => e.active && e.unobservable).map((e) => e.unobservable) };
     },
     probe(scope) {
