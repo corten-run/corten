@@ -24,6 +24,7 @@ async function checkCohort(mode) {
   const dir = await mkdtemp(join(tmpdir(), "express-multicore-"));
   const fixture = join(dir, "server.mjs");
   const preload = join(dir, "shutdown.mjs");
+  const workerInterrupt = mode === "worker-first-interrupt" || mode === "worker-only-interrupt";
   let child, exit;
   try {
     await writeFile(fixture, `
@@ -52,12 +53,14 @@ async function checkCohort(mode) {
         if (!process.emit("${signal}")) throw new Error("shutdown was not handled");
         console.log(JSON.stringify({ shutdownDelivered: true }));
       });`;
-    } else if (mode === "worker-first-interrupt") {
+    } else if (workerInterrupt) {
+      const notifyPrimary = mode === "worker-first-interrupt"
+        ? 'if (!process.emit("SIGINT")) throw new Error("primary did not handle interrupt");' : "";
       trigger = `let listening = 0; cluster.on("listening", (worker) => {
         if (++listening === 2) setImmediate(() => {
           cluster.once("exit", (exited, code, signal) => {
             if (exited !== worker || code !== null || signal !== "SIGINT") throw new Error("worker did not interrupt");
-            if (!process.emit("SIGINT")) throw new Error("primary did not handle interrupt");
+            ${notifyPrimary}
             console.log(JSON.stringify({ workerInterruptedFirst: true }));
           });
           if (!worker.process.kill("SIGINT")) throw new Error("worker did not accept interrupt");
@@ -87,7 +90,7 @@ async function checkCohort(mode) {
       assert.equal(errors, "");
       return;
     }
-    if (["interrupt", "late-interrupt", "worker-first-interrupt"].includes(mode)) {
+    if (workerInterrupt || ["interrupt", "late-interrupt"].includes(mode)) {
       if (ownGroup) {
         assert.equal(child.exitCode, null);
         assert.equal(child.signalCode, null);
@@ -95,7 +98,7 @@ async function checkCohort(mode) {
       }
       assert.deepEqual(await exit, [130, null]);
       assert.equal(errors.trim(), "Express cluster interrupted");
-      if (mode === "worker-first-interrupt") assert.match(output, /"workerInterruptedFirst":true/);
+      if (workerInterrupt) assert.match(output, /"workerInterruptedFirst":true/);
       return;
     }
     const request = path => new Promise((resolve, reject) => {
@@ -138,6 +141,8 @@ test("Express candidate reports interruption as cancellation, not a worker crash
   { timeout: 15_000 }, () => checkCohort("interrupt"));
 test("Express cancellation does not depend on the primary observing SIGINT first",
   { timeout: 15_000 }, () => checkCohort("worker-first-interrupt"));
+test("Express worker-only SIGINT cancels the candidate without a primary signal",
+  { timeout: 15_000 }, () => checkCohort("worker-only-interrupt"));
 test("Express interrupt upgrades a pending clean stop",
   { timeout: 15_000 }, () => checkCohort("late-interrupt"));
 test("Express worker crash takes precedence over interruption",
