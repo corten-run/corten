@@ -95,7 +95,8 @@ own requirements allow it:
 `cargo update --manifest-path <app>/Cargo.toml -p <crate>@<locked version> --precise <version>`,
 then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmark manifest pins
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
-forced. The HTTP/2 probe's lock stays with its recorded results.
+forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
+[release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
 
 Fix Cargo's unused dependency warnings from the stable, all-feature, all-target check below.
 Cargo 1.100's `unused_dependencies` lint does not cover dev-dependencies. These Cargo lints
