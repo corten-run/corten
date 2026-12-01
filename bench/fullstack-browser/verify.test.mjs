@@ -12,8 +12,10 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nativeAttemptCells, replayCell, validateSaved } from "./verify.mjs";
-import { cellReader, recordSchema, retainCell } from "./cell-records.mjs";
-import { EvidenceStore, openEvidence } from "./native-evidence.mjs";
+import { cellReader, cellRecordName, recordSchema, retainCell } from "./cell-records.mjs";
+import { encoded, EvidenceStore, openEvidence } from "./native-evidence.mjs";
+import { collectBrowserDOM } from "./native-browser-dom.mjs";
+import { retainBrowserDOMProjection } from "./native-responses.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { candidates, emptyCells, retainedFamilies, schema, settings, sha256 } from "./contract.mjs";
 import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
@@ -88,7 +90,7 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
   assert.deepEqual(treeHashes(f.folder), before);
 });
 
-test("production saved replay keeps two sealed cell roots bound to the validated summary", { timeout: 180000 }, async (t) => {
+test("production saved replay closes sealed cell roots and unbound DOM transcripts", { timeout: 300000 }, async (t) => {
   const { captureSources } = await import("../workloads/isolated/contract.mjs");
   const { captureSource, captureTools } = await import("./native-source.mjs");
   const { captureLiveInputs } = await import("./run.mjs");
@@ -118,6 +120,28 @@ test("production saved replay keeps two sealed cell roots bound to the validated
     const { e } = failedRaw(summary, profile, app);
     e.failures.push(`Synthetic ${profile.source} receipt`);
   }
+  const [profile] = cases, action = profile.steps[0], nativeURL = `http://127.0.0.1${action.path}`;
+  const originalCell = cells.find((c) => c.case === profile.key);
+  const body = referenceHtml(records[action.itemId], profile.locale), browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
+    await context.route("**/*", (route) => route.request().url() === nativeURL && route.request().isNavigationRequest()
+      ? route.fulfill({ contentType: "text/html", body }) : route.abort());
+    const page = await context.newPage();
+    await page.goto(nativeURL);
+    await page.evaluate(installResourceObserver);
+    const identity = { context: randomUUID(), case: profile.key, action: action.id,
+      scope: await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope),
+      originatingResponse: { requestId: randomUUID(), sha256: sha256(body) } };
+    const observation = await collectBrowserDOM(page, identity);
+    assert.equal(observation.failure, null);
+    const expected = { observer: observation.observer, ...identity, readInterval: observation.readInterval, url: observation.url };
+    const size = store.files.size, responseEvidence = retainBrowserDOMProjection(store, observation, expected);
+    assert.ok(store.files.size > size + 1, "a raw root read must leave real typed child pages unread");
+    originalCell.evidence.steps.push({ action, at: 0, requests: [], failures: ["No native linkage"], lifecycleFailures: [], errors: [],
+      domPassed: false, document: null, dom: { ...expected, responseEvidence, page: observation.result.page, error: null,
+        articleCount: observation.result.articleCount, extractionComplete: true, native: { markers: {} } } });
+  } finally { await browser.close(); }
   f.save(); // The strict projection sees the same observations before they are sealed.
 
   const indices = cases.map((profile) => cells.findIndex((c) => c.case === profile.key));
@@ -133,6 +157,7 @@ test("production saved replay keeps two sealed cell roots bound to the validated
   assert.deepEqual(intact.invalid, []);
   assert.equal(intact.intrinsic.valid, true, "strict inventory closure must follow the second pass");
   assert.equal(intact.status, "blocked", "missing native evidence still prevents qualification");
+  assert.ok(intact.blocked.includes("public-dom-native-binding-missing"));
   assert.equal(intact.qualificationPassed, false);
   assert.equal(intact.cells.length, candidates.length * plan.cases.length);
   assert.deepEqual(intact.cells.filter((c) => c.selected).map((c) => [c.app, c.case, c.outcome]), cases.map((c) => [app, c.key, "failed"]));
@@ -145,6 +170,53 @@ test("production saved replay keeps two sealed cell roots bound to the validated
   assert.equal(swapped.status, "invalid");
   assert.deepEqual(swapped.invalid, ["Cell evidence root binding differs"]);
   assert.ok(readFileSync(summaryPath).equals(swappedBytes));
+  [first.evidence, second.evidence] = [second.evidence, first.evidence];
+
+  const manifest = summary.native.manifest, manifestPath = join(f.folder, "native-evidence", "manifest.json");
+  // Re-seal the exact test namespace with each hostile addition. Each retained
+  // blob is named by its real bytes and the producer and on-disk manifests agree.
+  const extraFixture = (t, add) => {
+    const scratch = mkdtempSync(join(tmpdir(), "browser-verify-dom-"));
+    t.after(() => rmSync(scratch, { recursive: true }));
+    const additions = new EvidenceStore(scratch), ref = add(additions), delta = additions.seal();
+    const known = new Set(manifest.files.map((file) => file.sha256));
+    const added = delta.files.filter((file) => !known.has(file.sha256));
+    for (const { path } of added) writeFileSync(join(f.folder, path), readFileSync(join(scratch, path)), { flag: "wx" });
+    const files = [...manifest.files, ...added].sort((a, b) => a.path.localeCompare(b.path, "en"));
+    summary.native.manifest = { ...manifest, records: { ...manifest.records, ...delta.records },
+      structured: [...new Set([...manifest.structured, ...delta.structured])].sort(), files, sha256: sha256(encoded(files)) };
+    writeFileSync(manifestPath, encoded(summary.native.manifest));
+    if (ref) first.evidence = ref;
+    f.save(false);
+    t.after(() => {
+      for (const { path } of added) unlinkSync(join(f.folder, path));
+      summary.native.manifest = manifest; first.evidence = manifest.records[cellRecordName(app, indices[0])];
+      writeFileSync(manifestPath, encoded(manifest));
+    });
+  };
+  for (const [name, mutation, refusal] of [
+    ["wrong receipt kind", (receipt) => { receipt.type = "public-dom-read-projection"; }, "Native DOM requires installed browser projection"],
+    ["malformed structured child", (receipt, store) => {
+      const child = store.blob(encoded(["unknown-page-kind", []]));
+      receipt.body = store.blob(encoded(["o", [["events", child]]]));
+      for (const ref of [child, receipt.body]) store.structured.add(ref.sha256);
+    }, "Unknown JSON record node"],
+  ]) await t.test(name, async (t) => {
+    extraFixture(t, (store) => {
+      const evidence = structuredClone(originalCell.evidence);
+      mutation(evidence.steps[0].dom.responseEvidence, store);
+      return store.record(cellRecordName(app, indices[0]), evidence);
+    });
+    const result = await f.check();
+    assert.equal(result.status, "invalid");
+    assert.deepEqual(result.invalid, [refusal]);
+  });
+  await t.test("unrelated otherwise valid page still refuses", async (t) => {
+    extraFixture(t, (store) => { store.json({ note: "unrelated valid raw structured page" }); });
+    const result = await f.check();
+    assert.equal(result.status, "invalid");
+    assert.deepEqual(result.invalid, ["unconsumed evidence blob"]);
+  });
 
   before[before.length - 1] = 0x20; // Semantically equivalent JSON, but not the producer encoding.
   writeFileSync(summaryPath, before);
