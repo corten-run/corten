@@ -51,6 +51,10 @@ const upstream = createServer(async (req, res) => {
   }
   requests.push(req.url);
   if (responseOverride) {
+    if (responseOverride.endBeforeHeaders) {
+      req.socket.end(); // Received the GET; no response headers have been sent.
+      return;
+    }
     if (responseOverride.stall) {
       stalled.add(res);
       res.once('close', () => stalled.delete(res));
@@ -202,6 +206,7 @@ try {
         const cases = [
           { status: 503, body: 'unavailable' },
           { status: 302, headers: { location: '/unexpected-redirect-target' }, body: '{}' },
+          { endBeforeHeaders: true },
           { body: 'null' }, { body: '{' }, { body: '{}' }, { body: JSON.stringify(invalid) },
           { body: JSON.stringify({ ...record, tags: [null] }) },
         ];
@@ -213,7 +218,7 @@ try {
           assert.equal(failure.status, 500, `${kind}: ${JSON.stringify(fault)}`);
           assert.match(failure.headers.get('content-type'), /^application\/problem\+json/);
           assert.equal((await failure.json()).status, 500);
-          assert.equal(requests.length, before + 1, 'exactly one upstream read, no redirect follow');
+          assert.equal(requests.length, before + 1, 'exactly one upstream read, no redirect or disconnect replay');
         }
         responseOverride = undefined;
         console.log(`PASS api ${kind}: uncached fresh data, UTF-8/escaping, encoded id, native reserialization, upstream/malformed/missing-field errors and unfollowed redirect`);

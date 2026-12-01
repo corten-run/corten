@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using AngleSharp.Html.Parser;
 using ItemPage;
@@ -164,6 +166,7 @@ public sealed class MarketplaceTests
             {
                 services.AddHttpClient(nameof(MarketplaceSource)).ConfigurePrimaryHttpMessageHandler(() => upstream);
                 services.AddHttpClient(nameof(CatalogSource)).ConfigurePrimaryHttpMessageHandler(() => upstream);
+                services.AddHttpClient(CatalogSource.JsonClient).ConfigurePrimaryHttpMessageHandler(() => upstream);
             });
     }
 
@@ -442,6 +445,60 @@ public sealed class MarketplaceTests
         Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
         Assert.Equal("application/problem+json", failed.Content.Headers.ContentType?.MediaType);
         Assert.Equal(500, JsonDocument.Parse(await failed.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.GetProperty("status").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("/api/catalog/record_1", true)]
+    [InlineData("/api/catalog/record_1", false)]
+    [InlineData("/api/marketplace/item_1", false)]
+    public async Task NativeJsonDoesNotReplayAReceivedGet(string path, bool redirect)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(15));
+        var seen = new List<string>();
+        async Task Serve()
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    using var connection = await listener.AcceptTcpClientAsync(stop.Token);
+                    using var stream = connection.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                    var start = await reader.ReadLineAsync(stop.Token);
+                    if (start is null) continue;
+                    while (!string.IsNullOrEmpty(await reader.ReadLineAsync(stop.Token))) { }
+                    seen.Add(start);
+                    if (seen.Count == 1 && !redirect) continue; // Received the full GET before closing.
+                    var reply = seen.Count == 1
+                        ? "HTTP/1.1 302 Found\r\nLocation: /unexpected-retry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        : "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(reply), stop.Token);
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+        var server = Serve();
+        var previous = Environment.GetEnvironmentVariable("API_BASE");
+        try
+        {
+            Environment.SetEnvironmentVariable("API_BASE", $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}");
+            using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(
+                builder => builder.UseContentRoot(Directory.GetCurrentDirectory()));
+            using var client = app.CreateClient();
+            using var response = await client.GetAsync(path, stop.Token);
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("API_BASE", previous);
+            await stop.CancelAsync();
+            await server;
+        }
+        var expected = path.Replace("/api/catalog/", "/catalog/records/").Replace("/api/marketplace/", "/marketplace/records/");
+        Assert.Equal(new[] { $"GET {expected} HTTP/1.1" }, seen);
     }
 
     [Theory]

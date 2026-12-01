@@ -476,6 +476,13 @@ including retry behavior. The bundle may use `json-api-native-audits/v2`. No pos
 audit is generated here. V1 audits still admit successful phases but cannot establish
 failed-API bounds. Audit truth/independence remains the operator's source-review boundary.
 
+ASP.NET and ASP.NET AOT's native JSON routes use HTTP/1.1 GETs with explicit empty
+content, no Expect handshake and no redirect follow. This keeps connection pooling
+but prevents the pinned .NET runtime's automatic replay when the upstream received
+the GET and closed before sending response headers. The native controls count
+received requests on both a redirect and such a disconnect. HTML routes and saved
+results keep their original behavior and inputs.
+
 For v2 the runner preloads a JSON-only observer in the two upstream Node processes.
 The original control body reports request starts and configured status. On the same
 control GET the observer returns actual record responses finished by HTTP status, plus
