@@ -77,7 +77,7 @@ test("saved native form evidence replays without retaining the live transport", 
   const hash = "a".repeat(64);
   const saved = { row: { outcome: "completed", page: null, record: null, state: null, form }, evidence: {
     nativeForm: descriptor, nativeFormDiscovery: { found: true, responseSha256: hash },
-    stages: [{ stage: "form-discovery", status: 200, contentType: "text/html", decodedBodySha256: hash },
+    stages: [{ stage: "form-discovery", status: 200, contentType: "text/html", decodedBodyBytes: 1024, decodedBodySha256: hash },
       { stage: "primary", status: 303, contentType: "text/html" }],
   } };
   assert.equal(replayResponseEvidence(saved, request), true);
@@ -104,6 +104,8 @@ test("saved native form evidence replays without retaining the live transport", 
     ({ stages }) => { stages[0].status = 404; },
     ({ stages }) => { stages[0].contentType = "application/json"; },
     ({ stages }) => { stages.unshift({ ...stages[0] }); },
+    ({ stages }) => { stages[0].decodedBodyBytes = 0; },
+    ({ stages }) => { stages.reverse(); },
   ]) {
     const wrong = structuredClone(saved);
     change(wrong.evidence);
