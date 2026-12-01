@@ -585,7 +585,18 @@ macro_rules! float {
                 step.render(out);
                 let step_end = out.len();
                 let places = fraction_places(&out[start..step_end]);
-                if min != step && min.fract() != 0.0 && min <= self && self <= max && step > 0.0 {
+                let min_uses_step_places = || {
+                    if !(1..=6).contains(&places) {
+                        return false;
+                    }
+                    let scale = 10_u32.pow(places as u32);
+                    let digits = ((min as f64) * f64::from(scale)).round();
+                    // Within six digits, both integer operands are exact, and
+                    // no shorter decimal spelling can use more places at
+                    // this magnitude. A miss still checks the drawn minimum.
+                    digits.abs() < 1e6 && (digits as Self / scale as Self).to_bits() == min.to_bits()
+                };
+                if min != step && min.fract() != 0.0 && min <= self && self <= max && step > 0.0 && !min_uses_step_places() {
                     min.render(out);
                     let min_end = out.len();
                     if fraction_places(&out[step_end..min_end]) > places {
@@ -683,6 +694,7 @@ impl Decimal {
             .whole
             .iter()
             .chain(written.fraction)
+            .skip_while(|&&b| b == b'0')
             .try_fold(0_i128, |n, b| n.checked_mul(10)?.checked_add(i128::from(b - b'0')))?;
         Some(Self { digits: if written.negative { -digits } else { digits }, exponent: -(written.fraction.len() as i32) })
     }
@@ -1094,6 +1106,26 @@ mod tests {
         bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
         // The two nearest grid points are 999999.985 and 1000000.105. Neither rounds to value.
         assert_eq!(out, r#" value="1000000.06""#);
+    }
+
+    #[test]
+    fn a_nearby_minimum_with_more_places_is_not_the_ordinary_minimum() {
+        for min in [0.3f32, 0.3f32.next_up(), 0.3f32.next_down(), -0.3, -0.3f32.next_up(), -0.3f32.next_down()] {
+            let bounds = Bounds::new(min, 10.0).step(0.1);
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(min)).write_attr(" value", &mut out);
+            let written = min.to_string();
+            assert_eq!(out, format!(r#" value="{written}""#));
+            assert_eq!(bounds.read(&Entry::typed(&written)).unwrap().to_bits(), min.to_bits());
+        }
+        for min in [0.3f64, 0.3f64.next_up(), 0.3f64.next_down()] {
+            let bounds = Bounds::new(min, 10.0).step(0.1);
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(min)).write_attr(" value", &mut out);
+            let written = min.to_string();
+            assert_eq!(out, format!(r#" value="{written}""#));
+            assert_eq!(bounds.read(&Entry::typed(&written)).unwrap().to_bits(), min.to_bits());
+        }
     }
 
     #[test]
