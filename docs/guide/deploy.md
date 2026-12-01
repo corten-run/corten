@@ -702,6 +702,11 @@ The starter enables `compress`: zstd, Brotli and gzip for responses compressed p
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
 for event streams ([Choice 32](../design.md#choice-stream-coding)).
 
+Buffered compression uses only a body already held in memory. The compressor does not read a
+custom `Body::new` to completion just because it declares its length. Use `Media::stream` or
+`Media::stream_sized` for a download Corten can compress chunk by chunk. If the app sets
+`Transfer-Encoding` itself, Corten does not add a content coding on top of it.
+
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
 clients that do not offer zstd, and try high-level zstd for assets and held JSON where the

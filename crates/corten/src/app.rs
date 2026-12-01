@@ -2925,7 +2925,7 @@ impl<S: Steps> Layer<S> {
         let accepts_coding = cache::accepts_a_coding(pending.get().headers());
         let res = self.secure(pending, route, accepts_coding, scope).await;
         #[cfg(feature = "compress")]
-        let res = crate::compress::finish(res, coding).await;
+        let res = crate::compress::finish(res, coding);
         res
     }
 
