@@ -14,7 +14,7 @@ const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 21] = [
+const HELD: [(&str, &str, &str, &str); 20] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -59,7 +59,6 @@ const HELD: [(&str, &str, &str, &str); 21] = [
         "round browser-2 measured 29.5 ms for Corten, and three reruns of that step on one CPU model gave 4.9, 20.7 and 6.3 ms",
     ),
     (CERT, "corten-run 0.3", MANIFEST, "version = \"0.3."),
-    (SURFACE, "16.8 KB gzipped", README, "A 16.8 KB (gzip) runtime."),
     (
         AFTER,
         "Firefox 147 and later, Safari 26.2 and later",
@@ -95,6 +94,9 @@ fn flat(text: &str) -> String {
 
 #[test]
 fn what_the_page_says_is_what_the_documents_say() {
+    let (before, _) = README.split_once(" KB (gzip) runtime.").expect("README runtime size");
+    let kb = before.split_whitespace().next_back().expect("runtime size in KB");
+    assert!(SURFACE.contains(&format!("Corten's runtime, {kb} KB gzipped")), "site runtime size differs from README");
     for (file, said, document, source) in HELD {
         assert!(flat(file).contains(said), "the page no longer says: {said}");
         assert!(flat(document).contains(source), "no document says: {source}");

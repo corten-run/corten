@@ -1,6 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { article, gzipped, keep, phrase } from "./readme-size.mjs";
+import { article, gzipped, keep, keepSiteSize, phrase } from "./readme-size.mjs";
+
+test("one build moves the site with the README; a check refuses a stale site without writing", () => {
+  const site = "Corten's runtime, 16.7 KB gzipped, which swaps pages";
+  const readme = keep("A 16.7 KB (gzip) runtime", 17208, false).text;
+  assert.equal(readme, "A 16.8 KB (gzip) runtime");
+  assert.ok(keepSiteSize(site, readme, true).error);
+  const updated = keepSiteSize(site, readme, false).text;
+  assert.equal(updated, site.replace("16.7", "16.8"));
+  assert.equal(keepSiteSize(updated, readme, true).text, updated);
+  for (const bad of ["", site + site]) assert.ok(keepSiteSize(bad, readme, false).error);
+  // A zlib difference within the tolerance must not put the displays on opposite sides of a step.
+  const rounded = keep("An 11.1 KB (gzip) runtime", Math.round(11.05 * 1024) - 10, false).text;
+  assert.equal(keepSiteSize(site, rounded, false).text, site.replace("16.7", "11.1"));
+});
 
 test("the article is the one the number is read with", () => {
   for (const [kb, want] of [["1.5", "A"], ["8.4", "An"], ["11.2", "An"], ["12.5", "A"], ["18.0", "An"], ["80.0", "An"], ["110.0", "A"], ["118.0", "A"]]) {
