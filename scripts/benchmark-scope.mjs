@@ -53,10 +53,11 @@ export function selectScope(allApps, paths) {
     if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
     } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || path === "bench/catalog/README.md"
+      || path === "bench/catalog/cleanup.test.mjs"
       || path === "bench/fullstack/server-refresh.md"
       || path === "bench/live/apps/corten/Cargo.lock" || path === "bench/marketplace/corten/Cargo.lock") {
       // Only Corten builds from the root context. Keep the harness and both JSON jobs.
-      // Neighbors of the guide or locks can be shared parity drivers.
+      // The harness runs the cleanup test; neighboring Catalog files can be shared parity drivers.
       selected.add("corten");
       json = true;
     } else if (matches(path, catalogShared)) {
