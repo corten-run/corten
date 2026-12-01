@@ -228,7 +228,28 @@ after another stop was accepted is recorded as `outputError` and does not change
 outcome. A Docker client that cannot be started fails with Node's spawn error (its `exit` has no
 code or signal) unless a stop was accepted first; then that stop decides and the spawn error is
 recorded as `spawnError`. Saving the receipt is best effort and never replaces the
-failure, which still fails the run; nothing is retried and no command deadline changes.
+failure, which still fails the run; the failed start itself is never retried.
+A failed detached start can create a container after the receipt's first inspection. Before
+reusing its name for the next source, the runner looks for the exact app name and run label
+within a 10-second reconciliation window. It requests full IDs and removes a container
+only after inspecting that ID and confirming the exact ID, name and run label. Each cleanup
+command starts only within the window, with the remaining time as its deadline and the
+ordinary bounded stop grace. An empty search is not proof the daemon will never finish.
+If removal cannot be confirmed, the runner keeps the cleanup failure and does not reuse
+that name. If any starts remain unresolved, teardown lists containers once by run label
+before removing the network, without repeating the name filter. It considers only
+the unresolved names and shares one fresh 10-second budget across the inventory and
+all inspections and removals. It applies the same ID, name and run-label checks and keeps
+the first failure even if removal now succeeds. The final labelled inventory still runs
+separately, uses full container IDs after a failed start, and reports a failed query or surviving resources. The startup
+receipt still describes the original command and first inspection, not this later cleanup.
+The new lookup, inspection, removal and final container inventory failures record only the
+stage, a fixed reason or bounded exit status, and that cleanup is unconfirmed. They do not
+copy Docker output into the summary.
+An interrupt stops the runner from scheduling the next parity or preflight app. A detached
+start already dispatched still gets its failure receipt and owned cleanup if interrupted;
+an app not started gets neither a failure receipt nor a reconciliation window.
+Successful starts and the timed Docker commands keep their command lines and deadlines.
 Receipts cover the detached parity and preflight starts and these log collections, not the
 measured cold-start create and start. Commands in a timed phase, such as k6's `docker start
 -a`, take no receipt and do no receipt work: no lifetime record or clock, no receipt byte
