@@ -161,11 +161,18 @@ test("a list of cases is refused when it names one that is not a case", () => {
 });
 
 test("Media and typed JSON answers have the specified bytes and media type", () => {
-  for (const [name, body, type] of /** @type {const} */ ([["media", "ok", "application/octet-stream"], ["media-stream", "ok", "application/octet-stream"], ["json", "42", "application/json"]])) {
+  for (const [name, body, type] of /** @type {const} */ ([["media", "ok", "application/octet-stream"], ["media-stream", "st", "application/octet-stream"], ["json", "42", "application/json"]])) {
     const header = `Content-Type: ${type}\r\n`;
     assert.equal(unexpected(name, answer(body, header)), null);
     assert.match(String(unexpected(name, answer("no", header))), /body/);
     assert.match(String(unexpected(name, answer(body, "Content-Type: text/plain\r\n"))), /Content-Type/);
+  }
+});
+
+test("each Media case rejects the other handler's answer", () => {
+  for (const [name, other] of /** @type {const} */ ([["media", "media-stream"], ["media-stream", "media"]])) {
+    const { body, type } = /** @type {typeof cases[string]} */ (cases[other]);
+    assert.match(String(unexpected(name, answer(String(body), `Content-Type: ${type}\r\n`))), /body/);
   }
 });
 

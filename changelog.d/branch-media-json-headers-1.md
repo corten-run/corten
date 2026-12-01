@@ -1,2 +1,2 @@
 - `Media` downloads and `Json<T>` answers now build their response headers with less work, without changing the bytes sent.
-  The [request-cost kit](https://github.com/corten-run/corten/tree/main/bench/request-cost) now checks all three answer paths.
+  The [request-cost kit](https://github.com/corten-run/corten/tree/main/bench/request-cost) now checks all three answer paths ([#2402 Media and Json responses reserve their header maps the slower way, and no request-cost case runs them](https://github.com/corten-run/corten/issues/2402)).

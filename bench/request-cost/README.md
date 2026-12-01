@@ -56,7 +56,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
-| `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` |
+| `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
 | `screen-json` | `screen` | `GET /listing` with `Accept: application/json`, to a typed route using `Req::screen` | 200, one `Content-Type: application/json`, exactly `{"title":"Listing","data":{"name":"Ashen"}}` |
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
@@ -112,7 +112,11 @@ For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a
 `not run:` or, with `--json`, as the run's `unsupported`; `count.mjs --answers` writes it to
 `<case>.unsupported` in place of the answer. Each goes on to the next case and exits 0.
 
-The `answers` configuration has its own route tree so the new handlers do not change lookup in existing cases. It counts `Json<i64>` serialization and both the buffered and sized-stream `Media` constructors. Each adds one answer capture, three depth-one instruction windows and one allocation window per build, with no depth-16 or idle runs.
+The `answers` configuration has its own route tree so the new handlers do not change lookup in
+existing cases. It counts `Json<i64>` serialization and both the buffered and sized-stream `Media`
+constructors. Each adds one answer capture, three depth-one instruction windows and one allocation
+window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
+`--depth 16` run without `--cases` includes all three.
 
 The screen has its own route tree. Before saving its JSON answer, `--answers` requests the
 same listing without an `Accept` line and requires the HTML document with its title and name.
@@ -516,8 +520,9 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
      with the same crates built one after the other in one directory gave the same binary, byte
      for byte. Build every commit of a comparison in one directory.
 2. Not time or cycles, and not the kernel's work: see the table above.
-3. Not HTTP/2, TLS, or a streamed or chunked HTTP answer: the client reads ordinary answers
-   by `Content-Length` even when the request is chunked. The switch reads the 101's head and
+3. Not HTTP/2, TLS, or chunked or unknown-length HTTP answers: the client reads ordinary
+   answers by `Content-Length`, including the sized stream, even when the request is chunked.
+   The switch reads the 101's head and
    post-upgrade bytes through EOF instead.
 4. Not an app's runtime. The probe serves on one thread; the app `corten new` writes runs a
    runtime of several. Even turnover counts, which include all probe threads, do not measure

@@ -254,7 +254,7 @@ async fn media() -> corten::Media {
 }
 
 async fn media_stream() -> corten::Media {
-    let chunk = Ok::<_, std::convert::Infallible>(corten::http::Bytes::from_static(b"ok"));
+    let chunk = Ok::<_, std::convert::Infallible>(corten::http::Bytes::from_static(b"st"));
     corten::Media::stream_sized("application/octet-stream", 2, futures_util::stream::iter([chunk]))
 }
 

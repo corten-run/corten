@@ -232,7 +232,7 @@ function serve() {
         let type = "";
         if (configuration === "answers") {
           if (line === "GET /json") { body = "42"; type = "content-type: application/json\r\n"; }
-          if (line === "GET /media" || line === "GET /media-stream") { body = "ok"; type = "content-type: application/octet-stream\r\n"; }
+          if (line === "GET /media" || line === "GET /media-stream") { body = line === "GET /media" ? "ok" : "st"; type = "content-type: application/octet-stream\r\n"; }
         }
         if (configuration === "screen" && line === "GET /listing") {
           const json = process.env.STAND_IN_FIXED_JSON === "1" || head.split("\r\n").includes("Accept: application/json");
