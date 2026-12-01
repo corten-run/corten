@@ -23,16 +23,25 @@ export function intentionalDisabledPreload({ javaScriptEnabled, resourceType, er
 }
 
 const pageAsset = (request) => ["stylesheet", "script"].includes(request.resourceType());
+const redirects = new Set([301, 302, 303, 307, 308]);
 
 // Page load does not wait for dynamic imports. Before leaving the document,
 // let already observed asset requests finish without waiting for unrelated I/O.
 export function trackPageAssets(page, timeout = 10_000) {
-  const pending = new Set();
+  const pending = new Map();
   let waiting;
   let settle;
-  page.on("request", (request) => { if (pageAsset(request)) pending.add(request); });
+  page.on("request", (request) => {
+    const continued = pending.delete(request.redirectedFrom());
+    if (continued || pageAsset(request)) pending.set(request, false);
+  });
+  page.on("response", (response) => {
+    const request = response.request();
+    if (pending.has(request) && redirects.has(response.status()) && response.headers().location) pending.set(request, true);
+  });
   const finish = (request) => { if (pending.delete(request) && !pending.size) settle?.(); };
-  page.on("requestfinished", finish);
+  // Playwright completes the old request before emitting its redirect successor.
+  page.on("requestfinished", (request) => { if (!pending.get(request)) finish(request); });
   page.on("requestfailed", finish);
   return async () => {
     if (!pending.size) return;
@@ -314,8 +323,8 @@ export async function checkApp({ base, catalog, source, upstream, browser, app }
         await page.waitForURL((url) => url.pathname === `/catalog/${related.id}`);
         await page.waitForFunction((title) => document.querySelector("article h1")?.textContent === title, catalog[related.id].title);
         assert.deepEqual(await page.evaluate(snapshotArticle), expectedArticle(catalog[related.id]), "related navigation");
-        await settleAssets();
         const hasCsp = metaCsp || (await page.locator('meta[http-equiv="Content-Security-Policy" i]').count() > 0) || (await Promise.all(documentResponses.map((response) => response.headerValue("content-security-policy")))).some(Boolean);
+        await settleAssets();
         const disabledScriptPreloads = [];
         for (const failure of failedResources) {
           if (intentionalDisabledPreload({ ...failure, javaScriptEnabled, scriptPreload: scriptPreloads.has(failure.url), hasCsp })) disabledScriptPreloads.push(failure.url);
