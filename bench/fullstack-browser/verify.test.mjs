@@ -153,19 +153,20 @@ test("production saved replay keeps two sealed cell roots bound to the validated
   assert.deepEqual(noncanonical.invalid, ["Noncanonical/malformed saved JSON summary.json"]);
 });
 
-async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false } = {}) {
+async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false } = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
   const assets = '<link rel="stylesheet" href="/fixture.css">'
     + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>'
       : app === "corten" ? '<script type="application/json">{"corten":{}}</script>' : '<script>window.__reactRouter = {};</script>')
     + (profile.js ? '<script defer src="/fixture.js"></script>' : '<link rel="modulepreload" href="/disabled.mjs">');
-  let base, landingServed = false, lateSent = false;
+  let base, landingServed = false, lateSent = false, tailSent = false;
   // Loopback conformance apparatus, not a contender or an authenticated image.
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, base), itemId = url.pathname.split("/").at(-1), record = records[itemId];
     const send = (status, type, body) => { res.writeHead(status, { "content-type": type }); res.end(body); };
     if (url.pathname === "/") landingServed = true;
     if (url.pathname === "/late-cleanup") return send(200, "text/plain", "Late work finished");
+    if (url.pathname === "/tail-cleanup") return send(200, "text/plain", "Tail work finished");
     if (url.pathname === "/probe-post" && ["GET", "POST"].includes(req.method)) return send(200, "text/plain", "Cleanup work finished");
     if (url.pathname === "/fixture.css") return send(200, "text/css", "body{color:black}");
     if (url.pathname === "/fixture.js") return send(200, "text/javascript", `
@@ -250,6 +251,17 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
           lateSent = true;
           const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
           assert.equal(await page.evaluate(async () => (await fetch("/late-cleanup")).text()), "Late work finished");
+        } else if (afterCutoff && lateSent && !tailSent) {
+          // On this fixture the next sample is upstream.finish(), after the
+          // original platform snapshot but before the final request ledger.
+          tailSent = true;
+          const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
+          const [finished, body] = await Promise.all([
+            page.waitForEvent("requestfinished", { predicate: (r) => r.url() === base + "/tail-cleanup", timeout: 5000 }),
+            page.evaluate(async () => (await fetch("/tail-cleanup")).text()),
+          ]);
+          assert.equal(finished.method(), "GET");
+          assert.equal(body, "Tail work finished");
         }
         if (lateDetached && !lateSent) {
           for (const page of browser.contexts().flatMap((c) => c.pages())) {
@@ -540,6 +552,89 @@ test("saved JS cleanup cannot hide a real post-settlement GET in a same-document
       cell: reassigned.cells.find((r) => r.app === app && r.case === profile.key) }));
     assert.match(reassigned.invalid.join("; "), /stored JS document replacement proof differs/i);
   }, { lateLanding: true });
+});
+
+test("a normal Home fetch after the native cutoff is retained only as tail evidence", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell, app) => {
+    const e = cell.evidence, c = e.nativeCleanup;
+    const original = e.platformLifecycle, closed = e.harnessClosedLifecycle;
+    const end = original.boundaries.endedAt, seal = e.requestLedgerEndedAt;
+    assert.equal(e.functionalChecksPassed, true);
+    assert.equal(e.domChecksPassed, true);
+    assert.equal(e.cleanup.contextClosed, true);
+    assert.ok(c.landingSettledAt < end && end < seal);
+    assert.deepEqual(closed.events.slice(0, original.events.length), original.events);
+    const homes = original.documents.filter((d) => d.observer === c.landingResources.observer && d.path === "/");
+    assert.equal(homes.length, 1);
+    const [home] = homes;
+    assert.equal(home.realm, c.terminalResources.realm);
+    assert.equal(home.scope, c.terminalResources.scope);
+    assert.deepEqual(closed.target, original.target);
+
+    const checkFetch = (journal, path, expectedBody) => {
+      const [d, ...others] = journal.events.filter((r) => r.event === "Network.requestWillBeSent" && r.path === path);
+      assert.ok(d);
+      assert.deepEqual(others, []);
+      assert.deepEqual([d.frame, d.loader, d.document.urlSha256], [home.frame, home.loader, home.identityObservation.documentSha256]);
+      assert.deepEqual([d.method, d.type, d.sameDocumentOrigin, d.initiator.type], ["GET", "Fetch", true, "script"]);
+      const byId = (type) => {
+        const matches = journal.events.filter((r) => r.event === type && r.request === d.request);
+        assert.equal(matches.length, 1);
+        return matches[0];
+      };
+      const stack = byId("Network.requestWillBeSentExtraInfo");
+      const response = byId("Network.responseReceived"), terminal = byId("Network.loadingFinished"), body = byId("native-response-body");
+      assert.equal(stack.at, response.timing.requestTime);
+      assert.deepEqual([response.frame, response.loader, response.type, response.status], [d.frame, d.loader, d.type, 200]);
+      assert.ok(!journal.events.some((r) => r.event === "Network.loadingFailed" && r.request === d.request));
+      assert.deepEqual([body.dispatchAt, body.frame, body.loader, body.urlSha256, body.method, body.status],
+        [d.at, d.frame, d.loader, d.urlSha256, d.method, response.status]);
+      assert.ok(d.receivedAt <= response.receivedAt && terminal.at >= d.at
+        && terminal.receivedAt <= body.queuedAt && body.queuedAt <= body.startedAt && body.startedAt <= body.receivedAt
+        && body.receivedAt - body.queuedAt <= 1000);
+      const play = e.requestLedger.filter((r) => r.urlSha256 === d.urlSha256 && r.method === d.method && r.resource === "fetch");
+      assert.equal(play.length, 1);
+      assert.deepEqual([play[0].status, play[0].completed, play[0].failure, play[0].captureError], [200, true, null, undefined]);
+      assert.deepEqual([play[0].bodySha256, play[0].bytes.decodedBody], [body.bodySha256, body.bytes]);
+      assert.deepEqual([body.bodySha256, body.bytes], [sha256(expectedBody), Buffer.byteLength(expectedBody)]);
+      assert.deepEqual(e.harnessClosedRequestLedger.filter((r) => r.id === play[0].id), play);
+      return { dispatch: d, terminal, body };
+    };
+    const inside = checkFetch(original, "/late-cleanup", "Late work finished");
+    const outside = checkFetch(closed, "/tail-cleanup", "Tail work finished");
+    assert.ok(c.landingSettledAt < inside.dispatch.receivedAt && inside.body.receivedAt <= end);
+    assert.ok(end < outside.dispatch.receivedAt && outside.body.receivedAt <= seal);
+    assert.ok(!original.events.some((r) => r.request === outside.dispatch.request));
+    const originalClock = original.events.find((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
+    assert.ok(inside.terminal.at <= originalClock.at && originalClock.at < outside.dispatch.at);
+    assert.ok(!closed.events.some((r) => r.receivedAt > end && (r.event === "native-clock-sample" || r.event === "Target.getTargets")));
+    assert.deepEqual(e.networkFailures, []);
+    assert.deepEqual(e.runtimeErrors, []);
+    assert.equal(e.upstreamReconciliation.outcome, "reconciled");
+
+    assert.equal(e.platformCleanupProof.outcome, "proved", "Original cutoff proves the old realm was destroyed");
+    const originalWorkers = replayWorkerAbsence(original);
+    assert.equal(originalWorkers.status, "verified", originalWorkers.blocked.join("; "));
+    assert.equal(replayPeerApplicability(original, originalWorkers).status, "verified");
+    const network = reconcileNativeNetwork(e, false);
+    assert.equal(network.outcome, "unknown");
+    assert.ok(network.reasons.includes("Native/semantic request methods/paths/status/bodies/failures differ"));
+    assert.equal(replayPeerApplicability(closed, replayWorkerAbsence(closed)).status, "blocked");
+    // Diagnose just the pre-close extension with the original native bounds.
+    const throughSeal = { ...closed, events: closed.events.filter((r) => r.receivedAt <= seal),
+      observationFailures: closed.observationFailures.filter((r) => r.at <= seal) };
+    const peers = replayPeerApplicability(throughSeal, replayWorkerAbsence(throughSeal));
+    assert.ok(peers.blocked.includes("native-network-event-outside-clock"), peers.blocked.join("; "));
+    const { f } = savedDocumentFixture(t, cell, app, profile);
+    const saved = await f.check();
+    assert.deepEqual(saved.invalid, []);
+    const replayed = saved.cells.find((r) => r.app === app && r.case === profile.key);
+    assert.equal(replayed.outcome, "unsupported");
+    assert.ok(replayed.blocked.includes("Native JS document replacement unproved: Native/semantic request methods/paths/status/bodies/failures differ"));
+    assert.equal(saved.outcome, "blocked");
+    assert.equal(cell.qualificationPassed, false);
+  }, { lateLanding: true, afterCutoff: true });
 });
 
 function failedRaw(summary, profile = plan.cases.find((p) => p.source === "api"), app = "nuxt") {
