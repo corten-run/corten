@@ -164,6 +164,29 @@ test("only Corten consumes its Live and Marketplace Cargo locks; shared inputs s
   }
 });
 
+test("only the Catalog locks for Leptos and Topcoat select their Catalog adapters", () => {
+  const liveLocks = ["leptos", "topcoat"].map(app => {
+    const lock = `bench/live/apps/${app}/Cargo.lock`;
+    const catalogLock = `bench/fullstack/apps/${app}/Cargo.lock`;
+    assert.deepEqual(selectScope(allApps, [lock]), { apps: [], json: false });
+    assert.equal(selectEvidence([lock]), true);
+    assert.equal(selectKernel([lock]), true);
+    assert.deepEqual(selectScope(allApps, [lock, catalogLock]), { apps: [app], json: false });
+    for (const shared of [`bench/live/apps/${app}/Cargo.toml`, lock + ".bak", "bench/live/run.mjs"]) {
+      assert.deepEqual(selectScope(allApps, [lock, shared]), { apps: allApps, json: true });
+    }
+    return lock;
+  });
+  // The complete Catalog selection for the pin-projection dependency refresh.
+  const refresh = ["Cargo.lock", "bench/catalog/corten/Cargo.lock", "bench/fullstack/apps/axum-maud/Cargo.lock",
+    "bench/fullstack/apps/leptos/Cargo.lock", "bench/fullstack/apps/topcoat/Cargo.lock",
+    "bench/fullstack/server-refresh.md", "bench/live/apps/corten/Cargo.lock", ...liveLocks,
+    "bench/marketplace/corten/Cargo.lock", "bench/nodelay/app/Cargo.lock",
+    "changelog.d/branch-pin-project-lock-refresh-1.md"];
+  assert.deepEqual(selectScope(allApps, refresh),
+    { apps: ["corten", "leptos", "topcoat", "axum-maud"], json: true });
+});
+
 test("Catalog always starts its scope job and gates parity and JSON on the selected inputs", () => {
   assert.equal(workflow.on.pull_request, null);
   assert.deepEqual(workflow.on.push, { branches: ["main"] });
