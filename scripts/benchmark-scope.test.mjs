@@ -207,6 +207,24 @@ test("only the Catalog locks for Leptos and Topcoat select their Catalog adapter
     { apps: ["corten", "leptos", "topcoat", "axum-maud"], json: true });
 });
 
+test("the Live Rails lock and guide do not select Catalog builds", () => {
+  const live = ["bench/live/apps/rails/Gemfile.lock", "bench/live/apps/rails/README.md"];
+  const catalogLock = "bench/fullstack/apps/rails/Gemfile.lock";
+  for (const path of live) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: [], json: false }, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.deepEqual(selectScope(allApps, [...live, catalogLock]), { apps: ["rails"], json: false });
+  for (const path of ["bench/live/parity.mjs", "bench/live/apps/rails/Gemfile",
+    "bench/live/apps/rails/README.md.bak", "bench/live/apps/newapp/Gemfile.lock"]) {
+    assert.deepEqual(selectScope(allApps, [...live, path]), { apps: allApps, json: true }, path);
+  }
+  // The complete Catalog selection for the Puma refresh.
+  const refresh = [...live, catalogLock, "bench/fullstack/server-refresh.md", "changelog.d/branch-bench-puma-refresh-1.md"];
+  assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "rails"], json: true });
+});
+
 test("Catalog always starts its scope job and gates parity and JSON on the selected inputs", () => {
   assert.equal(workflow.on.pull_request, null);
   assert.deepEqual(workflow.on.push, { branches: ["main"] });
