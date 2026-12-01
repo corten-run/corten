@@ -21,9 +21,12 @@ const jvm = {
   argv: ["java", "--version"],
   parse(text) {
     const lines = text.split(/\r?\n/);
-    const release = /^openjdk (\d{1,4}(?:\.\d{1,4}){0,3}) \d{4}-\d{2}-\d{2}$/.exec(lines[0]);
-    const build = lines[1]?.match(/^OpenJDK Runtime Environment Temurin-[\d.+]+ \(build ([\d.]+\+\d{1,4})\)$/)?.[1];
-    return release && build?.split("+")[0] === release[1] ? { engine: "java", version: build, distributor: "temurin" } : null;
+    const release = /^openjdk (\d{1,4}(?:\.\d{1,4}){0,4}) \d{4}-\d{2}-\d{2}$/.exec(lines[0]);
+    const runtime = /^OpenJDK Runtime Environment Temurin-([\d.]+\+\d{1,4}) \(build \1\)$/.exec(lines[1]);
+    const vm = /^OpenJDK 64-Bit Server VM Temurin-([\d.]+\+\d{1,4}) \(build \1, [a-z ,]+\)$/.exec(lines[2]);
+    const build = runtime?.[1];
+    return lines.length === 3 && release && build === vm?.[1] && build?.split("+")[0] === release[1]
+      ? { engine: "java", version: build, distributor: "temurin" } : null;
   },
 };
 const dotnet = {
