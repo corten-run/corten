@@ -84,7 +84,7 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
   assert.deepEqual(treeHashes(f.folder), before);
 });
 
-async function documentFixture(profile, check, { busyLanding = false, lateLanding = false } = {}) {
+async function documentFixture(profile, check, { busyLanding = false, lateLanding = false, documentResources = false, retiredListener = false } = {}) {
   const app = "react-router";
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
   const assets = '<link rel="stylesheet" href="/fixture.css"><script>window.__reactRouter = {};</script>'
@@ -138,7 +138,18 @@ async function documentFixture(profile, check, { busyLanding = false, lateLandin
       all: query.get("offers") === "all", message });
     if (profile.js && req.method === "GET" && !query.has("seller") && !message)
       html = html.replace('method="get"', 'method="get" onsubmit="window.filter(this);return false"');
-    send(status, "text/html", html.replace(/<base [^>]+>/, assets).replace("<body>", '<body><header><a href="/">Away</a></header>'));
+    const initial = documentResources && !session.documentResources && req.method === "GET" && url.pathname === profile.steps[0].path && !url.search;
+    if (initial) session.documentResources = true;
+    const setup = initial ? `<script>
+      document.addEventListener('document-control', () => {});
+      document.querySelector('header').addEventListener('shell-control', () => {});
+      window.controlObserver = new MutationObserver(() => {});
+      window.controlObserver.observe(document.documentElement, { childList: true });
+    </script>` : retiredListener && url.pathname === profile.steps[1].path ? `<script>
+      document.querySelector('article input').addEventListener('invalid', () => {});
+    </script>` : "";
+    send(status, "text/html", html.replace(/<base [^>]+>/, assets).replace("<body>", '<body><header><a href="/">Away</a></header>')
+      .replace("</body>", `${setup}</body>`));
   });
   const listen = async (server) => { server.listen(0, "127.0.0.1"); await once(server, "listening"); return `http://127.0.0.1:${server.address().port}`; };
   let browser;
@@ -272,6 +283,58 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.equal(tampered.outcome, "invalid");
     assert.match(tampered.invalid.join("; "), /stored JS document replacement proof differs/i);
   });
+});
+
+test("JS initial document resources qualify only with native destruction and exact target receipts", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell, app) => {
+    const e = cell.evidence, initial = e.steps[0].resources;
+    assert.equal(initial.unattributed.listeners, 2);
+    assert.equal(initial.unattributed.subscriptions, 1);
+    assert.deepEqual(e.jsDocumentNavigationProof.initialDocumentResources, [profile.steps[0].id]);
+    assert.deepEqual(initial.unattributedDetails.map((d) => d.documentTarget[2]).sort(),
+      ["connected-element", "document", "document-element"]);
+    assert.equal(cell.outcome, "captured", [...e.failures, ...e.gaps].join("; "));
+    const { f, projected } = savedDocumentFixture(t, cell, app, profile);
+    assert.equal(projected.outcome, "captured");
+    assert.deepEqual((await f.check()).invalid, []);
+    const replacement = e.steps[1];
+    assert.notEqual(replacement.resources.realm, initial.realm);
+    for (const [name, mutate] of [
+      ["missing target identity", (r) => { delete r.steps[0].resources.unattributedDetails[0].documentTarget; }],
+      ["new registration in the same realm", (r) => { r.steps[0].resources.unattributedDetails[0].documentTarget[0] += 1000; }],
+      ["arbitrary timer", (r) => { r.steps[0].resources.unattributed.timers++; }],
+      ["missing native destruction", (r) => {
+        r.platformLifecycle.events = r.platformLifecycle.events.filter((v) =>
+          !["Runtime.executionContextDestroyed", "Runtime.executionContextsCleared"].includes(v.event));
+      }],
+      ["tampered replacement binding", (r) => { r.steps[1].platformRetirement.realm = replacement.resources.realm; }],
+    ]) {
+      const changed = structuredClone(cell);
+      mutate(changed.evidence);
+      assert.equal(replayJSReplacement(changed.evidence, profile, settings).initialDocumentResources, undefined, name);
+      assert.throws(() => projectCase(changed, profile, app, oracleSettings(settings)), /replacement proof differs/, name);
+    }
+    delete initial.unattributedDetails[0].documentTarget;
+    f.save(false);
+    assert.match((await f.check()).invalid.join("; "), /replacement proof differs/);
+  }, { documentResources: true });
+});
+
+test("JS document proof cannot clear a listener on a same-document retired root", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell, app) => {
+    const e = cell.evidence, filter = e.steps.find((row) => row.action.kind === "filter");
+    assert.equal(e.functionalChecksPassed, true, e.failures.join("; "));
+    assert.equal(filter.resources.realm, e.steps[1].resources.realm);
+    assert.equal(filter.retired.connected, false);
+    assert.equal(filter.retired.owned.listeners, 1);
+    assert.deepEqual(e.jsDocumentNavigationProof.initialDocumentResources, [profile.steps[0].id]);
+    assert.equal(cell.outcome, "failed");
+    const { f, projected } = savedDocumentFixture(t, cell, app, profile);
+    assert.equal(projected.outcome, "failed");
+    assert.deepEqual((await f.check()).invalid, []);
+  }, { documentResources: true, retiredListener: true });
 });
 
 test("JS journey with real live landing work survives saved replay only as unsupported", { timeout: 60000 }, async (t) => {

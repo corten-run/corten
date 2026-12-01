@@ -546,6 +546,9 @@ function replayCell(cell, profile, app, summary, records, block, endpoints, nati
   }
   if (profile.js && cell.outcome === "captured" && e.steps.some((row) => row.retired?.owned === null))
     need(jsNavigation?.outcome === "proved", "Captured JS replacement lacks native proof");
+  if (cell.outcome === "captured") for (const row of e.steps) if (row.resources)
+    need(Object.values(row.resources.unattributed).every((n) => n === 0)
+      || jsNavigation?.initialDocumentResources?.includes(row.action.id), "Captured case retains unattributed native resources");
   const replaced = navigation?.outcome === "proved" || jsNavigation?.outcome === "proved" && jsNavigation.cleanup;
   if (c !== null && c !== undefined) need(object(c) && ["observed", "failed", "unsupported"].includes(c.outcome) && list(c.failures), "Malformed native cleanup outcome");
   if (c?.before && c.after) { resource(c.before); resource(c.after); same(c.retired, retired(c.before, c.released ?? c.after), "Cleanup retirement differs from raw ledger"); }

@@ -89,7 +89,8 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   const steps = e.steps.map((row) => {
     assert.deepEqual(row.failures, []); assert.deepEqual(row.lifecycleFailures, []);
     assert.equal(row.resourcesAtDOM?.scope, row.dom?.scope, "DOM and resource scope differ");
-    empty(row.resources.unattributed); assert.deepEqual(row.resources.unsupported, []);
+    if (!jsNavigation?.initialDocumentResources?.includes(row.action.id)) empty(row.resources.unattributed);
+    assert.deepEqual(row.resources.unsupported, []);
     const env = { app, architecture: e.architecture, js: profile.js, form: row.formBefore };
     let retired = [];
     if (row.retired) {
