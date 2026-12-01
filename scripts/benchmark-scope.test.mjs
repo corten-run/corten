@@ -720,6 +720,85 @@ function fixture(t, { cumulative = true } = {}) {
 
 const prEvent = GITHUB_SHA => ({ GITHUB_EVENT_NAME: "pull_request", GITHUB_SHA });
 
+test("Browser workload fixtures skip only exact test drivers in a verified PR merge", t => {
+  const { cwd, git, write, commit, rename, merge } = fixture(t);
+  const driver = "scripts/smoke/without-js.mjs";
+  const fixtureInput = "bench/workloads/fixture.mjs";
+  write(driver);
+  const fork = commit();
+  write(fixtureInput);
+  commit();
+
+  const script = fileURLToPath(new URL("./ci-workload-scope.mjs", import.meta.url));
+  const scope = event => execFileSync(process.execPath, [script], {
+    cwd, env: fixtureGitEnv(event), encoding: "utf8",
+  }).trim();
+  const current = () => ({
+    ...prEvent(git("rev-parse", "HEAD")),
+    CORTEN_BENCH_SIZE_BASE: git("rev-parse", "HEAD^1"),
+  });
+  git("switch", "--quiet", "--detach", fork);
+  write(driver, "new driver\n");
+  write("changelog.d/branch-driver-1.md");
+  const topic = commit();
+  assert.equal(scope(current()), "run", "a non-merge checkout");
+  merge(topic);
+  const event = current();
+  assert.equal(scope(event), "skip", "base-only workload change is not in the PR diff");
+  assert.equal(scope({ ...event, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" }), "run");
+  assert.equal(scope({ ...event, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/tags/v1.0.0" }), "run");
+  assert.equal(scope({ ...event, GITHUB_EVENT_NAME: "workflow_dispatch" }), "run");
+  assert.equal(scope({ ...event, GITHUB_SHA: topic }), "run", "checkout does not match the event");
+  assert.equal(scope({ ...event, CORTEN_BENCH_SIZE_BASE: topic }), "run", "second parent is not the tested base");
+  assert.equal(scope({ ...event, CORTEN_BENCH_SIZE_BASE: "" }), "run", "unavailable base");
+
+  git("switch", "--quiet", "--detach", "main");
+  rename(fixtureInput, "crates/corten/src/tests/h1_fuzz.rs");
+  merge(commit());
+  assert.equal(scope(current()), "run", "moving a workload fixture cannot hide its deletion");
+
+  for (const [path, allowed] of [
+    ["examples/ui-gallery/smoke/dialog.mjs", true],
+    ["crates/corten/src/tests/h1_fuzz.rs", true],
+    ["scripts/smoke/without-js.test.mjs", false],
+    ["crates/corten/src/router.rs", false],
+    [".github/workflows/ci.yml", false],
+    ["changelog.d/not-a-fragment.md", false],
+  ]) {
+    git("switch", "--quiet", "--detach", "main");
+    write(path, "changed\n");
+    // The two allowed drivers work on their own; an unknown path is not hidden by an allowed one.
+    if (!allowed) write(driver, path);
+    merge(commit());
+    assert.equal(scope(current()), allowed ? "skip" : "run", path);
+  }
+
+  git("switch", "--quiet", "--detach", "main");
+  write("changelog.d/pr-1-1.md");
+  merge(commit());
+  assert.equal(scope(current()), "run", "changelog-only change");
+
+  git("switch", "--quiet", "--detach", "main");
+  git("commit", "--quiet", "--allow-empty", "-m", "empty topic");
+  merge(git("rev-parse", "HEAD"));
+  assert.equal(scope(current()), "run", "empty change");
+});
+
+test("Browser CI scopes just the workload suite, retaining its Python requirement and the other checks", () => {
+  const workflow = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const steps = Object.values(workflow.jobs).find(job => job.strategy?.matrix?.include?.some(group => group.group === "benchmark-checks")).steps;
+  const index = steps.findIndex(step => step.name === "Benchmark workload fixtures");
+  const [ordinary, workload, remaining] = steps.slice(index - 1, index + 2);
+  for (const step of [ordinary, workload, remaining]) assert.equal(step.if, "contains(env.PARTS, ' npm-check ')");
+  assert.equal(ordinary.run, "npm run check");
+  assert.match(workload.run, /decision=\$\(node scripts\/ci-workload-scope\.mjs\) \|\| decision=run\nif \[ "\$decision" = skip \]; then/);
+  assert.match(workload.run, /else\n[^\n]*\n  CORTEN_REQUIRE_PYTHON=1 npm run check:workloads\nfi/);
+  for (const check of ["check:groups:host", "bench/load-tool.test.mjs", "bench/fullstack/load-tool.test.mjs",
+    "bench/marketplace", "bench/client-heavy/verify.test.mjs", 'echo npm-check >> "$RUNNER_TEMP/ran"']) {
+    assert.ok(remaining.run.includes(check), check);
+  }
+});
+
 test("PR diff excludes base-only changes and includes both sides of an app rename without an API lookup", async t => {
   const { cwd, env: gitEnv, git, write, commit, rename, merge } = fixture(t);
   const before = "bench/fullstack/apps/rails/old file";

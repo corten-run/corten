@@ -293,10 +293,20 @@ jobs:
           echo "CORTEN_BENCH_SIZE_BASE=$base" >> "$GITHUB_ENV"
       - name: npm run check
         if: contains(env.PARTS, ' npm-check ')
+        run: npm run check
+      - name: Benchmark workload fixtures
+        if: contains(env.PARTS, ' npm-check ')
         run: |
-          npm run check
-          # The runner image has Python 3, so the workload checks that need it run here and fail without it.
-          CORTEN_REQUIRE_PYTHON=1 npm run check:workloads
+          decision=$(node scripts/ci-workload-scope.mjs) || decision=run
+          if [ "$decision" = skip ]; then
+            echo "Only listed framework or example test drivers and optional changelog notes changed."
+          else
+            # The runner image has Python 3; workload checks that need it fail without it.
+            CORTEN_REQUIRE_PYTHON=1 npm run check:workloads
+          fi
+      - name: Remaining benchmark fixture checks
+        if: contains(env.PARTS, ' npm-check ')
+        run: |
           npm run check:groups:host
           node --test bench/load-tool.test.mjs bench/fullstack/load-tool.test.mjs
           mapfile -t marketplace_tests < <(find bench/marketplace -maxdepth 1 -name '*.test.mjs' ! -name check.test.mjs -print | sort)
