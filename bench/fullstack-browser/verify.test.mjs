@@ -90,7 +90,7 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
   assert.deepEqual(treeHashes(f.folder), before);
 });
 
-test("production saved replay closes sealed cell roots and unbound DOM transcripts", { timeout: 480000 }, async (t) => {
+async function sealedDOMFixture(t, { contradictArticleCount = false } = {}) {
   const { captureSources } = await import("../workloads/isolated/contract.mjs");
   const { captureSource, captureTools } = await import("./native-source.mjs");
   const { captureLiveInputs } = await import("./run.mjs");
@@ -100,8 +100,9 @@ test("production saved replay closes sealed cell roots and unbound DOM transcrip
   const source = captureSources(measured), summary = unavailable();
   summary.code.commit = measured;
   const f = fixture(t, summary), app = "nuxt";
-  const cases = plan.cases.filter((p) => p.device === "desktop" && !p.js && p.locale === "en-US");
+  const cases = plan.cases.filter((p) => p.device === "desktop" && p.source === "api" && p.locale === "en-US");
   assert.equal(cases.length, 2);
+  assert.deepEqual(cases.map((p) => p.js).sort(), [false, true]);
   summary.options.cases = cases.map((p) => p.key);
   const store = new EvidenceStore(f.folder), cells = summary.cells[app];
   const targets = { [app]: { image: `cb-marketplace-${app}`, readback: { path: "/api/alerts" } } };
@@ -116,40 +117,56 @@ test("production saved replay closes sealed cell roots and unbound DOM transcrip
     toolsBefore: store.record("tools-before", tools), toolsAfter: store.record("tools-after", tools),
     execution: ledger.finish({ endedAt: Date.parse(summary.finishedAt) }), targets: store.record("targets", targets),
     contexts: [], browserTerminal: null, manifest: null };
-  for (const profile of cases) {
-    const { e } = failedRaw(summary, profile, app);
-    e.failures.push(`Synthetic ${profile.source} receipt`);
-  }
-  const [profile] = cases, action = profile.steps[0], nativeURL = `http://127.0.0.1${action.path}`;
-  const originalCell = cells.find((c) => c.case === profile.key);
-  const body = referenceHtml(records[action.itemId], profile.locale), browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true });
   try {
-    const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
-    await context.route("**/*", (route) => route.request().url() === nativeURL && route.request().isNavigationRequest()
-      ? route.fulfill({ contentType: "text/html", body }) : route.abort());
-    const page = await context.newPage();
-    await page.goto(nativeURL);
-    await page.evaluate(installResourceObserver);
-    const identity = { context: randomUUID(), case: profile.key, action: action.id,
-      scope: await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope),
-      originatingResponse: { requestId: randomUUID(), sha256: sha256(body) } };
-    const observation = await collectBrowserDOM(page, identity);
-    assert.equal(observation.failure, null);
-    const expected = { observer: observation.observer, ...identity, readInterval: observation.readInterval, url: observation.url };
-    const size = store.files.size, responseEvidence = retainBrowserDOMProjection(store, observation, expected);
-    assert.ok(store.files.size > size + 1, "a raw root read must leave real typed child pages unread");
-    originalCell.evidence.steps.push({ action, at: 0, requests: [], failures: ["No native linkage"], lifecycleFailures: [], errors: [],
-      domPassed: false, document: null, dom: { ...expected, responseEvidence, page: observation.result.page, error: null,
-        articleCount: observation.result.articleCount, extractionComplete: true, native: { markers: {} } } });
+    for (const profile of cases) {
+      const action = profile.steps[0], nativeURL = `http://127.0.0.1${action.path}`;
+      const body = referenceHtml(records[action.itemId], profile.locale), { e } = failedRaw(summary, profile, app);
+      const context = await browser.newContext({ javaScriptEnabled: profile.js, serviceWorkers: "block" });
+      try {
+        await context.route("**/*", (route) => route.request().url() === nativeURL && route.request().isNavigationRequest()
+          ? route.fulfill({ contentType: "text/html", body }) : route.abort());
+        const page = await context.newPage();
+        await page.goto(nativeURL);
+        await page.evaluate(installResourceObserver);
+        const identity = { context: randomUUID(), case: profile.key, action: action.id,
+          scope: await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope),
+          originatingResponse: { requestId: randomUUID(), sha256: sha256(body) } };
+        const observation = await collectBrowserDOM(page, identity);
+        assert.equal(observation.failure, null);
+        assert.equal(observation.result.articleCount, 1);
+        const expected = { observer: observation.observer, ...identity, readInterval: observation.readInterval, url: observation.url };
+        const size = store.files.size, responseEvidence = retainBrowserDOMProjection(store, observation, expected);
+        assert.ok(store.files.size > size + 1, "a raw root read must leave real typed child pages unread");
+        e.steps.push({ action, at: 0, requests: [], failures: ["No native linkage"], lifecycleFailures: [], errors: [],
+          domPassed: false, document: null, dom: { ...expected, responseEvidence, page: observation.result.page, error: null,
+            articleCount: contradictArticleCount && !profile.js ? 2 : 1, extractionComplete: true, native: { markers: {} } } });
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   f.save(); // The strict projection sees the same observations before they are sealed.
 
   const indices = cases.map((profile) => cells.findIndex((c) => c.case === profile.key));
+  const originalCell = cells[indices[0]];
   for (const index of indices) cells[index] = retainCell(store, app, index, cells[index]);
   assert.notEqual(cells[indices[0]].evidence.sha256, cells[indices[1]].evidence.sha256);
   summary.native.manifest = store.seal();
   summary.schema = recordSchema;
   f.save(false);
+  return { f, summary, app, cases, indices, cells, originalCell };
+}
+
+test("production saved reader refuses a row that contradicts its unbound DOM transcript", { timeout: 240000 }, async (t) => {
+  const { f } = await sealedDOMFixture(t, { contradictArticleCount: true });
+  const result = await f.check();
+  assert.equal(result.status, "invalid");
+  assert.deepEqual(result.invalid, ["Native DOM model differs from typed public transcript"]);
+  assert.equal(result.intrinsic.valid, false);
+  assert.equal(result.qualificationPassed, false);
+});
+
+test("production saved replay closes sealed cell roots and unbound DOM transcripts", { timeout: 480000 }, async (t) => {
+  const { f, summary, app, cases, indices, cells, originalCell } = await sealedDOMFixture(t);
 
   const summaryPath = join(f.folder, "summary.json"), before = readFileSync(summaryPath);
   const intact = await f.check();
