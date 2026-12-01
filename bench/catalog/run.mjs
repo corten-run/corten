@@ -2,7 +2,7 @@
 // node bench/catalog/run.mjs c1 [--apps corten,nextjs] [--build] [--check-only] [--passes 3]
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,7 +88,8 @@ const fail = (app, source, stage, error) => {
 };
 const owned = async (args, name, opts) => {
   active.add(name);
-  return await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], opts);
+  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], opts);
+  return name;
 };
 const ownedByRun = (labels) => labels?.[label] === runId;
 // A failed bounded command saves its receipt BEFORE owned cleanup removes the container.
@@ -163,6 +164,42 @@ async function removeStartId(cleanup, name, id) {
 }
 function recordStartCleanup(resource, e) {
   summary.cleanupFailures.push({ resource, error: e instanceof CleanupUnconfirmed ? e.message : "failed app start: cleanup unconfirmed" });
+}
+async function probeRuntimeImage(name, cidfile, { image, argv, ...opts }) {
+  const [entrypoint, ...args] = argv;
+  const unbound = () => Object.assign(new Error("runtime probe container not bound"), { code: "CATALOG_PROBE_UNBOUND" });
+  try {
+    let output, failure;
+    try {
+      output = await docker(["run", "--name", name, "--label", `${label}=${runId}`, "--cidfile", cidfile,
+        "--pull=never", "--network=none", "--log-driver=none", "--cap-drop=ALL",
+        // FrankenPHP's executable carries this file capability, even for its version command.
+        ...(entrypoint === "frankenphp" ? ["--cap-add=NET_BIND_SERVICE"] : []), "--security-opt=no-new-privileges",
+        "--cpus=1", "--memory=256m", "--pids-limit=256", "--entrypoint", entrypoint, image, ...args], opts);
+    } catch (error) { failure = error; }
+    let id;
+    try { id = readFileSync(cidfile, "utf8").trim(); } catch { /* A failed start may not acknowledge an ID. */ }
+    if (!/^[0-9a-f]{64}$/.test(id ?? "")) {
+      failedStarts.set(name, "pending");
+      await remove(name);
+      throw failure ?? unbound();
+    }
+    const cleanup = cleanupWindow(performance.now() + 10_000);
+    try {
+      if (failure) throw failure;
+      const found = await ownedContainer(args => cleanup("runtime version inspect", args), name, ownedByRun, { id });
+      const info = found.info;
+      if (!info || info.Image !== image || info.State?.Status !== "exited" || info.State.ExitCode !== 0) throw unbound();
+      return output;
+    } finally {
+      try { await removeStartId(cleanup, name, id); }
+      catch (error) {
+        failedStarts.set(name, "blocked");
+        recordStartCleanup(name, error);
+        throw unbound();
+      }
+    }
+  } finally { rmSync(cidfile, { force: true }); }
 }
 async function removeFailedStart(name) {
   const deadline = performance.now() + 10_000, cleanup = cleanupWindow(deadline);
@@ -439,7 +476,7 @@ try {
       mkdirSync(out, { recursive: true });
       try {
         log(`checking ${app} ${source}`);
-        const startedId = await startApp(appArgs(name, source, entry.imageId), name, join(out, "app-start.failure.json"));
+        await startApp(appArgs(name, source, entry.imageId), name, join(out, "app-start.failure.json"));
         const base = await portOf(name);
         await ready(base);
         // Chromium starts a separate process group. A host Node/group kill cannot
@@ -478,7 +515,8 @@ try {
           assert.equal(checked.jsonRecords, 500, "incomplete JSON checks");
           assert.equal(checked.profiles.length, 8, "incomplete browser profiles");
           if (observeRuntime && source === "fixture") {
-            entry.runtimeObservation = await observeRuntime(docker, { app, image: entry.imageId, runtime: boundary.runtime, runId, startedId });
+            entry.runtimeObservation = await observeRuntime(
+              (probe) => probeRuntimeImage(`${name}-version`, join(out, ".runtime-version.cid"), probe), { app, image: entry.imageId });
           }
         }
       } catch (e) { fail(app, source, "checks", e); }

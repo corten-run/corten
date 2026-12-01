@@ -60,26 +60,20 @@ const probes = new Map([
   ["rails", simple("ruby", ["ruby", "-e", "puts RUBY_VERSION"])], ["spring", jvm],
 ]);
 const imageId = /^sha256:[a-f0-9]{64}$/;
-const containerId = /^[a-f0-9]{64}$/;
 const unavailable = (reason) => ({ status: "unavailable", reason });
 
-// Require the checker snapshot to match the container acknowledged by the detached start.
-export async function observeRuntime(docker, { app, image, runtime, runId, startedId }) {
+export async function observeRuntime(runImage, { app, image }) {
   const probe = probes.get(app);
   if (!probe) return unavailable("no-runtime-probe");
-  if (typeof image !== "string" || !imageId.test(image)
-    || typeof startedId !== "string" || !containerId.test(startedId) || runtime?.Id !== startedId
-    || runtime.Image !== image || runtime.Config?.Labels?.["run.corten.catalog"] !== runId
-    || typeof runId !== "string" || !runId || runtime.State?.Running !== true) {
-    return unavailable("unbound-container");
-  }
+  if (typeof image !== "string" || !imageId.test(image)) return unavailable("unbound-image");
   let output;
   try {
-    output = await docker(["exec", startedId, ...probe.argv], { timeout: 10_000, maxStdoutBytes: 4096 });
+    output = await runImage({ image, argv: probe.argv, timeout: 10_000, maxStdoutBytes: 4096 });
   } catch (error) {
+    if (error?.code === "CATALOG_PROBE_UNBOUND") return unavailable("unbound-image");
     if (error?.code === "CATALOG_STDOUT_LIMIT") return unavailable("probe-output-limit");
     return unavailable(error?.exit?.expired === true ? "probe-deadline" : "probe-failed");
   }
   const observed = typeof output === "string" ? probe.parse(output) : null;
-  return observed ? { status: "observed", imageId: image, containerId: startedId, ...observed } : unavailable("unrecognized-version");
+  return observed ? { status: "observed", imageId: image, ...observed } : unavailable("unrecognized-version");
 }

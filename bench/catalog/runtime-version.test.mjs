@@ -3,10 +3,7 @@ import test from "node:test";
 import { observeRuntime } from "./runtime-version.mjs";
 
 const image = "sha256:" + "a".repeat(64);
-const Id = "b".repeat(64);
-const runId = "catalog-c1-test";
-const runtime = { Id, Image: image, State: { Running: true }, Config: { Labels: { "run.corten.catalog": runId } } };
-const context = { app: "nextjs", image, runtime, runId, startedId: Id };
+const context = { app: "nextjs", image };
 const javaVersion = (release, date, patch) => [
   `openjdk ${release} ${date}`,
   `OpenJDK Runtime Environment Temurin-${release}+${patch} (build ${release}+${patch})`,
@@ -29,29 +26,23 @@ for (const [app, command, output, observed] of [
 ]) {
   test("observes normalized " + app + " version on the measured image", async () => {
     let calls = 0;
-    const result = await observeRuntime(async (argv, opts) => {
+    const result = await observeRuntime(async (request) => {
       calls++;
-      assert.deepEqual(argv.slice(0, 4), ["exec", Id, ...command]);
-      assert.deepEqual(opts, { timeout: 10_000, maxStdoutBytes: 4096 });
+      assert.equal(request.image, image);
+      assert.deepEqual(request.argv.slice(0, command.length), command);
+      assert.equal(request.timeout, 10_000);
+      assert.equal(request.maxStdoutBytes, 4096);
       return output;
     }, { ...context, app });
     assert.equal(calls, 1);
-    assert.deepEqual(result, { status: "observed", imageId: image, containerId: Id, ...observed });
+    assert.deepEqual(result, { status: "observed", imageId: image, ...observed });
   });
 }
 
-test("does not run a command on an unacknowledged, foreign, or dead app", async () => {
-  for (const wrong of [
-    { Image: "sha256:" + "c".repeat(64) }, { Id: "catalog-c1-reused-name" },
-    { Id: "c".repeat(64) },
-    { Config: { Labels: { "run.corten.catalog": "foreign" } } }, { State: { Running: false } },
-  ]) {
-    const result = await observeRuntime(() => assert.fail("wrong container ran"), { ...context, runtime: { ...runtime, ...wrong } });
-    assert.deepEqual(result, { status: "unavailable", reason: "unbound-container" });
-  }
-  for (const startedId of [undefined, "a".repeat(12)]) {
-    assert.deepEqual(await observeRuntime(() => assert.fail("unacknowledged start ran"), { ...context, startedId }),
-      { status: "unavailable", reason: "unbound-container" });
+test("does not run a command against a tag, abbreviated digest, or missing image", async () => {
+  for (const ref of [undefined, "cb-catalog-nextjs:latest", "sha256:" + "a".repeat(12)]) {
+    assert.deepEqual(await observeRuntime(() => assert.fail("unbound image ran"), { ...context, image: ref }),
+      { status: "unavailable", reason: "unbound-image" });
   }
   const result = await observeRuntime(() => assert.fail("native app ran an unrelated runtime"), { ...context, app: "aspnet-aot" });
   assert.deepEqual(result, { status: "unavailable", reason: "no-runtime-probe" });
