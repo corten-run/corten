@@ -16,6 +16,9 @@ const workloadFilesForCortenOnly = new Set(["README.md", "CLOUD.md", "cloud-prod
   "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
 const fullstackCounterFiles = new Set(["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
   .map(name => "bench/fullstack/" + name));
+const browserDOMVerifier = "bench/fullstack-browser/native-browser-dom.mjs";
+const browserDOMFiles = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
+  "bench/fullstack-browser/README.md"]);
 // These exact files belong to separate Live build contexts, not Catalog.
 // Other Live paths may be shared; Evidence and kernel still see all of them.
 const liveOnlyFiles = new Set([
@@ -57,13 +60,16 @@ export function selectScope(allApps, paths) {
     if (liveOnlyFiles.has(path)) continue;
     if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
-    } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || path === "bench/catalog/README.md"
+    } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || browserDOMFiles.has(path)
+      || path === "bench/catalog/README.md"
       || path === "bench/catalog/cleanup.test.mjs"
       || path === "bench/fullstack/server-refresh.md"
       || path === "bench/live/apps/corten/Cargo.lock" || path === "bench/marketplace/corten/Cargo.lock") {
       // Only Corten builds from the root context. Keep the harness and both JSON jobs.
       // The harness runs the cleanup test; neighboring Catalog files can be shared parity drivers.
       selected.add("corten");
+      // The built Next.js parity test imports the Browser DOM verifier.
+      if (path === browserDOMVerifier) selected.add("nextjs");
       json = true;
     } else if (matches(path, catalogShared)) {
       return { apps: allApps, json: true };

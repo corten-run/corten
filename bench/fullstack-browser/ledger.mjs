@@ -13,6 +13,13 @@ const same = (a, b, message) => need(isDeepStrictEqual(a, b), message);
 const exactKeys = (v, names, message) => same(Object.keys(v).sort(), [...names].sort(), message);
 const reconciledRoutes = new WeakMap();
 
+export function readbackEntries(e) {
+  const m = e.mutationProbes;
+  return [[e.storeBefore, "initial-store", "application"], ...e.steps.filter((r) => r.action.input).map((r) => [r.readback, r.action.id, "application"]),
+    [m?.before, "mutation-baseline", "application"], [m?.otherContext?.before, "other-initial", "mutation-other"],
+    [m?.otherContext?.after, "other-final", "mutation-other"], ...(m?.attempts ?? []).map((r) => [r.readback, `rejection-${r.kind}`, "application"])];
+}
+
 // Only the exact in-process result of successful reconciliation can name an
 // original Document for a changed parser URL. Do not serialize this binding.
 export function reconciledRouteOrigins(network, journal, journalSha256) {
@@ -75,7 +82,7 @@ function bindSameDocumentReads(evidence, network) {
 }
 
 // Recompute from raw rows, never from an earlier positive qualification flag.
-export function reconcileRequests(evidence, navigation = null, jsNavigation = null) {
+export function reconcileRequests(evidence, navigation = null, jsNavigation = null, lateHome = [], failedCleanupRequest = null) {
   const result = { outcome: "unknown", reasons: [], assignments: [] };
   try {
     const alternate = navigation?.outcome === "proved";
@@ -86,6 +93,8 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
       assert.ok(typeof row?.id === "string" && row.id && !final.has(row.id), "Missing/duplicate final request ID");
       assert.ok(!row.captureError && (disabled.has(row.id)
         ? row.completed === false && row.status === null && Boolean(row.failure)
+        : row.id === failedCleanupRequest
+          ? row.completed === false && row.status === 200 && row.failure === "net::ERR_ABORTED"
         : row.completed === true && !row.failure && Number.isInteger(row.status) && row.status >= 100 && row.status <= 599), `Failed/unfinished final request ${row.id}`);
       final.set(row.id, row);
     }
@@ -94,6 +103,7 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
       assert.ok(Array.isArray(rows), `Native request ledger unavailable for ${phase}`);
       for (const row of rows) {
         assert.ok(row?.id && final.has(row.id) && !assigned.has(row.id), `Unmatched/duplicate assigned request ${row?.id}`);
+        if (row.id === failedCleanupRequest) need(phase === "cleanup-navigation", "Observed cancellation is outside cleanup");
         // This classification is local to the step snapshot, not an outcome waiver.
         const { intentionallyDisabledPreload, ...native } = row;
         const { intentionallyDisabledPreload: finalClassification, ...terminal } = final.get(row.id);
@@ -111,6 +121,8 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
     include(evidence.nativeCleanup?.requests, "cleanup-navigation");
     if (!alternate && !(jsNavigation?.outcome === "proved" && jsNavigation.cleanup))
       include(evidence.nativeCleanup?.probe?.requests, "retired-event-probe");
+    include(lateHome, "late-home");
+    if (failedCleanupRequest !== null) need(assigned.has(failedCleanupRequest), "Observed cleanup cancellation is missing");
     for (const id of final.keys()) assert.ok(assigned.has(id), `Unassigned final native request ${id}`);
     assert.deepEqual(evidence.networkFailures, [], "Final network observer errors remain or were not retained");
     assert.deepEqual(evidence.runtimeErrors, [], "Final browser errors remain or were not retained");

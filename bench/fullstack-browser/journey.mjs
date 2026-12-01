@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract.mjs";
 import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { cleanupObserved, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -15,6 +16,31 @@ import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } f
 import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, finishBindingWindow, replayActionBinding } from "./binding-window.mjs";
 import { retainPublicJSON } from "./native-responses.mjs";
+
+function lateHomeBinding(evidence, events) {
+  const { nativeCleanup: c, platformLifecycle: observed, requestLedger: requests, requestLedgerEndedAt: ledgerEnd } = evidence;
+  if (c?.outcome !== "unsupported" || c.retired?.owned !== null || c.navigation?.via !== "native-header-link"
+    || c.navigation.path !== "/" || !c.landingResources?.realm || !c.landingResources.scope || !c.before?.realm
+    || c.before.realm === c.landingResources.realm || c.after?.realm !== c.landingResources.realm
+    || !c.terminalResources || c.landingResources.document?.path !== "/" || c.terminalResources.document?.path !== "/"
+    || c.terminalResources.realm !== c.landingResources.realm || c.terminalResources.scope !== c.landingResources.scope
+    || !Number.isFinite(c.landingSettledAt) || !(c.landingSettledAt < observed?.boundaries.endedAt)
+    || !observed.target?.context || !requests.every((r) => r.completed && !r.failure && !r.captureError)
+    || !events.slice(observed.events.length).some(nativeNetworkEvent)) return;
+  const { realm, scope, observer } = c.landingResources;
+  const docs = observed.documents.filter((d) => d.realm === realm && d.scope === scope && d.observer === observer && d.path === "/");
+  if (docs.length !== 1) return;
+  const [home] = docs, binding = observed.realms.find((r) => r.realm === realm);
+  if (!binding?.uniqueId || home.identityObservation?.uniqueId !== binding.uniqueId || !home.identityObservation.documentSha256
+    || home.frame !== binding.frame || home.loader !== binding.loader) return;
+  const late = events.filter((r) => r.event === "Network.requestWillBeSent" && r.receivedAt > c.landingSettledAt);
+  if (!late.length || !late.every((r) => r.receivedAt <= ledgerEnd && r.method === "GET" && r.type === "Fetch"
+    && r.frame === binding.frame && r.loader === binding.loader && r.document?.urlSha256 === home.identityObservation.documentSha256
+    && r.sameDocumentOrigin === true && r.redirectStatus === null)) return;
+  return binding;
+}
+
+const nativeNetworkEvent = ({ event }) => event.startsWith("Network.") || event === "native-response-body" || event === "native-document-body";
 
 // A semantic DOM observation, not an application-provided "hydrated" mark.
 export function semanticSignature() {
@@ -101,7 +127,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   evidence.bindingInstance = randomUUID();
   const context = await observedContext(browser, { javaScriptEnabled: profile.js, viewport: environment.viewport, serviceWorkers: "block", reducedMotion: "reduce" }, observation, "application");
   if (observation) evidence.context = observation.byContext.get(context).id;
-  await context.addInitScript(installResourceObserver);
+  const traceCortenLanding = app === "corten" && profile.js;
+  if (!traceCortenLanding) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings;
   const runtimeErrors = [];
@@ -124,6 +151,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+    if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();
@@ -223,8 +251,19 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           else row.failures.push(row.readback.reason);
         } catch (e) { row.readback = e.readback ?? { outcome: "failed", reason: e.message, alerts: null }; row.failures.push(e.message); }
       }
+      if (traceCortenLanding && row.resourcesAtDOM?.unattributedDetails?.length) {
+        row.cortenRuntimeAtDOM = await lifecycle.cortenResourceReceipt(row.resourcesAtDOM);
+        const releaseAt = previousResources?.realm === row.resourcesAtDOM.realm
+          && cortenHoverReleaseAt(row.resourcesAtDOM, row.cortenRuntimeAtDOM);
+        // Timing and the DOM observation are already saved; only the resource
+        // read observes the known clock out to its full dwell, once.
+        if (releaseAt && releaseAt < deadline && performance.now() < releaseAt)
+          await new Promise((resolve) => setTimeout(resolve, Math.ceil(releaseAt - performance.now())));
+      }
       row.resources = await resources.checkpoint();
       lifecycle.recordDocument(row.dom, row.resources);
+      if (traceCortenLanding && row.resources.unattributedDetails?.length)
+        row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
       row.retired = resources.retired(previousResources, row.resources);
       if (previousResources && previousResources.realm !== row.resources.realm) {
         row.platformRetirement = { realm: previousResources.realm, retiredAt: at };
@@ -283,17 +322,19 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       if (documentLanding) evidence.nativeCleanup.landingResources = terminalResources;
       lifecycle.recordDocument({ observer: documentLanding ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path: new URL(page.url()).pathname },
         native: await page.evaluate(nativeDOM) }, terminalResources);
+      if (documentLanding && traceCortenLanding && terminalResources.unattributedDetails?.length)
+        evidence.nativeCleanup.cortenRuntimeLanding = await lifecycle.cortenResourceReceipt(terminalResources);
     } catch (error) { evidence.gaps.push(`Terminal parser observation unavailable: ${error.message}`); }
     if (!documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
     if (evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
   } catch (e) { evidence.failures.push(e.message); }
   finally {
     if (lifecycle) try {
-      await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] });
+      evidence.platformLifecycle = await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] });
       if (evidence.nativeCleanup?.landingResources) evidence.nativeCleanup.terminalResources = await resources.checkpoint();
     }
     catch (error) { evidence.failures.push(`Platform terminal observation: ${error.message}`); }
-    evidence.platformLifecycle = lifecycle?.snapshot() ?? null;
+    evidence.platformLifecycle ??= lifecycle?.snapshot() ?? null;
     if (app === "nextjs" && profile.js) for (const row of evidence.steps.filter((r) => r.action.input)) {
       if (!replayActionBinding(row.formBefore?.enhancement, bindingArtifact, evidence, row, profile.key)) {
         evidence.functionalChecksPassed = false;
@@ -309,8 +350,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           retiredAt: evidence.nativeCleanup.navigation.at, observationMs: settings.observationMs });
       if (!profile.js) evidence.noJSRequestProof = classifyNoJSRequests(evidence.platformLifecycle);
     }
+    let finalNetworkDeadline, settled = false, lateHomeTail;
     if (network) {
-      try { await network.settle(0, performance.now() + settings.maxCleanupMs); }
+      finalNetworkDeadline = performance.now() + settings.maxCleanupMs;
+      try { await network.settle(0, finalNetworkDeadline); settled = true; }
       catch (error) { evidence.gaps.push(`Final native network observation: ${error.message}`); }
     }
     await upstream.finish();
@@ -321,6 +364,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       await network.drain(); network.annotate(); evidence.requestLedger = structuredClone(network.rows);
       evidence.networkFailures = structuredClone(network.failures); evidence.runtimeErrors = structuredClone(runtimeErrors);
       evidence.requestLedgerEndedAt = performance.now();
+      if (profile.js === true && settled && lifecycle && performance.now() < finalNetworkDeadline) {
+        const binding = lateHomeBinding(evidence, lifecycle.events);
+        if (binding) lateHomeTail = await lifecycle.captureLateHomeAnchor(finalNetworkDeadline, binding);
+      }
     }
     if (profile.js && (evidence.steps.some((row) => row.platformRetirement) || evidence.nativeCleanup?.landingResources)) {
       const proof = evidence.jsDocumentNavigationProof = replayJSReplacement(evidence, profile, settings);
@@ -347,10 +394,14 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     } catch (e) { evidence.cleanup = { contextClosed: false, error: e.message, nativePageScope: null }; evidence.failures.push("Browser context cleanup failed"); }
     if (network) { await network.drain(); network.annotate(); evidence.harnessClosedRequestLedger = structuredClone(network.rows); }
     evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
+    if (lateHomeTail && evidence.cleanup.contextClosed
+      && !evidence.harnessClosedLifecycle.events.slice(lateHomeTail.eventCount).some(nativeNetworkEvent)
+      && isDeepStrictEqual(evidence.runtimeErrors, runtimeErrors)
+      && isDeepStrictEqual(evidence.requestLedger, evidence.harnessClosedRequestLedger)) evidence.lateHomeTail = lateHomeTail;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
   if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
-    && !evidence.jsDocumentNavigationProof?.initialDocumentResources?.includes(row.action.id)))
+    && !accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id)))
     evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");
   evidence.gaps = [...new Set(evidence.gaps)];
   result.qualificationPassed = !evidence.failures.length && !evidence.gaps.length

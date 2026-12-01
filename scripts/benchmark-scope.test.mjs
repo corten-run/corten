@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -512,6 +512,31 @@ test("linked installs leave the bench lock and repository inputs in scope", asyn
   assert.deepEqual((await localImports(["entry.mjs"], cwd)).sort(), ["bench/package-lock.json", "entry.mjs", "node_modules-helper.mjs"]);
 });
 
+test("Browser DOM verifier changes retain their Next.js parity consumer without rebuilding other peers", () => {
+  const verifier = "bench/fullstack-browser/native-browser-dom.mjs";
+  const browserOnly = ["bench/fullstack-browser/native-responses.test.mjs", "bench/fullstack-browser/README.md"];
+  assert.deepEqual(selectScope(allApps, [verifier]), { apps: ["corten", "nextjs"], json: true });
+  for (const path of browserOnly) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: ["corten"], json: true }, path);
+  }
+  for (const path of [verifier, ...browserOnly]) {
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  const laravel = [
+    "bench/fullstack/apps/laravel/composer.lock", "bench/live/apps/laravel/composer.lock",
+    "bench/fullstack/README.md", "bench/fullstack/server-refresh.md", verifier, ...browserOnly,
+  ];
+  assert.equal(allApps.filter(app => ["corten", "nextjs", "laravel"].includes(app)).length, 3);
+  const expected = { apps: allApps.filter(app => ["corten", "nextjs", "laravel"].includes(app)), json: true };
+  for (const paths of [laravel, laravel.toReversed()]) {
+    assert.deepEqual(selectScope(allApps, paths), expected);
+    for (const shared of [`${verifier}.bak`, "bench/fullstack-browser/native-responses.mjs", "bench/fullstack-browser/run.mjs"]) {
+      assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+    }
+  }
+});
+
 test("every local module used by the Catalog harness starts the harness", async () => {
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {
     // Playwright's image takes its tag from package.json, which is shared tooling.
@@ -539,10 +564,14 @@ test("Catalog jobs whose replay parses bindings install the bench package's clas
 });
 
 function parityEntries(app) {
-  return [...new Set(workflow.jobs.parity.steps.flatMap(({ if: condition, run }) => {
+  return [...new Set(workflow.jobs.parity.steps.flatMap(({ if: condition, run, "working-directory": directory }) => {
     if (!run) return [];
     const command = run.replaceAll("${{ matrix.app }}", app);
-    const entries = [...command.matchAll(/(?:^|\s)(bench\/[^\s]+\.mjs)(?=\s|$)/g)].map(([, path]) => path);
+    const entries = directory
+      ? [...command.matchAll(/^[ \t]*node[ \t]+([^\r\n]*)/gm)].flatMap(([, args]) =>
+        [...args.matchAll(/(?:^|\s)([\w./-]+\.mjs)(?=\s|$)/g)]
+          .map(([, path]) => posix.join(directory.replaceAll("${{ matrix.app }}", app), path)))
+      : [...command.matchAll(/(?:^|\s)(bench\/[^\s]+\.mjs)(?=\s|$)/g)].map(([, path]) => path);
     if (!entries.length || !condition) return entries;
     // A diagnostic that also runs after an earlier step failed: its app selection is the same.
     const selection = /^always\(\) && (matrix\.app == '[^']+') && \((?:steps\.[\w-]+\.outcome == '(?:success|failure)'(?: \|\| )?)+\)$/.exec(condition)?.[1] ?? condition;
@@ -555,6 +584,8 @@ function parityEntries(app) {
 }
 
 test("every local module used by Catalog parity selects each consuming matrix app", async () => {
+  assert.ok(parityEntries("nextjs").includes("bench/fullstack/apps/nextjs/production.test.mjs"),
+    "trace the app-relative test that imports the Browser DOM verifier");
   const missing = [];
   for (const app of allApps) {
     const entries = parityEntries(app);
