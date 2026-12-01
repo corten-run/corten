@@ -1,8 +1,8 @@
 // @ts-check
 // NumberField (number_field.rs). The input is a native number input, whose stepUp and stepDown
 // already keep min, max and step; this adds the buttons, press and hold, Page Up and Page Down,
-// Home and End, and the step's decimals. A step sends `input` and `change` like typing does, and
-// the input's own on:input (`sync`) then disables a button at its bound, as a form reset does.
+// Home and End, and trailing zeroes to the step's precision. A step sends `input` and `change`
+// like typing does, and the input's own on:input (`sync`) disables a button at its bound.
 
 import { keep } from "corten";
 
@@ -148,7 +148,7 @@ function step(input, by, wide) {
   } catch {
     return false; // step="any" has no step
   }
-  return commit(input, before);
+  return stepped(input, before);
 }
 
 /** @param {HTMLInputElement} input @param {string} value @param {boolean} wide */
@@ -160,16 +160,25 @@ function set(input, value, wide) {
     if (bound !== undefined) return selectWhole(input, before, whole(before), bound);
   }
   input.value = value;
-  commit(input, before);
+  if (input.value !== "" && input.step !== "any") {
+    input.value = Number(input.value).toFixed((input.step.split(".")[1] ?? "").length);
+  }
+  changed(input, before);
 }
 
 /**
- * Shows the step's decimals and, when the value changed, tells the page as typing would.
+ * Pads to the step's precision without rounding away digits (the minimum can start a
+ * fractional grid on a whole step). When the value changed, tells the page as typing would.
  * @param {HTMLInputElement} input @param {string} before
  */
-function commit(input, before) {
-  if (input.value !== "" && input.step !== "any") {
-    input.value = Number(input.value).toFixed((input.step.split(".")[1] ?? "").length);
+function stepped(input, before) {
+  const step = input.step, value = input.value;
+  const point = step.indexOf(".");
+  if (value && point !== -1 && !/e/i.test(value) && !/e/i.test(step)) {
+    const dot = value.indexOf(".");
+    const whole = dot === -1 ? value.length : dot;
+    const width = whole + step.length - point;
+    if (value.length < width) input.value = (dot === -1 ? value + "." : value).padEnd(width, "0");
   }
   return changed(input, before);
 }
