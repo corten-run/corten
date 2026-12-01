@@ -3,6 +3,13 @@ import { performance } from "node:perf_hooks";
 import { readRetiredDOM } from "./retired.mjs";
 import { replacedRealm } from "./lifecycle.mjs";
 
+class DocumentRootNotReady extends Error {
+  constructor({ realm, url }) {
+    super("Current document root is not ready");
+    this.realm = realm; this.url = url;
+  }
+}
+
 // Installed before native scripts. It observes browser primitives, never removes
 // a native listener, clears a native timer, or supplies framework cleanup.
 export function installResourceObserver() {
@@ -188,7 +195,9 @@ export function installResourceObserver() {
     return result;
   };
   Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: {
-    checkpoint() {
+    checkpoint(allowRootNotReady = false) {
+      const html = documentElement.call(doc);
+      if (!html && allowRootNotReady) return { rootNotReady: { realm, url: location.href } };
       const root = document.querySelector("article.marketplace") ?? document.body; const scope = root ? register(root) : null;
       const scopes = [...roots].map(([id, ref]) => ({ scope: id, connected: ref.deref()?.isConnected ?? false, owned: counts(id) }));
       const tooling = { basis: "Observed Playwright InjectedScript setup call stacks", owned: counts(null, true) };
@@ -199,7 +208,7 @@ export function installResourceObserver() {
           detail.documentTarget = [...e.documentTarget];
         return detail;
       });
-      return { realm, scope, document: { path: location.pathname, locale: document.documentElement.lang }, scopes, tooling,
+      return { realm, scope, document: { path: location.pathname, locale: html.lang }, scopes, tooling,
         unattributed, unattributedDetails,
         unsupported: entries.filter((e) => e.active && e.unobservable).map((e) => e.unobservable) };
     },
@@ -225,13 +234,14 @@ export class ResourceAudit {
     cdp.on("Runtime.executionContextDestroyed", (event) => this.events.push({ kind: "execution-context-destroyed", id: event.executionContextId }));
     cdp.on("Runtime.executionContextsCleared", () => this.events.push({ kind: "execution-contexts-cleared" }));
   }
-  async checkpoint() {
-    let observed = await this.page.evaluate(() => globalThis.__fullstackBrowserAudit?.checkpoint() ?? null);
+  async checkpoint(allowRootNotReady = false) {
+    let observed = await this.page.evaluate((allow) => globalThis.__fullstackBrowserAudit?.checkpoint(allow) ?? null, allowRootNotReady);
     if (!observed && !this.javaScriptEnabled) {
       await this.page.evaluate(installResourceObserver);
-      observed = await this.page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+      observed = await this.page.evaluate((allow) => globalThis.__fullstackBrowserAudit.checkpoint(allow), allowRootNotReady);
     }
     if (!observed) throw new Error("Document-start resource instrumentation absent");
+    if (observed.rootNotReady) throw new DocumentRootNotReady(observed.rootNotReady);
     if (this.lifecycle) await this.lifecycle.bindRealm(observed.realm);
     return { observer: randomUUID(), at: performance.now(), scriptExecutionEnabled: this.javaScriptEnabled, nativeContextEvents: [...this.events], ...observed };
   }
@@ -256,28 +266,41 @@ export class ResourceAudit {
       if (!handle) throw new Error("No native marketplace scope remains to retire");
       const anchor = this.page.locator('header a[href="/"]').first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
+      const from = this.page.url();
       evidence.navigation = { via: "native-header-link", path: "/", at: performance.now() };
       await anchor.click(this.javaScriptEnabled ? {} : { timeout: timeoutMs });
       const deadline = (this.javaScriptEnabled ? performance.now() : evidence.navigation.at) + timeoutMs;
-      let after;
-      while (performance.now() < deadline) {
+      const landingDeadline = evidence.navigation.at + timeoutMs;
+      let after, pendingRealm;
+      while (performance.now() < (pendingRealm ? landingDeadline : deadline)) {
         try {
-          after = await this.checkpoint();
+          const sample = await this.checkpoint(true);
+          if (pendingRealm) {
+            if (performance.now() >= landingDeadline) throw new Error("Cleanup landing document root unavailable before deadline");
+            if (sample.realm !== pendingRealm || sample.document.path !== evidence.navigation.path) throw new Error("Cleanup landing document changed before root readiness");
+          }
+          after = sample;
           if (after.realm !== evidence.before.realm) break;
           if (!await handle.evaluate((root) => root.isConnected)) {
             // The root can detach between the snapshot and the handle read.
-            if (after.scopes.find((s) => s.scope === evidence.before.scope)?.connected !== false) after = await this.checkpoint();
+            if (after.scopes.find((s) => s.scope === evidence.before.scope)?.connected !== false) after = await this.checkpoint(true);
             break;
           }
-        } catch (e) { if (!e.message.includes("Execution context was destroyed")) throw e; }
+        } catch (e) {
+          if (e instanceof DocumentRootNotReady) {
+            if (e.realm === evidence.before.realm || e.url !== URL.parse(evidence.navigation.path, from)?.href
+              || (pendingRealm && e.realm !== pendingRealm)) throw new Error("Cleanup landing document changed before root readiness");
+            pendingRealm = e.realm; after = undefined;
+          } else if (!e.message.includes("Execution context was destroyed")) throw e;
+        }
         await new Promise((r) => setTimeout(r, 25));
       }
+      if (pendingRealm && !after) throw new Error("Cleanup landing document root unavailable before deadline");
       evidence.after = after;
       evidence.retired = this.retired(evidence.before, after);
       if (!evidence.retired?.probeAvailable) {
         if (evidence.retired && evidence.before.realm !== after?.realm) {
           // Commit proves replacement, not completion of the landing document's parser work.
-          const landingDeadline = evidence.navigation.at + timeoutMs;
           await this.page.waitForLoadState("load", { timeout: Math.max(1, landingDeadline - performance.now()) });
           if (this.javaScriptEnabled) {
             const loaded = await this.checkpoint();

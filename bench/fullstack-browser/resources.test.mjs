@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { chromium } from "@playwright/test";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { PlatformLifecycle } from "./lifecycle.mjs";
 import { observeNetwork } from "./observe.mjs";
 
 test("only connected exact document targets carry identity at the next resource checkpoint", { timeout: 30000 }, async () => {
@@ -57,6 +58,88 @@ test("cleanup snapshots the retired scope after observing native detachment", { 
     assert.notEqual(cleanup.before.scope, cleanup.after.scope);
     assert.equal(cleanup.after.scopes.find((s) => s.scope === cleanup.before.scope).connected, false);
     await context.close();
+  } finally { await browser.close(); }
+});
+
+test("native cleanup samples a newly committed document only when its root is ready", { timeout: 30000 }, async (t) => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const mode of ["ready in time", "never ready", "replacement changed", "unrelated fault"]) await t.test(mode, async () => {
+      let landing;
+      const html = '<html lang="fr"><body><article class="marketplace">Home</article></body></html>';
+      const server = createServer((req, res) => {
+        res.setHeader("content-type", "text/html; charset=utf-8");
+        if (req.url !== "/") { res.end('<header><a href="/">Home</a></header><article class="marketplace">Item</article>'); return; }
+        if (landing && mode === "replacement changed") { res.end(`<!doctype html>${html}`); return; }
+        landing = res;
+        // Commit and parse only a comment, with no start tag to create an HTML root.
+        res.write(`<!doctype html><!--${"x".repeat(8192)}-->`);
+        if (mode === "unrelated fault") res.end(html);
+      });
+      server.listen(0, "127.0.0.1"); await once(server, "listening");
+      let context, lifecycle;
+      try {
+        context = await browser.newContext({ javaScriptEnabled: false });
+        await context.addInitScript(installResourceObserver);
+        const page = await context.newPage(), cdp = await context.newCDPSession(page), network = observeNetwork(page);
+        lifecycle = new PlatformLifecycle(cdp, null, { javaScriptEnabled: false });
+        await lifecycle.enable(); await lifecycle.enableDomains();
+        const home = `http://127.0.0.1:${server.address().port}/`;
+        await page.goto(`${home}item`);
+        const resources = new ResourceAudit(page, cdp, false, lifecycle);
+        const checkpoint = resources.checkpoint.bind(resources); let landingReads = 0;
+        resources.checkpoint = async (allowRootNotReady) => {
+          if (page.url() !== home || ++landingReads !== 1) return checkpoint(allowRootNotReady);
+          if (mode === "unrelated fault") {
+            await page.waitForLoadState("load");
+            await page.evaluate(() => { document.querySelector = () => { throw new Error("Unrelated resource evaluation fault"); }; });
+            return checkpoint(allowRootNotReady);
+          }
+          assert.equal(await page.evaluate(() => document.documentElement === null), true);
+          try { return await checkpoint(allowRootNotReady); }
+          finally {
+            if (mode === "ready in time") landing.end(html);
+            if (mode === "replacement changed") await page.reload();
+          }
+        };
+        const cleanup = await resources.cleanup({ timeoutMs: mode === "never ready" ? 750 : 3000, observationMs: 0, network, runtimeErrors: [] });
+        if (mode === "ready in time") {
+          assert.equal(cleanup.outcome, "unsupported", JSON.stringify(cleanup.failures));
+          assert.ok(landingReads >= 2);
+          assert.deepEqual(cleanup.after.document, { path: "/", locale: "fr" });
+          assert.ok(cleanup.after.scope);
+          assert.notEqual(cleanup.after.realm, cleanup.before.realm);
+          const before = lifecycle.realms.get(cleanup.before.realm), after = lifecycle.realms.get(cleanup.after.realm);
+          assert.equal(before.frame, after.frame);
+          assert.notEqual(before.loader, after.loader);
+          assert.notEqual(before.uniqueId, after.uniqueId);
+          assert.ok(Number.isFinite(cleanup.landingSettledAt));
+          assert.equal(cleanup.retired.owned, null);
+          assert.equal(cleanup.probe, null);
+        } else {
+          assert.equal(cleanup.outcome, "failed");
+          assert.equal(cleanup.after, null);
+          assert.equal(cleanup.retired, null);
+          if (mode === "never ready") {
+            assert.match(cleanup.failures.join("; "), /Cleanup landing document root unavailable before deadline/);
+            assert.ok(landingReads >= 2);
+          } else if (mode === "replacement changed") {
+            assert.match(cleanup.failures.join("; "), /Cleanup landing document changed before root readiness/);
+            assert.equal(landingReads, 2);
+          } else {
+            assert.match(cleanup.failures.join("; "), /Unrelated resource evaluation fault/);
+            assert.equal(landingReads, 1);
+          }
+        }
+      } finally {
+        if (landing && !landing.writableEnded) landing.end();
+        try { await lifecycle?.close(); }
+        finally {
+          try { await context?.close(); }
+          finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
+        }
+      }
+    });
   } finally { await browser.close(); }
 });
 
