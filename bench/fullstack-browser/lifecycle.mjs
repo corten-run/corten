@@ -88,15 +88,15 @@ export class PlatformLifecycle {
       }
     }
   }
-  async inventory(phase) {
+  async inventory(phase, sink = this, timeoutMs = 1000) {
     const startedAt = performance.now();
     try {
       if (!this.discovery) throw new Error("Browser target discovery unavailable");
-      const { targetInfos } = await boundedSend(this.targets, "Target.getTargets");
-      this.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets: targetInfos.map(targetInfo),
+      const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
+      sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets: targetInfos.map(targetInfo),
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),
         contextInventoryBasis: "Runtime.enable enumeration and continuous created/destroyed/cleared events" });
-    } catch (error) { this.observationFailures.push({ phase, at: performance.now(), error: error.message }); }
+    } catch (error) { sink.observationFailures.push({ phase, at: performance.now(), error: error.message }); }
   }
   async enableDomains() {
     for (const domain of ["Runtime", "Page", "Network"]) {
@@ -109,13 +109,36 @@ export class PlatformLifecycle {
     await this.sampleNativeClock("initial");
     await this.inventory("initial"); this.boundaries.startedAt = performance.now();
   }
-  async sampleNativeClock(phase) {
+  async sampleNativeClock(phase, sink = this, timeoutMs = 1000) {
     const startedAt = performance.now();
     try {
-      const { metrics } = await boundedSend(this.cdp, "Performance.getMetrics");
+      const { metrics } = await boundedSend(this.cdp, "Performance.getMetrics", undefined, timeoutMs);
       const at = metrics.find((m) => m.name === "Timestamp")?.value ?? null;
-      this.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at });
-    } catch (error) { this.observationFailures.push({ phase: `${phase}-native-clock`, at: performance.now(), error: error.message }); }
+      sink.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at });
+    } catch (error) { sink.observationFailures.push({ phase: `${phase}-native-clock`, at: performance.now(), error: error.message }); }
+  }
+  async captureLateHomeAnchor(deadline, binding) {
+    // These samples are not part of either lifecycle journal or its cleanup window.
+    if (!Number.isFinite(deadline) || !this.target?.context) return;
+    const startedAt = performance.now(), eventCount = this.events.length, failureCount = this.observationFailures.length;
+    const terminalClock = this.events.findLast((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
+    const sink = { events: [], observationFailures: [] };
+    const remaining = () => Math.floor(Math.min(1000, deadline - performance.now()));
+    const clockBudget = remaining();
+    if (clockBudget < 1 || !Number.isFinite(terminalClock?.at)) return;
+    await this.sampleNativeClock("tail", sink, clockBudget);
+    const censusBudget = remaining(), [clock] = sink.events;
+    if (censusBudget < 1 || !Number.isFinite(clock?.at) || clock.at < terminalClock.at) return;
+    await this.inventory("tail", sink, censusBudget);
+    const sealedAt = performance.now(), census = sink.events[1];
+    if (sealedAt > deadline || sink.observationFailures.length || !census
+      || this.events.length !== eventCount || this.observationFailures.length !== failureCount) return;
+    const pages = census.targets.filter((t) => t.context === this.target.context && t.type === "page");
+    const contexts = census.observedContexts.filter((c) => c.frame === binding.frame && c.default);
+    if (pages.length !== 1 || pages[0].target !== this.target.target || pages[0].path !== "/"
+      || contexts.length !== 1 || contexts[0].uniqueId !== binding.uniqueId || contexts[0].context !== binding.context
+      || this.frames.get(binding.frame)?.loader !== binding.loader) return;
+    return { startedAt, sealedAt, deadline, eventCount, clock, census };
   }
   markApplicationStart() { this.boundaries.applicationStartedAt = performance.now(); }
   recordDocument(dom, resources) {

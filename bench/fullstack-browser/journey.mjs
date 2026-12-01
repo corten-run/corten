@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract.mjs";
 import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
@@ -15,6 +16,32 @@ import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } f
 import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, finishBindingWindow, replayActionBinding } from "./binding-window.mjs";
 import { retainPublicJSON } from "./native-responses.mjs";
+
+function lateHomeBinding(evidence, events) {
+  const { nativeCleanup: c, platformLifecycle: observed, requestLedger: requests, requestLedgerEndedAt: ledgerEnd } = evidence;
+  if (c?.outcome !== "unsupported" || c.retired?.owned !== null || c.navigation?.via !== "native-header-link"
+    || c.navigation.path !== "/" || !c.landingResources?.realm || !c.landingResources.scope || !c.before?.realm
+    || c.before.realm === c.landingResources.realm || c.after?.realm !== c.landingResources.realm
+    || !c.terminalResources || c.landingResources.document?.path !== "/" || c.terminalResources.document?.path !== "/"
+    || c.terminalResources.realm !== c.landingResources.realm || c.terminalResources.scope !== c.landingResources.scope
+    || evidence.platformCleanupProof?.outcome !== "proved"
+    || !Number.isFinite(c.landingSettledAt) || !(c.landingSettledAt < observed?.boundaries.endedAt)
+    || !observed.target?.context || !requests.every((r) => r.completed && !r.failure && !r.captureError)
+    || !events.slice(observed.events.length).some(nativeNetworkEvent)) return;
+  const { realm, scope, observer } = c.landingResources;
+  const docs = observed.documents.filter((d) => d.realm === realm && d.scope === scope && d.observer === observer && d.path === "/");
+  if (docs.length !== 1) return;
+  const [home] = docs, binding = observed.realms.find((r) => r.realm === realm);
+  if (!binding?.uniqueId || home.identityObservation?.uniqueId !== binding.uniqueId || !home.identityObservation.documentSha256
+    || home.frame !== binding.frame || home.loader !== binding.loader) return;
+  const late = events.filter((r) => r.event === "Network.requestWillBeSent" && r.receivedAt > c.landingSettledAt);
+  if (!late.length || !late.every((r) => r.receivedAt <= ledgerEnd && r.method === "GET" && r.type === "Fetch"
+    && r.frame === binding.frame && r.loader === binding.loader && r.document?.urlSha256 === home.identityObservation.documentSha256
+    && r.sameDocumentOrigin === true && r.redirectStatus === null)) return;
+  return binding;
+}
+
+const nativeNetworkEvent = ({ event }) => event.startsWith("Network.") || event === "native-response-body" || event === "native-document-body";
 
 // A semantic DOM observation, not an application-provided "hydrated" mark.
 export function semanticSignature() {
@@ -309,8 +336,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           retiredAt: evidence.nativeCleanup.navigation.at, observationMs: settings.observationMs });
       if (!profile.js) evidence.noJSRequestProof = classifyNoJSRequests(evidence.platformLifecycle);
     }
+    let finalNetworkDeadline, settled = false, lateHomeTail;
     if (network) {
-      try { await network.settle(0, performance.now() + settings.maxCleanupMs); }
+      finalNetworkDeadline = performance.now() + settings.maxCleanupMs;
+      try { await network.settle(0, finalNetworkDeadline); settled = true; }
       catch (error) { evidence.gaps.push(`Final native network observation: ${error.message}`); }
     }
     await upstream.finish();
@@ -321,6 +350,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       await network.drain(); network.annotate(); evidence.requestLedger = structuredClone(network.rows);
       evidence.networkFailures = structuredClone(network.failures); evidence.runtimeErrors = structuredClone(runtimeErrors);
       evidence.requestLedgerEndedAt = performance.now();
+      if (profile.js === true && settled && lifecycle && performance.now() < finalNetworkDeadline) {
+        const binding = lateHomeBinding(evidence, lifecycle.events);
+        if (binding) lateHomeTail = await lifecycle.captureLateHomeAnchor(finalNetworkDeadline, binding);
+      }
     }
     if (profile.js && (evidence.steps.some((row) => row.platformRetirement) || evidence.nativeCleanup?.landingResources)) {
       const proof = evidence.jsDocumentNavigationProof = replayJSReplacement(evidence, profile, settings);
@@ -347,6 +380,9 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     } catch (e) { evidence.cleanup = { contextClosed: false, error: e.message, nativePageScope: null }; evidence.failures.push("Browser context cleanup failed"); }
     if (network) { await network.drain(); network.annotate(); evidence.harnessClosedRequestLedger = structuredClone(network.rows); }
     evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
+    if (lateHomeTail && evidence.cleanup.contextClosed
+      && !evidence.harnessClosedLifecycle.events.slice(lateHomeTail.eventCount).some(nativeNetworkEvent)
+      && isDeepStrictEqual(evidence.requestLedger, evidence.harnessClosedRequestLedger)) evidence.lateHomeTail = lateHomeTail;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
   if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)

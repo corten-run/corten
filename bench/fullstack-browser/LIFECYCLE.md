@@ -10,6 +10,15 @@ The runner saves `native-browser-platform-lifetimes/v2` before harness context c
 `harnessClosedLifecycle` is a separate journal after that closure and cannot certify native
 navigation cleanup. CDP sessions are local to the runner's owned Chromium browser.
 
+For a JS-enabled replacement Home with same-origin GET fetches after landing settled,
+the runner may retain a separate `lateHomeTail` receipt. It uses one native clock
+sample and one target census after the final request ledger and upstream read, within
+the remaining final network budget. The receipt names a prefix length in the
+closure journal; it does not copy the journal, move the cleanup window or replace
+the original resource checkpoint. A changed Home target or new network evidence
+through harness close leaves the receipt absent. Saved replay does not use it for
+qualification or to classify a target failure.
+
 - `Runtime.executionContextCreated`: context ID, unique ID, default-world flag, frame ID.
 - `Runtime.executionContextDestroyed`: context ID and unique ID when supplied.
 - `Runtime.executionContextsCleared`: the exact previously observed live IDs at that event.
