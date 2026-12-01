@@ -485,8 +485,9 @@ function retainedCleanupFailure(e, last, profile, records, domObservers) {
     && (r.body?.receivedAt ?? r.terminal.receivedAt) > c.navigation.at)) return false;
   const settled = network.requests.filter((r) => r.dispatch.receivedAt >= c.navigation.at);
   const keysOf = (rows, select) => rows.map((r) => JSON.stringify(select(r))).sort();
-  // Only native reads that finish in the landing phase can belong to the cleanup link.
-  return settled.every((r) => r.dispatch.method === "GET" && r.dispatch.frame === frame && r.dispatch.loader === loader && r.dispatch.type !== "Document"
+  // Only same-origin reads that finish in the landing phase can belong to the cleanup link.
+  return settled.every((r) => r.dispatch.method === "GET" && r.dispatch.sameDocumentOrigin === true
+    && r.dispatch.frame === frame && r.dispatch.loader === loader && r.dispatch.type !== "Document"
     && r.dispatch.receivedAt < probe.at && (r.body?.receivedAt ?? r.terminal.receivedAt) <= released.at)
     && isDeepStrictEqual(keysOf(settled, (r) => r.phaseKey), keysOf(c.requests, semanticRequestKey));
 }

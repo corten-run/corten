@@ -579,6 +579,7 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
         assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
         const request = network.requests.find((r) => r.dispatch.path === "/probe-post");
         assert.equal(request?.dispatch.method, method);
+        assert.equal(request.dispatch.sameDocumentOrigin, true);
         assert.equal(request.response.status, 200);
         assert.ok(c.navigation.at <= request.dispatch.receivedAt && request.body.receivedAt <= c.released.at);
         assert.deepEqual(c.requests.map((r) => [r.path, r.method]), [["/probe-post", method]]);
@@ -594,6 +595,25 @@ test("sealed v2 cell replay distinguishes complete nonzero same-realm cleanup fr
           assert.equal(result.attemptComplete, true, detail);
         }
         assert.equal(result.qualificationPassed, false);
+        if (method === "GET") await t.test("resealed cross-origin landing GET cannot complete cleanup", (t) => {
+          const changed = structuredClone(raw), evidence = changed.evidence;
+          const dispatches = [evidence.platformLifecycle, evidence.harnessClosedLifecycle].map((j) =>
+            j.events.filter((r) => r.event === "Network.requestWillBeSent" && r.request === request.dispatch.request && r.at === request.dispatch.at));
+          assert.deepEqual(dispatches.map((rows) => rows.map((r) => r.sameDocumentOrigin)), [[true], [true]]);
+          for (const [dispatch] of dispatches) dispatch.sameDocumentOrigin = false;
+          evidence.platformRetirementProofs = evidence.steps.filter((row) => row.platformRetirement).map((row) => ({ action: row.action.id,
+            proof: validatePlatformRetirement(evidence.platformLifecycle, { ...row.platformRetirement, observationMs: settings.observationMs }) }));
+          evidence.jsDocumentNavigationProof = replayJSReplacement(evidence, profile, settings);
+          evidence.requestReconciliation = reconcileRequests(evidence, null, evidence.jsDocumentNavigationProof);
+          assert.equal(evidence.requestReconciliation.outcome, "reconciled");
+          const rebound = reconcileNativeNetwork(evidence, false);
+          assert.equal(rebound.outcome, "reconciled", rebound.reasons.join("; "));
+          assert.equal(rebound.requests.find((r) => r.dispatch.request === request.dispatch.request).dispatch.sameDocumentOrigin, false);
+          const replayed = read(t, changed);
+          assert.equal(replayed.attemptComplete, false, JSON.stringify({ disposition: replayed.disposition, blocked: replayed.blocked }));
+          assert.equal(replayed.disposition, "proof-missing");
+          assert.ok(replayed.blocked.includes("Native closed-scope DOM/probe cleanup proof unavailable"));
+        });
       }, { app });
     });
   }, { app: "corten" });
