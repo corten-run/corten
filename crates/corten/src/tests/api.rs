@@ -669,6 +669,62 @@ async fn encoded_plain_text_failure_media_type_keeps_the_encoded_bytes() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn streamed_failure_media_type_does_not_wait_for_the_body() {
+    let failure = || async {
+        let stream = futures_util::stream::pending::<Result<http::Bytes, std::io::Error>>();
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "Text/Plain")
+            .body(Body::from_stream(stream))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for uri in ["/api/slow", "/failure"] {
+        for method in ["GET", "HEAD"] {
+            let req = Request::builder().method(method).uri(uri).header("accept", "text/html").body(Body::empty()).unwrap();
+            let res = tokio::time::timeout(Duration::from_secs(1), router.clone().oneshot(req))
+                .await
+                .unwrap_or_else(|_| panic!("{method} {uri} waited for a streaming error body"))
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(res.headers()["content-type"], "Text/Plain", "{method} {uri}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn failure_media_type_only_keeps_digests_for_unchanged_bodies() {
+    const DIGEST: &str = "sha-256=:uDAh9aX76lRsJpfXzJZlX5dhr0EDhy9loCftZhrSx/0=:";
+    for (content_type, replaced) in [("Text/Plain", true), ("text/plainx", false)] {
+        let failure = move || async move {
+            Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .header("content-type", content_type)
+                .header("content-digest", DIGEST)
+                .header("repr-digest", DIGEST)
+                .body(Body::from("bad input"))
+                .unwrap()
+        };
+        let routes = Table::new().route("/failure", get(failure));
+        let router = App::new(Routes::from(routes))
+            .error_page(test_error_page, ())
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+            .router();
+        for uri in ["/api/slow", "/failure"] {
+            let (_, headers, body) = call_with(router.clone(), "GET", uri, None, Some("text/html")).await;
+            let expected = (!replaced).then_some(DIGEST);
+            assert_eq!(headers.get("content-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
+            assert_eq!(headers.get("repr-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
+            assert_eq!(body == "bad input", !replaced, "{uri}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn api_routes_have_their_own_csp_and_pages_get_a_nonce_only_when_they_use_one() {
     let router = api_app(|api| api);

@@ -4267,10 +4267,14 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // An extractor's rejection (a form field missing, a path segment that does not parse) is
     // plain text written for a developer. A browser gets the error page instead, with the text
     // under it in dev mode; any other client (probes, webhooks) still gets the text.
-    let rejection = failed.is_none() && cause.is_none() && browser && crate::api::is_unencoded_plain_text(res.headers());
+    let rejection = failed.is_none()
+        && cause.is_none()
+        && browser
+        && crate::api::is_unencoded_plain_text(res.headers())
+        && res.body().held().is_some();
     if failed.is_none() && cause.is_none() && !empty_error && !rejection {
         // A failure sent as it is: to a client that does not ask for HTML, or with a body that is
-        // not unencoded plain text. Its marks go out with it.
+        // streamed, encoded or not plain text. Its marks go out with it.
         return res;
     }
     // What the handler and the app's middleware said besides the body (a request id,
@@ -4383,7 +4387,8 @@ fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Re
                     | header::LAST_MODIFIED
                     | header::CACHE_CONTROL
                     | header::VARY
-            ) || key.as_str().starts_with("corten-");
+            ) || matches!(key.as_str(), "content-digest" | "repr-digest")
+                || key.as_str().starts_with("corten-");
             if !replaced {
                 if let Entry::Vacant(entry) = headers.entry(key) {
                     kept_name = Some(entry.insert_entry(value));

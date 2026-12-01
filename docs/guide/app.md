@@ -2686,9 +2686,9 @@ in the operation's `default` response, including the framework's failure format 
 handler failure it already describes. If they can use the same media type, its schema allows
 either. The `default` still describes failures at unlisted statuses. To keep an error body
 sent with `Media::new` as written, send a nonempty body with a `Content-Type` other than
-`text/plain` or with a `Content-Encoding` that describes its bytes. The API renders empty errors
-and unencoded plain-text errors in its own format. The media type is case-insensitive, and
-parameters do not change the match.
+`text/plain`, a `Content-Encoding` that describes its bytes, or a streaming body. The API renders
+empty errors and unencoded plain-text errors held in memory in its own format. The media type is
+case-insensitive, and parameters do not change the match.
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
@@ -3742,8 +3742,9 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Offline` | the PWA's offline page | 200, so the worker keeps it |
 
 When a handler or middleware sends its own nonempty error body, a browser gets the error page
-for unencoded `Content-Type: text/plain` regardless of case or parameters. A different media
-type, such as `text/plain-example`, or a `Content-Encoding` keeps the original body.
+for unencoded `Content-Type: text/plain` held in memory, regardless of case or parameters. An app's
+streaming or content-coded body, or a different media type such as `text/plain-example`, is kept.
+When Corten replaces the body, it drops the original `Content-Digest` and `Repr-Digest` headers.
 
 A method is one the app implements when some route in it has a handler for that method, or
 when it is `GET`, `HEAD` (which every server implements, RFC 9110 9.1) or `OPTIONS` (whose

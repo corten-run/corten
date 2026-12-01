@@ -677,7 +677,7 @@ pub(crate) fn shown(status: StatusCode, detail: Option<&str>, dev: bool) -> &str
 }
 
 /// `res` with its failure as the JSON error body (in `shape`, when the API gave one); a success,
-/// or a failure with a body of the handler's own that is not unencoded plain text, is returned unchanged.
+/// or a failure with a streamed, encoded or non-plain-text body of the handler's own, is returned unchanged.
 pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorShape>) -> Response {
     let status = res.status();
     if !(status.is_client_error() || status.is_server_error())
@@ -687,7 +687,8 @@ pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorS
         return res;
     }
     let failed = res.extensions().get::<crate::Failed>().map(|f| f.0.clone());
-    let text = failed.is_none() && is_unencoded_plain_text(res.headers());
+    // Rejection details are held in memory. Never wait for a stream before sending its headers.
+    let text = failed.is_none() && is_unencoded_plain_text(res.headers()) && res.body().held().is_some();
     if failed.is_none() && !text && res.body().size_hint().exact() != Some(0) {
         return res;
     }
@@ -715,6 +716,8 @@ pub(crate) async fn json_failure(res: Response, dev: bool, shape: Option<&ErrorS
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(if shape.is_some() { JSON } else { PROBLEM }));
     parts.headers.remove(header::CONTENT_ENCODING);
     parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.remove(HeaderName::from_static("content-digest"));
+    parts.headers.remove(HeaderName::from_static("repr-digest"));
     parts.headers.remove(HeaderName::from_static("corten-page"));
     Response::from_parts(parts, Body::from(body))
 }
@@ -728,19 +731,17 @@ pub(crate) const PROBLEM: &str = "application/problem+json";
 /// `text/html` of `text/html; charset=utf-8`, with ASCII whitespace (the space and tab a header
 /// may have around it) trimmed. A header's text is ASCII, so no other whitespace can be there.
 pub(crate) fn media_type(value: &str) -> &str {
-    value[..media_type_end(value.as_bytes())].trim_ascii()
-}
-
-fn media_type_end(value: &[u8]) -> usize {
     // Byte by byte: a media type is a few bytes long, and `split_once` starts a search made for
     // long text.
-    value.iter().position(|&b| b == b';').unwrap_or(value.len())
+    let end = value.bytes().position(|b| b == b';').unwrap_or(value.len());
+    value[..end].trim_ascii()
 }
 
 pub(crate) fn is_unencoded_plain_text(headers: &HeaderMap) -> bool {
     headers.get(header::CONTENT_TYPE).is_some_and(|v| {
         let value = v.as_bytes();
-        value[..media_type_end(value)].trim_ascii().eq_ignore_ascii_case(b"text/plain")
+        let end = value.iter().position(|&b| b == b';').unwrap_or(value.len());
+        value[..end].trim_ascii().eq_ignore_ascii_case(b"text/plain")
     }) && !headers.contains_key(header::CONTENT_ENCODING)
 }
 
