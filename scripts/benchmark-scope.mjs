@@ -9,7 +9,7 @@ const rustInputs = ["Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain", "rus
 // Exact paths only. Other workloads files can supply shared parity inputs.
 const workloadFilesForCortenOnly = new Set(["README.md", "CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet.mjs", "fleet.test.mjs", "fleet-production.test.mjs",
   "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
-  "cloud-account-diagnostics.test.mjs", "cloud-bootstrap.test.mjs", "cloud-bootstrap-execution.test.mjs",
+  "ci.test.mjs", "cloud-account-diagnostics.test.mjs", "cloud-bootstrap.test.mjs", "cloud-bootstrap-execution.test.mjs",
   "cloud-control-controller.test.mjs", "cloud-controller.test.mjs",
   "cloud-failed-native.test.mjs", "cloud-fleet.test.mjs", "cloud-grouped-failure.test.mjs", "cloud-preplan-archive.test.mjs",
   "cloud-production.test.mjs", "cloud-provider-worker.test.mjs", "cloud-public-errors.test.mjs", "cloud-recovery.test.mjs",
