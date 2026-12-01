@@ -47,6 +47,9 @@ export function selectScope(allApps, paths) {
   const selected = new Set();
   let json = false;
   for (const path of paths) {
+    // Catalog builds these adapters from separate Fullstack contexts. Evidence and kernel
+    // selection still see the Live locks; other files under bench/live may be shared inputs.
+    if (path === "bench/live/apps/leptos/Cargo.lock" || path === "bench/live/apps/topcoat/Cargo.lock") continue;
     if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
     } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || path === "bench/catalog/README.md"
