@@ -170,6 +170,12 @@ test("built native routes: complete SSR, form POSTs, exact JSON, statuses and so
         assert.match(result.response.headers.get("content-type"), /^text\/html\b/, "missing item must render HTML");
         assert.match(result.body, /<h1[^>]*>Not found<\/h1>/);
         assert.doesNotMatch(result.body, /<article\b[^>]*class="marketplace"/);
+        const head = await get(missingPath, { method: "HEAD" });
+        assert.equal(head.response.status, result.response.status);
+        assert.equal(head.body, "");
+        assert.equal(head.response.headers.get("content-type"), result.response.headers.get("content-type"),
+          "missing item HEAD must advertise the GET representation");
+        assert.equal(head.response.headers.get("cache-control"), result.response.headers.get("cache-control"));
         assert.equal((await get("/marketplace.css")).response.status, 200);
         result = await get("/catalog/record_1");
         assert.equal(result.response.status, 200);

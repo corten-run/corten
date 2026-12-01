@@ -13,7 +13,8 @@ if (Astro.request.method === "POST") {
 }
 const record = await fetchMarketplaceRecord(Astro.params.id ?? "");
 if (!record) {
-  if (Astro.request.method !== "GET") return new Response("Not found", { status: 404 });
+  const method = Astro.request.method;
+  if (method !== "GET" && method !== "HEAD") return new Response("Not found", { status: 404 });
   Astro.response.status = 404;
 }
 const view = record && marketplaceView(record, locale, Astro.url.searchParams);
