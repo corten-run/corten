@@ -608,13 +608,10 @@ macro_rules! float {
                                 let shown = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
                                 shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits()).then_some(text)
                             };
-                            let estimate = if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && !check_handler && cap.is_none() {
-                                unique_f32_index(self as f32, step as f32, from, gap).and_then(witness)
-                            } else {
-                                None
-                            };
-                            if let Some(text) = estimate {
-                                return Some(text);
+                            if !check_handler {
+                                if let Some(text) = drawn_step_index(self as f64, from, gap).and_then(witness) {
+                                    return Some(text);
+                                }
                             }
                             let near = Decimal::of(self)?.steps_from(from, gap)
                                 .or_else(|| estimate_step_index(self as f64, min as f64, step as f64))?;
@@ -657,21 +654,23 @@ fn estimate_step_index(value: f64, from: f64, step: f64) -> Option<i128> {
     }
 }
 
-/// Propose an index whose decimal spelling must still read back to the same bits.
-fn unique_f32_index(value: f32, step: f32, from: Decimal, gap: Decimal) -> Option<i128> {
-    // Stay where the exact search can align the shortest value and both operands in i128.
-    if !(1.0..=1e7).contains(&value.abs()) || !(-8..=0).contains(&from.exponent) || !(-8..=0).contains(&gap.exponent) {
-        return None;
-    }
-    let center = f64::from(value);
-    let width = (f64::from(value.next_up()) - center).max(center - f64::from(value.next_down()));
-    // The drawn step rounds to `step`, so it is strictly above its predecessor. A step
-    // wider than this entire rounding interval has at most one matching grid point.
-    if f64::from(step.next_down()) <= width {
+/// Propose a decimal grid index without formatting the target. The caller still checks
+/// the candidate's drawn bounds and bits.
+fn drawn_step_index(value: f64, from: Decimal, gap: Decimal) -> Option<i128> {
+    // Keep the handler's exact alignment in i128: a value's at most 17 significant
+    // digits here need at most 24 decimal places, and each operand is below 1e8.
+    // If more than one point reads as the target, the handler's nearest candidates
+    // still contain a point between the shortest spelling and our checked witness.
+    if !(1e-8..=1e7).contains(&value.abs())
+        || !(-8..=0).contains(&from.exponent)
+        || !(-8..=0).contains(&gap.exponent)
+        || from.digits.unsigned_abs() >= 100_000_000
+        || gap.digits.unsigned_abs() >= 100_000_000
+    {
         return None;
     }
     let drawn = |d: Decimal| d.digits as f64 / f64::from(10_u32.pow((-d.exponent) as u32));
-    Some(((center - drawn(from)) / drawn(gap)).round() as i128)
+    estimate_step_index(value, drawn(from), drawn(gap))
 }
 
 impl Decimal {
@@ -1077,20 +1076,14 @@ mod tests {
     }
 
     #[test]
-    fn a_prefill_index_is_only_proposed_when_the_rounding_interval_can_hold_one_step() {
-        let from = Decimal::from_display("0.005").unwrap();
-        let hundredth = Decimal::from_display("0.01").unwrap();
-        let quarter_short = Decimal::from_display("0.75").unwrap();
+    fn an_estimate_can_choose_a_point_on_a_dense_grid() {
+        let bounds = Bounds::new(0.005f32, 2e6).step(0.01);
         let value = 1_000_000.0_f32 + 0.125;
         assert_eq!("1000000.105".parse(), Ok(value));
-        assert_eq!("1000000.125".parse(), Ok(value));
-        assert_eq!(unique_f32_index(value, 0.01, from, hundredth), None);
-        // The spacing increases on one side of this power of two.
-        assert!(unique_f32_index(8_388_608.0_f32.next_down(), 0.75, from, quarter_short).is_some());
-        assert_eq!(unique_f32_index(8_388_608.0, 0.75, from, quarter_short), None);
-        for value in [0.0, -0.0, f32::from_bits(1), 1e8] {
-            assert_eq!(unique_f32_index(value, 0.75, from, quarter_short), None);
-        }
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1000000.125""#);
+        assert_eq!(bounds.read(&Entry::typed("1000000.125")).unwrap().to_bits(), value.to_bits());
     }
 
     #[test]
