@@ -123,7 +123,8 @@ test("server deployment descriptions match the refreshed production runtimes", (
     ["localized-marketplace", "django", "CPython 3.15.2"],
     ["json-api", "spring", "Temurin 27.0.1.1+4 JRE"],
     ["fullstack-browser", "rails", "CRuby 4.0.10"],
-    ["fullstack-browser", "laravel", "PHP 8.5.12 ZTS"],
+    ["fullstack-browser", "laravel", "PHP 8.6.0 ZTS"],
+    ["recoverable-live", "laravel", "PHP 8.6.0 ZTS"],
   ]) {
     assert.equal(manifest(group, app).configuration.runtime, runtime, `${app}: stale runtime description`);
     assert.equal(manifest(group, app).qualification, "pending", `${app}: metadata cannot qualify an image`);
