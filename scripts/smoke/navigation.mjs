@@ -312,6 +312,14 @@ export async function guardedNavigation(page, browser, bug) {
   // A visitor's header has no account link (the sign-in button is in its place), so the page gets one.
   await page.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("afterbegin", __html('<a id="to-account" href="/account">Account</a>')));
   const entriesBefore = await page.evaluate(entriesWhileRecordingAddresses);
+  const waitsForAnswer = await page.evaluate(precommits);
+  if (waitsForAnswer) {
+    // Exercise the prefetched-answer abort listener as well as the address wait.
+    await Promise.all([
+      page.waitForRequest((request) => new URL(request.url()).pathname === "/account" && request.headers()["purpose"] === "prefetch", { timeout: 5000 }),
+      page.hover("#to-account"),
+    ]);
+  }
   await page.click("#to-account");
   await page.waitForFunction(() => document.title === "Stocks | Watchlist", null, { timeout: 5000 }).catch(() => {});
   check(
@@ -321,7 +329,7 @@ export async function guardedNavigation(page, browser, bug) {
   );
   // Where the address waits for the answer, a redirect's target is the only address the link
   // gives, in one new history entry, as a full load's redirect is (#992).
-  if (await page.evaluate(precommits)) {
+  if (waitsForAnswer) {
     const listeners = await page.evaluate(() => (/** @type {any} */ (window)).__visitAbortListeners);
     check("a committed visit removes its navigation abort listener", listeners === 0, `${listeners} abort listeners`);
     // A page loaded in full in its place has no record: none, which fails the check.

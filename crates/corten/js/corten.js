@@ -2484,9 +2484,10 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   prefetched.delete(key);
   const fresh = hit && performance.now() - hit.at < PREFETCH_FRESH_MS;
   // A redirected visit has its answer already, so a prefetch of the same page goes unused.
-  if (!fresh || redirected) discard(hit);
   // A visit left before its prefetched answer is used stops that request too.
-  else signal.addEventListener("abort", () => discard(hit), { once: true });
+  const stopPrefetch = fresh && !redirected ? () => discard(hit) : undefined;
+  if (stopPrefetch) signal.addEventListener("abort", stopPrefetch, { once: true });
+  else discard(hit);
   // Marked busy as this visit's (past a form control named setAttribute): a newer visit's mark
   // is not cleared when this one ends. A form's navigation marks the form and the button that
   // sent it, one outside it (`form=`) too.
@@ -2589,6 +2590,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew);
     if (swappedIn && !again) announce(notice);
   } finally {
+    if (stopPrefetch) signal.removeEventListener("abort", stopPrefetch);
     signal.removeEventListener("abort", idle);
     idle();
     if (fetching === going) fetching = null;

@@ -191,7 +191,8 @@ not for a browser). Elsewhere, and for back and forward, the address changes at 
 the old page is shown busy until the new one comes; `main[aria-busy]` is the hook for styling
 that wait.
 
-The runtime stops listening for that visit's abort when the address commits or the visit fails.
+The address wait stops listening for abort on commit or failure. A prefetched answer stays tied to
+the visit's abort only until the visit ends.
 
 Back and forward draw the page again from the server, as a link does, and put back what the user
 typed or chose in it, as the browser does for a page it loaded: each field of `<main>` the user
