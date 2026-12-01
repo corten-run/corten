@@ -9077,7 +9077,13 @@ rules something out.
     Writes are counted by a hash of the path with its escapes decoded, and a kept page stands
     only while the count is the one its request found before its handler ran: a write takes no
     lock and searches nothing, and a page whose handler was reading while the write went
-    through is not kept. There are 65,536 counts (256 KiB, made with the first answer the app may keep,
+    through is not kept. The store checks the count before reading the body and again after
+    reading it, under the lock that serializes replacements. If the count changed while the
+    body was read, the original request still gets its answer, but that answer is not kept
+    and cannot evict a copy made since the write. A write after the last check makes the
+    entry fail the lookup's existing count check; a newer fill cannot enter the store until
+    the older one releases the lock. Neither the body read nor the write takes that lock.
+    There are 65,536 counts (256 KiB, made with the first answer the app may keep,
     so an app that makes none holds none), and a write to another path drops a
     given kept page early once in 65,536 times, which costs that page a render. Nothing else
     drops a page before its lifetime ends, but a write from before the counts were made
@@ -9277,7 +9283,11 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
+    Last checked: 2026-11-30 for a late fill: the router test
+    `a_body_read_across_a_write_does_not_displace_the_fresh_answer` holds the old body after
+    admission, finishes a same-path write and observes a fresh fill and hit before releasing it.
+    The next GET remains a hit rather than rendering and filling again.
+    2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
     `an_absolute_form_write_drops_the_page_named_by_a_matching_location` checks which `Location`
     invalidates the kept page; 2026-11-23 for the buffer past the table read across placements, `8d02090bf`
     against `14126d2a8` on the Xeon Platinum 8280 with jemalloc 5.3.0, rustc 1.100.0 and Linux

@@ -2158,9 +2158,11 @@ counts. An `http://`, `https://` or `//` URL counts only when its authority matc
 [requested host and port](#host-names), compared as written without regard to case
 ([RFC 9111 section 4.4](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.4)). This applies
 to a write with an absolute-form target even though a `GET` in that form bypasses the store.
-A page whose handler was reading while a write went through is sent and not kept. So the process that
-answered a form posted to its own page, or one that redirects to the list, shows what was saved
-on the next load. A write that fails before it names the list (it passes its deadline, or its
+A page whose handler was reading while a write went through is sent and not kept. That also
+holds if the write went through while the app was reading the answer's body to keep it: the
+older answer cannot evict a fresh copy kept in the meantime. So the process that answered a
+form posted to its own page, or one that redirects to the list, shows what was saved on the
+next load. A write that fails before it names the list (it passes its deadline, or its
 client leaves) drops its own path alone.
 
 A write is counted when it is answered, so what it saves must be there for a reader by then, or

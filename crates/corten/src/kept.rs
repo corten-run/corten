@@ -1105,16 +1105,24 @@ impl Answers {
         Some((entry.clone(), age))
     }
 
-    /// Keeps `entry`, in the place of the copy it stands for, and makes room for it.
-    fn keep(&self, make: impl FnOnce(Place) -> Entry) -> Arc<Entry> {
+    /// Keeps `entry` in the place of the copy it stands for, unless its request's write count
+    /// no longer stands.
+    fn keep(&self, make: impl FnOnce(Place) -> Entry) -> Option<Arc<Entry>> {
         let store = &*self.0;
         let mut inner = store.inner.write().unwrap_or_else(PoisonError::into_inner);
-        let slot = inner.free.pop().unwrap_or(inner.slots.len());
-        let entry = Arc::new(make(Place {
+        let slot = inner.free.last().copied().unwrap_or(inner.slots.len());
+        let entry = make(Place {
             slot,
             #[cfg(feature = "compress")]
             store: Arc::downgrade(&self.0),
-        }));
+        });
+        // Check under the same lock as replacement: a newer fill may have been kept while
+        // this one's body was read. A write after this check still invalidates this entry at lookup.
+        if !entry.written.stands(store) {
+            return None;
+        }
+        inner.free.pop();
+        let entry = Arc::new(entry);
         let now = Instant::now();
         let copies = inner.at.get(&entry.hash).map(Vec::as_slice).unwrap_or_default();
         // The copies this one takes the place of: the one asked the same way, and those that no
@@ -1146,7 +1154,7 @@ impl Answers {
         inner.at.entry(entry.hash).or_insert_with(|| Vec::with_capacity(1)).push(entry.clone());
         store.bytes.fetch_add(entry.size.load(Ordering::Acquire), Ordering::AcqRel);
         store.make_room(&mut inner, &entry);
-        entry
+        Some(entry)
     }
 
     /// A request that may change what its path shows is about to reach its handler. `signal` is
@@ -1504,7 +1512,8 @@ impl Missed {
         // An answer that may be kept: writes are counted by path from here on, whether or not
         // this one is kept, so an app whose writes never pause still comes to keep its pages.
         answers.counts();
-        // A write while the handler read: the page may show what was there before.
+        // A write while the handler read: leave its answer as it is, without reading the
+        // body to keep it. The store rechecks after the body is read.
         if !self.written.stands(&answers.0) {
             unkept!(Verdict::Written);
         }
@@ -1560,9 +1569,11 @@ impl Missed {
             used: AtomicBool::new(false),
             size: AtomicUsize::new(size),
         });
-        told.1 = true;
-        // This answer's tag and compression are the kept one's first.
-        parts.extensions.insert(Kept(entry));
+        if let Some(entry) = entry {
+            told.1 = true;
+            // This answer's tag and compression are the kept one's first.
+            parts.extensions.insert(Kept(entry));
+        }
         Response::from_parts(parts, Body::from(body))
     }
 }
@@ -2152,7 +2163,9 @@ mod tests {
         assert!(answers.find("/p", Some(&last), None, false).is_none(), "the path written, whatever the query");
         assert!(answers.find("/q?x=2", None, None, false).is_none(), "and the path it redirects to");
         assert!(answers.find("/made/1", None, None, false).is_none(), "and the one it says it made, named with this host");
-        answers.keep(read_before);
+        let before = answers.bytes();
+        assert!(answers.keep(read_before).is_none(), "a fill from before the write is rejected");
+        assert_eq!(answers.bytes(), before, "the rejected fill changes nothing in the store");
         assert!(answers.find("/q", None, None, false).is_none(), "what was read before the write does not stand");
         assert!(answers.find("/other", None, None, false).is_some());
         answers.keep(entry(&answers, "/p", Some("h7.example"), 60, 10));
@@ -2429,7 +2442,7 @@ mod tests {
         let answers = Answers::new(1 << 20).expect("a bound");
         let keep = |at: &str, body| {
             let make = entry(&answers, at, None, 60, body);
-            answers.keep(move |place| Entry { hash: 7, ..make(place) })
+            answers.keep(move |place| Entry { hash: 7, ..make(place) }).expect("kept")
         };
         let a = keep("/a", 10);
         keep("/b", 20);
@@ -2448,7 +2461,7 @@ mod tests {
         let answers = Answers::new(1 << 20).expect("a bound");
         let keep = |at: &str, host, body| {
             let make = entry(&answers, at, host, 60, body);
-            answers.keep(move |place| Entry { hash: 7, ..make(place) })
+            answers.keep(move |place| Entry { hash: 7, ..make(place) }).expect("kept")
         };
         let hosts: Vec<&'static str> = (0..=COPIES).map(|n| &*Box::leak(format!("h{n}.example").into_boxed_str())).collect();
         keep("/b", None, 20);
@@ -2506,7 +2519,7 @@ mod tests {
     #[test]
     fn a_kept_answer_s_hash_and_coded_bytes_are_made_once() {
         let answers = Answers::new(1 << 20).expect("a bound");
-        let kept = answers.keep(entry(&answers, "/p", None, 60, 2000));
+        let kept = answers.keep(entry(&answers, "/p", None, 60, 2000)).expect("kept");
         let mut extensions = http::Extensions::new();
         extensions.insert(Kept(kept.clone()));
         let key = std::hash::RandomState::new();
@@ -2551,8 +2564,8 @@ mod tests {
         use crate::compress::Coding;
         let size = 1000 + OVERHEAD;
         let answers = Answers::new(size * 2 + 100).expect("a bound");
-        let first = answers.keep(entry(&answers, "/a", None, 60, 1000));
-        let second = answers.keep(entry(&answers, "/b", None, 60, 1000));
+        let first = answers.keep(entry(&answers, "/a", None, 60, 1000)).expect("kept");
+        let second = answers.keep(entry(&answers, "/b", None, 60, 1000)).expect("kept");
         assert_eq!(answers.bytes(), size * 2);
         let mut extensions = http::Extensions::new();
         extensions.insert(Kept(second.clone()));

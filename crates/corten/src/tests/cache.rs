@@ -5596,6 +5596,7 @@ struct Frames {
     frames: std::collections::VecDeque<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
     length: u64,
     gate: Option<tokio::sync::oneshot::Receiver<()>>,
+    reading: Option<tokio::sync::oneshot::Sender<()>>,
     draws: bool,
 }
 
@@ -5610,7 +5611,7 @@ impl Frames {
             None => {}
         }
         let length = pieces.iter().map(|piece| piece.len() as u64).sum();
-        Frames { frames, length, gate: None, draws: false }
+        Frames { frames, length, gate: None, reading: None, draws: false }
     }
 }
 
@@ -5627,6 +5628,9 @@ impl http_body::Body for Frames {
             crate::SubmitKey::field(KeyedWrite::FIELDS.submit).render(&mut String::new());
         }
         if this.frames.len() == 1 {
+            if let Some(reading) = this.reading.take() {
+                reading.send(()).unwrap();
+            }
             if let Some(gate) = &mut this.gate {
                 let _ = std::task::ready!(std::future::Future::poll(std::pin::Pin::new(gate), cx));
                 this.gate = None;
@@ -5638,6 +5642,68 @@ impl http_body::Body for Frames {
     fn size_hint(&self) -> http_body::SizeHint {
         http_body::SizeHint::with_exact(self.length)
     }
+}
+
+/// A write can finish while the router is reading a body it already admitted. If a fresh
+/// answer is kept meanwhile, the original reader gets its own body without displacing it.
+#[tokio::test]
+async fn a_body_read_across_a_write_does_not_displace_the_fresh_answer() {
+    use tokio::sync::oneshot;
+
+    let (runs, writes) = (Runs::default(), Runs::default());
+    let (reading, started) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Some((reading, gate))));
+    let (counted, value) = (runs.clone(), writes.clone());
+    let page = move |req: Req| {
+        counted.ran();
+        let saved = value.count() != 0;
+        let held = held.lock().unwrap().take();
+        async move {
+            let page = req.test_page_for("Item", html! { <p>{if saved { "fresh" } else { "old" }}</p> });
+            Public::new(
+                Duration::from_secs(60),
+                page.map(|mut page| {
+                    if let Some((reading, gate)) = held {
+                        let frames =
+                            Frames { gate: Some(gate), reading: Some(reading), ..Frames::new(&["<p>", "old</p>"], None) };
+                        *page.0.body_mut() = Body::new(frames);
+                    }
+                    page
+                }),
+            )
+        }
+    };
+    let save = move |signal: crate::Signal| {
+        writes.ran();
+        async move { signal.counted_as() }
+    };
+    let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0.post(save)))).router();
+    let old = tokio::spawn({
+        let router = router.clone();
+        async move { fetch(&router, "GET", "/", &[]).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), started).await.expect("the router reads the admitted body").unwrap();
+    let (status, _, counted) = fetch(&router, "POST", "/", &[("sec-fetch-site", "same-origin")]).await;
+    assert_eq!((status, counted.as_ref()), (StatusCode::OK, &b"path"[..]));
+
+    let (status, headers, fresh) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, runs.count(), headers.contains_key(header::AGE)), (StatusCode::OK, 2, false));
+    assert!(String::from_utf8_lossy(&fresh).contains("<p>fresh</p>"));
+    let (_, headers, hit) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((runs.count(), headers.contains_key(header::AGE), hit), (2, true, fresh.clone()));
+
+    release.send(()).unwrap();
+    let (status, headers, body) = old.await.unwrap();
+    assert_eq!((status, headers.contains_key(header::AGE), body.as_ref()), (StatusCode::OK, false, &b"<p>old</p>"[..]));
+    let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, fresh, "a stale fill is never served to a later reader");
+    assert_eq!(
+        (runs.count(), headers.contains_key(header::AGE)),
+        (2, true),
+        "the next GET should not run the handler and fill again"
+    );
 }
 
 /// A body's data, its trailers and whether it failed, read frame by frame.
