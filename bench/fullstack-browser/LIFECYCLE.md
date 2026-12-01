@@ -255,8 +255,12 @@ The Corten observer also retains these native registration receipts at the actio
 and settled checkpoints when it can bind every unowned entry to the executing module. A history
 listener's target must be the exact entry still in the browser's navigation entry list,
 not an object with the same key. The observer records the identity of an active 65 ms
-one-shot clock, not intervals or other timers. Both resources remain counted; these
-action receipts alone do not classify them or change acceptance.
+one-shot clock, not intervals or other timers. Both resources remain counted. Replay
+accounts for them only when both checkpoints bind the same executing runtime bytes to
+the same native document, the timer has gone by the settled checkpoint, and replaced
+Marketplace roots own nothing. It also checks the last checkpoint against pre-cleanup
+before requiring the normal native document retirement proof. An aborted Home request
+remains a target failure, not a passing comparison.
 
 ## No-JS request boundary
 

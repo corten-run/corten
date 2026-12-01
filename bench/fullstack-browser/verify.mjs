@@ -11,7 +11,7 @@ import { exportBrowserCaptures } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayLateHomeTail } from "./late-home.mjs";
-import { cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -621,7 +621,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     need(jsNavigation?.outcome === "proved", "Captured JS replacement lacks native proof");
   if (cell.outcome === "captured") for (const row of e.steps) if (row.resources)
     need(Object.values(row.resources.unattributed).every((n) => n === 0)
-      || jsNavigation?.initialDocumentResources?.includes(row.action.id), "Captured case retains unattributed native resources");
+      || accountsForActionResources(jsNavigation, row.action.id), "Captured case retains unattributed native resources");
   const replaced = navigation?.outcome === "proved" || jsNavigation?.outcome === "proved" && jsNavigation.cleanup;
   if (c !== null && c !== undefined) need(object(c) && ["observed", "failed", "unsupported"].includes(c.outcome) && list(c.failures), "Malformed native cleanup outcome");
   if (c?.before && c.after) { resource(c.before); resource(c.after); same(c.retired, retired(c.before, c.released ?? c.after), "Cleanup retirement differs from raw ledger"); }
@@ -640,11 +640,11 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   const canceledFailure = canceledHome?.outcome === "proved" && canceledHome.cleanup && Boolean(canceledHome.landingCancellation);
   if (lateFailure || canceledFailure) {
     provedActions = lateFailure ? home : canceledHome;
-    const earlyFailure = (sample, boundInitial = false) => !sample
-      || resourceFailure(boundInitial ? { ...sample, unattributed: {} } : sample);
-    if (earlyFailure(e.resourceBaseline) || canceledFailure && earlyFailure(c.before)
+    const earlyFailure = (sample, documentBound = false) => !sample
+      || resourceFailure(documentBound ? { ...sample, unattributed: {} } : sample);
+    if (earlyFailure(e.resourceBaseline) || canceledFailure && earlyFailure(c.before, Boolean(provedActions.cortenDocumentResources))
       || e.steps.some((row) => [row.resourcesAtDOM, row.resources].some((sample) =>
-      earlyFailure(sample, canceledFailure && provedActions.initialDocumentResources?.includes(row.action.id))))
+      earlyFailure(sample, canceledFailure && accountsForActionResources(provedActions, row.action.id))))
       || e.steps.some((row) => row.lifecycleFailures.length || (row.retired?.owned
         ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !provedActions.actions.includes(row.action.id))))
       block("Observed landing failure cannot cover an earlier native resource failure");
@@ -751,7 +751,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     semanticFailures.push(lateFailure ? lateHomeFailure : oldHomeCancellation);
     for (const reason of [...c.failures, ...requestProof.reasons, jsNavigation.reason]) explained.add(reason);
     for (const row of e.steps) if (row.retired?.owned === null && provedActions.actions.includes(row.action.id)) explained.add(row.retired.reason);
-    if (canceledFailure && provedActions.initialDocumentResources?.length)
+    if (canceledFailure && e.steps.every((row) => !Object.values(row.resources?.unattributed ?? {}).some(Boolean)
+      || accountsForActionResources(provedActions, row.action.id)))
       explained.add("Native resources without provable marketplace ownership remain in the document-start ledger");
   }
   if (retainedFailure) {

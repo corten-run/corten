@@ -6,7 +6,7 @@ import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract
 import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { cleanupObserved, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { accountsForActionResources, cleanupObserved, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -394,7 +394,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
   if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
-    && !evidence.jsDocumentNavigationProof?.initialDocumentResources?.includes(row.action.id)))
+    && !accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id)))
     evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");
   evidence.gaps = [...new Set(evidence.gaps)];
   result.qualificationPassed = !evidence.failures.length && !evidence.gaps.length

@@ -31,7 +31,7 @@ import { PlatformLifecycle } from "./lifecycle.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { beginBindingWindow, finishBindingWindow } from "./binding-window.mjs";
 import { runJourney } from "./journey.mjs";
-import { oldHomeCancellation, replayJSReplacement } from "./document-navigation.mjs";
+import { oldHomeCancellation, replayCortenActionResources, replayJSReplacement } from "./document-navigation.mjs";
 import { nuxtSubmitMissing } from "./navigation.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../.."), script = join(repo, "bench/fullstack-browser/verify.mjs");
@@ -632,6 +632,59 @@ test("Corten landing refuses different executing bytes at the same runtime sites
     assert.equal(e.jsDocumentNavigationProof.outcome, "unknown");
     assert.match(e.jsDocumentNavigationProof.reason, /measured runtime body/);
   }, { app: "corten", runtimeLanding: "wrong-body" });
+});
+
+test("Corten action replay accounts for exact live history and a released hover timeout, not detached work", () => {
+  const path = "/marketplace/en-US/item_1", runtime = sha256(readFileSync(join(repo, "crates/corten/js/dist/corten.js")));
+  const urlSha256 = sha256("http://127.0.0.1/runtime.js");
+  const binding = { realm: "realm", context: 1, uniqueId: "native-context", frame: "frame", loader: "loader" };
+  const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  const fixed = Object.entries({ window: [39623, 45219, 45249], navigation: [34257, 38009],
+    document: [2162, 2796, 26170, 32289, 32387, 32448, 38174, 38174], "document-element": [13610] })
+    .flatMap(([type, columns], target) => columns.map((column) => [type === "document-element" ? "subscriptions" : "listeners", 0, target + 1, type, 1, column]))
+    .map(([kind, , ...fields], index) => [kind, index + 1, ...fields]);
+  const history = ["listeners", 15, 5, "history-entry", 1, 19875], hover = ["timers", 16, 6, "one-shot-clock", 1, 32344];
+  const make = (id, scope, at, dynamic) => {
+    const registrations = [...fixed, ...dynamic];
+    const snapshot = { realm: binding.realm, observer: id, scope, at, document: { path }, scriptExecutionEnabled: true, unsupported: [],
+      scopes: [{ scope, connected: true, owned: { ...zero } }],
+      unattributed: { ...zero, subscriptions: 1, listeners: 13 + Number(dynamic.includes(history)), timers: Number(dynamic.includes(hover)) },
+      unattributedDetails: registrations.map(([kind, ...target]) => ({ kind, documentTarget: target.slice(0, 3) })) };
+    return [snapshot, { ...binding, observer: id, scope, observedAt: at + 2, scriptSha256: runtime, urlSha256, registrations }];
+  };
+  const row = (id, scope, at, domExtra, settledExtra) => {
+    const [resourcesAtDOM, cortenRuntimeAtDOM] = make(`${id}-dom`, scope, at + 2, domExtra);
+    const [resources, cortenRuntimeResources] = make(`${id}-settled`, scope, at + 8, settledExtra);
+    return { action: { id, path }, dispatchStartedAt: at, dom: { observer: `${id}-document` }, resourcesAtDOM, resources,
+      cortenRuntimeAtDOM, cortenRuntimeResources };
+  };
+  const rows = [row("initial", "realm:1", 10, [], []), row("filter", "realm:2", 30, [history, hover], [history])];
+  const after = rows.at(-1).resources;
+  after.scopes.push({ scope: "realm:1", connected: false, owned: { ...zero } });
+  const journal = { realms: [{ ...binding, observedAt: 11 }], boundaries: { terminalStartedAt: 70 },
+    documents: rows.map((r) => ({ ...binding, path, scope: r.resources.scope, observer: r.dom.observer, observedAt: r.resources.at + 1,
+      identityObservation: { uniqueId: binding.uniqueId, startedAt: r.resources.at + 2, finishedAt: r.resources.at + 3 } })) };
+  const before = { ...structuredClone(after), observer: "before", at: 55 };
+  const cleanup = { before, navigation: { at: 60 } };
+  const network = [{ dispatch: { type: "Script", ...binding, urlSha256, sameDocumentOrigin: true },
+    body: { bodySha256: runtime, receivedAt: 9 }, terminal: { event: "Network.loadingFinished" } }];
+  const read = (x) => replayCortenActionResources(x.journal, x.cleanup, x.rows, x.network, []);
+  const fixture = { journal, cleanup, rows, network };
+  assert.deepEqual(read(fixture), ["initial", "filter"]);
+  for (const [name, alter] of [
+    ["different script response", (x) => { x.network[0].body.bodySha256 = "a".repeat(64); }],
+    ["different context", (x) => { x.rows[1].cortenRuntimeAtDOM.uniqueId = "wrong"; }],
+    ["stale receipt", (x) => { x.rows[1].cortenRuntimeResources.observedAt = 33; }],
+    ["other clock registration site", (x) => { x.rows[1].cortenRuntimeAtDOM.registrations.at(-1)[5]++; }],
+    ["other history registration site", (x) => { x.rows[1].cortenRuntimeResources.registrations.at(-1)[4]++; }],
+    ["retained clock", (x) => { const r = x.rows[1]; r.resources.unattributed.timers++; r.resources.unattributedDetails.push(r.resourcesAtDOM.unattributedDetails.at(-1));
+      r.cortenRuntimeResources.registrations.push(r.cortenRuntimeAtDOM.registrations.at(-1)); }],
+    ["detached work", (x) => { x.rows[1].resources.scopes[1].owned.listeners++; }],
+    ["later work", (x) => { x.cleanup.before.unattributed.listeners++; }],
+    ["absent receipt", (x) => { delete x.rows[1].cortenRuntimeAtDOM; }],
+  ]) {
+    const copy = structuredClone(fixture); alter(copy); assert.equal(read(copy), undefined, name);
+  }
 });
 
 test("an exact aborted old-loader Home Fetch remains a measured Corten failure", { timeout: 90000 }, async (t) => {
