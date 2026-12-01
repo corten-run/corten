@@ -163,7 +163,11 @@ The Catalog guide (`bench/catalog/README.md`), the server dependency refresh not
 the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
 app builds. This includes the listed cloud controller tests, which still run in
-`check:workloads`. The Fullstack guide and the paired-counter files listed in the
+`check:workloads`. Browser CI omits that one fixture suite on a pull request only when the
+verified merge diff changes one or more of the three exact test drivers in
+`scripts/benchmark-scope.mjs` and no other files except optional changelog notes. It still runs
+the ordinary Rust and browser gates and the rest of the benchmark checks. Pushes, manual runs
+and unknown diffs run the suite. The Fullstack guide and the paired-counter files listed in the
 [Catalog guide](bench/catalog/README.md) have the same scope; the counter tests run in
 `npm run check`. Unlisted workload files can be shared parity inputs. Other files
 beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
