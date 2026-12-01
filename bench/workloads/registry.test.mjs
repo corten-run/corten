@@ -82,6 +82,29 @@ test("failures, unsupported and unimplemented cells remain selected, never becom
 });
 
 test("every auxiliary family remains backed by its original entry point", () => {
+  const cortenOnly = [
+    "cost-under-load",
+    "default-cost",
+    "distributed-failover",
+    "distributed-reliability",
+    "render-allocation-and-json-cost",
+    "tcp-nodelay",
+  ];
+  const expected = [
+    ...cortenOnly,
+    "browser-readiness-actions",
+    "clean-incremental-dev-build",
+    "client-runtime",
+    "cold-efficiency-latency",
+    "docker-rebuild",
+    "editor-diagnostics",
+    "hardware-instructions",
+    "html-css-js-wasm-bytes",
+    "save-to-reload",
+    "test-build-disk-core-scaling",
+  ];
+  assert.deepEqual(retainedFamilies.map((f) => f.id).sort(), expected.sort());
+  assert.deepEqual(retainedFamilies.filter((f) => f.scope === "corten-only").map((f) => f.id).sort(), cortenOnly);
   for (const family of retainedFamilies) {
     if (family.status === "not-implemented") { assert.ok(family.reason); assert.equal(family.entry, undefined); }
     else assert.ok(existsSync(new URL(`../../${family.entry}`, import.meta.url)), family.id);
@@ -89,8 +112,8 @@ test("every auxiliary family remains backed by its original entry point", () => 
   assert.equal(retainedFamilies.find((f) => f.id === "test-build-disk-core-scaling").entry, "bench/fullstack/build.mjs");
   assert.equal(retainedFamilies.find((f) => f.id === "editor-diagnostics").entry, "bench/fullstack/rust-analyzer.mjs");
   assert.equal(retainedFamilies.find((f) => f.id === "save-to-reload").status, "not-implemented");
-  assert.equal(retainedFamilies.find((f) => f.id === "distributed-failover").scope, "corten-only");
-  assert.equal(retainedFamilies.find((f) => f.id === "distributed-reliability").scope, "corten-only");
+  assert.equal(retainedFamilies.find((f) => f.id === "distributed-failover").entry, "examples/listings-feed/bench/failover.mjs");
+  assert.equal(retainedFamilies.find((f) => f.id === "distributed-reliability").entry, "examples/listings-feed/bench/run.mjs");
 });
 
 test("explicit marketplace integration preserves old reservations and propagates exact approved selection", () => {
