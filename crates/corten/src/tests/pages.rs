@@ -425,6 +425,32 @@ async fn errors_render_in_the_shell_for_each_mode_without_leaking_the_message() 
 }
 
 #[tokio::test]
+async fn page_failure_media_type_uses_the_whole_type_without_case() {
+    for (content_type, converted) in [("Text/Plain; charset=utf-8", true), ("text/plain-x", false)] {
+        let routes = Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .header("content-type", content_type)
+                    .body(Body::from("bad input"))
+                    .unwrap()
+            }),
+        );
+        let router = app(routes, None);
+        let (status, headers, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        if converted {
+            assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+            assert!(body.contains("<title>Something went wrong</title>"), "{body}");
+        } else {
+            assert_eq!(headers["content-type"], content_type);
+            assert_eq!(body, "bad input");
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_extractor_rejection_gets_the_error_page_in_a_browser_and_its_text_in_dev() {
     let routes = || Table::new().route("/n/{n}", get(|Num(n): Num<u32>| async move { n.to_string() }));
     let html = Some("text/html,application/xhtml+xml");

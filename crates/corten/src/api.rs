@@ -734,12 +734,32 @@ pub(crate) fn media_type(value: &str) -> &str {
 }
 
 pub(crate) fn is_plain_text(headers: &HeaderMap) -> bool {
-    headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/plain"))
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| media_type(v).eq_ignore_ascii_case("text/plain"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_media_type_matches_plain_text_without_its_parameters() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_plain_text(&headers));
+        for (value, plain) in [
+            ("text/plain", true),
+            ("Text/Plain; charset=utf-8", true),
+            (" TEXT/PLAIN ;charset=utf-8", true),
+            ("text/plainx", false),
+            ("text/plain-x", false),
+            ("application/example; note=text/plain", false),
+        ] {
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(value));
+            assert_eq!(is_plain_text(&headers), plain, "{value}");
+        }
+    }
 
     #[derive(crate::Route)]
     #[route("/api")]

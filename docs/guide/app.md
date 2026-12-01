@@ -2685,9 +2685,9 @@ handler. For an explicit 4xx or 5xx, the document includes the answer's format a
 in the operation's `default` response, including the framework's failure format and any
 handler failure it already describes. If they can use the same media type, its schema allows
 either. The `default` still describes failures at unlisted statuses. To keep an error body
-sent with `Media::new` as written, send a nonempty body and a `Content-Type` whose value does
-not start with the exact lowercase prefix `text/plain`. The API renders those empty or
-prefix-matching errors in its own format.
+sent with `Media::new` as written, send a nonempty body and a `Content-Type` other than
+`text/plain`. The API renders empty or plain-text errors in its own format. The type and subtype
+are case-insensitive, and parameters do not change the match.
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
@@ -3739,6 +3739,10 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Panicked { detail }` | the handler panicked | 500 |
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
 | `Offline` | the PWA's offline page | 200, so the worker keeps it |
+
+When a handler or middleware sends its own nonempty error body, a browser gets the error page
+for `Content-Type: text/plain` regardless of case or parameters. A different media type,
+such as `text/plain-example`, keeps the original body.
 
 A method is one the app implements when some route in it has a handler for that method, or
 when it is `GET`, `HEAD` (which every server implements, RFC 9110 9.1) or `OPTIONS` (whose

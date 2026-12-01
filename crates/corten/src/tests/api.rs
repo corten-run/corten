@@ -616,6 +616,32 @@ async fn api_routes_answer_every_failure_as_json_whatever_the_client_accepts() {
 }
 
 #[tokio::test]
+async fn api_failure_media_type_uses_the_whole_type_without_case() {
+    for (content_type, converted) in [("Text/Plain; charset=utf-8", true), ("text/plainx", false)] {
+        let router = App::new(Routes::new())
+            .api::<ApiRoot>(|api| {
+                api.route::<ApiSlow>(crate::Methods::reads(get(move || async move {
+                    Response::builder()
+                        .status(StatusCode::BAD_REQUEST)
+                        .header("content-type", content_type)
+                        .body(Body::from("bad input"))
+                        .unwrap()
+                })))
+            })
+            .router();
+        let (status, headers, body) = call_with(router, "GET", "/api/slow", None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        if converted {
+            assert_eq!(headers["content-type"], "application/problem+json");
+            assert_eq!(body, r#"{"title":"Bad Request","status":400,"detail":"bad input"}"#);
+        } else {
+            assert_eq!(headers["content-type"], content_type);
+            assert_eq!(body, "bad input");
+        }
+    }
+}
+
+#[tokio::test]
 async fn api_routes_have_their_own_csp_and_pages_get_a_nonce_only_when_they_use_one() {
     let router = api_app(|api| api);
     let (_, headers, _) = call_with(router.clone(), "GET", "/api/items/1", None, None).await;
