@@ -229,13 +229,14 @@ not grouped qualification or evidence about resistance to a connection flood.
 
 ## Uvicorn 0.55.0 refresh (2026-12-01)
 
-FastAPI and the Django Live ASGI image move from 0.54.0 to the non-yanked
+FastAPI and all rebuilt Django images move from 0.54.0 to the non-yanked
 [Uvicorn 0.55.0 wheel](https://pypi.org/project/uvicorn/0.55.0/), first uploaded at
 13:03 UTC on Nov 28. It has cleared the three-day waiting window. The
 [upstream release](https://github.com/Kludex/uvicorn/releases/tag/0.55.0) adds Python 3.15
 support, logs the raw request target and changes HTTP and WebSocket handling. The Python
-image and launch commands do not change; Django still uses Gunicorn by default and
-Granian for the matched profiles, not Uvicorn.
+base image and launch commands do not change. Django installs Uvicorn in the shared
+image layer, but only its Live ASGI entry point runs it. Default and matched Django
+still use Gunicorn and Granian respectively.
 
 This changes the dependency input for new builds, not the saved versions or results.
 Run the existing FastAPI native HTTP and Django Live ASGI checks before measuring those
