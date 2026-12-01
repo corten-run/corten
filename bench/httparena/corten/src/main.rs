@@ -2,8 +2,7 @@
 //!
 //! Everything goes through Corten's documented API: typed routes for the paths and their
 //! parameters, `Json` for the JSON, Corten's own compression for json-comp and
-//! `tokio::time::sleep` for the waits. The app keeps Corten's defaults; what this file chooses
-//! is where it runs (one runtime per core, in `main`) and which routes say `unstaged`.
+//! `tokio::time::sleep` for the waits. All routes keep Corten's default stages.
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -68,12 +67,10 @@ mod url {
         pub b: Option<i64>,
     }
 
-    // The two answers that are the same for everyone and read nothing but the URL skip the
-    // stages, as the guide describes for such a route. The others keep every default.
-    #[route("/pipeline", get = pipeline, unstaged)]
+    #[route("/pipeline", get = pipeline)]
     pub struct Pipeline;
 
-    #[route("/delay/{ms}", get = delay, unstaged)]
+    #[route("/delay/{ms}", get = delay)]
     pub struct Delay {
         pub ms: u64,
     }
@@ -147,41 +144,14 @@ fn tls() -> Option<tokio_rustls::TlsAcceptor> {
     Some(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
 }
 
-/// A listener that shares its port with the other workers' (`SO_REUSEPORT`), so the kernel
-/// spreads the connections over them.
-fn shared(port: u16) -> std::io::Result<Vec<tokio::net::TcpListener>> {
-    let socket = tokio::net::TcpSocket::new_v4()?;
-    socket.set_reuseaddr(true)?;
-    socket.set_reuseport(true)?;
-    socket.bind(([0, 0, 0, 0], port).into())?;
-    Ok(vec![socket.listen(4096)?])
-}
-
-/// Port 8080 is HTTP and port 8081 the same app over TLS, as Corten's guide wraps a listener.
-async fn serve(acceptor: Option<tokio_rustls::TlsAcceptor>) -> std::io::Result<()> {
-    let plain = corten::serve_on(shared(8080)?, app());
-    let Some(acceptor) = acceptor else { return plain.await };
-    let secure = corten::serve_wrapped(shared(8081)?, move |tcp| acceptor.accept(tcp), app());
-    tokio::try_join!(plain, secure).map(|_| ())
-}
-
-/// One single-threaded runtime per core, each serving the app on its own listeners: a
-/// connection stays on the core that accepted it.
-fn main() -> std::io::Result<()> {
+/// Port 8080 is HTTP and port 8081 is the same app over TLS, using Corten's listeners.
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
     LazyLock::force(&DATASET);
-    let acceptor = tls();
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let threads: Vec<_> = (0..workers)
-        .map(|_| {
-            let acceptor = acceptor.clone();
-            std::thread::spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-                runtime.block_on(serve(acceptor))
-            })
-        })
-        .collect();
-    for thread in threads {
-        thread.join().expect("a worker panicked")?;
-    }
-    Ok(())
+    let plain = corten::serve_on(corten::listeners(8080).await?, app());
+    let Some(acceptor) = tls() else {
+        return plain.await;
+    };
+    let secure = corten::serve_wrapped(corten::listeners(8081).await?, move |tcp| acceptor.accept(tcp), app());
+    tokio::try_join!(plain, secure).map(|_| ())
 }
