@@ -260,6 +260,34 @@ export async function numberField(page) {
   });
   check("the prefilled tiny stepped value is valid and finite f32 bounds block overflow in both directions",
     otherBounds === "true true true", otherBounds);
+  const offsetSteps = await page.evaluate(() => {
+    const input = /** @type {HTMLInputElement} */ (document.getElementById("weight"));
+    const more = /** @type {HTMLButtonElement} */ (input.closest("[data-scope=ui-number-field]").querySelectorAll("button")[1]);
+    const saved = { min: input.min, max: input.max, step: input.step, value: input.value };
+    /** @param {string} min @param {string} step @param {string} value */
+    const set = (min, step, value) => {
+      Object.assign(input, { min, max: "20.5", step, value });
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const read = () => [input.value, input.validity.stepMismatch];
+    try {
+      set("0.5", "1", "0.5");
+      more.click();
+      const afterButton = read();
+      set("0.5", "1", "0.5");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+      const afterKey = read();
+      set("0", "0.10", "0.9");
+      more.click();
+      return [afterButton, afterKey, read()];
+    } finally {
+      Object.assign(input, saved);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  check("step controls preserve a fractional offset and still pad trailing zeroes",
+    JSON.stringify(offsetSteps) === JSON.stringify([["1.5", false], ["10.5", false], ["1.00", false]]),
+    JSON.stringify(offsetSteps));
   await discount.fill("");
   return { qty, qtyButtons };
 }
