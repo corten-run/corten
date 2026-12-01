@@ -101,8 +101,8 @@ test("the Catalog Docker cleanup test stays in the harness without unrelated ada
   const paths = [fixture, "bench/catalog/README.md", "changelog.d/branch-catalog-fixture-failure-1.md"];
   assert.deepEqual(selectScope(allApps, [fixture]), { apps: ["corten"], json: true });
   assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
-  assert.equal(selectEvidence(paths), true);
-  assert.equal(selectKernel(paths), true);
+  assert.equal(selectEvidence([fixture]), true);
+  assert.equal(selectKernel([fixture]), true);
   assert.ok(workflow.jobs.harness.steps.some(step => step.env?.CATALOG_DOCKER_TESTS === "1"
     && step.run?.endsWith("node --test bench/catalog/*.test.mjs")));
   assert.ok(globSync("bench/catalog/*.test.mjs", { cwd: fileURLToPath(root) })
