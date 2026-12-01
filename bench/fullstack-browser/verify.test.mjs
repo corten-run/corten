@@ -30,6 +30,7 @@ import { beginBindingWindow, finishBindingWindow } from "./binding-window.mjs";
 import { runJourney } from "./journey.mjs";
 import { replayJSReplacement } from "./document-navigation.mjs";
 import { nuxtSubmitMissing } from "./navigation.mjs";
+import { NativeNetworkAudit } from "./cancellations.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../.."), script = join(repo, "bench/fullstack-browser/verify.mjs");
 const commit = "a".repeat(40), records = fixtureRecords(), plan = createBrowserPlan({ records });
@@ -153,7 +154,9 @@ test("production saved replay keeps two sealed cell roots bound to the validated
   assert.deepEqual(noncanonical.invalid, ["Noncanonical/malformed saved JSON summary.json"]);
 });
 
-async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false } = {}) {
+async function documentFixture(profile, check, {
+  app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false, finalUpstreamRead,
+} = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
   const assets = '<link rel="stylesheet" href="/fixture.css">'
     + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>'
@@ -245,6 +248,7 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
     const { fixtureDocumentResources, fixtureRetiredListener, ...journeyProfile } = profile;
     const cell = await runJourney({ browser, app, base, profile: journeyProfile, records, readback: { path: "/api/alerts" },
       counters: async () => {
+        let finalRead = false;
         // The first counters sample after the cleanup link is the post-cleanup sample,
         // after the producer has settled the landing and taken its request slice.
         if (lateLanding && landingServed && !lateSent) {
@@ -254,7 +258,7 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
         } else if (afterCutoff && lateSent && !tailSent) {
           // On this fixture the next sample is upstream.finish(), after the
           // original platform snapshot but before the final request ledger.
-          tailSent = true;
+          tailSent = true; finalRead = true;
           const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
           const [finished, body] = await Promise.all([
             page.waitForEvent("requestfinished", { predicate: (r) => r.url() === base + "/tail-cleanup", timeout: 5000 }),
@@ -271,7 +275,9 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
             break;
           }
         }
-        return (await fetch(source + "/__browser/counters")).json();
+        const snapshot = await (await fetch(source + "/__browser/counters")).json();
+        if (finalRead) finalUpstreamRead?.();
+        return snapshot;
       } });
     await check(cell, app);
   } finally {
@@ -556,6 +562,28 @@ test("saved JS cleanup cannot hide a real post-settlement GET in a same-document
 
 test("a normal Home fetch after the native cutoff is retained only as tail evidence", { timeout: 60000 }, async (t) => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  // Fixture-only tap: do not append new phases to either saved journal. The
+  // existing reader rejects them and does not yet consume a separate tail.
+  const { snapshot } = PlatformLifecycle.prototype, { drain } = NativeNetworkAudit.prototype;
+  let owner, cutoff, armed = false, tail;
+  t.mock.method(PlatformLifecycle.prototype, "snapshot", function () {
+    const receipt = snapshot.call(this);
+    if (this.discovery && !owner && receipt.boundaries.endedAt !== undefined) { owner = this; cutoff = receipt; }
+    return receipt;
+  });
+  t.mock.method(NativeNetworkAudit.prototype, "drain", async function () {
+    await drain.call(this);
+    if (!armed || !owner || this.namespace.targetId !== owner.target.target) return;
+    armed = false;
+    const startedAt = performance.now(), eventCount = owner.events.length;
+    // Same sessions and live context map, but only the two sample receipts go
+    // into this separate sink. No new subscription or observation interval.
+    const samples = Object.assign(Object.create(owner), { events: [], observationFailures: [] });
+    await samples.sampleNativeClock("tail");
+    await samples.inventory("tail");
+    tail = { startedAt, eventCount, sealedAt: performance.now(), journal: snapshot.call(owner),
+      samples: structuredClone(samples.events), failures: structuredClone(samples.observationFailures) };
+  });
   await documentFixture(profile, async (cell, app) => {
     const e = cell.evidence, c = e.nativeCleanup;
     const original = e.platformLifecycle, closed = e.harnessClosedLifecycle;
@@ -564,6 +592,7 @@ test("a normal Home fetch after the native cutoff is retained only as tail evide
     assert.equal(e.domChecksPassed, true);
     assert.equal(e.cleanup.contextClosed, true);
     assert.ok(c.landingSettledAt < end && end < seal);
+    assert.deepEqual(original, cutoff);
     assert.deepEqual(closed.events.slice(0, original.events.length), original.events);
     const homes = original.documents.filter((d) => d.observer === c.landingResources.observer && d.path === "/");
     assert.equal(homes.length, 1);
@@ -571,6 +600,33 @@ test("a normal Home fetch after the native cutoff is retained only as tail evide
     assert.equal(home.realm, c.terminalResources.realm);
     assert.equal(home.scope, c.terminalResources.scope);
     assert.deepEqual(closed.target, original.target);
+    assert.ok(tail, "Final drain did not capture a separate native anchor");
+    const { journal, startedAt, sealedAt } = tail;
+    assert.deepEqual(tail.failures, []);
+    assert.deepEqual(tail.samples.map((r) => [r.event, r.phase]), [["native-clock-sample", "tail-native-clock"], ["Target.getTargets", "tail"]]);
+    const [tailClock, tailTargets] = tail.samples;
+    const ordered = (...times) => times.every((at, i) => Number.isFinite(at) && (!i || times[i - 1] <= at));
+    assert.ok(ordered(end, e.upstreamLedger.terminal.finishedAt, startedAt, tailClock.startedAt, tailClock.receivedAt,
+      tailTargets.startedAt, tailTargets.receivedAt, sealedAt, seal));
+    assert.deepEqual(journal.boundaries, original.boundaries, "Tail does not replace the original cutoff");
+    assert.deepEqual(journal.target, original.target);
+    assert.deepEqual(journal.observationFailures, original.observationFailures);
+    assert.deepEqual(journal.events.slice(0, original.events.length), original.events);
+    assert.deepEqual(closed.events.slice(0, journal.events.length), journal.events);
+    assert.ok(journal.events.every((r) => r.receivedAt <= sealedAt));
+    // A request racing the two samplers, or appearing after the seal, cannot
+    // be counted as a completed member of this bounded tail.
+    const networkEvent = (r) => r.event.startsWith("Network.") || /^(native-response-body|native-document-body)$/.test(r.event);
+    assert.ok(!closed.events.slice(tail.eventCount).some(networkEvent));
+    assert.ok(closed.observationFailures.some((r) => r.phase === "page-session-closed" && r.at > sealedAt));
+    assert.ok(journal.observationFailures.every((r) => r.at <= sealedAt));
+    const [binding, ...otherBindings] = original.realms.filter((r) => r.realm === home.realm);
+    assert.deepEqual(otherBindings, []);
+    assert.deepEqual([binding.frame, binding.loader, binding.uniqueId], [home.frame, home.loader, home.identityObservation.uniqueId]);
+    assert.equal(tailTargets.targets.filter((r) => r.target === journal.target.target && r.context === journal.target.context && r.type === "page").length, 1);
+    assert.deepEqual(tailTargets.observedContexts.filter((r) => r.default && r.frame === home.frame),
+      [{ context: binding.context, uniqueId: binding.uniqueId, frame: binding.frame, default: true }]);
+    assert.equal(journal.events.findLast((r) => r.event === "Page.frameNavigated" && r.frame === home.frame).loader, home.loader);
 
     const checkFetch = (journal, path, expectedBody) => {
       const [d, ...others] = journal.events.filter((r) => r.event === "Network.requestWillBeSent" && r.path === path);
@@ -602,12 +658,13 @@ test("a normal Home fetch after the native cutoff is retained only as tail evide
       return { dispatch: d, terminal, body };
     };
     const inside = checkFetch(original, "/late-cleanup", "Late work finished");
-    const outside = checkFetch(closed, "/tail-cleanup", "Tail work finished");
+    const outside = checkFetch(journal, "/tail-cleanup", "Tail work finished");
     assert.ok(c.landingSettledAt < inside.dispatch.receivedAt && inside.body.receivedAt <= end);
-    assert.ok(end < outside.dispatch.receivedAt && outside.body.receivedAt <= seal);
+    assert.ok(end < outside.dispatch.receivedAt && outside.body.receivedAt <= startedAt);
     assert.ok(!original.events.some((r) => r.request === outside.dispatch.request));
     const originalClock = original.events.find((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
     assert.ok(inside.terminal.at <= originalClock.at && originalClock.at < outside.dispatch.at);
+    assert.ok(ordered(outside.dispatch.at, outside.terminal.at, tailClock.at));
     assert.ok(!closed.events.some((r) => r.receivedAt > end && (r.event === "native-clock-sample" || r.event === "Target.getTargets")));
     assert.deepEqual(e.networkFailures, []);
     assert.deepEqual(e.runtimeErrors, []);
@@ -634,7 +691,16 @@ test("a normal Home fetch after the native cutoff is retained only as tail evide
     assert.ok(replayed.blocked.includes("Native JS document replacement unproved: Native/semantic request methods/paths/status/bodies/failures differ"));
     assert.equal(saved.outcome, "blocked");
     assert.equal(cell.qualificationPassed, false);
-  }, { lateLanding: true, afterCutoff: true });
+
+    // The separately observed phases are not accepted as part of a historical
+    // journal, even if they arrive in order and precede context closure.
+    e.harnessClosedLifecycle = { ...closed,
+      events: [...closed.events, ...tail.samples].sort((a, b) => a.receivedAt - b.receivedAt) };
+    f.save();
+    const appended = await f.check();
+    assert.equal(appended.outcome, "invalid");
+    assert.ok(appended.invalid.some((reason) => reason.includes("Unknown lifecycle inventory/clock phase")));
+  }, { lateLanding: true, afterCutoff: true, finalUpstreamRead: () => { armed = true; } });
 });
 
 function failedRaw(summary, profile = plan.cases.find((p) => p.source === "api"), app = "nuxt") {
