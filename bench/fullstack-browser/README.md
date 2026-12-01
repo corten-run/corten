@@ -575,12 +575,24 @@ Next's mounted React handler is read independently before submission. For Nuxt, 
 must report exactly one native submit listener on the mounted alert form. The reader
 recognizes the resource observer's exact wrapper, then follows the application's callback
 only if its captured form is that same element. It checks that the form and registration
-are still current before accepting the endpoint. Nuxt's callback and TanStack's mounted
-React handler are followed through bounded CDP lexical-scope reads, not called. The
-supported native URL expression or public native server-function URL must bind the
-destination before the observed POST. Receipts retain source hashes and the supported
-endpoint, not raw scopes, handler source or tokens. Unsupported bindings fail closed
-instead of guessing from the subsequent POST. Without JavaScript, the HTML action is unchanged.
+are still current before accepting the endpoint. Nuxt checks the locked production
+build's callback, submit helper and request chain before resolving its item URL. Both
+capture and replay require the bounded hash trace and a completed POST fetch to that URL;
+a document POST or an endpoint claim alone does not pass a JavaScript write. TanStack's
+mounted React handler still uses its public native server-function URL. Discovery follows
+bounded CDP lexical-scope reads without calling either handler. Receipts retain hashes
+and the supported endpoint, not raw scopes, handler source or tokens. The HTML action
+still applies with JavaScript disabled. Older source-bound group evidence uses its
+measured checkout's validator.
+
+To recheck the compiled Nuxt listener locally, use the locked dependencies and the
+standard local Playwright Chromium install. The control starts only a loopback server:
+
+```sh
+npm --prefix bench/fullstack/apps/nuxt ci
+npm --prefix bench/fullstack/apps/nuxt run build
+BROWSER_NUXT_PRODUCTION=1 node --test --test-name-pattern="pinned Nuxt" bench/fullstack-browser/browser.test.mjs
+```
 
 Actions wait for actual observed request completion and, with JS enabled, a real animation
 frame within the original action deadline. An interim cleared status message is not a settled

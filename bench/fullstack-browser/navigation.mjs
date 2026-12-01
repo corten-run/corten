@@ -39,6 +39,38 @@ function routerProof(request, form, kind) {
     && request.nativeData?.framework === "react-router" && request.nativeData.type === "single-fetch" && request.nativeData.kind === kind
     && (kind === "action" || request.nativeData.routes.length > 0 && request.nativeData.routes.every((id) => form.router.routes.includes(id)));
 }
+
+// Exact emitted Nuxt 4.6.4 functions, checked by the pinned production Chromium
+// control. Unknown builds need a new control, not a looser search for POSTs.
+// The locked Nuxt 4.6.4 client build; the Chromium production control checks these pins.
+export const nuxtSubmitCode = Object.freeze({
+  listener: "0fff3ce9cb5f78597838c1a9912bdf9d1ac3fbcddae1bc39c365934bba758d1b",
+  helper: "a6cb7563eb335c8f40baa42853e86ddd9be717b0aa97fa4f07ab4d4870ce3e6c",
+  request: "02975e62bb1c8976ac4521964f86fa99e6ff5b65cf736cee04dd27e5dcf33ada",
+  raw: "3996b6920e849bc296ff1239ed97a7cfbad8f4dd04323637e7454e3776c6185b",
+  forward: "d7619ff16a9e4ee77462d1541f223a5311c7dda3ea3ac247c827a263136d074b",
+});
+export const nuxtSubmitBasis = "mounted-nuxt-native-submit";
+export const nuxtSubmitMissing = "Nuxt JavaScript write lacks a matching mounted native submit receipt and fetch";
+
+export function nuxtWriteEndpoint(form, request, action) {
+  const { enhancement, bindingObservation } = form ?? {};
+  if (form?.method !== "POST" || form.action !== action || typeof action !== "string") return null;
+  const item = /^\/marketplace\/(?:en-US|fr-FR|de-DE)\/(item_[1-9]\d*)$/.exec(action)?.[1];
+  if (!item) return null;
+  const path = `/api/marketplace/${item}`;
+  if (enhancement?.path !== path || enhancement.transport !== "fetch" || enhancement.basis !== nuxtSubmitBasis
+    || enhancement.requestFunctionSha256 !== nuxtSubmitCode.request || bindingObservation?.reason !== null
+    || request?.method !== "POST" || request.path !== path || !request.query || typeof request.query !== "object"
+    || Array.isArray(request.query) || Object.keys(request.query).length !== 0 || request.transport !== "fetch"
+    || request.resource !== "fetch" || request.completed !== true || request.failure !== null || request.captureError !== undefined) return null;
+  const bounded = (trace) => Array.isArray(trace) && trace.length === 2
+    && Object.keys(trace[0] ?? {}).length === 2 && trace[0]?.depth === 0 && trace[0].sha256 === nuxtSubmitCode.listener
+    && Object.keys(trace[1] ?? {}).length === 3 && trace[1]?.depth === 1 && trace[1].sha256 === nuxtSubmitCode.helper
+    && trace[1].parentSha256 === nuxtSubmitCode.listener;
+  return bounded(enhancement.trace) && bounded(bindingObservation.trace) ? path : null;
+}
+
 export function writeDestination(request, { app, architecture, js, form }) {
   if (app === "react-router" && architecture === "react-router" && js && request.method === "POST" && request.transport === "router"
     && [200, 400, 422].includes(request.status) && !request.failure && request.completed && routerProof(request, form, "action")

@@ -4,14 +4,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
 import { readStore, semanticSignature, waitForSemanticChange, observedFrame } from "./journey.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
-import { nativeDOM, nativeForm } from "./observe.mjs";
+import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
+import { nuxtWriteEndpoint } from "./navigation.mjs";
 import { performance } from "node:perf_hooks";
 import { mutationProbes } from "./probes.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { marketplaceFixture } from "../fullstack/apps/nuxt/marketplace.fixture.mjs";
 
 test("independent cookie readback and CSP-safe semantic observation", { timeout: 30000 }, async () => {
   const stores = new Map();
@@ -154,8 +161,8 @@ test("CDP reads TanStack's mounted lexical binding without submitting or saving 
   } finally { if (browser) await browser.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
 });
 
-test("Chromium binds Nuxt's signal-bound native submit to the exact mounted form without dispatch", { timeout: 30000 }, async () => {
-  const action = "/marketplace/fr-FR/item_2", path = "/api/marketplace/item_2";
+test("Chromium refuses unproved Nuxt native submit lookalikes without dispatch", { timeout: 30000 }, async () => {
+  const action = "/marketplace/fr-FR/item_2";
   let posts = 0;
   const server = createServer((req, res) => {
     if (req.method === "POST") posts++;
@@ -193,7 +200,12 @@ test("Chromium binds Nuxt's signal-bound native submit to the exact mounted form
           } : mode === "two-posts" ? async () => {
             await request("/api/marketplace/item_2", { method: "POST" });
             await request("/api/marketplace/item_1", { method: "POST" });
-          } : privateScopeCanary;
+          } : mode === "dead-post" ? () => {
+            if (false) request("/api/marketplace/item_2", { method: "POST" });
+          } : mode === "noop" ? (() => {
+            const noop = () => {};
+            return () => noop("/api/marketplace/item_2", { method: "POST" });
+          })() : privateScopeCanary;
           const handler = mode === "dead-listener" ? (event) => {
             if (false) { event.preventDefault(); void helper(form, lifetime.signal); }
           } : mode === "minified" ? e => (e.preventDefault(), void helper(form, lifetime.signal)) : (event) => {
@@ -205,32 +217,15 @@ test("Chromium binds Nuxt's signal-bound native submit to the exact mounted form
           if (mode === "competing") target.addEventListener("submit", () => {});
           if (mode === "two-forms") mounted.after(other);
           if (mode === "aborted") lifetime.abort();
-          if (mode === "aborted-during-read") globalThis.abortMounted = () => lifetime.abort();
-          return Function.prototype.toString.call(handler);
         }, mode);
-        const read = async (js = true, protocol = cdp) => nativeForm(page, await page.evaluate(nativeDOM), "nuxt", js, protocol);
+        const read = async (js = true) => nativeForm(page, await page.evaluate(nativeDOM), "nuxt", js, cdp);
         for (const mode of ["mounted", "minified", "absent", "probe", "other", "foreign", "competing", "two-forms",
-          "wrong-path", "shadowed", "uncalled", "two-posts", "dead-listener", "aborted", "aborted-during-read"]) {
+          "wrong-path", "shadowed", "uncalled", "two-posts", "dead-post", "noop", "dead-listener", "aborted"]) {
           await page.reload();
-          const hash = mode === "absent" ? null : createHash("sha256").update(await mount(mode)).digest("hex");
-          let aborted = false;
-          const form = await read(true, mode === "aborted-during-read" ? { send: async (method, args) => {
-            const result = await cdp.send(method, args);
-            if (!aborted && method === "DOMDebugger.getEventListeners") {
-              aborted = true; await page.evaluate(() => globalThis.abortMounted());
-            }
-            return result;
-          } } : cdp);
-          if (mode === "aborted-during-read") assert.ok(aborted && form.bindingObservation.trace.length >= 2);
-          const resolves = mode === "mounted" || mode === "minified";
+          if (mode !== "absent") await mount(mode);
+          const form = await read();
           assert.equal(form.action, action);
-          assert.equal(form.enhancement?.path ?? null, resolves ? path : null, `${mode}, audited=${audited}`);
-          if (resolves) {
-            assert.equal(form.enhancement.transport, "fetch");
-            assert.equal(form.bindingObservation.trace[0].sha256, hash);
-            assert.equal(form.bindingObservation.trace[0].depth, 0);
-            assert.ok(form.bindingObservation.trace.length >= 2);
-          }
+          assert.equal(form.enhancement, null, `${mode}, audited=${audited}`);
           const fallback = await read(false);
           assert.equal(fallback.method, "POST");
           assert.equal(fallback.action, action);
@@ -252,3 +247,90 @@ test("Chromium binds Nuxt's signal-bound native submit to the exact mounted form
     } finally { await fallback.close(); }
   } finally { if (browser) await browser.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
 });
+
+test("pinned Nuxt 4.6.4 production form binds before its real fetch and independent readback",
+  { timeout: 30_000, skip: process.env.BROWSER_NUXT_PRODUCTION !== "1" }, async (t) => {
+    const app = new URL("../fullstack/apps/nuxt/", import.meta.url);
+    const manifest = (path) => JSON.parse(readFileSync(new URL(path, app), "utf8"));
+    for (const version of [manifest("package.json").dependencies.nuxt,
+      manifest("package-lock.json").packages["node_modules/nuxt"].version, manifest("node_modules/nuxt/package.json").version]) {
+      assert.equal(version, "4.6.4");
+    }
+    const fixtureDir = mkdtempSync(join(tmpdir(), "corten-nuxt-listener-")), fixture = join(fixtureDir, "marketplace.json");
+    t.after(() => rmSync(fixtureDir, { recursive: true, force: true }));
+    writeFileSync(fixture, JSON.stringify(marketplaceFixture()));
+    const server = spawn(process.execPath, [".output/server/index.mjs"], {
+      cwd: fileURLToPath(app), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, NODE_ENV: "production", NITRO_HOST: "127.0.0.1", NITRO_PORT: "0", NITRO_UNIX_SOCKET: "",
+        MARKETPLACE_SOURCE: "fixture", MARKETPLACE_FIXTURE_PATH: fixture },
+    });
+    const closed = once(server, "close");
+    server.stderr.resume();
+    let browser, startupDeadline;
+    try {
+      const base = await Promise.race([new Promise((resolve) => {
+        let prefix = "";
+        server.stdout.on("data", (chunk) => {
+          prefix = (prefix + chunk).slice(-1024);
+          const url = /Listening on (http:\/\/127\.0\.0\.1:\d+)\s/.exec(prefix)?.[1];
+          if (url) resolve(url);
+        });
+      }), new Promise((_, reject) => {
+        startupDeadline = setTimeout(() => reject(new Error("Pinned Nuxt production server did not listen within 5 seconds")), 5000);
+      }), closed.then(() => { throw new Error("Pinned Nuxt production server exited before listening"); })]);
+      clearTimeout(startupDeadline);
+      browser = await chromium.launch();
+      const context = await browser.newContext();
+      await context.addInitScript(installResourceObserver);
+      const page = await context.newPage(), cdp = await context.newCDPSession(page);
+      const action = "/marketplace/fr-FR/item_1", path = "/api/marketplace/item_1";
+      const network = observeNetwork(page), posts = () => network.rows.filter((request) => request.method === "POST");
+      assert.equal((await page.goto(base + action)).status(), 200);
+      await page.waitForFunction(() => window.__hydratedAt !== undefined, undefined, { timeout: 5000 });
+      const read = async (protocol = cdp) => nativeForm(page, await page.evaluate(nativeDOM), "nuxt", true, protocol);
+      await page.evaluate(() => { globalThis.originalFixtureFetch = globalThis.fetch; globalThis.fetch = () => {}; });
+      const changed = await read();
+      assert.equal(changed.enhancement, null);
+      assert.equal(changed.bindingObservation.trace.length, 1, "the authentic listener was found, but its request bridge changed");
+      await page.evaluate(() => { globalThis.fetch = globalThis.originalFixtureFetch; delete globalThis.originalFixtureFetch; });
+      let changedInventory = false;
+      const raced = await read({ send: async (method, args) => {
+        const result = await cdp.send(method, args);
+        if (!changedInventory && method === "DOMDebugger.getEventListeners") {
+          changedInventory = true;
+          await page.evaluate(() => {
+            const lifetime = new AbortController();
+            document.querySelector(".marketplace__alert form").addEventListener("submit", () => {}, { signal: lifetime.signal });
+            globalThis.removeCompetitor = () => { lifetime.abort(); delete globalThis.removeCompetitor; };
+          });
+        }
+        return result;
+      } });
+      assert.equal(raced.enhancement, null);
+      assert.ok(changedInventory && raced.bindingObservation.trace.length === 2);
+      await page.evaluate(() => globalThis.removeCompetitor());
+      const form = await read();
+      assert.equal(form.enhancement?.path, path, JSON.stringify(form.bindingObservation));
+      assert.deepEqual(posts(), []);
+      assert.deepEqual((await readStore(base, { path: "/api/alerts" }, context.request)).alerts, []);
+      await page.locator(".marketplace__alert [name=email]").fill("browser@example.test");
+      await page.locator(".marketplace__alert [name=target_price]").fill("1,25");
+      const finished = page.waitForEvent("requestfinished", (request) => request.method() === "POST");
+      await page.locator(".marketplace__alert button[type=submit]").click();
+      assert.equal((await (await finished).response()).status(), 200);
+      await network.drain();
+      const [post] = posts();
+      assert.equal(posts().length, 1);
+      assert.equal(nuxtWriteEndpoint(form, post, action), path);
+      assert.equal(nuxtWriteEndpoint({ ...form, enhancement: { path, transport: "fetch" } }, post, action), null);
+      assert.equal(nuxtWriteEndpoint({ ...form, bindingObservation: { ...form.bindingObservation, trace: [] } }, post, action), null);
+      assert.equal(nuxtWriteEndpoint(form, { ...post, path: "/api/marketplace/item_2" }, action), null);
+      assert.equal(nuxtWriteEndpoint(form, { ...post, resource: "document" }, action), null);
+      assert.deepEqual((await readStore(base, { path: "/api/alerts" }, context.request)).alerts,
+        [{ item_id: "item_1", email: "browser@example.test", target_minor: 125 }]);
+    } finally {
+      clearTimeout(startupDeadline);
+      try { if (browser) await browser.close(); }
+      finally { server.kill(); await closed; }
+    }
+  });

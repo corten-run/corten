@@ -1,10 +1,12 @@
 import ts from "../typescript.mjs";
 import { createHash, randomUUID } from "node:crypto";
+import { nuxtSubmitBasis, nuxtSubmitCode } from "./navigation.mjs";
 
 const hash = (source) => createHash("sha256").update(source).digest("hex");
 const primitives = new Set(["String", "encodeURIComponent"]);
 // The browser registers this exact installResourceObserver wrapper, not its captured callback.
 const resourceListenerSha256 = "1e87ba4c3289d40f2f6ef9075effebe0535fc0d5726a6fd124c58fa8b5b84540";
+const resourceFetchSha256 = "86f79db6a994131c6551605af469903f27ff0c3397976d69bcc99a1ecead049f";
 
 // Reads a mounted callback; it never calls a submit handler or installs one.
 function mountedHandler() {
@@ -192,6 +194,55 @@ export async function inspectScopedBinding(cdp, app, base, action) {
     const helper = await binding(id, submit.expression.text);
     return helper?.type === "function" ? helper.objectId : null;
   };
+  const matches = async (id, digest) => {
+    const text = id && await source(id);
+    return typeof text === "string" && hash(text) === digest;
+  };
+  const lexicalFunction = async (id, name) => {
+    const value = await binding(id, name);
+    return value?.type === "function" ? value.objectId : null;
+  };
+  const nuxtRequest = async (request) => {
+    if (!await matches(request, nuxtSubmitCode.request)) return false;
+    // These lexical slots belong to the exact emitted bodies above, not arbitrary functions with similar names.
+    const raw = await lexicalFunction(request, "a");
+    if (!await matches(raw, nuxtSubmitCode.raw)) return false;
+    const forward = await lexicalFunction(raw, "t");
+    if (!await matches(forward, nuxtSubmitCode.forward)) return false;
+    const receiver = await binding(forward, "Ru"), global = await evaluate("globalThis");
+    if (!receiver?.objectId || !global?.objectId || !await sameObject(receiver.objectId, global.objectId)) return false;
+    const fetch = (await cdp.send("Runtime.callFunctionOn", {
+      objectId: receiver.objectId, functionDeclaration: 'function(){return Object.getOwnPropertyDescriptor(this,"fetch")?.value}',
+      objectGroup: group, returnByValue: false, silent: true,
+    })).result;
+    if (fetch?.type !== "function" || !fetch.objectId) return false;
+    const text = await source(fetch.objectId);
+    if (text === "function fetch() { [native code] }") return true;
+    if (typeof text !== "string" || hash(text) !== resourceFetchSha256) return false;
+    const native = await lexicalFunction(fetch.objectId, "fetch");
+    return Boolean(native && await source(native) === "function fetch() { [native code] }");
+  };
+  const nuxtEndpoint = async (id) => {
+    const text = id && await source(id);
+    // Bind control flow before reading the URL; POST-shaped syntax alone proves nothing.
+    if (typeof text !== "string" || hash(text) !== nuxtSubmitCode.helper) return null;
+    const file = parseNativeFunction(text);
+    if (!file) return null;
+    const posts = calls(file).filter(explicitPost);
+    if (posts.length !== 1 || !ts.isIdentifier(posts[0].expression)) return null;
+    const [post] = posts, variables = new Map();
+    for (const name of identifiers(post.arguments[0])) {
+      if (primitives.has(name)) continue;
+      const value = await binding(id, name);
+      if (value?.type === "string") variables.set(name, value.value);
+      else if (value?.objectId) variables.set(name, await call(value.objectId,
+        'function(){return {params:{id:typeof this.params?.id==="string"?this.params.id:null}}}'));
+    }
+    const path = scopedDestination(app, resolveNativeURL(post.arguments[0], variables), base, action);
+    if (!path || !await nuxtRequest(await lexicalFunction(id, post.expression.text))) return null;
+    trace.push({ sha256: nuxtSubmitCode.helper, depth: 1, parentSha256: nuxtSubmitCode.listener });
+    return { path, transport: "fetch", basis: nuxtSubmitBasis, requestFunctionSha256: nuxtSubmitCode.request, trace: [...trace] };
+  };
   const walk = async (id, depth, edge = {}) => {
     if (!id || seen.has(id) || depth > 3 || seen.size >= 24) return null;
     seen.add(id);
@@ -204,36 +255,11 @@ export async function inspectScopedBinding(cdp, app, base, action) {
     const serverPath = app === "tanstack-start"
       ? scopedDestination(app, await call(id, 'function(){return typeof this.url==="string"?this.url:null}'), base, action) : null;
     if (serverPath) return { path: serverPath, transport: "fetch", basis: "mounted-handler-call-graph-native-server-function-url", trace: [...trace] };
-    const invoked = calls(file), posts = app === "nuxt" ? invoked.filter(explicitPost) : [];
-    if (posts.length > 1) return null;
-    for (const post of posts) {
-      const locals = localBindings(post);
-      if (!ts.isIdentifier(post.expression) || locals.has(post.expression.text)) continue;
-      const names = identifiers(post.arguments[0]);
-      if ([...names].some((name) => locals.has(name))) continue;
-      const variables = new Map();
-      for (const name of names) {
-        if (primitives.has(name)) continue;
-        const value = await binding(id, name);
-        if (value?.type === "string") variables.set(name, value.value);
-        else if (value?.objectId) variables.set(name, await call(value.objectId,
-          'function(){return {params:{id:typeof this.params?.id==="string"?this.params.id:null,locale:typeof this.params?.locale==="string"?this.params.locale:null}}}'));
-      }
-      const path = scopedDestination(app, resolveNativeURL(post.arguments[0], variables), base, action);
-      const callee = await binding(id, post.expression.text);
-      if (path && callee?.type === "function" && callee.objectId) {
-        const requestSource = await source(callee.objectId);
-        if (typeof requestSource === "string") return { path, transport: "fetch", basis: "mounted-vue-handler-native-closure-route",
-          requestFunctionSha256: hash(requestSource), trace: [...trace] };
-      }
-    }
-    for (const node of invoked) {
+    for (const node of calls(file)) {
       if (!ts.isIdentifier(node.expression) || localBindings(node).has(node.expression.text) || primitives.has(node.expression.text) || node.expression.text === "fetch") continue;
       const value = await binding(id, node.expression.text);
       if (value?.type === "function") {
-        const result = await walk(value.objectId, depth + 1, {
-          parentSha256: sha256, ...(app === "nuxt" ? {} : { callee: node.expression.text }),
-        });
+        const result = await walk(value.objectId, depth + 1, { parentSha256: sha256, callee: node.expression.text });
         if (result) return result;
       }
     }
@@ -250,13 +276,11 @@ export async function inspectScopedBinding(cdp, app, base, action) {
           id = callback?.type === "function" ? callback.objectId : null;
           text = id ? await source(id) : null;
         }
-        const file = typeof text === "string" && parseNativeFunction(text);
+        const file = typeof text === "string" && hash(text) === nuxtSubmitCode.listener && parseNativeFunction(text);
         const helper = file && await nuxtSubmit(id, file, registration.form);
         if (helper) {
-          const sha256 = hash(text);
-          trace.push({ sha256, depth: 0 });
-          seen.add(id);
-          const candidate = await walk(helper, 1, { parentSha256: sha256 });
+          trace.push({ sha256: nuxtSubmitCode.listener, depth: 0 });
+          const candidate = await nuxtEndpoint(helper);
           const current = candidate && await nuxtRegistration();
           if (current && current.node === registration.node && await sameObject(current.handler, registration.handler)) observed = candidate;
         }
