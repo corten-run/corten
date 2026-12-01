@@ -259,8 +259,6 @@ fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
 /// no line that makes it hyper's. `cached` is a header map to fill, emptied by the answer before.
 /// `feed`: given the body's reader only where the head frames a body ([`begin`]), with `limit` on
 /// a chunked body's trailers.
-/// Inlined into dispatch so the request's parts go straight to its service.
-#[inline(always)]
 pub(crate) fn build(
     bytes: &Bytes,
     scanned: Scanned,
