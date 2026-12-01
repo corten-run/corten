@@ -724,7 +724,8 @@ that Linux cleanup regression locally, run `CATALOG_DOCKER_TESTS=1 node --test
 bench/catalog/cleanup.test.mjs` in a shell that supports this environment-variable syntax (or
 set the variable separately in PowerShell). The same variable runs the failure receipt's probes
 against a real container in `bench/catalog/output.test.mjs`. The ordinary harness tests do not
-require Docker.
+require Docker. If the cleanup regression fails before teardown and teardown also fails, the
+test reports the first failure as the cause and reports the cleanup failure separately.
 
 The opt-in native Gin permission regression builds the real Dockerfile from a Linux
 0700-directory/0600-file context and generates fixtures under umask 0077. It retains the
