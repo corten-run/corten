@@ -252,12 +252,23 @@ async function documentFixture(profile, check, {
       : app === "corten" ? '<script type="application/json">{"corten":{}}</script>' : '<script>window.__reactRouter = {};</script>')
     + (profile.js ? '<script defer src="/fixture.js"></script>' : '<link rel="modulepreload" href="/disabled.mjs">');
   let base, landingServed = false, lateSent = false, tailSent = false, tailPageErrors = 0;
+  let finishCrossing, crossingArrived;
+  const crossingRequest = new Promise((resolve) => { crossingArrived = resolve; });
   // Loopback conformance apparatus, not a contender or an authenticated image.
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, base), itemId = url.pathname.split("/").at(-1), record = records[itemId];
     const send = (status, type, body) => { res.writeHead(status, { "content-type": type }); res.end(body); };
     if (url.pathname === "/") landingServed = true;
-    if (url.pathname === "/late-cleanup") return send(200, "text/plain", "Late work finished");
+    if (url.pathname === "/late-cleanup") {
+      if (afterCutoff === "crossing") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.write("Late work");
+        finishCrossing = () => res.end(" finished");
+        crossingArrived();
+        return;
+      }
+      return send(200, "text/plain", "Late work finished");
+    }
     if (url.pathname === "/tail-cleanup") return send(200, "text/plain", "Tail work finished");
     if (url.pathname === "/close-cleanup") return send(200, "text/plain", "Closing work finished");
     if (url.pathname === "/probe-post" && ["GET", "POST"].includes(req.method)) return send(200, "text/plain", "Cleanup work finished");
@@ -341,7 +352,10 @@ async function documentFixture(profile, check, {
       let lifecycle;
       owner.mock.method(PlatformLifecycle.prototype, "snapshot", function () {
         const result = snapshot.call(this);
-        if (result.boundaries.endedAt !== undefined && result.documents.some((r) => r.path === "/")) lifecycle ??= this;
+        if (result.boundaries.endedAt !== undefined && result.documents.some((r) => r.path === "/") && !lifecycle) {
+          lifecycle = this;
+          if (afterCutoff === "crossing") finishCrossing();
+        }
         return result;
       });
       owner.mock.method(UpstreamAudit.prototype, "finish", async function () {
@@ -396,7 +410,14 @@ async function documentFixture(profile, check, {
         if (lateLanding && landingServed && !lateSent) {
           lateSent = true;
           const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
-          assert.equal(await page.evaluate(async () => (await fetch("/late-cleanup")).text()), "Late work finished");
+          if (afterCutoff === "crossing") {
+            assert.equal(await page.evaluate(async () => {
+              const response = await fetch("/late-cleanup");
+              void response.text();
+              return response.status;
+            }), 200);
+            await crossingRequest;
+          } else assert.equal(await page.evaluate(async () => (await fetch("/late-cleanup")).text()), "Late work finished");
         }
         if (lateDetached && !lateSent) {
           for (const page of browser.contexts().flatMap((c) => c.pages())) {
@@ -901,6 +922,29 @@ test("a normal Home fetch after the native cutoff is retained only as tail evide
   }, { lateLanding: true, afterCutoff: true, owner: t });
 });
 
+test("an exact late Home GET can finish across the original native cutoff", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell) => {
+    const e = cell.evidence, original = e.platformLifecycle, closed = e.harnessClosedLifecycle;
+    const dispatch = original.events.find((r) => r.event === "Network.requestWillBeSent" && r.path === "/late-cleanup");
+    assert.ok(dispatch && dispatch.receivedAt > e.nativeCleanup.landingSettledAt);
+    assert.equal(e.platformCleanupProof.outcome, "unknown", "The original receipt must not claim complete coverage");
+    assert.ok(!original.events.some((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request));
+    assert.ok(closed.events.some((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request
+      && r.receivedAt > original.boundaries.endedAt));
+    assert.equal(cell.qualificationPassed, false);
+    const tail = replayLateHomeTail(e, settings.maxCleanupMs);
+    assert.ok(tail.network, tail.reason);
+    const replacement = replayJSReplacement(e, profile, settings, { lateHome: tail });
+    assert.equal(replacement.outcome, "proved", replacement.reason);
+    const missing = structuredClone(e);
+    const at = missing.harnessClosedLifecycle.events.findIndex((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request);
+    missing.harnessClosedLifecycle.events.splice(at, 1);
+    missing.lateHomeTail.eventCount--;
+    assert.equal(replayLateHomeTail(missing, settings.maxCleanupMs).network, undefined);
+  }, { lateLanding: true, afterCutoff: "crossing", owner: t });
+});
+
 test("the optional Home tail does not anchor a real late write", { timeout: 60000 }, async (t) => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
   await documentFixture(profile, async (cell) => {
@@ -993,7 +1037,8 @@ test("sealed Chromium late Home is a complete selected failure only with the exa
     execution: null, targets: store.record("targets", targets), contexts: [], browserTerminal: null, manifest: null };
   const observation = { store, contexts: native.contexts, byContext: new Map(), byRequest: new Map(), app, case: profile.key, round: "w1", source: profile.source };
   let cell;
-  await documentFixture(profile, (raw) => { cell = raw; }, { app, observation, owner: t, lateLanding: true, afterCutoff: true });
+  await documentFixture(profile, (raw) => { cell = raw; }, { app, observation, owner: t, lateLanding: true, afterCutoff: "crossing" });
+  assert.equal(cell.evidence.platformCleanupProof.outcome, "unknown");
   native.browserTerminal = observation.browserTerminal;
   cell.evidence.provenance = { containerId: cid, imageId, startedAt: stamp, source: profile.source, stillSameProcess: true,
     configuration: { cpus: 1, memoryBytes: 2 ** 30, marketplaceSource: profile.source, fixtureSha256: summary.fixtureSha256 } };

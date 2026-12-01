@@ -716,10 +716,12 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       const proof = validatePlatformRetirement(j, { realm: c.before.realm, retiredAt: c.navigation.at, observationMs: settings.observationMs });
       if (e.platformCleanupProof !== undefined) same(e.platformCleanupProof, proof, "Stored cleanup proof differs from native receipts");
       else block("Native platform cleanup proof unavailable");
-      if (proof.outcome !== "proved") block("Native platform cleanup receipts remain unknown/failed");
+      if (proof.outcome !== "proved" && !lateFailure) block("Native platform cleanup receipts remain unknown/failed");
     }
     if (!profile.js) { noJS = classifyNoJSRequests(j); if (e.noJSRequestProof !== undefined) same(e.noJSRequestProof, noJS, "Stored no-JS proof differs from native receipts"); else block("Native no-JS classification unavailable"); if (noJS.outcome !== "classified") block("Native no-JS coverage remains unknown"); }
-    if (retirement.some((r) => r.proof.outcome !== "proved")) block("Native realm retirement remains unknown/failed");
+    if (retirement.some((r) => r.proof.outcome !== "proved") && (!lateFailure
+      || e.steps.some((s) => s.platformRetirement && validatePlatformRetirement(homeTail.retirementJournal,
+        { ...s.platformRetirement, observationMs: settings.observationMs }).outcome !== "proved"))) block("Native realm retirement remains unknown/failed");
     const lifetime = nativeProof?.lifetimes.get(`${app}/${profile.key}`);
     if (profile.js && !retirement.length && !e.platformCleanupProof && lifetime?.peer.status !== "verified") block("No native realm-retirement network replay boundary retained for this JS cell");
     if (lifetime?.workers.status !== "verified" && (j.coverage?.workerNetwork !== true || j.coverage?.sharedWorkerOwnership !== true)) block("Native worker-network/ownership coverage unproved; no zero inferred");

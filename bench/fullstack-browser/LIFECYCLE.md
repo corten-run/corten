@@ -19,8 +19,10 @@ the original resource checkpoint. A changed Home target, new network evidence
 or an uncaught page error after the request ledger snapshot leaves the receipt
 absent. Native v2 replay may use it to report an observed target failure, never
 to qualify. Replay matches the original and extended network views against the
-final ledger, checks the original resource and action proofs unchanged, and checks
-the native clocks. The whole live execution-context census must match the original
+final ledger, checks the original resource and action boundaries, and checks the
+native clocks. A late GET may start before the original journal closes and finish
+in the tail. Only matching rows for those proved GETs are separated from the
+original realm-retirement proof. The whole live execution-context census must match the original
 terminal census with no intervening context events. A frame detach after the seal
 must be removal in the existing teardown window, not a swap. Only the extra
 same-origin GET fetches from that Home can explain

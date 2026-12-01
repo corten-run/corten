@@ -109,7 +109,7 @@ export function replayLateHomeTail(e, maxCleanupMs) {
     need(prior.outcome === "reconciled" && originalWorkers.status === "verified"
       && replayPeerApplicability(measured, originalWorkers, prior).applicability === "empty-set",
     "Original observation lacks non-tail network/worker/peer proof");
-    return { network, workers, peer, rows };
+    return { network, workers, peer, rows, retirementJournal: measured };
   } catch (error) {
     // This optional proof cannot turn a malformed or incomplete observation
     // into a target outcome. The original checks and diagnostics still run.

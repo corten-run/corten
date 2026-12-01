@@ -183,7 +183,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       const actual = replacedRealm(before, after);
       need(actual && before.scriptExecutionEnabled === true && after.scriptExecutionEnabled === true, "JS replacement is not a new default realm");
       same(retirement, actual, "JS replacement reports unavailable old scope observations inconsistently");
-      const proof = validatePlatformRetirement(j, { realm: before.realm, retiredAt: at, observationMs });
+      const proof = validatePlatformRetirement(lateHome?.retirementJournal ?? j, { realm: before.realm, retiredAt: at, observationMs });
       const binding = proof.replacement?.binding, commit = proof.replacement?.commit;
       need(proof.outcome === "proved" && binding?.realm === after.realm && after.document?.path === path && commit?.path === path
         && ordered(before.at, at, proof.destruction?.receivedAt, commit.receivedAt, binding.observedAt, after.at, end, b.terminalStartedAt),

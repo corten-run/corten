@@ -24,7 +24,6 @@ function lateHomeBinding(evidence, events) {
     || c.before.realm === c.landingResources.realm || c.after?.realm !== c.landingResources.realm
     || !c.terminalResources || c.landingResources.document?.path !== "/" || c.terminalResources.document?.path !== "/"
     || c.terminalResources.realm !== c.landingResources.realm || c.terminalResources.scope !== c.landingResources.scope
-    || evidence.platformCleanupProof?.outcome !== "proved"
     || !Number.isFinite(c.landingSettledAt) || !(c.landingSettledAt < observed?.boundaries.endedAt)
     || !observed.target?.context || !requests.every((r) => r.completed && !r.failure && !r.captureError)
     || !events.slice(observed.events.length).some(nativeNetworkEvent)) return;
