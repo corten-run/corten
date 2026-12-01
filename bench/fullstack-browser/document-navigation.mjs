@@ -27,11 +27,11 @@ function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop 
 
 // Native (zero-based) call sites of the stable registrations in this exact
 // Corten runtime body. A new body is unknown until its own sites are reviewed.
-const cortenRuntime = "9f3fb77249dfcef18ed8e8f4cdb63b1df5a961398730dcb5e5cac3c67dc9087d";
+const cortenRuntime = "19a43248ac957f76dd079890d9f32fe67960f5422217a9b6d4a1008f0953c22f";
 const cortenSites = Object.entries({
-  document: [2162, 2796, 26170, 32209, 32307, 32368, 37992, 37992],
-  window: [39441, 45037, 45067],
-  navigation: [34177, 37827],
+  document: [2162, 2796, 26170, 32289, 32387, 32448, 38174, 38174],
+  window: [39623, 45219, 45249],
+  navigation: [34257, 38009],
   "document-element": [13610],
 }).flatMap(([target, columns]) => columns.map((column) => JSON.stringify([
   target === "document-element" ? "subscriptions" : "listeners", target, 1, column,
