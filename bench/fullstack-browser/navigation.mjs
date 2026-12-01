@@ -61,6 +61,8 @@ export function nuxtWriteEndpoint(form, request, action) {
   const path = `/api/marketplace/${item}`;
   if (enhancement?.path !== path || enhancement.transport !== "fetch" || enhancement.basis !== nuxtSubmitBasis
     || enhancement.requestFunctionSha256 !== nuxtSubmitCode.request || bindingObservation?.reason !== null
+    || typeof enhancement.endpointSha256 !== "string" || !/^[a-f0-9]{64}$/.test(enhancement.endpointSha256)
+    || enhancement.endpointSha256 !== request?.urlSha256
     || request?.method !== "POST" || request.path !== path || !request.query || typeof request.query !== "object"
     || Array.isArray(request.query) || Object.keys(request.query).length !== 0 || request.transport !== "fetch"
     || request.resource !== "fetch" || request.completed !== true || request.failure !== null || request.captureError !== undefined) return null;

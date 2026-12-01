@@ -577,7 +577,7 @@ recognizes the resource observer's exact wrapper, then follows the application's
 only if its captured form is that same element. It checks that the form and registration
 are still current before accepting the endpoint. Nuxt checks the locked production
 build's callback, submit helper and request chain before resolving its item URL. Both
-capture and replay require the bounded hash trace and a completed POST fetch to that URL;
+capture and replay require the bounded hash trace and a completed POST fetch with the same URL digest;
 a document POST or an endpoint claim alone does not pass a JavaScript write. TanStack's
 mounted React handler still uses its public native server-function URL. Discovery follows
 bounded CDP lexical-scope reads without calling either handler. Receipts retain hashes

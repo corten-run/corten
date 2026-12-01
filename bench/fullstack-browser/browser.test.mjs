@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
 import { readStore, semanticSignature, waitForSemanticChange, observedFrame } from "./journey.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
@@ -309,6 +309,15 @@ test("pinned Nuxt 4.6.4 production form binds before its real fetch and independ
       assert.equal(raced.enhancement, null);
       assert.ok(changedInventory && raced.bindingObservation.trace.length === 2);
       await page.evaluate(() => globalThis.removeCompetitor());
+      await page.evaluate(() => {
+        const mounted = document.querySelector(".marketplace__alert form");
+        const foreign = mounted.cloneNode(true);
+        mounted.replaceWith(foreign);
+        document.body.append(mounted);
+        globalThis.restoreMounted = () => { foreign.replaceWith(mounted); delete globalThis.restoreMounted; };
+      });
+      assert.equal((await read()).enhancement, null, "the old listener is still attached, but not to the current form");
+      await page.evaluate(() => globalThis.restoreMounted());
       const form = await read();
       assert.equal(form.enhancement?.path, path, JSON.stringify(form.bindingObservation));
       assert.deepEqual(posts(), []);
@@ -326,6 +335,9 @@ test("pinned Nuxt 4.6.4 production form binds before its real fetch and independ
       assert.equal(nuxtWriteEndpoint({ ...form, bindingObservation: { ...form.bindingObservation, trace: [] } }, post, action), null);
       assert.equal(nuxtWriteEndpoint(form, { ...post, path: "/api/marketplace/item_2" }, action), null);
       assert.equal(nuxtWriteEndpoint(form, { ...post, resource: "document" }, action), null);
+      for (const url of [`${base}${path}?hidden=fixture`, `http://localhost${path}`]) {
+        assert.equal(nuxtWriteEndpoint(form, { ...post, urlSha256: createHash("sha256").update(url).digest("hex") }, action), null);
+      }
       assert.deepEqual((await readStore(base, { path: "/api/alerts" }, context.request)).alerts,
         [{ item_id: "item_1", email: "browser@example.test", target_minor: 125 }]);
     } finally {
