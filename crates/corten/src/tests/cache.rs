@@ -5900,7 +5900,7 @@ async fn corten_dev_says_a_held_and_a_sent_body_each_once_for_a_route() {
 /// What `corten dev` says of a body it read as it was sent and that read whole.
 #[cfg(feature = "log")]
 const KEPT_IF_READ: &str =
-    "is Public, and a release build would keep its answer for 60 s while its store has room if it reads the body whole within the route's deadline";
+    "is Public, and a release build would keep its answer for 60 s while its store has room if it reads the body whole within the route's deadline and no write invalidates it before it is stored";
 
 /// What `corten dev` says of a body that failed as it read it.
 #[cfg(feature = "log")]
