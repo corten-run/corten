@@ -781,6 +781,55 @@ test("a normal Home fetch after the native cutoff is retained only as tail evide
     assert.equal(saved.outcome, "blocked");
     assert.equal(cell.qualificationPassed, false);
 
+    // Test the reusable transport/census seam, not a saved or qualified view.
+    // Move neither the producer's cutoff nor its original resource checkpoint.
+    const throughAnchor = {
+      ...journal, boundaries: { ...journal.boundaries, endedAt: sealedAt },
+      events: [...journal.events.filter((r) => !(
+        r.event === "native-clock-sample" && r.phase === "terminal-native-clock"
+        || r.event === "Target.getTargets" && r.phase === "terminal")),
+      { ...tailClock, phase: "terminal-native-clock" }, { ...tailTargets, phase: "terminal" }].sort((a, b) => a.receivedAt - b.receivedAt),
+    };
+    const view = { ...e, platformLifecycle: throughAnchor };
+    const matched = reconcileNativeNetwork(view, false);
+    assert.equal(matched.outcome, "reconciled", matched.reasons.join("; "));
+    assert.equal(matched.requests.length, e.requestLedger.length);
+    const tailWorkers = replayWorkerAbsence(throughAnchor);
+    assert.equal(tailWorkers.status, "verified", tailWorkers.blocked.join("; "));
+    const tailPeer = replayPeerApplicability(throughAnchor, tailWorkers, matched);
+    assert.equal(tailPeer.status, "verified", tailPeer.blocked.join("; "));
+    assert.equal(tailPeer.applicability, "empty-set");
+    assert.ok(c.terminalResources.at < sealedAt, "The actual terminal checkpoint was not taken at the tail seal");
+    const strict = replayJSReplacement(view, profile, settings);
+    assert.equal(strict.outcome, "unknown");
+    assert.equal(strict.reason, "JS cleanup landing/terminal observation is unbounded");
+
+    const withEvents = (filter) => ({ ...throughAnchor, events: throughAnchor.events.filter(filter) });
+    const without = (filter) => ({ ...view, platformLifecycle: withEvents((r) => !filter(r)) });
+    const tailBody = (r) => r.event === "native-response-body" && r.request === outside.dispatch.request;
+    assert.equal(reconcileNativeNetwork(without(tailBody), false).outcome, "unknown");
+    assert.equal(reconcileNativeNetwork(without((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock"), false).outcome, "unknown");
+    assert.equal(replayWorkerAbsence(withEvents((r) => r.event !== "Target.getTargets" || r.phase !== "terminal")).status, "blocked");
+    assert.equal(reconcileNativeNetwork({ ...view, requestLedger: e.requestLedger.filter((r) => r.urlSha256 !== outside.dispatch.urlSha256) }, false).outcome, "unknown");
+    const staleCensus = structuredClone(throughAnchor);
+    const census = staleCensus.events.find((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+    census.targets.find((r) => r.target === original.target.target).context = "other-loopback-context";
+    assert.equal(replayWorkerAbsence(staleCensus).status, "blocked");
+    const pastAnchor = structuredClone(view);
+    const pastTerminal = pastAnchor.platformLifecycle.events.find((r) => r.event === "Network.loadingFinished" && r.request === outside.dispatch.request);
+    pastTerminal.receivedAt = sealedAt + 1;
+    pastAnchor.platformLifecycle.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    assert.equal(reconcileNativeNetwork(pastAnchor, false).outcome, "unknown");
+
+    // Conservation is not authorization: even a coherently paired write is
+    // outside a future GET-only disposition. This mutates no real requests.
+    const write = structuredClone(view);
+    for (const r of write.platformLifecycle.events)
+      if (tailBody(r) || r.event === "Network.requestWillBeSent" && r.request === outside.dispatch.request) r.method = "POST";
+    write.requestLedger.find((r) => r.urlSha256 === outside.dispatch.urlSha256).method = "POST";
+    assert.equal(reconcileNativeNetwork(write, false).outcome, "reconciled");
+    assert.equal(replayJSReplacement(write, profile, settings).outcome, "unknown");
+
     // The separately observed phases are not accepted as part of a historical
     // journal, even if they arrive in order and precede context closure.
     e.harnessClosedLifecycle = { ...closed,
