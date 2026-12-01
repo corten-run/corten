@@ -176,9 +176,9 @@ binds each replacement to its native document request, matched context destructi
 replacement loader, and terminal unique-context probe. It uses strict JS request
 reconciliation, not the no-JS parser or disabled-preload exceptions.
 
-An initial document listener can use the existing connected-element identity for a target
-in one native ShadowRoot when its connected host is in the same light document outside
-Marketplace articles and tracked article scopes. The observer checks the exact original
+An initial document listener can use the existing connected-element identity when its
+target is a direct child of one native ShadowRoot and its connected host is a direct
+child of the light document's standard `<html>` element. The observer checks the exact original
 target, root and host at each checkpoint. A nested root, a missing or disconnected target
 or host, or movement to a different root or between light and shadow trees does not carry
 that identity. Live landing counts still have to be empty; the identity is not a cleanup
