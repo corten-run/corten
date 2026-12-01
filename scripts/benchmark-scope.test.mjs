@@ -512,6 +512,31 @@ test("linked installs leave the bench lock and repository inputs in scope", asyn
   assert.deepEqual((await localImports(["entry.mjs"], cwd)).sort(), ["bench/package-lock.json", "entry.mjs", "node_modules-helper.mjs"]);
 });
 
+test("Browser DOM verifier changes retain their Next.js parity consumer without rebuilding other peers", () => {
+  const verifier = "bench/fullstack-browser/native-browser-dom.mjs";
+  const browserOnly = ["bench/fullstack-browser/native-responses.test.mjs", "bench/fullstack-browser/README.md"];
+  assert.deepEqual(selectScope(allApps, [verifier]), { apps: ["corten", "nextjs"], json: true });
+  for (const path of browserOnly) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: ["corten"], json: true }, path);
+  }
+  for (const path of [verifier, ...browserOnly]) {
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  const laravel = [
+    "bench/fullstack/apps/laravel/composer.lock", "bench/live/apps/laravel/composer.lock",
+    "bench/fullstack/README.md", "bench/fullstack/server-refresh.md", verifier, ...browserOnly,
+  ];
+  assert.equal(allApps.filter(app => ["corten", "nextjs", "laravel"].includes(app)).length, 3);
+  const expected = { apps: allApps.filter(app => ["corten", "nextjs", "laravel"].includes(app)), json: true };
+  for (const paths of [laravel, laravel.toReversed()]) {
+    assert.deepEqual(selectScope(allApps, paths), expected);
+    for (const shared of [`${verifier}.bak`, "bench/fullstack-browser/native-responses.mjs", "bench/fullstack-browser/run.mjs"]) {
+      assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+    }
+  }
+});
+
 test("every local module used by the Catalog harness starts the harness", async () => {
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {
     // Playwright's image takes its tag from package.json, which is shared tooling.
