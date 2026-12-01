@@ -2496,8 +2496,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   const form = source instanceof HTMLButtonElement || source instanceof HTMLInputElement ? source.form : null;
   const busy = again ? [] : [document.querySelector("main"), form ?? source, form && source];
   for (const el of busy) if (el) busyBy.set(el, mine), formCall(el, "setAttribute", "aria-busy", "true");
-  // Cleared when the visit ends, or at once when it is abandoned: a prefetched answer it awaits
-  // is not cancelled with it.
+  // Cleared when the visit ends, or at once when it is abandoned.
   const idle = () => {
     for (const el of busy) if (el && busyBy.get(el) === mine) formCall(el, "removeAttribute", "aria-busy");
   };

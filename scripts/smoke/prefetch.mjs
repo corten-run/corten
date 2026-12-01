@@ -43,11 +43,14 @@ export async function abandonedPrefetch(browser, before = true) {
     });
     const isPrefetch = (/** @type {import("@playwright/test").Request} */ request) =>
       request.url() === abandoned && request.headers()["purpose"] === "prefetch";
+    let requests = 0;
+    page.on("request", (request) => { if (request.url() === abandoned) requests++; });
     await Promise.all([
       page.waitForRequest(isPrefetch, { timeout: 5000 }),
       page.hover("#superseded-prefetch"),
     ]);
-    const aborted = page.waitForEvent("requestfailed", { predicate: isPrefetch, timeout: 5000 }).then(() => true, () => false);
+    let canceled = false;
+    const aborted = page.waitForEvent("requestfailed", { predicate: isPrefetch, timeout: 5000 }).then(() => (canceled = true), () => false);
     const requested = before ? page.waitForRequest(replacementUrl, { timeout: 5000 }) : undefined;
     const navigate = (path) => page.evaluate((path) => {
       const { committed, finished } = window.navigation.navigate(path);
@@ -55,17 +58,19 @@ export async function abandonedPrefetch(browser, before = true) {
       finished.catch(() => {});
     }, path);
     await navigate("/news?superseded-prefetch");
+    let reused = true;
     if (!before) {
       await page.locator("main[aria-busy=true]").waitFor({ timeout: 5000 });
+      reused = requests === 1 && !canceled;
       await navigate("/news?replaced-prefetch");
     }
     await requested;
-    const canceled = await aborted;
+    const canceledByVisit = await aborted;
     const busy = !before || (await page.locator("main").getAttribute("aria-busy")) === "true";
     replacement.resolve();
     await page.waitForURL(replacementUrl, { timeout: 5000 });
     await page.locator("main:not([aria-busy])").waitFor({ timeout: 5000 });
-    check(name, canceled && busy && await page.evaluate(() => performance.timeOrigin) === originalDocument);
+    check(name, reused && canceledByVisit && busy && await page.evaluate(() => performance.timeOrigin) === originalDocument);
   } finally {
     held.resolve();
     replacement.resolve();
