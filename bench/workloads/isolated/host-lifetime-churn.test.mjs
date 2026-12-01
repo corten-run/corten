@@ -889,6 +889,63 @@ test("non-process ENOENT is not retried as process churn", async (t) => {
   await f.tick(); assert.equal(reads, 1); assert.equal((await f.finish()).status, "blocked");
 });
 
+test("an inconsistent memory pair rereads only peak in the same census", async (t) => {
+  const f = await fixture(t), prefix = `/sys/fs/cgroup${f.scope}/`;
+  const trace = () => f.reads.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
+  f.reads.length = 0; f.clock += 100; await f.tick();
+  const normal = trace();
+  assert.deepEqual(normal, ["cgroup.procs", "cgroup.events", "cpu.stat", "cpu.max", "cpuset.cpus.effective",
+    "memory.current", "memory.peak", "memory.max", "memory.events", "cgroup.procs"]);
+  let peaks = 0;
+  f.override = (path) => { if (path === prefix + "memory.peak") return ++peaks === 1 ? "9\n" : "20\n"; };
+  f.reads.length = 0; f.clock += 100; await f.tick();
+  const files = f.samples().at(-1).groups[0].files;
+  assert.equal(peaks, 2);
+  assert.deepEqual(trace(), [...normal.slice(0, -1), "memory.peak", normal.at(-1)]);
+  assert.equal(files["memory.current"], "10\n");
+  assert.equal(files["memory.peak"], "20\n");
+  assert.equal((await f.finish()).status, "verified");
+});
+
+for (const failure of ["still low", "missing", "malformed", "replaced before", "replaced during", "vanished", "expired before", "expired during"]) {
+  test(`a memory peak reread refuses when ${failure}`, async (t) => {
+    const f = await fixture(t), group = `/sys/fs/cgroup${f.scope}`, samples = f.samples().length;
+    let peaks = 0, inode = 1;
+    f.cgroupStat = (path, options, actual) => {
+      if (path !== group) return;
+      if (inode === 0) {
+        if (options?.throwIfNoEntry === false) return null;
+        throw Object.assign(missing(), { path: actual });
+      }
+      return { isSymbolicLink: () => false, isDirectory: () => true, dev: 1, ino: inode };
+    };
+    f.override = (path) => {
+      if (path !== group + "/memory.peak") return;
+      if (++peaks === 1) {
+        if (failure === "replaced before") inode++;
+        if (failure === "expired before") f.clock += 1000;
+        return "9\n";
+      }
+      if (failure === "missing") throw missing();
+      if (failure === "replaced during") inode++;
+      if (failure === "vanished") inode = 0;
+      if (failure === "expired during") {
+        // Advance only the monotonic clock so wall-clock continuity cannot mask a missing post-read check.
+        f.clock += 1000; f.wallOffset -= 1000;
+      }
+      return failure === "malformed" ? "not a count\n" : failure === "still low" ? "8\n" : "20\n";
+    };
+    await f.tick();
+    assert.equal(f.samples().length, samples);
+    assert.equal(peaks, ["replaced before", "expired before"].includes(failure) ? 1 : 2);
+    inode = 1;
+    assert.equal((await f.finish()).status, "blocked");
+    assert.equal(f.terminal.observerFailures.count, 1);
+    assert.equal(f.terminal.observerFailures.first.operation, "cgroup-read");
+    if (failure === "vanished") assert.equal(f.terminal.observerFailures.first.code, "ERR_ASSERTION");
+  });
+}
+
 test("backward wall-clock movement cannot renew a retry deadline", async (t) => {
   const f = await fixture(t); let reads = 0;
   f.override = (path) => {
