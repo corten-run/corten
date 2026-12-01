@@ -9,6 +9,10 @@ item, email and localized target. Invalid fields, missing items and cross-site
 requests do not append. The original localized messages remain the form result.
 Astro's ClientRouter enhances the ordinary POST form. It is not opted out with data-astro-reload.
 
+A missing Marketplace item on an HTML GET renders a native not-found heading
+with status `404`, even without JavaScript. Missing-item POST and JSON API
+responses are unchanged.
+
 Targets are ungrouped locale-decimal inputs. Fractional cents round half away
 from zero using decimal digits, not binary-float dollar arithmetic. The rounded
 minor amount must be positive and a safe integer; the native Intl confirmation
@@ -58,8 +62,11 @@ Against the built native server with synthetic marketplace records, set
 The browser test uses the repository's Playwright development dependency and
 Chromium. It exercises all three locales with and without JavaScript, requires a
 non-document POST in enhanced mode, and reads back through
-`context.request.get` using the browser context's own cookie jar. HTTP checks
-also cover rejected writes, multiple clients and concurrent accepted requests.
+`context.request.get` using the browser context's own cookie jar. It also checks
+the missing-item page with JavaScript disabled. HTTP checks cover rejected
+writes, multiple clients and concurrent accepted requests; `node --test
+marketplace-http.test.mjs` checks the missing-item response with both fixture
+and HTTP record sources.
 These are functional checks, not throughput measurements.
 
 Astro's allowedDomains explicitly admits loopback deployment hosts. Its native

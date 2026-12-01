@@ -37,14 +37,27 @@ async function browserDOMFixture(t) {
   t.after(async () => { try { await browser?.close(); } finally { await new Promise((done) => server.close(done)); } });
   browser = await chromium.launch({ headless: true });
   const contextId = randomUUID(), context = await browser.newContext(); await context.addInitScript(installResourceObserver); const page = await context.newPage();
-  await page.route("**/*", (route) => route.request().resourceType() === "document" ? route.continue() : route.abort());
-  return { page, setBody(value) { body = value; }, async read(path = "/marketplace/en-US/item_2") {
-    const response = await page.goto(`http://127.0.0.1:${server.address().port}${path}`), bytes = await response.body();
-    const identity = { context: contextId, case: caseKey, action: `${caseKey}-0`,
-      scope: await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope),
+  const restrictNetwork = (target) => target.route("**/*", (route) => route.request().resourceType() === "document" ? route.continue() : route.abort());
+  await restrictNetwork(page);
+  const initialPath = "/marketplace/en-US/item_2";
+  async function read(target, id, path, inert = false) {
+    const response = await target.goto(`http://127.0.0.1:${server.address().port}${path}`), bytes = await response.body();
+    if (inert) await target.evaluate(installResourceObserver);
+    const identity = { context: id, case: caseKey, action: `${caseKey}-0`,
+      scope: await target.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope),
       originatingResponse: { requestId: randomUUID(), sha256: sha256(bytes) } };
-    return { identity, observation: await collectBrowserDOM(page, identity), response };
-  } };
+    return { identity, observation: await collectBrowserDOM(target, identity), response };
+  }
+  return {
+    page, setBody(value) { body = value; }, read: (path = initialPath) => read(page, contextId, path),
+    async readInert() {
+      const parser = await browser.newContext({ javaScriptEnabled: false });
+      try {
+        const target = await parser.newPage(); await restrictNetwork(target);
+        return (await read(target, randomUUID(), initialPath, true)).observation;
+      } finally { await parser.close(); }
+    },
+  };
 }
 test("actual strict page/Alice observations replay installed snapshot and preserve mixed API behavior", async (t) => {
   const f = await browserDOMFixture(t);
@@ -342,6 +355,38 @@ function sealedBrowserDOM(t, observation) {
   const ref = store.record("dom", retainBrowserDOMProjection(store, observation, expected)); store.seal();
   const reader = openEvidence(root), result = replayResponse(reader, reader.json(ref), expected); reader.finish(); return result;
 }
+
+const nativeTextNodes = (observation) => observation.boundaryObservation.commands
+  .flatMap((command) => command.nodes ?? []).filter((node) => node.nodeType === 3).length;
+
+test("native boundary preserves a static whitespace-only text child", async (t) => {
+  const f = await browserDOMFixture(t), body = referenceHtml(records().item_2, "en-US");
+  const withChild = (text) => body.replace("</body>", `<div>${text}</div></body>`);
+  f.setBody(withChild(""));
+  const baseline = (await f.read()).observation, expectedPage = sealedBrowserDOM(t, baseline).page;
+  f.setBody(withChild(" "));
+  for (const mode of ["live", "inert"]) await t.test(mode, async (t) => {
+    const observation = mode === "live" ? (await f.read()).observation : await f.readInert();
+    assert.equal(observation.failure, null);
+    assert.deepEqual(sealedBrowserDOM(t, observation).page, expectedPage);
+    assert.equal(nativeTextNodes(observation), nativeTextNodes(baseline) + 1);
+  });
+});
+
+test("native boundary preserves an empty text child created only by live script", async (t) => {
+  const f = await browserDOMFixture(t), body = referenceHtml(records().item_2, "en-US");
+  f.setBody(body.replace("</body>", '<div id="empty-text-host"></div><script>document.getElementById("empty-text-host").append(document.createTextNode(""))</script></body>'));
+  const inert = await f.readInert();
+  assert.equal(inert.failure, null);
+  const inertPage = sealedBrowserDOM(t, inert).page;
+  const { observation } = await f.read();
+  assert.deepEqual(await f.page.locator("#empty-text-host").evaluate((host) =>
+    Array.from(host.childNodes, (node) => ({ type: node.nodeType, length: node.length }))), [{ type: 3, length: 0 }]);
+  assert.equal(observation.originatingResponse.sha256, inert.originatingResponse.sha256);
+  assert.equal(observation.failure, null);
+  assert.deepEqual(sealedBrowserDOM(t, observation).page, inertPage);
+  assert.equal(nativeTextNodes(observation), nativeTextNodes(inert) + 1);
+});
 
 function interceptDOMSession(page, hook) {
   const context = page.context(), original = context.newCDPSession;
