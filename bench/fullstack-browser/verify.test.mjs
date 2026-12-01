@@ -676,6 +676,13 @@ test("an exact aborted old-loader Home Fetch remains a measured Corten failure",
     delayed.platformLifecycle.events.find((r) => r.event === "Network.requestWillBeSent" && r.request === old[0].dispatch.request).at = beforeClick;
     assert.equal(reconcileNativeNetwork(delayed, false).outcome, "reconciled");
     assert.match(replayJSReplacement(delayed, profile, settings, { observedLandingCancellation: true }).reason, /one exact retired Corten Home/i);
+    const lateTime = structuredClone(e);
+    const terminal = lateTime.platformLifecycle.events.find((r) => r.event === "Network.loadingFailed"
+      && r.request === old[0].dispatch.request);
+    terminal.receivedAt = lateTime.platformLifecycle.events[lateTime.platformLifecycle.events.indexOf(terminal) - 1].receivedAt;
+    const high = Math.min(...clocks.map((r) => r.at - r.startedAt / 1000));
+    terminal.at = Math.max(terminal.at, terminal.receivedAt / 1000 + high + 0.000001);
+    assert.equal(replayJSReplacement(lateTime, profile, settings, { observedLandingCancellation: true }).outcome, "unknown");
     const { f } = savedDocumentFixture(t, cell, app, profile);
     const folder = mkdtempSync(join(tmpdir(), "browser-old-home-control-"));
     t.after(() => { assert.equal(dirname(resolve(folder)), resolve(tmpdir())); rmSync(folder, { recursive: true, force: true }); });

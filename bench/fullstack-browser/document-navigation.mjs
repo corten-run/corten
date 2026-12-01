@@ -14,12 +14,14 @@ const sameScope = (a, b) => a?.realm === b?.realm && a?.scope === b?.scope;
 
 export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
 
-function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop }, old, destroyedAt, start, nativeStart, landing) {
+function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop }, old, destroyedAt, start, offsetHigh, landing) {
+  const nativeStart = start / 1000 + offsetHigh;
   return old && d.frame === old.frame && d.loader === old.loader && d.type === "Fetch" && d.method === "GET" && d.path === "/"
     && d.urlSha256 === landing.urlSha256 && d.at >= nativeStart && r?.timing?.requestTime >= nativeStart
     && d.sameDocumentOrigin === true && d.initiator?.type === "script" && d.redirectStatus === null && hop === 0 && body === null
     && r?.status === 200 && t?.event === "Network.loadingFailed" && t.errorText === "net::ERR_ABORTED"
     && t.canceled === true && t.blockedReason === null
+    && [d, r, t].every((row) => row.at <= row.receivedAt / 1000 + offsetHigh)
     && ordered(start, d.receivedAt, r.receivedAt, t.receivedAt, destroyedAt);
 }
 
@@ -270,7 +272,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         const offsetLow = Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000));
         need(clocks.length === 2 && offsetLow <= offsetHigh, "Retired Corten Home cancellation lacks a common native clock");
         const candidates = native.filter((r) =>
-          canceledHomeRequest(r, proof.binding, proof.destruction.receivedAt, at, at / 1000 + offsetHigh, final.dispatch));
+          canceledHomeRequest(r, proof.binding, proof.destruction.receivedAt, at, offsetHigh, final.dispatch));
         need(candidates.length === 1, "One exact retired Corten Home cancellation is required");
         [canceled] = candidates;
         const semantic = requests.filter((r) => isDeepStrictEqual(semanticRequestKey(r), canceled.phaseKey));
