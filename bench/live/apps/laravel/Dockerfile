@@ -1,5 +1,6 @@
-FROM dunglas/frankenphp:1-php8.5-trixie@sha256:667c5fffd348d9c3c260803d75956f1d9aace7e4b7331d8893de6f101d7e0e57 AS tools
-RUN install-php-extensions pcntl intl zip opcache uv >/dev/null \
+FROM dunglas/frankenphp:1.14.0-php8.6-trixie@sha256:36b5ff13ee2be31da01b095c2bdcd348040aed1b638148f4ca1ca97ff1ab927b AS tools
+# This FrankenPHP base omits mbstring; the Laravel lock requires it.
+RUN install-php-extensions mbstring pcntl intl zip opcache uv >/dev/null \
   && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 COPY --from=composer:2.11.2@sha256:5bcb28b8d0edc4091125f8218f9d088f998bdfc843f8fbb9a4beb4dcd8625684 /usr/bin/composer /usr/bin/composer
 
