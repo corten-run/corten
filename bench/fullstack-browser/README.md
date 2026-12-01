@@ -66,6 +66,11 @@ node bench/fullstack-browser/run.mjs w3 --build --out bench/fullstack-browser/wo
 Apparatus cleanup fixtures await their real cleanup response body before retiring the root;
 retirement is not a network-idle promise. The observer takes a fresh resource snapshot after
 observing detachment, and still rejects an unowned in-flight request at that boundary.
+A replacement document can commit before its HTML root exists. Cleanup reattempts that
+resource snapshot only for the expected landing document and within the original deadline.
+If the first snapshot of a script-disabled replacement has no scope, cleanup samples the
+same landing document once at load, still within that deadline. An unavailable root or scope,
+a changed document or another evaluation fault is not a zero count.
 The ledger apparatus test retains full failed cleanup snapshots in `work/diagnostics/`.
 
 The explicit development round is `wN`; official/nightly rounds are not accepted. Every
@@ -367,9 +372,10 @@ tags without interpreting saved paths as code. Recorded external paths are never
 
 Replay checks all ten candidates, all 24 current profiles and all ten native capture files,
 canonical producer JSON, fixture/plan/settings/options, dirty and image/build provenance,
-raw-case/capture hashes and manifest correspondence. It re-derives native DOM/request,
-resource retirement, no-JS/platform lifecycle and final browser/upstream conservation using
-the current proof functions and unchanged strict oracle. Stored derived summaries must
+raw-case/capture hashes and manifest correspondence. Native replay reuses the validated
+canonical summary and keeps each sealed cell record bound to its exact manifest root.
+It re-derives native DOM/request, resource retirement, no-JS/platform lifecycle and final
+browser/upstream conservation using the current proof functions and unchanged strict oracle. Stored derived summaries must
 match exactly. Independent SSR parser status, response hash and public path/query must
 agree with an unambiguous native browser document response. Missing receipts or ambiguous
 document identities remain blocked; malformed fields and conflicting receipts are invalid.
