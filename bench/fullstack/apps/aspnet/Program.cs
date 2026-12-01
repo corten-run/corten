@@ -59,6 +59,8 @@ builder.Services.AddHttpClient<ItemSource>(Client)
 builder.Services.AddSingleton<ItemSource>();
 builder.Services.AddHttpClient<CatalogSource>(Client)
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionIdleTimeout = upstreamIdle });
+builder.Services.AddHttpClient(CatalogSource.JsonClient, Client)
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, MaxResponseDrainSize = 0, PooledConnectionIdleTimeout = upstreamIdle });
 builder.Services.AddSingleton<CatalogSource>();
 builder.Services.AddHttpClient<MarketplaceSource>(c =>
     {
@@ -170,9 +172,10 @@ app.MapRazorPages().WithStaticAssets();
 // HEAD, as Corten's get routes (Kestrel leaves out HEAD's body).
 string[] get = matched ? ["GET", "HEAD"] : ["GET"];
 app.MapMethods("/api/items/{id}", get, async (string id, ItemSource items) => await items.Get(id) is { } item ? Results.Ok(item) : Results.NotFound());
-app.MapMethods("/api/catalog/{id}", ["GET", "HEAD"], async (string id, CatalogSource catalog) => await catalog.Get(id) is { } record ? Results.Ok(record) : Results.NotFound());
+app.MapMethods("/api/catalog/{id}", ["GET", "HEAD"], async (string id, CatalogSource catalog, CancellationToken cancellationToken) =>
+    await catalog.GetJson(id, cancellationToken) is { } record ? Results.Ok(record) : Results.NotFound());
 app.MapMethods("/api/marketplace/{id}", ["GET", "HEAD"], async (string id, MarketplaceSource source, HttpRequest request, CancellationToken cancellationToken) =>
-    await source.Get(id, cancellationToken, request.Headers["traceparent"].ToString()) is { } record ? Results.Ok(record) : Results.NotFound())
+    await source.GetJson(id, cancellationToken, request.Headers["traceparent"].ToString()) is { } record ? Results.Ok(record) : Results.NotFound())
     .WithRequestTimeout(TimeSpan.FromSeconds(10));
 app.MapGet("/api/alerts", (HttpContext context, AlertStore alerts) =>
 {
