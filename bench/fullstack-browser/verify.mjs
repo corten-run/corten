@@ -631,8 +631,9 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     && retainedCleanupFailure(e, e.steps.at(-1), profile, records, nativeProof.domObservers);
   const homeTail = nativeProof?.allowObservedCleanupFailure === true && profile.js && cell.outcome === "unsupported"
     && cell.qualificationPassed === false && jsNavigation?.outcome === "unknown" && e.functionalChecksPassed === true
-    && e.domChecksPassed === true && !e.failures.length && nativeProof.lateHomes?.get(`${app}/${profile.key}`);
-  const home = homeTail && replayJSReplacement(e, profile, settings, { lateHome: homeTail });
+    && e.domChecksPassed === true && !e.failures.length && nativeProof.lateHomes?.has(`${app}/${profile.key}`)
+    && replayLateHomeTail(e, settings.maxCleanupMs);
+  const home = homeTail?.network && replayJSReplacement(e, profile, settings, { lateHome: homeTail });
   const lateFailure = home?.outcome === "proved" && home.cleanup;
   if (lateFailure) {
     provedActions = home;
@@ -1073,7 +1074,7 @@ async function validateNativeV2(input) {
     const contextsComplete = validateContextReceipts(n.contexts, n.browserTerminal, execution);
     if (!contextsComplete) block("native-context-terminal-incomplete");
     const proof = { files, summary, manifest: reader.manifest, sources, tools, targets, execution, readCell, readbacks: true, responses: true,
-      lifetimes: new Map(), lateHomes: new Map(), prerequisites: new Map() };
+      lifetimes: new Map(), lateHomes: new Set(), prerequisites: new Map() };
     const contextIds = new Set(), readIds = new Set(), domObservers = new Set();
     proof.domObservers = domObservers;
     for (const app of candidates) for (const saved of summary.cells[app]) {
@@ -1100,7 +1101,8 @@ async function validateNativeV2(input) {
         && Number.isSafeInteger(tail.eventCount) && e.harnessClosedLifecycle?.events?.slice(tail.eventCount).every((r) =>
           context.closeStartedAt <= epoch(r.receivedAt) + 1 && epoch(r.receivedAt) <= windows[0].endedAt + 1)
         && replayLateHomeTail(e, settings.maxCleanupMs);
-      if (lateHome?.network) proof.lateHomes.set(key, lateHome);
+      // Keep the cell-local replay bounded: the second pass reopens the same sealed cell.
+      if (lateHome?.network) proof.lateHomes.add(key);
       const network = lateHome?.network ?? reconcileNativeNetwork(e);
       const workers = lateHome?.workers ?? replayWorkerAbsence(j), peer = lateHome?.peer ?? replayPeerApplicability(j, workers, network);
       proof.lifetimes.set(key, { workers, peer });

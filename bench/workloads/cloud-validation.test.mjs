@@ -365,12 +365,13 @@ test("semver snapshot pins same-read library bytes before actual worker executio
 
 test("only named replay dependencies extend the worker source budget", { timeout: 15000 }, async (t) => {
   const paths = validationPaths.filter((path) => path === "bench/catalog/cgroup.mjs" || path === "bench/typescript.mjs" || path === "bench/fullstack/edge.mjs"
-    || path === "bench/fullstack-browser/document-navigation.mjs"
+    || path === "bench/fullstack-browser/document-navigation.mjs" || path === "bench/fullstack-browser/late-home.mjs"
     || path === "bench/json-api/load-resource-proof.mjs" || path === "bench/json-api/placement.mjs"
     || path === "bench/workloads/isolated/native-roles.mjs" || /^bench\/hardening\/(?:bounded-requests\.mjs$|dependency-recovery-)/.test(path));
   assert.deepEqual(paths, [
     "bench/catalog/cgroup.mjs",
     "bench/fullstack-browser/document-navigation.mjs",
+    "bench/fullstack-browser/late-home.mjs",
     "bench/fullstack/edge.mjs",
     "bench/hardening/bounded-requests.mjs",
     "bench/hardening/dependency-recovery-capture.mjs",
@@ -385,10 +386,10 @@ test("only named replay dependencies extend the worker source budget", { timeout
   const task = validationTask(h.input, { snapshot, WorkerClass: class extends Worker {
     constructor(entry, options) {
       // Inject below the exact parent manifest check to exercise the worker's own bound. The
-      // fixture never imports the JSON proof, so only its named slot, not a generic extra
+      // fixture never imports the Browser proof, so only its named slot, not a generic extra
       // one, keeps an unused path in its place from fitting.
       options.workerData.sources = options.workerData.sources.map((row) =>
-        row.path === "bench/json-api/load-resource-proof.mjs" ? { ...row, path: "bench/hardening/unlisted-control.mjs" } : row);
+        row.path === "bench/fullstack-browser/late-home.mjs" ? { ...row, path: "bench/hardening/unlisted-control.mjs" } : row);
       super(entry, options);
     }
   } });
@@ -666,27 +667,45 @@ test("unchanged native campaign API evaluates captured real sources and rejects 
   });
 });
 
-test("browser saved replay imports only the committed document-navigation helper in the sealed worker", { timeout: 15000 }, async (t) => {
-  const path = "bench/fullstack-browser/document-navigation.mjs";
-  const h = await fakeNative(t, `import {validateSaved} from "../../fullstack-browser/verify.mjs";
+const lateHomePath = "bench/fullstack-browser/late-home.mjs";
+const browserReplay = `import {validateSaved} from "../../fullstack-browser/verify.mjs";
     export async function validateCampaign(input) {
       const r = await validateSaved(input);
       return { outcome: r.outcome, diagnostics: r.invalid.length };
-    }`, { realGraph: true });
+    }`;
+test("browser saved replay imports only committed helpers in the sealed worker", { timeout: 30000 }, async (t) => {
+  assert.equal(validationPaths.filter((path) => path === lateHomePath).length, 1);
+  const h = await fakeNative(t, browserReplay, { realGraph: true });
   const snapshot = captureFixture(h.input.commit, { root: h.repo });
-  const marker = join(h.input.folder, "unapproved-browser-navigation");
-  writeFileSync(join(h.repo, path), `import {writeFileSync} from "node:fs";
-    writeFileSync(${JSON.stringify(marker)}, "unapproved"); export function replayDocumentNavigation() {} export function cleanupObserved() {}`);
-  const good = await h.inspect(h.input);
-  assert.deepEqual(good, { outcome: "invalid", diagnostics: 1 });
-  const task = validationTask(h.input, { snapshot, WorkerClass: class extends Worker {
-    constructor(entry, options) {
-      options.workerData.sources = options.workerData.sources.filter((row) => row.path !== path);
-      super(entry, options);
-    }
-  } });
-  await assert.rejects(task.result, /validation unavailable/);
+  const paths = ["bench/fullstack-browser/document-navigation.mjs", lateHomePath];
+  const marker = join(h.input.folder, "unapproved-browser-helper");
+  for (const path of paths) {
+    const row = snapshot.sources.find((r) => r.path === path);
+    assert.equal(row.source, readFileSync(join(checkout, path), "utf8").replaceAll("\r\n", "\n"));
+    assert.equal(row.sha256, createHash("sha256").update(row.source).digest("hex"));
+    writeFileSync(join(h.repo, path), `import {writeFileSync} from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "unapproved");`);
+  }
+  assert.deepEqual(await h.inspect(h.input), { outcome: "invalid", diagnostics: 1 });
+  for (const path of paths) {
+    const task = validationTask(h.input, { snapshot, WorkerClass: class extends Worker {
+      constructor(entry, options) {
+        options.workerData.sources = options.workerData.sources.filter((row) => row.path !== path);
+        super(entry, options);
+      }
+    } });
+    await assert.rejects(task.result, /validation unavailable/);
+  }
   assert.equal(existsSync(marker), false);
+});
+
+test("older Browser replay uses its own measured closure without the late Home module", { timeout: 15000 }, async (t) => {
+  // An older entry imports document navigation, but neither imports nor lists the new dependency.
+  const h = await fakeNative(t, `import {replayDocumentNavigation} from "../../fullstack-browser/document-navigation.mjs";
+    export function validateCampaign() { return { navigation: typeof replayDocumentNavigation }; }`,
+  { realGraph: true, omit: [lateHomePath] });
+  assert.throws(() => captureFixture(h.input.commit, { root: h.repo }), /validation unavailable/);
+  assert.equal(existsSync(join(h.repo, lateHomePath)), false);
+  assert.deepEqual(await h.inspect(h.input), { navigation: "function" });
 });
 
 test("native replay uses captured observer writer bytes rather than a replaced checkout module", { timeout: 15000 }, async (t) => {

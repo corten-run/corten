@@ -43,6 +43,7 @@ export const validationPaths = Object.freeze([
   "bench/fullstack-browser/contract.mjs",
   "bench/fullstack-browser/document-navigation.mjs",
   "bench/fullstack-browser/json-records.mjs",
+  "bench/fullstack-browser/late-home.mjs",
   "bench/fullstack-browser/ledger.mjs",
   "bench/fullstack-browser/lifecycle.mjs",
   "bench/fullstack-browser/native-browser-dom.mjs",
