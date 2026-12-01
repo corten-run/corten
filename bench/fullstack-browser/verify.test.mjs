@@ -785,9 +785,10 @@ test("late Home failure uses exact Corten action resource proof without hiding e
         sample.unattributedDetails.push({ kind: "timers", documentTarget: [9001, 9002, "one-shot-clock"] });
       }, /contradictory registration details/],
       [(sample, cleanup) => { sample.observer = cleanup.before.observer; }, /distinct first live resource checkpoint/],
+      [(sample, _cleanup, evidence) => { sample.observer = evidence.steps.at(-1).resources.observer; }, /distinct first live resource checkpoint/],
     ]) {
       const changed = structuredClone(cell);
-      corrupt(changed.evidence.nativeCleanup.after, changed.evidence.nativeCleanup);
+      corrupt(changed.evidence.nativeCleanup.after, changed.evidence.nativeCleanup, changed.evidence);
       changed.evidence.cleanup.nativePageScope = structuredClone(changed.evidence.nativeCleanup);
       assert.match(replayJSReplacement(changed.evidence, profile, settings, { lateHome: tail }).reason, reason);
       const refused = replay(changed);
