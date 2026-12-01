@@ -511,7 +511,8 @@ for (const schema of [v5Schema, resultSchema]) test(`native ${schema} binds page
   probe(`${page}/fixed-receipt.json`, (v) => { v.load.env.LOCALE = rotating ? "en-US" : "rotating"; }, /LOCALE/);
   const wrongCold = "/marketplace/fr-FR/item_1";
   probe("summary.json", (v) => { v.apps.corten.runs[`fixture-${locale}-page`][0].cold.path = wrongCold; }, /item_1/);
-  probe(`${page}/probe-container.json`, (v) => { v.cmd[3] = wrongCold; }, /item_1/);
+  probe(`${page}/probe-container.json`, (v) => { v.cmd[3] = wrongCold; }, (e) => e.code === "MARKETPLACE_EVIDENCE_INVALID"
+    && e.message === "invalid marketplace saved evidence: cold probe command differs" && !inspect(e).includes(wrongCold));
   if (!rotating) {
     probe(`${page}/fixed.json`, (v) => { v.metrics.marketplace_locale_en_US = v.metrics.http_reqs; }, /unexpected locale counter/);
     return;
