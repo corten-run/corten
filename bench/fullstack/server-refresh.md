@@ -252,3 +252,11 @@ recorded results. The locks that already used the new versions are unchanged.
 
 New builds from these locks have different dependency inputs. This refresh
 does not change workload definitions, update old results, or imply a speedup.
+
+## React Router and TanStack bot detection
+
+Both benchmark apps now lock [`isbot` 5.2.5](https://registry.npmjs.org/isbot/5.2.5).
+React Router's direct pin was 5.1.40; TanStack Start's transitive dependency
+resolved to 5.2.3. The framework versions, Node image, and launch commands stay
+the same. Keep saved results on the versions they recorded and verify adapter
+parity before measuring an image built with these locks. No speedup is implied.
