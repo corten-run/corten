@@ -1,6 +1,6 @@
 //! A number field's allowed values, written once for the input and the handler.
 
-use crate::view::{AttrValue, Attrs, Render, quoted};
+use crate::view::{quoted, AttrValue, Attrs, Render};
 
 /// The values a number field allows: from `min` to `max`, in steps of `step` counted from
 /// `min` (1 unless set, as in HTML). One constant gives the input its `min`, `max` and `step`
@@ -593,27 +593,32 @@ macro_rules! float {
                         let point = (|| {
                             let from = Decimal::from_display(&out[step_end..min_end])?;
                             let gap = Decimal::from_display(&out[start..step_end])?;
-                            let value = Decimal::of(self)?;
-                            let near = value.steps_from(from, gap)?;
                             let cap = if self == max { Some(Decimal::from_display(&out[min_end..])?) } else { None };
                             // With a spare decimal digit there is no shortest-spelling tie with
                             // the handler's LowerExp operands. Otherwise also check its grid.
                             let limit = 10u128.pow(<$t>::DIGITS - 1);
                             let check_handler = from.digits.unsigned_abs() >= limit || gap.digits.unsigned_abs() >= limit;
-                            for k in [near, near.checked_sub(1)?, near.checked_add(1)?] {
-                                if k < 0 { continue; }
-                                let Some((digits, exponent)) = from.plus_steps(gap, k) else { continue };
+                            let witness = |k| {
+                                if k < 0 { return None; }
+                                let (digits, exponent) = from.plus_steps(gap, k)?;
                                 let point = Decimal { digits, exponent };
-                                if cap.is_some_and(|cap| !point.at_most(cap)) { continue; }
+                                if cap.is_some_and(|cap| !point.at_most(cap)) { return None; }
                                 let mut text = Buf { bytes: [0; 64], len: 0 };
                                 point.write_input(&mut text, self.is_sign_negative()).ok()?;
                                 let shown = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
-                                if shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits()) {
-                                    if check_handler && !self.on_step(min, step) { return None; }
-                                    return Some(text);
-                                }
+                                shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits()).then_some(text)
+                            };
+                            let estimate = if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && !check_handler && cap.is_none() {
+                                unique_f32_index(self as f32, step as f32, from, gap).and_then(witness)
+                            } else {
+                                None
+                            };
+                            if let Some(text) = estimate {
+                                return Some(text);
                             }
-                            None
+                            let near = Decimal::of(self)?.steps_from(from, gap)?;
+                            let text = [near, near.checked_sub(1)?, near.checked_add(1)?].into_iter().find_map(witness)?;
+                            (!check_handler || self.on_step(min, step)).then_some(text)
                         })();
                         if let Some(point) = point {
                             out.truncate(start);
@@ -640,6 +645,23 @@ struct Decimal {
 
 fn fraction_places(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
+}
+
+/// Propose an index whose decimal spelling must still read back to the same bits.
+fn unique_f32_index(value: f32, step: f32, from: Decimal, gap: Decimal) -> Option<i128> {
+    // Stay where the exact search can align the shortest value and both operands in i128.
+    if !(1.0..=1e7).contains(&value.abs()) || !(-8..=0).contains(&from.exponent) || !(-8..=0).contains(&gap.exponent) {
+        return None;
+    }
+    let center = f64::from(value);
+    let width = (f64::from(value.next_up()) - center).max(center - f64::from(value.next_down()));
+    // The drawn step rounds to `step`, so it is strictly above its predecessor. A step
+    // wider than this entire rounding interval has at most one matching grid point.
+    if f64::from(step.next_down()) <= width {
+        return None;
+    }
+    let drawn = |d: Decimal| d.digits as f64 / f64::from(10_u32.pow((-d.exponent) as u32));
+    Some(((center - drawn(from)) / drawn(gap)).round() as i128)
 }
 
 impl Decimal {
@@ -1042,6 +1064,34 @@ mod tests {
         bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
         assert_eq!(out, r#" value="1000000.105""#);
         assert_eq!(bounds.read(&Entry::typed("1000000.105")).unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn a_prefill_index_is_only_proposed_when_the_rounding_interval_can_hold_one_step() {
+        let from = Decimal::from_display("0.005").unwrap();
+        let hundredth = Decimal::from_display("0.01").unwrap();
+        let quarter_short = Decimal::from_display("0.75").unwrap();
+        let value = 1_000_000.125_f32;
+        assert_eq!("1000000.105".parse(), Ok(value));
+        assert_eq!("1000000.125".parse(), Ok(value));
+        assert_eq!(unique_f32_index(value, 0.01, from, hundredth), None);
+        // The spacing increases on one side of this power of two.
+        assert!(unique_f32_index(8_388_608.0_f32.next_down(), 0.75, from, quarter_short).is_some());
+        assert_eq!(unique_f32_index(8_388_608.0, 0.75, from, quarter_short), None);
+        for value in [0.0, -0.0, f32::from_bits(1), 1e8] {
+            assert_eq!(unique_f32_index(value, 0.75, from, quarter_short), None);
+        }
+    }
+
+    #[test]
+    fn a_prefill_point_still_respects_the_drawn_cap_and_preserves_typed_text() {
+        let cap = 1_000_000.0_f32;
+        assert_eq!("1000000.03125".parse(), Ok(cap));
+        let bounds = Bounds::new(0.03125f32, cap).step(1.0);
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(cap)).write_attr(" value", &mut out);
+        bounds.input_value(&Entry::typed("001.2500")).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1000000" value="001.2500""#);
     }
 
     #[test]
