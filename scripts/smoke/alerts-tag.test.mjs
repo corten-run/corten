@@ -234,11 +234,11 @@ test("a cleanup failure does not replace the original alerts failure", async (t)
   assert.ok(logged.mock.calls.some(({ arguments: args }) => args.includes(cleanup)));
 });
 
-test("a late alerts visit is seeded once and its real reread must stay in the document", { timeout: 40_000 }, async (t) => {
+test("a late alerts visit is seeded once and its real reread must stay in the document", { timeout: 50_000 }, async (t) => {
   const browser = await firefox.launch();
   t.after(() => browser.close());
   const runtime = readFileSync(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
-  for (const mode of ["delayed", "no reread", "document fallback", "driver refusal", "teardown refusal"]) await t.test(mode, async (t) => {
+  for (const mode of ["delayed", "no reread", "no Saved draw", "document fallback", "driver refusal", "draw driver refusal", "teardown refusal"]) await t.test(mode, async (t) => {
     const hits = [];
     let wrote = 0;
     const server = createServer((req, res) => {
@@ -249,7 +249,7 @@ test("a late alerts visit is seeded once and its real reread must stay in the do
       if (!saving && req.url !== "/alerts?saved=1") return res.writeHead(404).end();
       const kind = saving ? "seed" : req.headers.purpose === "prefetch" ? "prefetch" : req.headers.corten ?? "document";
       hits.push({ kind, ms: performance.now() - wrote });
-      const status = saving || performance.now() - wrote < 1500 ? "Saving..." : "Saved.";
+      const status = saving || performance.now() - wrote < 1500 ? "Saving..." : mode === "no Saved draw" ? "Still saving." : "Saved.";
       const tag = saving && mode !== "no reread" && mode !== "driver refusal" ? '<noscript data-corten-read-again="1" data-corten-head></noscript>' : "";
       const main = `<p id="alert-status">${status}</p>`;
       if (req.headers.corten === "nav") {
@@ -281,7 +281,7 @@ test("a late alerts visit is seeded once and its real reread must stay in the do
       wrote = performance.now() - (mode === "delayed" ? 0 : 1500);
       const listeners = page.listenerCount("response");
       const unroute = page.unroute.bind(page);
-      const refusal = new Error(mode === "driver refusal" ? "driver could not read the final page" : "seed unroute acknowledgement lost");
+      const refusal = new Error(mode);
       const removed = t.mock.method(page, "unroute", async (...args) => {
         await unroute(...args);
         if (mode === "teardown refusal") throw refusal;
@@ -290,26 +290,30 @@ test("a late alerts visit is seeded once and its real reread must stay in the do
         const evaluate = page.evaluate.bind(page);
         t.mock.method(page, "evaluate", (fn, ...args) => args.length ? evaluate(fn, ...args) : Promise.reject(refusal));
       }
-      if (mode === "driver refusal" || mode === "teardown refusal") {
+      if (mode === "draw driver refusal") t.mock.method(page, "waitForFunction", async () => { throw refusal; });
+      if (mode.endsWith("refusal")) {
         await assert.rejects(wholeAlertsNavigation(page, url), error => error === refusal);
         assert.equal(removed.mock.calls.length, 1);
         assert.equal(page.listenerCount("response"), listeners);
         return;
       }
-      const { initial, final, read } = await wholeAlertsNavigation(page, url);
+      const { initial, final, read, drawn } = await wholeAlertsNavigation(page, url);
       assert.equal(page.listenerCount("response"), listeners);
       assert.equal(removed.mock.calls.length, 1);
       assert.equal(removed.mock.calls[0].arguments[0], url);
       assert.equal(initial.status, "Saving...");
-      if (mode === "no reread") {
-        assert.equal(read, false);
-        assert.equal(final.status, "Saving...");
-        assert.deepEqual(hits.map(hit => hit.kind), ["seed"]);
+      if (mode === "no reread" || mode === "no Saved draw") {
+        const reread = mode === "no Saved draw";
+        assert.equal(read, reread);
+        assert.equal(drawn, false);
+        assert.equal(final.status, reread ? "Still saving." : "Saving...");
+        assert.deepEqual(hits.map(hit => hit.kind), reread ? ["seed", "nav"] : ["seed"]);
         await page.goto(`${origin}/start`);
         assert.equal(await page.locator("main").textContent(), "Start");
         return;
       }
       assert.equal(read, true);
+      assert.equal(drawn, true);
       assert.equal(final.status, "Saved.");
       assert.equal(final.at, url);
       assert.deepEqual(hits.map(hit => hit.kind), mode === "delayed" ? ["prefetch", "seed", "nav"] : ["seed", "nav", "document"]);

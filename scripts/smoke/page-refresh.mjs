@@ -1,3 +1,4 @@
+import { errors as playwrightErrors } from "@playwright/test";
 import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, reportChecksAfter } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
@@ -186,17 +187,20 @@ export async function wholeAlertsNavigation(page, url) {
         clearTimeout(timer);
       }
     });
-    if (read) {
-      const drawn = await step(() => page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 }));
-      await step(() => drawn.dispose());
-    }
-    // Read the page even on a missed response: a closed or stalled driver must still fail the case.
+    const saved = read && await step(() =>
+      page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 }).catch(error => {
+        if (error instanceof playwrightErrors.TimeoutError) return null;
+        throw error;
+      }),
+    );
+    if (saved) await step(() => saved.dispose());
+    // A missing response or draw still needs a snapshot; a failed driver is not a failed assertion.
     const final = await step(() => page.evaluate(() => ({
       at: location.href, status: document.getElementById("alert-status")?.textContent,
       sameDocument: (/** @type {any} */ (window)).__marker === 6,
       entries: history.length, key: navigation.currentEntry?.key,
     })));
-    return { initial, final, read };
+    return { initial, final, read, drawn: !!saved };
   }, async () => {
     closing = true;
     await cleanUp(
@@ -586,17 +590,17 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
     }
     if (swaps) {
       const url = await pending();
-      const { initial, final, read } = await wholeAlertsNavigation(page, url);
-      const missing = "no successful alerts read after the seeded navigation";
+      const { initial, final, read, drawn } = await wholeAlertsNavigation(page, url);
+      const missing = read ? "a successful alerts reread did not draw Saved. within 6 s" : "no successful alerts read after the seeded navigation";
       check(
         "a page reached by the runtime's navigation reads itself again in place",
-        read && final.status === "Saved." && final.at === url && final.sameDocument,
-        read ? `${initial.status} -> ${final.status} at ${final.at}; same document: ${final.sameDocument}` : missing,
+        drawn && final.status === "Saved." && final.at === url && final.sameDocument,
+        drawn ? `${initial.status} -> ${final.status} at ${final.at}; same document: ${final.sameDocument}` : missing,
       );
       check(
         "each read replaces the history entry",
-        read && !!initial.key && final.key === initial.key && final.entries === initial.before + 1,
-        read ? `${initial.before} -> ${final.entries}; kept entry: ${final.key === initial.key}` : missing,
+        drawn && !!initial.key && final.key === initial.key && final.entries === initial.before + 1,
+        drawn ? `${initial.before} -> ${final.entries}; kept entry: ${final.key === initial.key}` : missing,
       );
       // Away while a write lands: once the page is in and has armed its read again (the head's
       // read-again tag), it is left at once, with no wait for its text. A write that landed before
