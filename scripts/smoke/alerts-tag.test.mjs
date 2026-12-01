@@ -336,7 +336,7 @@ test("News leave proves the armed timer, exact visit and press cutoff", { timeou
   for (const engine of [chromium, firefox]) await t.test(engine.name(), async (t) => {
     const browser = await engine.launch({ timeout: 5000 });
     try {
-      for (const mode of ["stay", "leave", "read before News draws", "zero interval", "late draw"]) await t.test(mode, async () => {
+      for (const mode of ["stay", "leave", "read before News draws", "read when the timer is due", "zero interval", "late draw"]) await t.test(mode, async () => {
         const hits = [];
         const competitors = { page: Promise.withResolvers(), action: Promise.withResolvers() };
         const afterPress = Promise.withResolvers();
@@ -382,6 +382,10 @@ test("News leave proves the armed timer, exact visit and press cutoff", { timeou
                   void fetch(receipt, { headers: { corten: "action" } }).catch(() => {});
                 }
                 if (pathname === "/news") {
+                  if (mode === "read when the timer is due") setTimeout(() => {
+                    if (document.querySelector("#alert-status[data-smoke-news-leave]"))
+                      void fetch("/alerts?regression=1", { headers: { corten: "nav" }, signal: event.signal }).catch(() => {});
+                  }, 1000);
                   // Run in the next task, after all navigate listeners saw the signal. A
                   // microtask can run between listeners. The server still holds News.
                   const { port1, port2 } = new MessageChannel();
@@ -399,7 +403,7 @@ test("News leave proves the armed timer, exact visit and press cutoff", { timeou
             }, { receipt, mode }));
             await within(5000, "load the News leave fixture", page.goto(`${origin}/start`));
             const run = newsLeaveRead(page, origin + receipt, mode !== "stay");
-            if (mode === "read before News draws") {
+            if (mode === "read before News draws" || mode === "read when the timer is due") {
               await assert.rejects(run, /an alerts read started after pressing News \(title: Alerts \| Watchlist\)/);
             } else if (mode === "zero interval") {
               await assert.rejects(run, /seeded alerts draw was not armed/);

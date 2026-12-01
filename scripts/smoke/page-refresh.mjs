@@ -232,19 +232,28 @@ export async function newsLeaveRead(page, url, leave = true) {
   await step("pause clock", () => page.clock.pauseAt(frozen));
   const wait = await step("draw and qualify the alerts visit", () => page.evaluate(async ({ url, frozen, leave }) => {
     const visit = {}, signals = new WeakMap();
-    let seed, seeded = false, pressed = false;
+    let seed, newsSignal, seeded = false, pressed = false;
     const starts = [];
     navigation.addEventListener("navigate", (event) => {
       signals.set(event.signal, event.navigationType);
       if (event.info === visit) seed = event.signal;
+      if (pressed && event.destination.url === new URL("/news", location.origin).href) newsSignal = event.signal;
     });
     const send = window.fetch;
     window.fetch = async (input, init) => {
       const at = new URL(input instanceof Request ? input.url : String(input), location.href);
       const signal = init?.signal;
-      if (!signal || signal.aborted || !signals.has(signal) || at.origin !== location.origin || at.pathname !== "/alerts" ||
+      if (!signal || signal.aborted || !signals.has(signal) || at.origin !== location.origin ||
           (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() !== "GET")
         return send(input, init);
+      if (signal === newsSignal && at.pathname === "/news") {
+        const response = await send(input, init);
+        // Keep the old draw live through its timer. An already drawn News page would
+        // disarm the timer even if the runtime forgot about the pending navigation.
+        await new Promise((release) => { window.__smokeReleaseNews = release; });
+        return response;
+      }
+      if (at.pathname !== "/alerts") return send(input, init);
       if (!seeded && signal === seed && at.href === url && new Headers(init?.headers).get("corten") === "nav") {
         seeded = true;
         // Only this visit gets the real still-saving fixture, without its part tags. Nothing is
@@ -297,12 +306,20 @@ export async function newsLeaveRead(page, url, leave = true) {
       return starts[0]?.answered && starts[0];
     }, url));
   }
-  await step("advance through the alerts timer", () => page.clock.runFor(wait));
   const readAfterPress = () => {
     const read = window.__smokeNewsLeave.find((start) => start.pressed);
     if (read) throw new Error(`an alerts read started after pressing News (title: ${read.title})`);
     return location.pathname === "/news" && document.title === "News | Watchlist";
   };
+  await steps(5000, "News leave: the pressed News response was not held in 5 s").poll(() =>
+    page.evaluate(() => typeof window.__smokeReleaseNews === "function"));
+  await step("advance through the alerts timer with News pending", () => page.clock.runFor(wait));
+  await step("check the pending navigation", () => page.evaluate(readAfterPress));
+  await step("release News after the alerts timer", () => page.evaluate(() => {
+    if (document.querySelector("#alert-status[data-smoke-news-leave]")?.textContent !== "Saving...")
+      throw new Error("the seeded alerts draw did not survive until the timer was due");
+    window.__smokeReleaseNews();
+  }));
   await steps(5000, "News leave: News was not drawn in the same document within 5 s").poll(() => page.evaluate(readAfterPress));
   await step("advance past the next alerts timer", () => page.clock.runFor(2 * wait));
   if (!await step("check for reads after pressing News", () => page.evaluate(readAfterPress))) throw new Error("News did not stay drawn");
