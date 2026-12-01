@@ -118,16 +118,15 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
 
 // Only the registrations already observed on the initial document may follow
 // its destruction proof. A Marketplace scope change is a different retirement.
-function initialDocumentResources(rows, cleanupBefore, actions) {
+function initialDocumentResources(rows, actions) {
   const initial = rows[0].resources, first = rows[0];
   if (!initial?.realm || !initial.scope || first.action.kind !== "initial" || first.dom?.scope !== initial.scope) return;
   const replaced = rows.findIndex((row) => row.resources?.realm !== initial.realm);
-  if (replaced < 0 ? !cleanupBefore : !actions.includes(rows[replaced].action.id)
+  if (replaced < 1 || !actions.includes(rows[replaced].action.id)
     || rows.slice(replaced).some((row) => [row.resources, row.resourcesAtDOM].some((sample) => sample?.realm === initial.realm))) return;
-  const prefix = replaced < 0 ? rows : rows.slice(0, replaced);
+  const prefix = rows.slice(0, replaced);
   if (prefix.some((row) => row.retired)) return;
   const samples = prefix.flatMap((row) => [row.resourcesAtDOM, row.resources]);
-  if (replaced < 0) samples.push(cleanupBefore);
   const kinds = ["document", "window", "navigation", "document-element", "connected-element"];
   const positiveId = (n) => Number.isSafeInteger(n) && n > 0;
   const observers = new Set(), targets = new Map();
@@ -253,7 +252,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
     need(upstream.outcome === "reconciled", upstream.reasons.join("; "));
     need(ordered(b.endedAt, e.upstreamLedger.terminal.startedAt, e.upstreamLedger.terminal.finishedAt, e.requestLedgerEndedAt),
       "Final upstream observation does not cover JS replacement");
-    const initial = initialDocumentResources(rows, cleanup ? c.before : null, actions);
+    const initial = initialDocumentResources(rows, actions);
     if (initial) proof.initialDocumentResources = initial;
     return proof;
   } catch (error) { return { ...unavailable, reason: error.message }; }

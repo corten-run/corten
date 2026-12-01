@@ -619,7 +619,8 @@ In newly captured JS evidence, the initial document's listeners on its own Windo
 Navigation or connected document-tree elements outside the Marketplace root, and observers on
 its exact document element, can follow that document's native destruction proof. Replay requires
 matching target and registration identities from the initial observations, an unchanged Marketplace
-scope until replacement, and the usual native context, loader, network and terminal proof. Counts
+scope in the observations before a later journey action replaces the document, and the usual
+native context, loader, network and terminal proof. Counts
 stay recorded. Missing identities, later documents, same-document retirement and all other unknown
 work still block qualification. Older evidence does not gain this proof.
 

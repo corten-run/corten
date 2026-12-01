@@ -145,8 +145,7 @@ async function documentFixture(profile, check, { busyLanding = false, lateLandin
       document.querySelector('header').addEventListener('shell-control', () => {});
       window.controlObserver = new MutationObserver(() => {});
       window.controlObserver.observe(document.documentElement, { childList: true });
-    </script>` : profile.fixtureRetiredListener && url.pathname === profile.steps[1].path ? `<script>
-      document.querySelector('article input').addEventListener('invalid', () => {});
+      ${profile.fixtureRetiredListener ? "document.querySelector('article input').addEventListener('invalid', () => {});" : ""}
     </script>` : "";
     send(status, "text/html", html.replace(/<base [^>]+>/, assets).replace("<body>", '<body><header><a href="/">Away</a></header>')
       .replace("</body>", `${setup}</body>`));
@@ -322,19 +321,27 @@ test("JS initial document resources qualify only with native destruction and exa
   });
 });
 
-test("JS document proof cannot clear a listener on a same-document retired root", { timeout: 60000 }, async (t) => {
-  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+test("JS document proof cannot clear a listener on a same-document retired root", { timeout: 60000 }, async () => {
+  const planned = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  const [first, ...rest] = planned.steps;
+  // The loopback control filters the first item before leaving its document.
+  // It changes neither the address nor the native loader at the root swap.
+  const profile = { ...planned, steps: [first, {
+    ...first, id: first.id + "-local-filter", kind: "filter", query: { seller: "no-such-seller" },
+  }, ...rest] };
   await documentFixture({ ...profile, fixtureDocumentResources: true, fixtureRetiredListener: true }, async (cell, app) => {
-    const e = cell.evidence, filter = e.steps.find((row) => row.action.kind === "filter");
+    const e = cell.evidence, [initial, swap] = e.steps;
     assert.equal(e.functionalChecksPassed, true, e.failures.join("; "));
-    assert.equal(filter.resources.realm, e.steps[1].resources.realm);
-    assert.equal(filter.retired.connected, false);
-    assert.equal(filter.retired.owned.listeners, 1);
-    assert.deepEqual(e.jsDocumentNavigationProof.initialDocumentResources, [profile.steps[0].id]);
+    assert.equal(swap.resources.realm, initial.resources.realm);
+    assert.equal(swap.retired.connected, false);
+    assert.equal(swap.retired.owned.listeners, 1);
+    assert.equal(swap.resources.unattributed.listeners, 2);
+    assert.equal(e.jsDocumentNavigationProof.outcome, "proved", e.jsDocumentNavigationProof.reason);
+    assert.equal(e.jsDocumentNavigationProof.initialDocumentResources, undefined);
+    assert.ok(e.gaps.some((g) => g.includes("without provable marketplace ownership")));
     assert.equal(cell.outcome, "failed");
-    const { f, projected } = savedDocumentFixture(t, cell, app, profile);
-    assert.equal(projected.outcome, "failed");
-    assert.deepEqual((await f.check()).invalid, []);
+    assert.deepEqual(replayJSReplacement(e, profile, settings), e.jsDocumentNavigationProof);
+    assert.throws(() => projectCase(cell, profile, app, oracleSettings(settings)), /Native failures or unresolved evidence gaps/);
   });
 });
 
