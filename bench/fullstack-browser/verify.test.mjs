@@ -25,7 +25,7 @@ import { createBrowserPlan } from "../workloads/browser.mjs";
 import { exportBrowserCaptures, projectCase, oracleSettings } from "./capture.mjs";
 import { createUpstream, UpstreamAudit, reconcileUpstream } from "./upstream.mjs";
 import { reconcileNativeNetwork, reconcileRequests } from "./ledger.mjs";
-import { lateHomeFailure, replayLateHomeTail } from "./late-home.mjs";
+import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
 import { classifyNoJSRequests, validatePlatformRetirement } from "./lifecycle.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
@@ -912,6 +912,30 @@ test("an exact aborted old-loader Home Fetch remains a measured Corten failure",
 
 test("a retired Corten Home cancellation cannot hide a real GET in the closure ledgers", { timeout: 90000 }, async (t) => {
   const app = "corten", profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  const folder = mkdtempSync(join(tmpdir(), "browser-cancellation-closure-"));
+  t.after(() => { assert.equal(dirname(resolve(folder)), resolve(tmpdir())); rmSync(folder, { recursive: true, force: true }); });
+  const savedFolder = join(folder, "saved");
+  mkdirSync(savedFolder);
+  const store = new EvidenceStore(savedFolder), index = plan.cases.indexOf(profile);
+  const capture = (name) => {
+    const observedFolder = join(folder, name);
+    mkdirSync(observedFolder);
+    return { store: new EvidenceStore(observedFolder), contexts: [], byContext: new Map(), byRequest: new Map(),
+      app, case: profile.key, round: "w1", source: profile.source };
+  };
+  const contextFor = (observation, e) => observation.contexts.find((r) => r.role === "application" && r.id === e.context);
+  const windowFor = (observation) => ({ startedAt: observation.caseStartedAt, endedAt: observation.caseEndedAt });
+  const cleanObservation = capture("clean");
+  await documentFixture(profile, (cell) => {
+    const e = cell.evidence, context = contextFor(cleanObservation, e), window = windowFor(cleanObservation);
+    assert.ok(context);
+    assert.equal(replayCanceledHomeClose(e, context, window), true);
+    const events = e.harnessClosedLifecycle.events, target = e.platformLifecycle.target;
+    assert.ok(events.slice(e.platformLifecycle.events.length).some((r) => r.event === "Target.targetDestroyed" && r.target === target.target));
+    events.push({ event: "Target.targetInfoChanged", receivedAt: events.at(-1).receivedAt, target: target.target, context: target.context, type: "page" });
+    assert.equal(replayCanceledHomeClose(e, context, window), false);
+  }, { app, runtimeLanding: "abort", owner: t, observation: cleanObservation });
+  const observation = capture("extra");
   await documentFixture(profile, (cell) => {
     const e = cell.evidence, j = e.platformLifecycle;
     const original = reconcileNativeNetwork(e, false);
@@ -925,16 +949,19 @@ test("a retired Corten Home cancellation cannot hide a real GET in the closure l
     assert.ok(dispatch && dispatch.receivedAt > e.requestLedgerEndedAt);
     assert.ok(suffix.some((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request));
     const { f } = savedDocumentFixture(t, cell, app, profile);
-    const folder = mkdtempSync(join(tmpdir(), "browser-cancellation-closure-"));
-    t.after(() => { assert.equal(dirname(resolve(folder)), resolve(tmpdir())); rmSync(folder, { recursive: true, force: true }); });
-    const store = new EvidenceStore(folder), index = plan.cases.indexOf(profile);
     const summary = { ...f.summary, schema: recordSchema, cells: structuredClone(f.summary.cells) };
     const saved = summary.cells[app][index] = retainCell(store, app, index, cell);
-    const manifest = store.seal(), reader = openEvidence(folder), raw = cellReader(summary, reader)(saved, app);
+    const manifest = store.seal(), reader = openEvidence(savedFolder), raw = cellReader(summary, reader)(saved, app);
     assert.deepEqual(reader.finish(), manifest);
+    const context = contextFor(observation, raw.evidence), window = windowFor(observation);
+    assert.ok(context);
+    const closedCancellations = new Set();
+    const key = `${app}/${profile.key}`;
+    if (replayCanceledHomeClose(raw.evidence, context, window)) closedCancellations.add(key);
+    assert.equal(closedCancellations.size, 0);
     const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers, original);
     const blocked = [], derived = replayCell(raw, profile, app, summary, records, (reason) => blocked.push(reason), new Map(), {
-      readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(), lifetimes: new Map([[`${app}/${profile.key}`, { workers, peer }]]),
+      readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(), lifetimes: new Map([[key, { workers, peer }]]), closedCancellations,
     });
     const [result] = nativeAttemptCells([{ app, case: profile.key, outcome: raw.outcome, blocked, derived }], summary);
     assert.equal(result.disposition, "proof-missing");
@@ -942,7 +969,7 @@ test("a retired Corten Home cancellation cannot hide a real GET in the closure l
     assert.equal(result.qualificationPassed, false);
     assert.ok(blocked.includes(oldHomeCancellation));
     assert.deepEqual(derived.semanticFailures, []);
-  }, { app, runtimeLanding: "abort", closeRequest: true, owner: t });
+  }, { app, runtimeLanding: "abort", closeRequest: true, owner: t, observation });
 });
 
 test("JS document replacement qualifies independently of same-document retirement", { timeout: 60000 }, async (t) => {
@@ -1544,17 +1571,28 @@ async function sealedLandingFailure(t, { app, scenario, retirement, failure, com
   return { check, selected };
 }
 
-test("sealed Chromium retired Corten Home cancellation is diagnosed without completing the cell", { timeout: 600000 }, async (t) => {
+test("sealed Chromium retired Corten Home cancellation completes only through exact context close", { timeout: 600000 }, async (t) => {
   const { check, selected } = await sealedLandingFailure(t, {
-    app: "corten", scenario: { runtimeLanding: "abort" }, retirement: "proved", failure: oldHomeCancellation, complete: false,
+    app: "corten", scenario: { runtimeLanding: "abort" }, retirement: "proved", failure: oldHomeCancellation,
   });
-  const refused = await check((e) => {
-    e.nativeCleanup.after.unsupported.push("Unknown independent resource");
-    e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
-  });
-  assert.equal(refused.selectedComplete, false);
-  assert.equal(selected(refused)?.disposition, "proof-missing");
-  assert.equal(selected(refused)?.qualificationPassed, false);
+  for (const change of [
+    (e) => { delete e.harnessClosedErrors; },
+    (e) => { e.harnessClosedErrors.runtime = 1; },
+    (e) => {
+      const events = e.harnessClosedLifecycle.events, target = e.platformLifecycle.target;
+      assert.ok(events.slice(e.platformLifecycle.events.length).some((r) => r.event === "Target.targetDestroyed" && r.target === target.target));
+      events.push({ event: "Target.targetInfoChanged", receivedAt: events.at(-1).receivedAt, target: target.target, context: target.context, type: "page" });
+    },
+    (e) => {
+      e.nativeCleanup.after.unsupported.push("Unknown independent resource");
+      e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
+    },
+  ]) {
+    const refused = await check(change);
+    assert.equal(refused.selectedComplete, false);
+    assert.equal(selected(refused)?.disposition, "proof-missing");
+    assert.equal(selected(refused)?.qualificationPassed, false);
+  }
 });
 
 test("sealed Chromium late Home cannot reuse an independent readback observer", { timeout: 600000 }, async (t) => {

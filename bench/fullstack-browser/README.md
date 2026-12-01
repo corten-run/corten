@@ -620,6 +620,12 @@ export, including when an earlier functional flag was positive. Network-observer
 errors are retained through that final boundary. `harnessClosedRequestLedger` is separate;
 closing the context cannot supply native completion evidence.
 
+An exactly observed Corten Home cancellation remains a failed request, even when the
+replacement document loaded normally. The cell can report a complete failure only when its
+current native capture also shows unchanged request ledgers, no new browser or network errors
+through context close, and destruction of that exact browser target. Older captures without
+the close observation remain incomplete. This does not prove why the canceled body was abandoned.
+
 `upstreamLedger` retains actual numeric-source snapshots before/after the initial store read,
 every action, mutation probes and cleanup, plus a final snapshot after the terminal observation
 interval and before harness closure. The source has stable ledger and request identities;
