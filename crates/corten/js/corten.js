@@ -2488,6 +2488,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   const stopPrefetch = fresh && !redirected ? () => discard(hit) : undefined;
   if (stopPrefetch && !signal.aborted) signal.addEventListener("abort", stopPrefetch, { once: true });
   else discard(hit);
+  signal.throwIfAborted();
   // Marked busy as this visit's (past a form control named setAttribute): a newer visit's mark
   // is not cleared when this one ends. A form's navigation marks the form and the button that
   // sent it, one outside it (`form=`) too.
@@ -2495,8 +2496,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   const form = source instanceof HTMLButtonElement || source instanceof HTMLInputElement ? source.form : null;
   const busy = again ? [] : [document.querySelector("main"), form ?? source, form && source];
   for (const el of busy) if (el) busyBy.set(el, mine), formCall(el, "setAttribute", "aria-busy", "true");
-  // Cleared when the visit ends, or at once when it is abandoned: a prefetched answer it awaits
-  // is not cancelled with it.
+  // Cleared when the visit ends, or at once when it is abandoned.
   const idle = () => {
     for (const el of busy) if (el && busyBy.get(el) === mine) formCall(el, "removeAttribute", "aria-busy");
   };
@@ -2515,7 +2515,6 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   // One abandoned before it started gets no abort event.
   if (signal.aborted) done();
   try {
-    signal.throwIfAborted();
     /** @type {Response} */
     let res;
     try {
