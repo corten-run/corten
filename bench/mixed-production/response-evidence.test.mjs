@@ -4,7 +4,7 @@ import { chromium } from "@playwright/test";
 import { records } from "../marketplace/fixtures.mjs";
 import { referenceHtml } from "../marketplace/reference.mjs";
 import { snapshotMixedPage } from "./snapshot.mjs";
-import { createPlan } from "../workloads/mixed.mjs";
+import { bindNativeForm, createPlan } from "../workloads/mixed.mjs";
 import { collectDOMReads, replayDOMReads, retainJSONResponse, replayResponseEvidence } from "./response-evidence.mjs";
 
 test("actual Chromium DOM source reads replay the unchanged native snapshot, not a normalized summary", async () => {
@@ -65,6 +65,30 @@ test("missing successful extraction source is blocked, never complete target-fai
       evidence: { stages: [{ stage: "primary", status: 200, contentType: category === "json" ? "application/json" : "text/html" }], gaps: ["native-body-extraction-failed"] } };
     assert.equal(replayResponseEvidence(value, { category }), false);
   }
+});
+
+test("saved native form evidence replays without retaining the live transport", () => {
+  const plan = createPlan({ records: records(), seed: 42, clients: 1, repetitions: 1 });
+  const request = plan.requests.find((r) => r.category === "accepted-write");
+  assert.ok(request);
+  const descriptor = { client: request.client, source: request.source, locale: request.locale, itemId: request.itemId,
+    method: "POST", action: request.formPage, contentType: "application/x-www-form-urlencoded", fields: ["email", "target_price"] };
+  const form = bindNativeForm(request, { ...descriptor, transport: {} }).evidence;
+  const hash = "a".repeat(64);
+  const saved = { row: { outcome: "completed", page: null, record: null, state: null, form }, evidence: {
+    nativeForm: descriptor, nativeFormDiscovery: { found: true, responseSha256: hash },
+    stages: [{ stage: "form-discovery", decodedBodySha256: hash }, { stage: "primary", status: 303, contentType: "text/html" }],
+  } };
+  assert.equal(replayResponseEvidence(saved, request), true);
+  assert.equal(Object.hasOwn(saved.evidence.nativeForm, "transport"), false);
+  for (const extra of [{ transport: {} }, { unexpected: true }, { client: request.client + 1 }, { fields: ["email"] }]) {
+    const wrong = structuredClone(saved);
+    Object.assign(wrong.evidence.nativeForm, extra);
+    assert.throws(() => replayResponseEvidence(wrong, request));
+  }
+  const wrongForm = structuredClone(saved);
+  wrongForm.row.form.action = "/another-alert";
+  assert.throws(() => replayResponseEvidence(wrongForm, request));
 });
 
 test("unknown or malformed JSON is not retained as credential-safe public record proof", () => {

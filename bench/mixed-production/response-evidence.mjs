@@ -248,7 +248,11 @@ export function replayResponseEvidence(value, request, readSource) {
     else same(replayDOMReads(dom), row.page);
   }
   if (row.form) {
-    assert.ok(evidence.nativeForm); same(bindNativeForm(request, evidence.nativeForm).evidence, row.form);
+    const descriptor = evidence.nativeForm;
+    assert.ok(descriptor && typeof descriptor === "object" && !Array.isArray(descriptor)
+      && !Object.hasOwn(descriptor, "transport"), "public native form descriptor required");
+    // Reuse the live binder's descriptor checks without retaining or using its transport.
+    same(bindNativeForm(request, { ...descriptor, transport: {} }).evidence, row.form);
   }
   if (evidence.nativeFormDiscovery) {
     const discovery = evidence.stages.find((s) => s.stage === "form-discovery");
