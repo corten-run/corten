@@ -153,8 +153,9 @@ test("production saved replay keeps two sealed cell roots bound to the validated
   assert.deepEqual(noncanonical.invalid, ["Noncanonical/malformed saved JSON summary.json"]);
 });
 
-async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false } = {}) {
+async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, runtimeLanding = null } = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
+  const runtime = runtimeLanding && readFileSync(join(repo, "crates/corten/js/dist/corten.js"));
   const assets = '<link rel="stylesheet" href="/fixture.css">'
     + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>'
       : app === "corten" ? '<script type="application/json">{"corten":{}}</script>' : '<script>window.__reactRouter = {};</script>')
@@ -165,6 +166,13 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
     const url = new URL(req.url, base), itemId = url.pathname.split("/").at(-1), record = records[itemId];
     const send = (status, type, body) => { res.writeHead(status, { "content-type": type }); res.end(body); };
     if (url.pathname === "/") landingServed = true;
+    if (runtime && url.pathname === "/runtime.js") return send(200, "text/javascript",
+      runtimeLanding === "wrong-body" ? Buffer.concat([runtime, Buffer.from("\n// different body\n")]) : runtime);
+    if (runtimeLanding === "abort" && url.pathname === "/" && req.headers["sec-fetch-dest"] === "empty") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.write("<!doctype html>");
+      return;
+    }
     if (url.pathname === "/late-cleanup") return send(200, "text/plain", "Late work finished");
     if (url.pathname === "/probe-post" && ["GET", "POST"].includes(req.method)) return send(200, "text/plain", "Cleanup work finished");
     if (url.pathname === "/fixture.css") return send(200, "text/css", "body{color:black}");
@@ -196,7 +204,10 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
     const cookie = /(?:^|; )session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
     let session = sessions.get(cookie);
     if (url.pathname === "/api/alerts") return send(200, "application/json", JSON.stringify(session?.alerts ?? []));
-    if (!record) return send(url.pathname === "/" ? 200 : 404, "text/html", `<!doctype html><head>${assets}</head><body><h1>${url.pathname === "/" ? "Landing" : "Not found"}</h1></body>`);
+    if (!record) {
+      const homeRuntime = runtime && url.pathname === "/" ? '<meta name="corten-scripts" content="/assets/"><meta name="corten-shell" content="fixture"><script type="module" src="/runtime.js"></script>' : "";
+      return send(url.pathname === "/" ? 200 : 404, "text/html", `<!doctype html><head>${assets}${homeRuntime}</head><body><h1>${url.pathname === "/" ? "Landing" : "Not found"}</h1></body>`);
+    }
     if (!session) {
       const id = randomUUID();
       sessions.set(id, session = { alerts: [], flash: "" });
@@ -232,8 +243,17 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
       window.controlObserver.observe(document.documentElement, { childList: true });
       ${profile.fixtureRetiredListener ? "document.querySelector('article input').addEventListener('invalid', () => {});" : ""}
     </script>` : "";
+    const aborted = runtimeLanding === "abort" ? `<script>
+      document.querySelector('header a').onclick = async (event) => {
+        event.preventDefault();
+        const stop = new AbortController();
+        await fetch("/", { signal: stop.signal });
+        stop.abort();
+        location.assign("/");
+      };
+    </script>` : "";
     send(status, "text/html", html.replace(/<base [^>]+>/, assets).replace("<body>", '<body><header><a href="/">Away</a></header>')
-      .replace("</body>", `${setup}</body>`));
+      .replace("</body>", `${setup}${aborted}</body>`));
   });
   const listen = async (server) => { server.listen(0, "127.0.0.1"); await once(server, "listening"); return `http://127.0.0.1:${server.address().port}`; };
   let browser;
@@ -351,6 +371,86 @@ test("complete native no-JS document journey survives strict export and independ
     assert.equal(tampered.outcome, "invalid");
     assert.match(tampered.invalid.join("; "), /document navigation proof differs/i);
   });
+});
+
+test("Corten landing attributes only native registrations of the measured runtime", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js"), app = "corten";
+  await documentFixture(profile, async (cell) => {
+    const e = cell.evidence, c = e.nativeCleanup;
+    assert.equal(e.functionalChecksPassed, true, e.failures.join("; "));
+    assert.equal(e.domChecksPassed, true);
+    assert.ok(c.landingResources.unattributed.listeners > 0 && c.landingResources.unattributed.subscriptions > 0);
+    assert.equal(e.jsDocumentNavigationProof.outcome, "proved", e.jsDocumentNavigationProof.reason);
+    assert.equal(c.cortenRuntimeLanding.scriptSha256, sha256(readFileSync(join(repo, "crates/corten/js/dist/corten.js"))));
+    assert.equal(cell.qualificationPassed, true, e.gaps.join("; "));
+    const { f } = savedDocumentFixture(t, cell, app, profile);
+    assert.deepEqual((await f.check()).invalid, []);
+    const folder = mkdtempSync(join(tmpdir(), "browser-corten-landing-"));
+    t.after(() => { assert.equal(dirname(resolve(folder)), resolve(tmpdir())); rmSync(folder, { recursive: true, force: true }); });
+    const store = new EvidenceStore(folder), index = plan.cases.indexOf(profile);
+    const summary = { ...f.summary, schema: recordSchema, cells: structuredClone(f.summary.cells) };
+    const saved = summary.cells[app][index] = retainCell(store, app, index, cell);
+    const manifest = store.seal(), reader = openEvidence(folder);
+    const unpacked = cellReader(summary, reader)(saved, app).evidence;
+    assert.deepEqual(reader.finish(), manifest);
+    assert.deepEqual(unpacked.nativeCleanup.cortenRuntimeLanding, c.cortenRuntimeLanding);
+    assert.deepEqual(replayJSReplacement(unpacked, profile, settings), e.jsDocumentNavigationProof);
+
+    for (const [name, mutate, reason] of [
+      ["old evidence", (c) => { delete c.cortenRuntimeLanding; }, /retains resources/],
+      ...["frame", "loader", "observer", "uniqueId", "scope"].map((key) => [key, (c) => { c.cortenRuntimeLanding[key] += "-different"; }, /live native document binding/]),
+      ["stale registration observation", (c) => { c.cortenRuntimeLanding.observedAt = c.landingResources.at - 1; }, /live native document binding/],
+      ["wrong executed body", (c) => { c.cortenRuntimeLanding.scriptSha256 = "a".repeat(64); }, /measured runtime body/],
+      ["wrong fetched script", (c) => { c.cortenRuntimeLanding.urlSha256 = "b".repeat(64); }, /measured runtime body/],
+      ["same count, different site", (c) => { c.cortenRuntimeLanding.registrations[0][5]++; }, /sites changed/],
+      ["different live registration", (c) => { c.terminalResources.unattributedDetails[0].documentTarget[0] += 64; }, /registrations changed/],
+      ["unknown native target", (c) => { delete c.landingResources.unattributedDetails[0].documentTarget; }, /unknown targets/],
+      ["extra registration", (c) => {
+        const detail = structuredClone(c.terminalResources.unattributedDetails[0]);
+        detail.documentTarget[0] += 64;
+        c.terminalResources.unattributedDetails.push(detail);
+        c.terminalResources.unattributed[detail.kind]++;
+      }, /registrations changed/],
+      ["owned Marketplace work", (c) => { c.terminalResources.scopes[0].owned.listeners++; }, /retains resources/],
+      ["unattributed pending work", (c) => { c.landingResources.unattributed.pendingTasks++; }, /retains resources/],
+    ]) {
+      const changed = structuredClone(unpacked);
+      mutate(changed.nativeCleanup);
+      const proof = replayJSReplacement(changed, profile, settings);
+      assert.equal(proof.outcome, "unknown", name);
+      assert.match(proof.reason, reason, name);
+    }
+  }, { app, runtimeLanding: "stock" });
+});
+
+test("Corten landing refuses different executing bytes at the same runtime sites", { timeout: 60000 }, async () => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async ({ evidence: e, qualificationPassed }) => {
+    assert.equal(e.functionalChecksPassed, true, e.failures.join("; "));
+    assert.equal(e.domChecksPassed, true);
+    assert.ok(e.nativeCleanup.cortenRuntimeLanding?.registrations.length);
+    assert.equal(qualificationPassed, false);
+    assert.equal(e.jsDocumentNavigationProof.outcome, "unknown");
+    assert.match(e.jsDocumentNavigationProof.reason, /measured runtime body/);
+  }, { app: "corten", runtimeLanding: "wrong-body" });
+});
+
+test("Corten landing attribution does not settle an aborted old-loader Fetch", { timeout: 60000 }, async () => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async ({ evidence: e, qualificationPassed }) => {
+    const receipt = e.nativeCleanup.cortenRuntimeLanding, network = reconcileNativeNetwork(e, false);
+    assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
+    assert.ok(receipt?.registrations.length, "The landing still has the measured runtime's registrations");
+    const old = network.requests.filter(({ dispatch, terminal }) => dispatch.type === "Fetch" && dispatch.path === "/"
+      && terminal.event === "Network.loadingFailed" && terminal.canceled);
+    assert.equal(old.length, 1);
+    assert.equal(old[0].dispatch.frame, receipt.frame);
+    assert.notEqual(old[0].dispatch.loader, receipt.loader);
+    assert.equal(old[0].response?.status, 200);
+    assert.equal(qualificationPassed, false);
+    assert.equal(e.jsDocumentNavigationProof.outcome, "unknown");
+    assert.match(e.jsDocumentNavigationProof.reason, /unrelated ownership/);
+  }, { app: "corten", runtimeLanding: "abort" });
 });
 
 test("JS document replacement qualifies independently of same-document retirement", { timeout: 60000 }, async (t) => {

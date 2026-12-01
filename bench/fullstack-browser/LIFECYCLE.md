@@ -181,8 +181,7 @@ target is a direct child of one native ShadowRoot and its connected host is a di
 child of the light document's standard `<html>` element. The observer checks the exact original
 target, root and host at each checkpoint. A nested root, a missing or disconnected target
 or host, or movement to a different root or between light and shadow trees does not carry
-that identity. Live landing counts still have to be empty; the identity is not a cleanup
-exemption or a change to the DOM proof.
+that identity. It is not a live landing exemption or a change to the DOM proof.
 
 ### Corten same-document routes
 
@@ -208,10 +207,19 @@ upstream and cleanup requirements are unchanged.
 When the actual cleanup link replaces the document, landing work must settle within the
 cleanup deadline and before terminal observation. This variant supports the landing document
 and its successful ordinary same-origin parser scripts, stylesheets and images only. The
-settled and terminal landing checkpoints must both be clean. Worker and long-lived peer
-absence and the final upstream ledger must be proved. A native request dispatched after
+settled and terminal landing checkpoints must both be free of retained Marketplace work.
+Worker and long-lived peer absence and the final upstream ledger must be proved. A native request dispatched after
 landing settlement blocks cleanup even if the summary assigns it to an earlier action.
-Nonempty landing work, unknown coverage and missing observations also stay unsupported.
+An aborted Fetch in the old loader is not a parser asset and still refuses.
+
+For the measured Corten runtime only, the live landing can retain its document-global
+registrations. A fresh receipt binds the native registration stacks to the exact init
+script and the executed module, whose digest must match the landing loader's measured
+parser Script body and the reviewed runtime. Replay checks the exact call sites and native
+target identities against both checkpoints in that live frame, loader, default context
+and scope. Counts and script names do not establish ownership. A different runtime body,
+changed or unknown target or registration, pending or Marketplace-owned work, or missing
+proof leaves a nonempty landing unsupported. Old nonempty records do not gain this proof.
 Dead-realm counts, DOM and the event probe remain null. Same-document cleanup still runs
 the original event probe.
 

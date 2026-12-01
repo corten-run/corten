@@ -12,11 +12,12 @@ class DocumentRootNotReady extends Error {
 
 // Installed before native scripts. It observes browser primitives, never removes
 // a native listener, clears a native timer, or supplies framework cleanup.
-export function installResourceObserver() {
+export function installResourceObserver(traceCortenLanding = false) {
   if (globalThis.__fullstackBrowserAudit) return;
   const entries = [], roots = new Map(), rootIds = new WeakMap(), callbacks = new WeakMap();
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
+  const traceRegistration = traceCortenLanding && location.pathname === "/" ? console.debug.bind(console) : null;
   const closest = Element.prototype.closest, getRoot = Node.prototype.getRootNode;
   const documentElement = Object.getOwnPropertyDescriptor(Document.prototype, "documentElement").get;
   const NativeElement = Element, NativeShadowRoot = globalThis.ShadowRoot;
@@ -96,6 +97,8 @@ export function installResourceObserver() {
         if (!targetIds.has(target)) targetIds.set(target, ++targetSequence);
         value.documentTarget = [entries.length + 1, targetIds.get(target), type ?? "connected-element"];
         if (shadow) value.documentShadow = shadow.map((node) => new WeakRef(node));
+        if (traceRegistration && type && type !== "connected-element")
+          traceRegistration("corten-landing-registration", value.documentTarget[0], value.documentTarget[1], type);
       }
     }
     entries.push(value); return value;
