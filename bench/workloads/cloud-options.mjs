@@ -15,7 +15,7 @@ export function quarantineCensusTargets(command) {
     && pairs.every((pair) => /^[a-f0-9]{64}:[a-f0-9]{64}$/.test(pair)), "invalid create quarantine targets");
   return pairs.map((pair) => pair.split(":"));
 }
-const providerCodes = ["provider-command", "provider-credential", "provider-output",
+const providerCodes = ["provider-command", "provider-credential", "provider-output", "provider-request-deadline",
   "account-request", "account-http", "account-capacity", "get-request", "get-http", "get-response", "list-request", "list-http", "list-response",
   "list-response-shape", "list-response-total", "list-response-id", "list-response-duplicate",
   "list-response-links", "list-response-pages", "list-response-next", "list-response-count", "list-response-bounds",
@@ -208,7 +208,7 @@ export function controllerState(s, round, options) {
   const allowed = ["schema", "round", "commit", "token", "name", "tag", "unit", "host", "selection", "createdAt", "status", "id", "ip",
     "createIntentAt", "archiveSha256", "evidenceSha256", "extractionAttempts", "evidence", "evidenceOutcome", "collectedAt", "deletionIntentAt", "destroyedAt",
     "fullGroupQualified", "exitCode", "validation", "auditIntent", "auditIntents", "provider", "group", "fleet", "retirement", "pendingRetirement", "bootstrapReady", "preBootstrapTerminal", "mixedCancellation", "control", "benchPackage", "gitSource", "trixieUpstream", "quietBootstrap", "remainingPlacement", "launchHostKeySha256", "createErrored", "createPending", "createContradicted",
-    "skipHostChromium"];
+    "skipHostChromium", "rootSessionDiagnostic", "boundedBootstrapApt"];
   assert.ok(Object.keys(s).every((k) => allowed.includes(k)), "unknown controller state field");
   providerIdentity(s.provider);
   if (s.fleet) assert.deepEqual(s.provider, s.fleet.provider, "fleet account/context differs");

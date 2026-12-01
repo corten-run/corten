@@ -37,10 +37,11 @@
 # <out dir>/verdicts.txt, one line a binary: "<binary> as <side>: answers: same; ...".
 set -eu
 [ $# -eq 2 ] && [ -f "$1/plan/resolved.sh" ] || { echo "usage: verify.sh <work dir> <out dir>" >&2; exit 2; }
+unset PADS_HEAD
 . "$1/plan/resolved.sh"
 out=$2; B=$WORK/bin; PL=$WORK/plan
 export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN PORT_A PORT_B
-export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK="$PL/mask.sed" MASK_JSON="$PL/mask.json" WARMUP=0 EXPECT=
+export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK_JSON="$PL/mask.json" WARMUP=0 EXPECT=
 mkdir -p "$out"; : >"$out/verdicts.txt"
 # Each start of the base is run by serve.mjs, which starts the server as its own child and stops
 # it when its standard input ends: TERM, KILL if it is still running 5 s later, and its own exit
@@ -105,7 +106,7 @@ answers() {
 wire=
 if [ -f "$PL/plan.json" ] || [ -n "${PLACEMENT_PLAN:-}" ]; then
     export PLACEMENT_PLAN="$PL/plan.json"
-    wire=$(answers wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT") || exit 1
+    wire=$(answers wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$STATUS") || exit 1
 else
     cmp -s "$SCRIPT" "$KIT/get.lua" || { echo "verify: only the kit's default GET can run without a resolved plan" >&2; exit 1; }
 fi
@@ -159,5 +160,5 @@ one() { # <side> <pad>
     verified=$((verified + 1))
 }
 for n in $PADS_P $PADS_Q; do one base "$n"; done
-case " $SIDES " in *" head "*) for n in $PADS_P; do one head "$n"; done ;; esac
+case " $SIDES " in *" head "*) for n in ${PADS_HEAD:-$PADS_P}; do one head "$n"; done ;; esac
 echo "verify: $verified placements answer as their unpadded binary"

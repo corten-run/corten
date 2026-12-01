@@ -4,7 +4,41 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import net from "node:net";
 import test from "node:test";
-import { Connection, send } from "./probe.mjs";
+import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Connection, send, sendEach } from "./probe.mjs";
+import { cases } from "./requests.mjs";
+import { checkSplitReads, followReads } from "./split-reads.mjs";
+
+test("the live trace waits for a complete successful receive on the accepted descriptor", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "split-reads-"));
+  const path = join(dir, "trace");
+  writeFileSync(path, "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0xa)\n" +
+    "SYSCALL[7,1](45) sys_recvfrom ( 8, 0x20, 128, 0, 0x0, 0x0 ) [sync] --> Success(0x1)\n" +
+    "SYSCALL[7,1](45) sys_recvfrom ( 10, 0x20, 128, 0, 0x0, 0x0 ) --> [async] ...\nSYSCALL[7,1](45) ... [async] --> Success(0x");
+  const reads = followReads(path);
+  try {
+    const waiting = reads.through(37, 1000);
+    appendFileSync(path, "25)\n");
+    await waiting;
+    await assert.rejects(reads.through(38, 10), /read 37 bytes, expected 38/);
+    await assert.rejects(reads.through(36, 10), /across the split/);
+  } finally {
+    reads.close();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("reads may divide a piece but never cross a cut or omit a request", async () => {
+  const reads = (/** @type {number[]} */ sizes) => ["SYSCALL[7,1](288) sys_accept4 ( 3, 0x123, 0x234, 526336 ) [sync] --> Success(0x4)", ...sizes.flatMap((n) => [
+    "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x123, 128, 0, 0x0, 0x0 ) --> [async] ...",
+    `SYSCALL[7,1](45) ... [async] --> Success(0x${n.toString(16)})`,
+  ])];
+  await checkSplitReads(reads([2, 1, 2, 3, 2]), [3, 5], 2);
+  await assert.rejects(checkSplitReads(reads([4, 1]), [3, 5], 1), /across the split at 3/);
+  await assert.rejects(checkSplitReads(reads([3]), [3, 5], 1), /0 of 1/);
+});
 
 const ok = (/** @type {string} */ body, more = "", status = "200 OK") => `HTTP/1.1 ${status}\r\ncontent-length: ${body.length}\r\ndate: now\r\n${more}\r\n${body}`;
 
@@ -58,10 +92,85 @@ test("send writes every request, one after each answer, and gives the first answ
   assert.equal(String(first), "HTTP/1.1 200 OK\r\ncontent-length: 1\r\ndate: -\r\n\r\n3");
 });
 
+test("turnover sends one request per socket and receives the bytes through server EOF", async (t) => {
+  const received = [];
+  let connections = 0;
+  const reply = Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: now\r\n\r\n\x88\x00", "latin1");
+  const live = new Set();
+  let mode = "complete";
+  const server = net.createServer((socket) => {
+    connections += 1;
+    live.add(socket);
+    socket.on("error", () => {});
+    socket.on("close", () => live.delete(socket));
+    let request = "";
+    socket.on("data", (chunk) => {
+      request += chunk.latin1Slice();
+      if (!request.includes("\r\n\r\n")) return;
+      received.push(request);
+      request = "";
+      socket.write(reply.subarray(0, -1));
+      setImmediate(() => {
+        if (mode === "complete") socket.end(reply.subarray(-1));
+        else if (mode === "short") socket.end();
+        else socket.write(reply.subarray(-1));
+      });
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => { for (const socket of live) socket.destroy(); server.close(resolve); }));
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  const got = await sendEach("switch", port, 3, 1500);
+  assert.equal(connections, 3);
+  assert.deepEqual(received, Array(3).fill(cases.switch?.request(port).latin1Slice()));
+  assert.equal(got.latin1Slice(), reply.latin1Slice().replace("date: now", "date: -"));
+  mode = "short";
+  await assert.rejects(sendEach("switch", port, 1, 1500), /not the body/);
+  mode = "held";
+  await assert.rejects(sendEach("switch", port, 1, 150), /did not close/);
+});
+
 test("send writes whole batches of the depth, each after the answers to the one before", async () => {
   const { reads } = await sending(() => ok("ok"), "pipeline", 10, 4);
   assert.equal(total(reads), 8);
   assert.ok(Math.max(...reads) <= 4, `a read brought ${Math.max(...reads)} requests`);
+});
+
+test("an empty queue sampled before arrival is not a read", async () => {
+  const server = await standIn(() => null);
+  const connection = await Connection.open(server.port);
+  try {
+    connection.write(Buffer.from("abc"));
+    const samples = ["0 0 bytes_received:2", "0 0 bytes_received:3", "3 0 bytes_received:3", "0 0 bytes_received:3"];
+    await connection.waitForRead(async () => {
+      assert.ok(samples.length, "read after the drain");
+      return `ESTAB ${samples.shift()}`;
+    });
+    assert.deepEqual(samples, []);
+  } finally {
+    connection.socket.destroy();
+    await server.close();
+  }
+});
+
+test("the long head in pieces waits for a read before each next write", async () => {
+  for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
+    const connection = new Connection(new net.Socket(), 8123);
+    const writes = /** @type {Buffer[]} */ ([]);
+    const readAt = /** @type {number[]} */ ([]);
+    connection.write = (bytes) => { writes.push(bytes); };
+    connection.waitForRead = async () => { readAt.push(Buffer.concat(writes).length); };
+    connection.answer = async () => Buffer.from(ok("3"));
+    await send(connection, name, 1);
+    const whole = /** @type {typeof cases[string]} */ (cases["unstaged-any-long"]).request(8123);
+    assert.deepEqual(Buffer.concat(writes), whole);
+    assert.deepEqual(readAt, [37, 2048, whole.length - 2]);
+    assert.deepEqual(writes.map((piece) => piece.length), [37, 2011, whole.length - 2050, 2]);
+    assert.equal(writes[3]?.latin1Slice(), "\r\n");
+    await assert.rejects(send(connection, name, 2, 2), /one split head at a time/);
+    connection.socket.destroy();
+  }
 });
 
 test("send refuses an answer that is not the case's", async () => {

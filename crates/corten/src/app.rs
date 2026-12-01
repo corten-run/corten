@@ -1274,53 +1274,56 @@ impl<M: Middleware> App<M> {
         self
     }
 
-    /// Whether [`serve`] answers the HTTP/1.1 requests that have no body with Corten's own
-    /// connection code in the place of hyper's: off unless set. With it on, a connection's
-    /// requests are read and answered by Corten up to the first whose head has a
-    /// `Content-Length`, a `Transfer-Encoding`, an `Expect` or an `Upgrade` header, whatever the
-    /// header says, or that is a `CONNECT`, or an HTTP/1.0 request that asks to keep its
+    /// Whether [`serve`] reads and answers HTTP/1.1 requests with Corten's own connection code
+    /// in the place of hyper's: off unless set. With it on, a connection's requests are read
+    /// and answered by Corten, their bodies too (a `Content-Length` or chunks, with
+    /// `Expect: 100-continue`), up to the first whose head has an `Upgrade` header, whatever
+    /// the header says, or that is a `CONNECT`, or an HTTP/1.0 request that asks to keep its
     /// connection. The answers before that request are sent, and it and everything after it on
-    /// the connection are hyper's, as every request is with this off: a request's body, a
-    /// WebSocket's handshake and a tunnel are read by hyper either way.
+    /// the connection are hyper's, as every request is with this off: a WebSocket's handshake
+    /// and a tunnel are read by hyper either way.
     ///
-    /// The app is given the same requests, and its clients are answered in correct HTTP with the
-    /// head hyper writes, which is not a promise of hyper's bytes for every answer. Every limit
-    /// here holds as it does with hyper: [`App::header_timeout`], [`App::send_timeout`],
+    /// The app is given the same requests, with bodies that say the same of their length and
+    /// end, give the same bytes and trailers, and fail on the same framing with the same error,
+    /// so every limit on a body holds as it does with hyper ([`App::body_limit`], an area's
+    /// and an extractor's own). Its clients are answered in correct HTTP with the head hyper writes,
+    /// which is not a promise of hyper's bytes for every answer. Every limit here holds as it
+    /// does with hyper: [`App::header_timeout`], [`App::send_timeout`],
     /// [`App::max_request_head`], [`App::max_connections`], the [deadline](App::deadline) and
-    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): the answers
-    /// to requests that arrived together (pipelined) leave in one write, where hyper writes each
-    /// as it is made, and their handlers run before the answers ahead of them have gone (the
+    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): small, ready
+    /// answers to requests that arrived together (pipelined) can share a write, where hyper writes
+    /// each as it is made, and their handlers can run before earlier answers have gone (the
     /// next paragraph); an answer's trailers are not sent; a head refused at the limit, or
     /// before its end has come, may be refused with the other of 400 and 431, or sooner or
     /// later; an answer whose body fails after more than a buffer of it was ready is cut short
-    /// where hyper would have sent none of it; behind a long body its handler left unread, a
-    /// connection may be kept where hyper alone would have closed it, or closed where it would
-    /// have been kept; a body type of the app's own that panics where it is asked its length or
-    /// whether it has ended, or as it is dropped, takes with its connection the answers before
-    /// it that had not been sent; an answer cut short because its client closed its side while
-    /// none of it waited is cut after more of it, or less, than hyper sends; and a client that
+    /// where hyper would have sent none of it; a chunked body with a line feed that has no
+    /// carriage return before it among its trailers fails where it is read, where hyper reads
+    /// on for more trailers; a body is read from the socket only as the app asks for it, where
+    /// hyper reads one piece ahead; behind a long body its handler left unread, a
+    /// connection may be kept where hyper would have closed it, or closed where it would
+    /// have been kept; a body its handler holds unread while the rest of it arrives in several
+    /// writes keeps its connection where hyper closes it; a request whose body is dropped may
+    /// go unanswered for a client that has closed its sending side where hyper answers, depending
+    /// on whether hyper read to the body's end before answering; a body type of the app's own
+    /// that panics where it is asked its length or whether it has ended, or as it is dropped,
+    /// takes with its connection the answers before it that had not been sent; an answer cut short because its
+    /// client closed its side while none of it waited, or over a socket that takes little, is
+    /// cut after more of it, or less, than hyper sends; and a client that
     /// pipelines requests and reads no answer holds more of the server's memory than it does
-    /// with hyper, which is why this is off unless an app asks
-    /// (`docs/design.md#choice-own-http1`, with what was measured and what would make it the
-    /// default). Behind a proxy that does not pipeline, that last does not arise.
+    /// with hyper, in the kernel's socket buffers: about 4 KB a connection in the one flood
+    /// measured (`docs/design.md#choice-own-http1`, with what was measured and what would make
+    /// this the default). Behind a proxy that does not pipeline, that last does not arise.
     ///
-    /// **Handlers run ahead of a client that does not read.** hyper begins a request only when
-    /// the socket has taken the answers before it, so for a client that sends requests and
-    /// reads no answer it runs one handler beyond what the socket takes. With this on, handlers
-    /// run for the requests such a client has sent until 16 KiB of their answers are written
-    /// and not taken, whatever the client reads. That bound is in bytes of answers, not in
-    /// requests: the connection also stops after 16 requests to let other tasks run, but that
-    /// holds the handlers to 16 only where all of them had been read and none of their handlers
-    /// waited, and a handler that waits, as any that does work does, begins the count again. So
-    /// how many run on one connection is 16 KiB over the length of an answer. Measured for a
-    /// client that reads nothing: 24 handlers for an answer of 697 bytes (two bytes of text with
-    /// the headers an app sends unless it says otherwise; 23 where every feature of the crate
-    /// is on, which makes that answer 720 bytes) where hyper ran 1, and 213 and 219 for
-    /// answers of 77 and 75 bytes, the shortest there are. Any of them can be
-    /// for a request whose answer is never sent, which hyper would not have begun. An app whose
-    /// handlers for requests without a body are costly, or change something, should leave this
-    /// off or bound that work itself (for each client, or by how much runs at once), unless its
-    /// clients reach it through a proxy that does not pipeline.
+    /// **Handlers run ahead of a client that does not read.** For requests without a body,
+    /// hyper flushes each answer before it begins the next request. With this on, after finishing
+    /// 16 answers since its last complete drain and flush, the server must drain and flush again
+    /// before beginning another request. Answers to requests with bodies count too. Neither a
+    /// handler wait, a body read that waits, nor a partial write resets the count on its own.
+    /// The 16 KiB buffer threshold can require a flush sooner. A flush says the transport took
+    /// the bytes, not that the client read them. A handler can still run for a request whose
+    /// answer is never sent, which hyper would not have begun. An app whose handlers are costly,
+    /// or change something, should leave this off or bound that work itself (for each client, or
+    /// by how much runs at once), unless its clients reach it through a proxy that does not pipeline.
     pub fn own_http1(mut self, enabled: bool) -> Self {
         self.connections.own = enabled;
         self
@@ -2983,7 +2986,12 @@ impl<S: Steps> Layer<S> {
                     let page = page::error_page(&self.shared, asked, Failure::CrossSite).await;
                     // The error page's language, as on any other answer (below).
                     let asked = watch.0.asked_language();
+                    // A render on the request can mark it outside the error page's own poll.
+                    let drew_key = watch.0.key_drawn();
                     let mut page = signal::follow(page, watch, self.zoned());
+                    if drew_key {
+                        cache::unrepeatable(&mut page);
+                    }
                     let vary = page::vary_on_language(asked, page.headers_mut());
                     (page, vary)
                 }

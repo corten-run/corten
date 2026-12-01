@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -35,6 +35,9 @@ for (const [name, paths, apps, json] of [
   ...["src/main.rs", "src/hosts.rs", "tests/check-parity.mjs", "tests/marketplace.json"]
     .map((path) => [`Topcoat parity input: ${path}`, [`bench/fullstack/apps/topcoat/${path}`], ["topcoat"], false]),
   ["workflow edit", [".github/workflows/catalog.yml"], allApps, true],
+  ["scope selector edit", ["scripts/benchmark-scope.mjs"], allApps, true],
+  ["scope test only", ["scripts/benchmark-scope.test.mjs"], [], false],
+  ["scope test and one app", ["scripts/benchmark-scope.test.mjs", "bench/fullstack/apps/rails/app.rb"], ["rails"], false],
   ["docs only", ["docs/design.md", "CHANGELOG.md"], [], false],
   ["JSON-only app", ["bench/fullstack/apps/aspnet-aot/Program.cs"], [], true],
   ["unknown app directory", ["bench/fullstack/apps/newapp/catalog.test.mjs"], allApps, true],
@@ -77,6 +80,74 @@ test("fleet controller changes keep the harness, Corten build, JSON and evidence
   for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-new.mjs", "bench/workloads/fleet.test.mjs.bak"]) {
     assert.deepEqual(selectScope(allApps, [path, ...paths, ...attemptLock]), { apps: allApps, json: true });
   }
+});
+
+test("the Catalog guide keeps its evidence checks and cannot hide a shared checker or adapter", () => {
+  const guide = "bench/catalog/README.md";
+  assert.deepEqual(selectScope(allApps, [guide]), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence([guide]), true);
+  assert.equal(selectKernel([guide]), true);
+  for (const neighbor of ["bench/catalog/check.mjs", "bench/catalog/new/README.md"]) {
+    for (const paths of [[guide, neighbor], [neighbor, guide]]) {
+      assert.deepEqual(selectScope(allApps, paths), { apps: allApps, json: true });
+    }
+  }
+  assert.deepEqual(selectScope(allApps, [guide, "bench/fullstack/apps/gin/Dockerfile"]),
+    { apps: allApps.filter(app => app === "corten" || app === "gin"), json: true });
+});
+
+test("the workload overview keeps Corten and JSON checks without hiding shared input changes", () => {
+  const overview = "bench/workloads/README.md";
+  assert.deepEqual(selectScope(allApps, [overview]), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence([overview]), true);
+  assert.equal(selectKernel([overview]), true);
+  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/new/README.md"])
+    assert.deepEqual(selectScope(allApps, [overview, shared]), { apps: allApps, json: true });
+});
+
+test("known cloud controller tests keep their workload checks without building unrelated Catalog apps", () => {
+  const tests = ["account-diagnostics", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
+    "preplan-archive", "production", "provider-worker", "public-errors", "recovery", "setup-recovery"]
+    .map(name => `bench/workloads/cloud-${name}.test.mjs`);
+  const expected = { apps: ["corten"], json: true };
+  const withdrawal = ["bench/workloads/CLOUD.md", "bench/workloads/cloud-fleet.test.mjs", "bench/workloads/droplet.mjs", "changelog.d/pr-2265-1.md"];
+  assert.deepEqual(selectScope(allApps, withdrawal), expected);
+  for (const path of tests) {
+    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
+  assert.deepEqual(selectScope(allApps, [...tests, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
+  for (const shared of ["cloud-production.test.mjs.bak", "cloud-future.test.mjs", "cloud-provider-engine.mjs"])
+    assert.deepEqual(selectScope(allApps, [...tests, "bench/workloads/" + shared]), { apps: allApps, json: true });
+});
+
+test("the standalone paired counter does not select unrelated Catalog parity builds", () => {
+  const paths = ["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
+    .map(name => "bench/fullstack/" + name);
+  const expected = { apps: ["corten"], json: true };
+  for (const path of paths) {
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+    if (path.endsWith(".test.mjs")) assert.ok(packageScripts.check.split(" ").includes(path), path);
+  }
+  assert.deepEqual(selectScope(allApps, [...paths, "changelog.d/branch-catalog-count-preflight-1.md"]), expected);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/native-trace-cost.mjs"]), { apps: allApps, json: true });
+});
+
+test("the server refresh note keeps Corten, JSON and the affected apps without widening their scope", () => {
+  const note = "bench/fullstack/server-refresh.md";
+  assert.deepEqual(selectScope(allApps, [note]), { apps: ["corten"], json: true });
+  assert.deepEqual(selectScope(allApps, [note, "bench/fullstack/apps/django/requirements.txt", "bench/fullstack/apps/fastapi/requirements.txt"]),
+    { apps: allApps.filter(app => ["corten", "django", "fastapi"].includes(app)), json: true });
+  assert.equal(selectKernel([note]), true);
+  assert.equal(selectEvidence([note]), true);
+  for (const shared of [note + ".bak", "bench/fullstack/run.mjs", "package.json"])
+    assert.deepEqual(selectScope(allApps, [note, shared]), { apps: allApps, json: true });
 });
 
 test("only Corten consumes its Live and Marketplace Cargo locks; shared inputs still select every app", () => {
@@ -201,6 +272,74 @@ test("only a first direct main push reads the tip, before any heavy work can beg
   }
 });
 
+const longGateName = "Run the full HTTP/1.1 differential gate";
+const longTestName = "tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike";
+
+function rustWorkflow() {
+  return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
+}
+
+test("required rust includes the unconditionally run long release gate", () => {
+  const { rust, "rust-release": release } = rustWorkflow();
+  assert.ok(rust.needs.includes("rust-release"));
+  assert.match(rust.steps[0].run, /test "\$\{\{ needs\.rust-release\.result \}\}" = success$/m);
+  assert.equal(release["continue-on-error"], undefined);
+  const index = release.steps.findIndex(step => step.name === longGateName);
+  assert.ok(index > 0);
+  assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features");
+  const step = release.steps[index];
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.equal(step.shell, "bash");
+  for (const word of [longTestName, "--exact", "--ignored"]) {
+    assert.ok(step.run.split(/\s+/).includes(word), word);
+  }
+});
+
+test("the long release gate fails closed on missing tests, missing reports and Cargo failures", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-h1-long-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "cargo"), `#!/bin/bash
+for name in H1_FUZZ_ONLY H1_FUZZ_SEED H1_FUZZ_STREAMS; do
+  if [[ -v $name ]]; then
+    printf 'Cargo inherited %s\\n' "$name" >&2
+    exit 97
+  fi
+done
+printf '%s\\n' "$SUMMARY" "$REPORT"
+exit "$STATUS"
+`, { mode: 0o755 });
+  const { rust, "rust-release": release } = rustWorkflow();
+  const gate = release.steps.find(step => step.name === longGateName);
+  const run = (/** @type {string} */ script, /** @type {NodeJS.ProcessEnv} */ env) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+      env: { ...process.env, ...env }, encoding: "utf8", timeout: 10_000,
+    });
+  const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
+  const report = "H1 FUZZ seed=20261124 streams=252454";
+  for (const [SUMMARY, REPORT, STATUS, want] of /** @type {[string, string, string, number][]} */ ([
+    [pass, report, "0", 0],
+    ["test result: ok. 0 passed; 0 failed; 0 ignored;", report, "0", 1],
+    ["test result: ok. 0 passed; 0 failed; 1 ignored;", report, "0", 1],
+    [`${pass}\n${pass}`, report, "0", 1],
+    [pass, "not a gate report", "0", 1],
+    [pass, report, "101", 101],
+  ])) {
+    const result = run(gate.run, {
+      PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY, REPORT, STATUS,
+      H1_FUZZ_ONLY: "0", H1_FUZZ_SEED: "1", H1_FUZZ_STREAMS: "1",
+    });
+    assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
+  }
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    const script = rust.steps[0].run.replaceAll("${{ needs.rust-checks.result }}", "success")
+      .replaceAll("${{ needs.rust-release.result }}", result);
+    assert.equal(run(script, {}).status, result === "success" ? 0 : 1, result);
+  }
+});
+
 test("the main-tip Bash step checks the newer push and stops the older push even if it arrives last", {
   skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
 }, t => {
@@ -265,20 +404,36 @@ test("CI dispatch validates its explicit ancestor and Release keeps the original
   }
 });
 
-async function localImports(entries) {
-  const cwd = fileURLToPath(root);
+async function localImports(entries, cwd = fileURLToPath(root)) {
   const { metafile } = await build({
     absWorkingDir: cwd, entryPoints: entries.flatMap(pattern => {
       const files = globSync(pattern, { cwd });
       assert.ok(files.length > 0, "no entry points for " + pattern);
       return files;
     }), bundle: true, platform: "node", format: "esm", packages: "external", write: false,
-    outdir: "unused", metafile: true, logLevel: "silent",
+    // Keep the install path used by the checkout even when it links to a shared install.
+    preserveSymlinks: true, outdir: "unused", metafile: true, logLevel: "silent",
   });
   // The bench package's installed files are its lock's, which must select the harness itself.
   return [...new Set(Object.keys(metafile.inputs).filter(path => !path.startsWith("node_modules/"))
     .map(path => path.startsWith("bench/node_modules/") ? "bench/package-lock.json" : path))];
 }
+
+test("linked installs leave the bench lock and repository inputs in scope", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "corten-scope-imports-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const cwd = join(temp, "checkout");
+  mkdirSync(join(cwd, "bench"), { recursive: true });
+  for (const [logical, target] of [["node_modules", "root-install"], ["bench/node_modules", "bench-install"]]) {
+    const install = join(temp, target);
+    mkdirSync(install);
+    writeFileSync(join(install, "dep.mjs"), "export {};\n");
+    symlinkSync(install, join(cwd, logical), process.platform === "win32" ? "junction" : "dir");
+  }
+  writeFileSync(join(cwd, "node_modules-helper.mjs"), "export {};\n");
+  writeFileSync(join(cwd, "entry.mjs"), 'import "./node_modules/dep.mjs"; import "./bench/node_modules/dep.mjs"; import "./node_modules-helper.mjs";\n');
+  assert.deepEqual((await localImports(["entry.mjs"], cwd)).sort(), ["bench/package-lock.json", "entry.mjs", "node_modules-helper.mjs"]);
+});
 
 test("every local module used by the Catalog harness starts the harness", async () => {
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {
@@ -395,7 +550,7 @@ function stepShell() {
       const bin = join(dir, "bin");
       mkdirSync(bin);
       writeFileSync(join(bin, "docker"), [
-        "#!/bin/sh", 'echo "docker $*" >> calls.log', 'case "$FAKE_DOCKER" in',
+        "#!/bin/sh", 'echo "docker $*" >> calls.log', 'echo preflight-canary.example', 'echo PREFLIGHTSECOND >&2', 'case "$FAKE_DOCKER" in',
         "  present) echo sha256:0123 ;;",
         '  absent) echo "Error response from daemon: No such image: cb-marketplace-react-router:latest" >&2; exit 1 ;;',
         '  error) echo "Error response from daemon: Bad Gateway" >&2; exit 1 ;;',
@@ -422,16 +577,17 @@ test("the probe step skips only an image the failed gate did not build, and fail
     ["success", "error", 0, ["node"], null],
     ["failure", "present", 0, ["docker", "node"], null],
     ["failure", "absent", 0, ["docker"], null],
-    ["failure", "error", 1, ["docker"], /exit 1\b[^]*Bad Gateway/],
-    ["failure", "hang", 1, ["docker"], /exit 124\b/],
+    ["failure", "error", 1, ["docker"], 1],
+    ["failure", "hang", 1, ["docker"], 124],
   ]) {
     const outcome = shell(docker === "hang" ? short : run, results, { gate, docker });
     const what = `gate ${gate}, image check ${docker}: ${outcome.output}`;
     assert.equal(outcome.status, status, what);
     assert.deepEqual(outcome.calls.map((call) => call.split(" ")[0]), commands, what);
     if (commands.includes("node")) assert.match(outcome.calls.at(-1), new RegExp(` ${results} .*--deadline \\d+$`), what);
-    if (preflight) assert.match(outcome.preflight ?? "", preflight, what);
+    if (preflight) assert.equal(outcome.preflight, `docker image inspect cb-marketplace-react-router: exit ${preflight} (124 is a timeout)\n`, what);
     else assert.equal(outcome.preflight, null, what);
+    assert.doesNotMatch([outcome.output, outcome.preflight].join("\n"), /preflight-canary|PREFLIGHTSECOND|Bad Gateway/);
     if (docker === "hang") assert.ok(outcome.ms < 20_000, `the stalled check ended after ${outcome.ms} ms`);
   }
 });
@@ -463,6 +619,16 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
     assert.equal(selectKernel([path]), false, path);
   }
   assert.equal(selectKernel(undefined), true);
+});
+
+test("the Request Cost reader and its test need portable evidence, not a kernel fixture", () => {
+  const reader = "scripts/request-cost-record.mjs", unit = "scripts/contributor/request-cost-record.test.mjs";
+  for (const paths of [[reader], [unit], [reader, unit, "CONTRIBUTING.md"]]) {
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), false);
+    assert.equal(selectKernel([...paths, "scripts/benchmark-kernel-ci.sh"]), true);
+  }
+  assert.equal(selectKernel(["scripts/contributor/another-tool.test.mjs"]), true);
 });
 
 function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8")) {
@@ -499,7 +665,7 @@ function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8"))
 }
 
 test("the native input guard sees a module before a shell command terminator", () => {
-  const helper = "scripts/smoke/parts.test.mjs";
+  const helper = "scripts/smoke/parts.unit.test.mjs";
   const { modules } = kernelEntries(path => readFileSync(new URL(path, root), "utf8") +
     (path === "scripts/benchmark-ssh-ingress-ci.sh" ? `\nif true; then "$node" ${helper}; fi\n` : ""));
   assert.ok(modules.includes(helper));
@@ -601,7 +767,10 @@ for (const [name, paths, run] of [
   ["the feed's protocol", ["crates/corten-protocol/src/lib.rs"], true],
   ["a locked version", ["Cargo.lock"], true],
   ["the workspace's manifest", ["Cargo.toml"], true],
-  ["the kit", ["bench/request-cost/probe/src/main.rs"], true],
+  ["the kit's probe", ["bench/request-cost/probe/src/main.rs"], true],
+  ["the kit's request cases", ["bench/request-cost/requests.mjs"], true],
+  ["the kit's request sender", ["bench/request-cost/probe.mjs"], true],
+  ["the kit's answer comparison", ["bench/request-cost/compare.mjs"], true],
   ["the job", [".github/workflows/request-cost.yml"], true],
   ["the scope script", ["scripts/benchmark-scope.mjs"], true],
   ["the Node pin", [".node-version"], true],

@@ -8,11 +8,32 @@ import { accountId, archive, commit, context, harness, syntheticInspection } fro
 import { fleetPlan, reservation } from "./cloud-contract.mjs";
 import { digest, fileHash, treeHash } from "./cloud-local.mjs";
 import { groupNames } from "./registry.mjs";
-import { fleetChildOptions, fleetLockSnapshot, readFleet, recheckCollectedGroup, verifyCollectedGroup, verifyFleet, verifyFleetCli,
+import { assertContinuationPeerGroups, fleetChildOptions, fleetLockSnapshot, readFleet, recheckCollectedGroup, recheckContinuationPeers, verifyCollectedGroup, verifyFleet, verifyFleetCli,
   windowsProcessStart } from "./fleet-verify.mjs";
 import { localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { createErroredReceipt, createErroredRecord, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript } from "./cloud-retirement.mjs";
 import { inspectContinuation } from "./group-continuation.mjs";
+
+test("one extra retained peer reaches the identity checks, but the two-per-group ceiling still refuses", () => {
+  const root = join("a", "b"), proof = { root: join("different", "slot") }, group = groupNames[0];
+  for (const count of [groupNames.length, 2 * groupNames.length - 1])
+    assert.throws(() => recheckContinuationPeers(root, "", { accountId }, group, Array(count).fill(proof)), /peer belongs to another continuation/);
+  assert.throws(() => recheckContinuationPeers(root, "", { accountId }, group, Array(2 * groupNames.length).fill(proof)), /too many continuation peers/);
+});
+
+test("continuation admits a named live replacement and one abandoned allocation, not two abandonments", () => {
+  const [selected, group, ...unrelated] = groupNames, candidate = { group: selected, round: "r24" };
+  const old = { group, proof: { round: "r21", replacement: { round: "r22" } } };
+  const next = { group, proof: { round: "r22" } };
+  const peers = [...unrelated.map((group) => ({ group, proof: { round: "r23" } })), old, next];
+  assert.equal(peers.length, groupNames.length);
+  for (const target of [undefined, candidate]) {
+    assert.doesNotThrow(() => assertContinuationPeerGroups(peers, target));
+    const duplicate = { group, proof: { ...next.proof, replacement: { round: "r23" } } };
+    assert.throws(() => assertContinuationPeerGroups([...peers.slice(0, -1), duplicate], target), /duplicate retained download abandonment/);
+    assert.throws(() => assertContinuationPeerGroups([...peers.slice(0, -1), { group, proof: { round: "r23" } }], target), /only its named replacement/);
+  }
+});
 
 function fixture(t) {
   const h = harness(t), at = "2026-11-14T00:00:00.000Z";

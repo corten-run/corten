@@ -19,7 +19,7 @@ import { captureValidation, localCompiler, localCompilerMissing } from "./cloud-
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
 import { checkQuarantineCensus, continuationIndexSha256, outside, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
-  recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate,
+  recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate, recheckRetainedRetryHistory,
   recheckExternalFailedHost, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -273,6 +273,8 @@ export function productionDispatch({ processRun, provider, interrupted, historic
         return unsentCreate;
       }
     }
+    // A supervised terminal archive transfer rechecks local custody after the last await before spawning SFTP.
+    if (args[0] === "scp") args[5]?.beforeTransfer?.();
     let result, failure;
     // An in-process provider engine awaits once more before its request, so it receives the
     // same guard and calls it after that await. The private provider worker is another
@@ -345,7 +347,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       assert.equal(first.state.status, "collected"); assert.ok(first.state.destroyedAt);
       assert.equal(first.stateSha256, intent.placement.firstGroup.stateSha256, "catalog state changed after remaining admission");
     }
-    return { ...intent, fleetRoot: fleet.root };
+    return { ...intent, fleetRoot: fleet.root, fleet };
   };
   if (stagedSibling) assert.ok(remainingAdmission, "only fleet admission may launch a v5 sibling");
   const admission = manifest && !preview ? readAdmission() : undefined;
@@ -362,7 +364,13 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     "create quarantine permits only other groups or its exact replacement in the saved account");
   const exitOneRetirements = continuation?.exitOneRetirements ?? [];
   const setupRetirements = continuation?.setupRetirements ?? [];
-  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...posted.map(({ accountId, dropletId }) => ({ accountId, id: dropletId }))].map(({ accountId, id }) => {
+  const retainedDownload = continuation?.peers?.some((row) => row.kind === "retained-download");
+  const settledReplacement = continuation?.settledRetainedReplacement;
+  const indexedCatalog = continuation?.indexedCustody?.find((row) => row.catalogResult)?.catalogResult;
+  if (indexedCatalog) assert.ok(options.group === "catalog-page" && !manifest.single.offlineHandoff
+    && Number(options.round.slice(1)) > Number(indexedCatalog.round.slice(1)), "historical Catalog pin requires a higher monitored Catalog round");
+  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...[indexedCatalog, settledReplacement].filter(Boolean),
+    ...posted.map(({ accountId, dropletId }) => ({ accountId, id: dropletId }))].map(({ accountId, id }) => {
     assert.equal(accountId, manifest.provider.accountId, "historical custody requires the same provider account");
     return full(id, /[1-9]\d*/, "historical custody requires a bound host ID");
   }));
@@ -388,7 +396,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     if (beforeCreate && manifest.single) {
       assert.equal(historicalHostsAbsent, true, "unconfirmed historical host not proved absent from the account census");
       const root = dirname(current.fleetRoot), { indexSha256, indexedCustody, peers } = current.subject.continuation;
-      const currentPeers = recheckContinuationPeers(root, indexSha256, manifest.provider, options.group, peers);
+      const recheckIndexed = indexedCatalog && beforeCreate === "dispatch"
+        ? recheckIndexedLaunchCustody(root, indexSha256, indexedCustody) : undefined;
+      const recheckPeers = () => recheckContinuationPeers(root, indexSha256, manifest.provider, options.group, peers, options.round, settledReplacement);
+      const currentPeers = settledReplacement && beforeCreate === "dispatch" ? undefined : recheckPeers();
       if (manifest.single.offlineHandoff) assert.deepEqual(currentPeers, [], "offline handoff requires no live peer");
       if (beforeCreate === true) {
         recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
@@ -406,13 +417,28 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         for (const row of quarantined) recheckCreateQuarantine(root, row, manifest);
       }
       if (beforeCreate !== "census") {
-        for (const row of externalFailures) recheckExternalFailedHost(root, row, manifest);
         const checkCustody = (check) => {
           try { return check(); } catch (error) {
             if (beforeCreate === "dispatch" && error instanceof Error) createDispatchRefusals.add(error);
             throw error;
           }
         };
+        for (const row of externalFailures) {
+          if (!row.stoppedAuditWait) {
+            recheckExternalFailedHost(root, row, manifest);
+            continue;
+          }
+          checkCustody(() => {
+            if (beforeCreate === "dispatch" && row.group === options.group)
+              assert.ok(!current.subject.fleet.single.offlineHandoff, "replacement for a stopped JSON audit wait must be monitored");
+            recheckExternalFailedHost(root, row, current.subject.fleet);
+          });
+          if (beforeCreate === "dispatch" && row.group === options.group) {
+            // The approved manifest and the child's local reservation must still agree.
+            try { assert.equal(readGroup(current.fleet, options.group).state.status, "creating"); }
+            catch { assert.fail("JSON API replacement reservation changed"); }
+          }
+        }
         const setupIdleChecks = checkCustody(() => setupRetirements.map((row) => recheckSetupRetirement(root, row, indexedCustody)));
         for (const row of exitOneRetirements) recheckExitOneRetirement(root, row);
         // A continuation approval predating this binding cannot create beside
@@ -432,17 +458,22 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         }
         if (beforeCreate === "dispatch") {
           for (const row of quarantined) recheckCreateQuarantine(root, row, manifest);
+          recheckIndexed?.();
+          if (settledReplacement) {
+            const checkedPeers = recheckPeers();
+            recheckRetainedRetryHistory(root, indexSha256, manifest, settledReplacement, current.subject.continuation);
+            return checkedPeers;
+          }
         }
       }
       return currentPeers;
     }
   });
-  if (exitOneRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length) {
+  if (exitOneRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload || indexedCatalog) {
     checkHistoricalDispatch = () => {
       try { return checkFleetAdmission("dispatch"); } catch (error) {
-        // A quarantined successor must not strand another creating state on a
-        // local admission refusal before any request reaches the provider.
-        if (quarantined.length && error instanceof Error) createDispatchRefusals.add(error);
+        // A local admission refusal here is positively before provider dispatch.
+        if ((quarantined.length || retainedDownload || indexedCatalog) && error instanceof Error) createDispatchRefusals.add(error);
         throw error;
       }
     };
@@ -497,6 +528,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   };
   const inspectPreCreateInventory = !historicalHostsAbsent ? (rows, complete) => {
     const listed = rows.some(({ id }) => historicalIds.has(String(id)));
+    assert.ok(!indexedCatalog || !rows.some(({ id }) => String(id) === indexedCatalog.id),
+      "the deleted historical Catalog host is listed; preserve reservation");
+    assert.ok(!settledReplacement || !rows.some(({ id }) => String(id) === settledReplacement.id),
+      "the retired named replacement host is listed; preserve reservation");
     const externalListed = rows.some(({ name, tags }) => externalFailures.some((row) =>
       typeof name === "string" && digest(name) === row.nameSha256
       || tags?.some((tag) => typeof tag === "string" && digest(tag) === row.tagSha256)));
@@ -507,9 +542,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       "an earlier historical host is listed; preserve reservation");
     historicalHostsAbsent = complete && !listed;
   } : undefined;
-  // The worker returns at most one compact witness. Keep quarantine targets
-  // ahead of external failures, which are all checked against the complete census.
-  const censusTargets = quarantined.length ? quarantined : externalFailures.slice(0, 1);
+  // Use the single-response census for the deleted Catalog ID too: an offset
+  // page or retake cannot prove absence. Keep existing witness targets first.
+  const censusTargets = quarantined.length ? quarantined : externalFailures.length ? externalFailures.slice(0, 1)
+    : [indexedCatalog, settledReplacement].filter(Boolean);
   stage = "controller-construction";
   const task = controller({ ...options, stateDir: plan.subject.stateRoot }, { run: authorizedRun, repo, inspect, captureReplay, sleep, interrupted,
     mergedHead: remoteHead, settle: () => providerRun.close(), authorizeAudit: authorizeLocked, approvedFleetSha256: plan.subject.fleetSha256, remainingAdmission,

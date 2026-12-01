@@ -3,19 +3,31 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import net from "node:net";
-import { Answers } from "../request-cost/requests.mjs";
+import { Answers, chunkedBody } from "../request-cost/requests.mjs";
 
 const MAX_BATCH = 256, MAX_REQUEST = 1024 * 1024, MAX_ANSWERS = 16 * 1024 * 1024;
 const FRAMING = /^(?:content-length|transfer-encoding|connection|upgrade|expect):/i;
 const getScript = new URL("./get.lua", import.meta.url);
 
-/** Explicit method, body or batch opts into the shared wire definition. */
-export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.batch !== undefined;
+/** Explicit method, body, chunk sizes or batch opts into the shared wire definition. */
+export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.chunked !== undefined || r.batch !== undefined;
 
 const finalWithBody = (status) => Number.isInteger(status) && status >= 200 && status <= 599 && ![204, 205, 304].includes(status);
-export const wireStatusProblem = (r, status) => declarative(r) && !finalWithBody(status)
+export const wireStatusProblem = (r, status, timed = false) => timed && status >= 400 && status <= 599 && r.countStatus === undefined
+  ? "a timed refusal needs request.countStatus set to its exact status"
+  : r.countStatus !== undefined && r.countStatus !== status
+  ? "request.countStatus must match the workload status"
+  : declarative(r) && !finalWithBody(status)
   ? "a declarative request needs a final status that allows content; 1xx, 204, 205 and 304 are unsupported"
   : null;
+
+function countedStatusProblem(r) {
+  if (r.countStatus === undefined) return null;
+  if (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599)
+    return "invalid request.countStatus: expected an integer from 400 to 599";
+  // wrk reconnects on Connection: close without counting the remaining pipelined requests as errors.
+  return r.batch === undefined || r.batch === 1 ? null : "request.countStatus requires one request per write";
+}
 
 export function requestProblems(r) {
   const why = [];
@@ -23,9 +35,19 @@ export function requestProblems(r) {
   const headers = Array.isArray(r.headers) && r.headers.every((h) => typeof h === "string" && /^[\x20-\x7e]*$/.test(h) && /^[A-Za-z0-9-]+: ?\S/.test(h));
   if (!headers) why.push('request.headers, each "Name: value"');
   if (r.script !== undefined) why.push("request.script is opaque: declare method, body and batch in the plan instead");
+  const counted = countedStatusProblem(r);
+  if (counted) why.push(counted);
   if (!declarative(r)) return why;
   if (r.method !== undefined && (typeof r.method !== "string" || !/^[A-Z]{1,32}$/.test(r.method) || /^(HEAD|CONNECT)$/.test(r.method))) why.push("request.method: uppercase method other than HEAD or CONNECT");
-  if (r.body !== undefined && (typeof r.body !== "string" || !r.body.isWellFormed())) why.push("request.body: UTF-8 text");
+  const text = typeof r.body === "string" && r.body.isWellFormed();
+  if (r.body !== undefined && !text) why.push("request.body: UTF-8 text");
+  if (r.chunked !== undefined) {
+    if (r.body === undefined) why.push("request.chunked requires request.body");
+    if (!Array.isArray(r.chunked) || !r.chunked.length || r.chunked.includes(undefined) || r.chunked.some((n) => !Number.isSafeInteger(n) || n < 1))
+      why.push("request.chunked: a nonempty list of positive integer byte sizes");
+    else if (text && r.chunked.reduce((bytes, n) => bytes + n, 0) !== Buffer.byteLength(r.body))
+      why.push("request.chunked sizes must add up to the UTF-8 byte length of request.body");
+  }
   if (r.batch !== undefined && (!Number.isInteger(r.batch) || r.batch < 1 || r.batch > MAX_BATCH)) why.push(`request.batch: an integer from 1 to ${MAX_BATCH}`);
   if (headers && (r.headers.some((h) => FRAMING.test(h)) || r.headers.filter((h) => /^host:/i.test(h)).length > 1)) why.push("request.headers: at most one Host, and no framing or connection headers in a declarative request");
   if (!why.length) {
@@ -35,14 +57,17 @@ export function requestProblems(r) {
   return why;
 }
 
-// If Host is not supplied, interpolate only the destination port. Build Content-Length
-// from the UTF-8 bytes, not the count of JS characters. No other bytes depend on the port.
+// If Host is not supplied, interpolate only the destination port. Use UTF-8 bytes
+// for framing, not the count of JS characters. No other bytes depend on the port.
 function template(r) {
   const body = Buffer.from(r.body ?? "", "utf8");
   const host = r.headers.some((h) => /^host:/i.test(h));
   const before = Buffer.from(`${r.method ?? "GET"} ${r.path} HTTP/1.1\r\n${host ? "" : "Host: 127.0.0.1:"}`);
-  const fields = [...r.headers, ...(r.body === undefined ? [] : [`Content-Length: ${body.length}`]), "", ""];
-  const after = Buffer.concat([Buffer.from((host ? "" : "\r\n") + fields.join("\r\n")), body]);
+  const fields = [...r.headers];
+  if (r.chunked !== undefined) fields.push("Transfer-Encoding: chunked");
+  else if (r.body !== undefined) fields.push(`Content-Length: ${body.length}`);
+  const head = Buffer.from([...(host ? [] : [""]), ...fields, "", ""].join("\r\n"));
+  const after = Buffer.concat([head, r.chunked === undefined ? body : chunkedBody(body, r.chunked)]);
   return { before, after, port: !host, count: r.batch ?? 1 };
 }
 
@@ -57,7 +82,13 @@ const lua = (bytes) => `"${Array.from(bytes, (b) => b >= 32 && b <= 126 && b !==
   ? String.fromCharCode(b) : `\\${String(b).padStart(3, "0")}`).join("")}"`;
 
 export function requestScript(r) {
-  const get = readFileSync(getScript);
+  let get;
+  if (r.countStatus === undefined) get = readFileSync(getScript);
+  else {
+    const counted = countedStatusProblem(r);
+    if (counted) throw new Error(counted);
+    get = Buffer.from(readFileSync(new URL("./refusal.lua", import.meta.url), "utf8").replace("EXPECTED_STATUS", String(r.countStatus)));
+  }
   if (!declarative(r)) return get;
   const { before, after, port, count } = template(r);
   return Buffer.concat([get, Buffer.from(

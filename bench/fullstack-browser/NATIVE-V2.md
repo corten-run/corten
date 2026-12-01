@@ -45,19 +45,23 @@ deduplicated structured JSON pages; `.recordJSON(name,value)` also names their r
 tool and execution-root byte identities (including the native host subject).
 Names match `[a-z][a-z0-9-]{0,79}`. `.readJSON(ref)` supplies the producer's bounded
 one-record replay before sealing (strict export never keeps the entire run hydrated).
-`.seal()` writes the exact manifest, including every deduplicated blob:
+`.seal()` writes the exact manifest, including every physical blob:
 
 ```js
-{schema:"native-browser-evidence/v3", records:{source:ref,tools:ref,execution:ref},
- structured:[/* sorted unique SHA-256 identities of structured pages */],
+{schema:"native-browser-evidence/v5", records:{source:ref,tools:ref,execution:ref},
+ structured:[/* sorted unique SHA-256 identities of standalone structured pages */],
+ packed:[/* sorted unique subset of standalone structured page identities */],
+ bundles:[[bundleSha256, [[pageSha256, pageBytes], /* in byte order */]] /* sorted by bundle hash */],
  files:[ref /* sorted by path */], sha256:sha256(encoded(files))}
 ```
 
 `encoded(value)` is UTF-8 `JSON.stringify(value) + '\n'`; replay rejects duplicate
 keys/noncanonical JSON. `openEvidence(folder)` validates the entire namespace;
 `.read(ref)` returns bytes; `.json(ref)` returns canonical JSON; `.finish()` proves
-the manifest/tree unchanged and every blob consumed. Historical v2 manifests and their
-canonical raw JSON records remain readable without rewriting or authenticating old runs.
+the manifest/tree unchanged, every blob consumed and every packed page decoded through
+a successful structured read. A store without bundles still writes v4. Historical v2
+raw records, v3 uncompressed pages, and v4 standalone packed pages retain their original
+bounds and are read without rewriting old runs.
 Outer native tree sealing
 must still include existing summary/captures/logs and this namespace. Limits:
 50,000 blobs, 256 MiB/file, 1 GiB total, 32 MiB/JSON; no links, hard links, special
@@ -68,25 +72,54 @@ post bodies, arbitrary diagnostics or process command/environment dumps belong h
 
 ### Structured Records
 
-The v3 namespace extends the existing SHA-256 references, not the binary byte contract.
-Each structured page is canonical JSON plus a newline, hashed and rechecked exactly like
-every other blob. A page is a two-element tuple: `["v",value]` for at most 16 KiB of
+The namespace keeps the existing logical SHA-256/path/length references and the binary byte
+contract. Each packed page is a single zlib stream over canonical JSON plus a newline.
+The raw DOM page bytes, workload and measurement criteria are unchanged. Raw writes check
+for address conflicts with bundles and virtual pages. After the journey, the completed-cell
+writer first reuses a fully retained raw layout. Otherwise it plans before writing.
+Among layouts that fit, it prefers the one with the lower maximum of the fractions of
+remaining physical slots and bytes it would consume. A tie favors raw only if it saves
+one resource without spending more of the other. An already retained page is not stored
+again. Several new packed pages go into
+one physical file named by the SHA-256 of their concatenation when that placement fits
+and the address is unused. Otherwise the same validated packed pages can be stored as
+standalone files if they fit the remaining physical budget. An over-bound plan publishes
+neither pages nor a root.
+
+Only physical files appear in `files`, under the existing `native-evidence/blobs/`
+directory. A bundle is not itself a logical reference. Its ordered list gives each virtual
+page's hash and positive length, not a path or offset. Replay derives consecutive offsets
+and requires the lengths to cover the physical file exactly. No page may appear twice or
+shadow a physical address. Bundle members are implicitly packed/structured, never repeated
+in the standalone lists. Each bounded slice is read through one checked descriptor and
+verified against its logical length and hash. Every physical file and every virtual page
+must be consumed; a raw byte read cannot substitute for successful structured replay.
+
+Replay inflates with an output limit, rejects trailing data and refuses mixed-codec
+structural edges within a root. A raw page is canonical JSON plus a newline.
+A page is a two-element tuple: `["v",value]` for
+at most 240 KiB (v3: 16 KiB) of
 canonical JSON data, `["o",[[key,ref],...]]` for ordered object members, `["l",[ref,...]]`
 for array elements, `["a",[ref,...]]` for concatenated array pages, or `["s",[ref,...]]`
 for concatenated strings. Arrays use stable 64-element prefix pages, split further as
-needed; repeated journals and cumulative upstream prefixes therefore reuse the same bytes.
-Pages are at most 64 KiB. Arbitrary reference-looking JSON inside a value is data, not
+needed. Identical pages are shared, but different larger leaves can inline the same
+prefix separately.
+Packed pages are at most 257 KiB on disk and 256 KiB decoded (v3: 64 KiB on disk).
+Arbitrary reference-looking JSON inside a value is data, not
 an instruction to read a path. Only declared structured edges are followed, and response,
 source and executable references are separately replayed by their fixed validators.
 
-Decoding is bounded per root: 96 levels, 32 MiB of distinct page material, 1,048,576
+Decoding is bounded per root: 96 levels, 32 MiB of distinct decoded page material, 1,048,576
 materialized slots, 256 MiB of logical canonical JSON, and 16 Mi UTF-16 code units in a
 composed string. A fresh cache shares identical subtrees within that read only; callers
 treat observations as read-only. Producer roots pass the same decoder bounds before
 acceptance. Cycles, altered aliases, duplicate object members, unknown/missing pages,
 expansion bombs and cumulative excess fail closed. The existing 50,000-file, 256-MiB/file
-and 1-GiB/tree ceilings remain unchanged. Inventory and final outer seals use bounded
-chunk hashing, not whole-file hash allocations.
+and 1-GiB/tree ceilings remain unchanged. There is also a separate 50,000 virtual-page cap
+to bound replay index memory and validation work even if tiny pages share a few physical
+files. Inventory and final outer seals use bounded chunk hashing, not whole-file hash
+allocations. The Browser validator still counts the entire depth-three tree, including
+the standalone manifest and its copy in `summary.json`, against 50,100 nodes and 1 GiB.
 Native worker/peer journal and execution-subject digests likewise stream canonical JSON
 including their original trailing newline. DOM transcript byte budgets are counted before
 materialization, including oversized shared graphs; their 32-MiB bound is unchanged.
@@ -97,19 +130,32 @@ evidence. Replay checks the exact root inventory, resolves one cell per validati
 step and consumes every retained blob before accepting closure. Strict export hashes
 the hydrated original JSON in matrix order, without creating an app-wide string; hash
 meaning and all native/oracle validation rules remain unchanged. Small v1 inline summaries
-still take their original diagnostic path; no v3 page can upgrade historical proof.
+still take their original diagnostic path; no new layout can upgrade historical proof.
 
 Storage rationale: ordinary monolithic JSON duplicates cumulative observations and cannot
 be produced/replayed within the existing bounds. Merely splitting cells leaves repeated
 native DOM and proof records counted again; merely increasing limits postpones the same
-failure. Standard JSON remains the encoding; the existing content-addressed namespace
-provides lossless sharing without a compressor, new dependency, import selector or weaker
-proof oracle. This is benchmark custody, not a new application wire surface (see
+failure. The content-addressed namespace shares identical pages, and zlib reduces the
+completed records' physical footprint without changing their logical JSON, adding a
+dependency or weakening the proof oracle. In r148, 16,752 packed files held 190,719,023
+bytes for 213 cells; concatenation preserves those bytes and uses 213 bundles. Projecting
+the 27 missing rows at the largest retained per-cell cost (427 other references and
+3,540,797 bytes with no further deduplication), plus the retained outer files and both
+manifest copies, gives 45,017 blobs and 1,051,038,562 bytes. Allowing another 8,437,257
+bytes for added export rows at the largest retained row size leaves about 14.3 MB
+for late metadata and other growth. This is a projection, not a guarantee for a future run.
+This is benchmark custody, not a new
+application wire surface (see
 [standard formats](../../docs/design.md#rule-standard-formats)). Revisit if the complete
 matrix approaches the unchanged physical ceilings or a common standard supplies the same
 bounded JSON/reference/custody contract. Evidence: `native-records.test.mjs`,
 `cell-records.test.mjs` and the opt-in `large-records.test.mjs`; these are synthetic storage
-controls, not measurements or qualifications of native contenders.
+controls, not measurements or qualifications of native contenders. Set
+`BROWSER_BUNDLE_MATRIX_CONTROL=1` for the v5 control. In that 240-cell synthetic store,
+35,762 physical blobs held 30,726 virtual pages plus the unchanged raw pages and
+used 453,900,797 bytes including the manifest and summary, but not the production
+runner's build logs, fixtures or final exports. Every cell and raw DOM root replayed
+to the original canonical JSON hash.
 
 ## Source, contexts and tools
 

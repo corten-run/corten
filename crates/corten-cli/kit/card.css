@@ -8,6 +8,8 @@
   border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px);
   box-shadow: 0 1px 2px rgb(0 0 0 / .05);
 }
+.outline, .muted { box-shadow: none; }
+.muted { background: var(--muted); color: var(--muted-foreground); border: 0; }
 .card { display: flex; flex-direction: column; gap: var(--kit-card-inset); padding-block: var(--kit-card-inset); }
 /* A card around one block of content, on one element: the surface and its padding, no layout, so
    the element's own class (a row of filters) or a Stack lays its children out. */

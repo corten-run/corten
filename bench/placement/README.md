@@ -1,10 +1,9 @@
 # Placement run kit
 
-The scripts that run a workload **across placements**: the reading
-[CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) (Pull requests, item 2, the placement plan's
-five points) and [design Choice 72](../../docs/design.md#choice-placement-runs) define. Those two
-are the rule; this page says only how to run it and what each script checks. Where this page and
-they differ, they are right and the kit is wrong.
+These scripts run a workload **across placements**. [Pull requests, item 2](../../CONTRIBUTING.md#pull-requests)
+defines the procedure; [design Choice 72](../../docs/design.md#choice-placement-runs) explains
+why and records the spreads. This page gives the commands and the checks each script makes.
+If the kit differs from the procedure, the kit is wrong.
 
 A pull request's author writes one plan file, declares it as item 2 says, and runs the commands
 below on a quiet Linux host. Nothing here is part of the workspace or of `corten`; it needs a POSIX
@@ -42,25 +41,33 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `pilot` | Optional: `K` of the pilot A/A, and `why` when it is not 100. |
 | `workloads[].name` | Lowercase letters. A work directory runs one workload. |
 | `workloads[].declared` | What the plan says of the workload; the report prints it. |
-| `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
-| `workloads[].status` | The status every compared answer must have. |
+| `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
+| `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
 | `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
-| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. One a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. |
+| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The reading before `App::own_http1` becomes the default reads the margin on every workload, with the reduction too on one read for a CPU-cost win, and a workload held to the margin alone declares `reduction: null`, since no single build decides it ([design Choice 78](../../docs/design.md#choice-own-http1)), so the report's line for a threshold left out never prints for it. |
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
-| `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. |
+| `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. Must be `false` with `balancedPhase`. |
+| `workloads[].balancedPhase` | Optional, `true` or absent. Read this workload in [balanced-phase blocks](#balanced-phase-blocks); K, including the pilot's K, counts blocks for this workload alone. |
+| `workloads[].phaseFrom` | The qualifying ordinary pilot record's SHA-256, lowercase hex. Required for a non-dry balanced-phase part; not used by ordinary workloads. |
 | `workloads[].expect` | Optional: the exact contents of `answers/diff.txt` when base and head differ by design. This is the system `diff` of the masked headers (empty when identical), then one line: `bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>` or `bodies same: <N> bytes, sha256 <its>`, with each SHA-256 in full. The check compares these files byte for byte, binding the header changes and both bodies. A `bodies same` line requires a header difference. Without `expect` the answers must match and `diff.txt` is empty. The kit creates that file once, refusing anything already at its path, and preserves header bytes that are not UTF-8. |
 
-With no method, body or batch specified the original single GET is unchanged: timed turns
-use [`get.lua`](get.lua), and the answer check uses curl. To read a POST, for example, declare
-`{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
-To read 16 requests written together, use `"batch":16`. With any of these options set,
+With no method, body, chunk sizes or batch specified, the single GET still uses curl for its
+answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exact refusal
+with [`refusal.lua`](refusal.lua). To read a POST, for
+example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
+To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
+The list must be nonempty and add up to the UTF-8 byte length of `body`. The kit prefixes each
+chunk with its hexadecimal size and ends the body with a zero chunk, with no extensions or
+trailers. To read 16 requests written together, use `"batch":16`. With any of these options set,
 [`request.mjs`](request.mjs) builds the HTTP/1.1 bytes both the generated `request.lua` and
 the answer check send. The plan can provide one `Host`; otherwise it is `127.0.0.1:<port>`.
-The kit supplies the body length in bytes. This mode takes no plan-supplied framing or
-connection headers and does not support HEAD or CONNECT. A batch is at most 1 MiB on send.
+This mode takes no plan-supplied framing or connection headers and does not support HEAD or
+CONNECT. A batch is at most 1 MiB on send, including framing. With `countStatus`, omit
+`batch` or set it to 1: if a server closes after the first refusal in a pipeline, `wrk`
+can reconnect without counting the unanswered requests as failures.
 
 For each capture, the checker makes one loopback connection, writes the complete batch at once
 and reads all its replies in order. It uses the request-cost kit's length-framed reader: each
@@ -85,8 +92,11 @@ inspected with its original kit, but this kit will not report it as qualified an
 The new check does not establish that an earlier POST or pipeline run answered the measured
 request as intended.
 
-The pad lists are not in the plan: `pads.mjs` gives the two lists for a K, and `plan.mjs` refuses a
-K whose lists miss the fourth point's phase rules.
+The kit writes the workload's header mask to `plan/mask.json`. An older plan may also contain
+`mask.sed`; the current kit does not read it. Leave saved plans and their evidence unchanged.
+
+The pad lists are not in the plan: `pads.mjs` gives the two lists for a K in the declared mode,
+and `plan.mjs` refuses lists that miss that mode's phase rules.
 
 The bodies line took its SHA-256s, and a difference in the headers alone its `bodies same` line, in
 [#2152 A plan's expected difference holds a placement to its bodies' lengths, not to the bodies](https://github.com/corten-run/corten/issues/2152).
@@ -95,6 +105,64 @@ bodies were the same, and `plan.mjs` now refuses both: record it again. Kept res
 the kit they ran under compared their answers, and their `kit-sha256.txt` names that kit's
 files: results of an earlier kit were held to the bodies' lengths, or to no body when the headers
 alone differed, not to the bodies.
+
+## Balanced-phase blocks
+
+An ordinary pilot must already be eligible but size no K on this setup, workload and R. Run
+`node report.mjs --phase-diagnostic <ordinary pilot results dir>` on that complete pilot. The
+report replays the ordinary pilot, checks its eligibility and that it sized no K through 254,
+then holds out one placement at a time. It compares the squared errors of predicting its median
+from the other medians in its ordered pad-phase pair or from all other medians regardless of phase.
+The screen is positive when all 16 cells have at least three placements and the phase predictor
+removes at least half the squared error. Chance or an execution effect that follows phase can
+pass this descriptive screen. Only the new, predeclared balanced pilot measures spread under
+this protocol. The diagnostic writes nothing; it prints the source record's SHA-256.
+
+With the maintainer's approval, add `"balancedPhase": true` and that SHA-256 as `phaseFrom`.
+Supply `--phase-from <ordinary pilot results dir>` when resolving each non-dry balanced part.
+The kit checks the declared digest against the source plan, inputs, run and host record, and
+placement receipts and counter CSVs. It checks matching setup, workload and R, eligibility,
+no K through 254 and a positive screen, and saves the admission with the result. To re-verify
+it, use `node report.mjs <balanced results dir> --phase-from <ordinary pilot results dir>`.
+Without the source, replay labels the admission as recorded at resolution and not re-verified
+(`phaseAdmission.reverified: false` in JSON). Trend does not run balanced blocks.
+Cite the pilot, its sizing refusal and diagnostic, and the approval in the declaration before
+the balanced pilot's first turn. Reviewers check approval, publication before that turn and no
+prior binding miss. Neither a prior gated reading nor a binding single-build miss is changed.
+An ordinary pilot cannot size blocks or vice versa; a dry run needs no admission evidence.
+
+In both the change comparison and the A/A, side A uses p and side B uses q. The generator gives
+A phases 0, 16, 32 and 48 per block. Within each block q - p mod 4096 takes one difference from
+ each page quarter. In pad-list order, B rotates by one phase per block, each four-block rotation
+covers all 16 ordered pairs, and each 64-block cycle uses all 256 aligned differences once before
+any are reused. Pad sizes never repeat. The seed shuffles the blocks and their placements; the
+four- and 64-block cycles do not describe prefixes in execution order. A gated run still turns
+the change and A/A back to back at each placement. Neither the pads nor their order depend on their readings.
+
+One observation is four placement pairs. For each repetition, average A's four per-request costs
+and B's four per-request costs separately, then read B / A - 1, and A / B - 1 for the A/A with its
+labels swapped. The median of the R changes is the block median. The existing eligibility checks,
+sizing models and gate use the K block medians. `report.md` and `report.json` also report per-phase
+costs and changes: within a block, match A and B with the same pad phase by repetition, then
+summarize across complete blocks. A passing block verdict flags any same-phase cycle median at
+or above +1% without changing the verdict. These phase figures and the placement rows are
+diagnostics, not additional threshold readings or a single-placement spread. A failed placement makes its
+block incomplete and leaves its comparison without a bound; the run still attempts the remaining
+placements in the declared order and retries none. Build and verification failures stop the run
+as before.
+
+K is 5 to 254 blocks, up to 1,016 placements per comparison. At 77 seconds per placement in the
+saved Brotli pilots, a pilot of 100 blocks would take about 8.6 hours; at 254 blocks a pilot would
+take about 21.7 hours, and a gated part (change and A/A) about 43.5, before builds and verification.
+Budget host time before the pilot and decline a sized run that will not fit rather than lowering K.
+Use `pilot.mjs` and `--sized-from` for blocks: the older `size.mjs <comparison>` reader takes
+individual placements and cannot size a balanced-phase run. A balanced gated run requires
+`--sized-from` even when the plan gives a number for K.
+
+The [first predeclared balanced-phase pilot](https://github.com/corten-run/corten/tree/evidence/placement-balanced-phase-2337-pilot/placement-balanced-phase-evidence#the-predeclared-balanced-phase-pilot)
+read 100 complete blocks of `gzbr` on a Xeon Platinum 8168 at R = 8 and sized K = 16 blocks
+for that setup. It was an A/A, not a gated run. [Choice 72](../../docs/design.md#choice-placement-runs)
+records what the pilot showed and what remains untested.
 
 ## The commands, in order
 
@@ -153,8 +221,9 @@ a bare pass for a K the kit did not check. Showing that such a K meets the sizin
 author's. `node size.mjs <results dir>/<comparison>` prints the chance that an A/A fails at each K
 under each model, for an A/A of this kit or of an earlier one.
 
-`DRYRUN=1 node plan.mjs ...` makes the work directory a dry run: 6 placements, 2 pairs and 1 s
-turns (`DRY_K`, `DRY_R`, `DRY_TURN`), every check live, the report headed as read for nothing. Use
+`DRYRUN=1 node plan.mjs ...` makes the work directory a dry run: 6 placements (6 blocks for a
+balanced-phase workload), 2 pairs per placement and 1 s turns (`DRY_K`, `DRY_R`, `DRY_TURN`),
+every check live, the report headed as read for nothing. Use
 it to find a plan's mistakes before the run that counts. Its turns are still turns on padded
 placements of the plan's commits: where the Choice ties a pull request's next plan to any further
 such turn, stop after `build.sh`, which starts nothing.
@@ -173,11 +242,12 @@ for nothing, and then in the trend's first run, the first of the kit's runs that
 probe's own body under other headers, whose difference ends with its `bodies same` line), a
 failed request, a placement past its time limit, a second pad of a wrong size, files that are no
 longer what `plan.mjs` listed, a run `run.sh` must refuse and a counter that read zero each stop
-what they must. Name a case to run it alone (`answers`, `failed`, `limit`, `map`, `inputs`,
+what they must. Name a case to run it alone (`answers`, `failed`, `status`, `limit`, `map`, `inputs`,
 `refusals`, `zero`). `map`, `inputs` and `refusals` start no server; `answers`, `failed`, `limit`
 and `zero` start the base's first placement and require the default GET plan. In particular,
 `failed` substitutes its own path and expected 404; it does not change a generated wire
-request. The other cases can be selected independently with a declarative plan.
+request. The `status` case runs real `wrk` on loopback and checks that one wrong status fails
+the turn; it needs `wrk` on `PATH` but no performance counters. The other cases can be selected independently with a declarative plan.
 `inputs`, `refusals` and `zero` run `build.sh` and
 `run.sh` on copies of the plan under `<work dir>/selftest`, so they build nothing and leave the
 work directory's own build and results alone; `zero` puts a stand-in for `perf` that reports 0
@@ -469,6 +539,20 @@ side's aligned sections, its list and the second pads' lines.
     that case after one build read its margin outside names the margin in `reads`; the report's
     pass or miss for it then says only whether the target comes under the case, and the single
     build's reading stands.
+15. It cannot verify a protocol switch or prove one connection per request. At plan validation,
+    the legacy GET form accepts `Connection: upgrade` with `Upgrade: websocket`, or
+    `Connection: close`, and can name status 101. `turns.sh` passes those headers to `wrk`.
+    The declarative request form refuses these connection headers and requires a final status
+    that allows HTTP content, so it rejects 101. The legacy curl capture can record status 101
+    and the bytes that follow, but does not check what follows the switch. It does not prove
+    one connection per request under load. `wrk` supplies no count of
+    requests per actual connection. In the measured trial with `wrk` 4.1.0 and the
+    request-cost kit at `db10054bd` built against `304b5841d`, the WebSocket handshake to
+    `/socket` reconnected under load but registered one read error for each request (83,935 of
+    each in a configured five-second turn on four connections, with `own_http1` on). `wrk`
+    checked neither the 101 nor the close frame, and the placement kit refuses a turn with a
+    socket error. With `Connection: close` and a length-framed `ok`, `wrk` reported 87,837
+    requests and no socket errors, which does not verify connection turnover.
 
 ## What is this host's alone
 
@@ -481,11 +565,10 @@ package names. `get.lua` and the generated request script are `wrk`'s Lua.
 
 ## Carried files
 
-`pads.mjs` and `link-capture.mjs` are the placement sizing kit's files byte for byte (tag
-`evidence/placement-sizing-1999`), `get.lua` is the one under the tag `evidence/deadline-timer-2`,
-and `model.mjs` and `size.mjs` are the sizing kit's files but for one comment line each, so that
-`git diff` against that tag shows the pad generator, the models and the reader that the Choice's
-figures came from are the ones this kit runs. That is why they keep
+`link-capture.mjs` is the placement sizing kit's file byte for byte (tag
+`evidence/placement-sizing-1999`) and `get.lua` is the one under the tag `evidence/deadline-timer-2`.
+The ordinary pad lists and the models still match the sizing kit's; `pads.mjs` now also generates
+balanced lists and `size.mjs` refuses to treat a block run as individual placements. These files keep
 what this kit does not use: `pads.mjs --check` and its header speak of that kit's `plan.env`, and
 `size.mjs --reproduce` needs that tag's `prior/` files. `stats.mjs` and `pilot.mjs` began as the
 files of those names under the tag `evidence/deadline-timer-2`; about a fifth of each is carried.
@@ -501,8 +584,8 @@ tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-
 `answers.test.mjs` runs `answers.mjs` on servers of its own. Its declarative batch tests
 hold all replies until a single connection has sent all requests. The Linux comparisons check
 that a reversed pair or changed final reply fails, including status, body and mask range.
-Set `PLACEMENT_TEST_WRK` to a local wrk binary to check that it sends the exact same batch
-to a loopback stand-in. The curl captures and system-diff comparisons need
+Set `PLACEMENT_TEST_WRK` to a local wrk binary to check that it sends the exact same
+length-framed and chunked POST batches to a loopback stand-in. The curl captures and system-diff comparisons need
 Linux, `curl`, `diff` and `timeout` and are skipped elsewhere: the one request sends the `Host` line and the
 plan's header lines alone, to the path as written (one request for `/{a,b}` or `/p[1-2]`), and
 reaches no proxy of the environment's; an answer of another status is refused by the comparison and

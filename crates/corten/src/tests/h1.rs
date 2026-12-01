@@ -9,7 +9,7 @@ use super::*;
 use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// How long a client waits for a server that should answer, or close, at once.
@@ -135,6 +135,12 @@ pub(super) fn find(bytes: &[u8], part: &[u8]) -> Option<usize> {
 /// one: the same bytes anywhere else (a body, another line's value) are left as they are, and so
 /// is every other byte. No body in these tests has a status line in it.
 pub(super) fn undated(got: &[u8]) -> Vec<u8> {
+    undated_at(got, got.len()).0
+}
+
+/// [`undated`], also mapping a snapshot's end at `cut` into the normalized capture. The
+/// placeholder takes the place of the first value byte; the rest of the value takes no room.
+pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
     const SHAPE: &[u8; 29] = b"Aaa, 00 Aaa 0000 00:00:00 GMT";
     let dated = |value: &[u8]| {
         value.len() == SHAPE.len()
@@ -146,6 +152,7 @@ pub(super) fn undated(got: &[u8]) -> Vec<u8> {
             })
     };
     let (mut out, mut rest) = (Vec::with_capacity(got.len()), got);
+    let mut split = cut;
     while let Some(head) = find(rest, b"HTTP/1.") {
         out.extend_from_slice(&rest[..head]);
         rest = &rest[head..];
@@ -155,7 +162,12 @@ pub(super) fn undated(got: &[u8]) -> Vec<u8> {
             let (this, behind) = rest.split_at(line);
             rest = behind;
             match this.strip_prefix(b"date: ").and_then(|value| value.strip_suffix(b"\r\n")) {
-                Some(value) if dated(value) => out.extend_from_slice(b"date: -\r\n"),
+                Some(value) if dated(value) => {
+                    let value_end = got.len() - rest.len() - b"\r\n".len();
+                    let removed_from = value_end - value.len() + 1;
+                    split -= cut.min(value_end).saturating_sub(removed_from);
+                    out.extend_from_slice(b"date: -\r\n");
+                }
                 _ => out.extend_from_slice(this),
             }
             if this == b"\r\n" {
@@ -164,7 +176,7 @@ pub(super) fn undated(got: &[u8]) -> Vec<u8> {
         }
     }
     out.extend_from_slice(rest);
-    out
+    (out, split)
 }
 
 /// [`undated`], for what a test holds as text.
@@ -242,8 +254,9 @@ fn last() -> String {
 
 /// An answer of each kind, to a request of each kind, is the same bytes from Corten's connection
 /// as from hyper's: the status line, each header's name, value and place, how the body is framed
-/// and what closes the connection. Only the `Date` is left out. The requests with a body, and the
-/// one that asks to switch, are answered by hyper on both, behind the answers of Corten's own.
+/// and what closes the connection. Only the `Date` is left out. The requests with a body are read
+/// and answered by Corten's connection; the one that asks to switch, and the HTTP/1.0 ones that
+/// ask to keep their connection, by hyper on both, behind the answers of Corten's own.
 #[tokio::test]
 async fn an_answer_is_hypers_byte_for_byte() {
     let hyper = Served::start(App::new(routes()), false).await;
@@ -685,25 +698,12 @@ async fn answers_to_a_pipeline_nobody_reads_are_not_made_without_bound() {
     }
 }
 
-/// How many handlers run for a client that sends requests and reads nothing is bounded by the
-/// bytes of their answers, and by a count of requests only while no handler waits. The
-/// connection asks for no further request once 16 KiB of answers ([`crate::h1::FLUSH_AT`]) are
-/// written and not taken. Its stop at sixteen requests is another task's turn: an answer whose
-/// head is written after the task has waited begins that count again, so it bounds the handlers
-/// only where every request was read already and none of their handlers waited.
-///
-/// Seen with every request of a long pipeline given in the first reads and an IO that takes a
-/// few bytes of answers or none: a handler that answers at once runs 16 times, and one that
-/// waits a millisecond runs once for every answer it takes to have 16 KiB unsent. That is 219
-/// times for an answer of 75 bytes (the shortest there is: no body, and no header of the
-/// app's), 213 for one of 77 and 25 for one of 677.
-///
-/// The bound is kept in two places: behind each answer, and before a piece of a body is
-/// written behind 16 KiB unsent. The answer with no body meets only the first, and without it
-/// its handler runs for every request sent; the others then run one handler more where the
-/// last answer's head still fit.
+/// A client that sends a long pipeline and reads nothing is held to a batch of sixteen
+/// answers, or a buffer's worth if that is reached first. A handler's wait, partial write,
+/// or pending flush does not release the batch. A writable IO still takes a batch of small
+/// answers in one write.
 #[tokio::test(start_paused = true)]
-async fn handlers_run_for_a_client_that_reads_nothing_until_16_kib_of_answers_wait() {
+async fn a_pipeline_is_bounded_by_answers_and_bytes() {
     use crate::h1::FLUSH_AT;
     use std::task::{Context, Poll};
     const REQUESTS: usize = 2_000;
@@ -713,7 +713,8 @@ async fn handlers_run_for_a_client_that_reads_nothing_until_16_kib_of_answers_wa
         sent: Vec<u8>,
         read: usize,
         takes: usize,
-        took: Arc<AtomicUsize>,
+        flushes: bool,
+        written: Arc<std::sync::Mutex<Vec<usize>>>,
     }
     impl tokio::io::AsyncRead for Stuck {
         fn poll_read(
@@ -739,11 +740,15 @@ async fn handlers_run_for_a_client_that_reads_nothing_until_16_kib_of_answers_wa
             }
             let wrote = this.takes.min(buf.len());
             this.takes -= wrote;
-            this.took.fetch_add(wrote, SeqCst);
+            this.written.lock().unwrap().push(wrote);
             Poll::Ready(Ok(wrote))
         }
         fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
+            if self.flushes {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Pending
+            }
         }
         fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             Poll::Ready(Ok(()))
@@ -778,32 +783,227 @@ async fn handlers_run_for_a_client_that_reads_nothing_until_16_kib_of_answers_wa
             crate::watch::Answer { inner, watch: None, connect: false }
         }
     }
-    /// How many handlers ran and how many bytes the IO took, for `requests` requests given at
-    /// once, by the time the connection waits and nothing more can wake it.
-    async fn count(requests: usize, takes: usize, waits: bool, long: usize) -> (usize, usize) {
-        let (ran, took) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let io = Stuck { sent: GET.repeat(requests).into_bytes(), read: 0, takes, took: took.clone() };
+    /// How many handlers ran and the size of each write, by the time nothing can wake the
+    /// connection except the timeout.
+    async fn count(requests: usize, takes: usize, flushes: bool, waits: bool, long: usize) -> (usize, Vec<usize>) {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let io = Stuck { sent: GET.repeat(requests).into_bytes(), read: 0, takes, flushes, written: written.clone() };
         let ending = AtomicBool::new(false);
         let serving = crate::h1::serve(io, Slow { ran: ran.clone(), waits, long }, 32 * 1024, &ending);
         assert!(tokio::time::timeout(Duration::from_secs(30), serving).await.is_err(), "the connection waits");
-        (ran.load(SeqCst), took.load(SeqCst))
+        let writes = std::mem::take(&mut *written.lock().unwrap());
+        (ran.load(SeqCst), writes)
     }
-    for (long, each, most) in [(0, 75, 219), (2, 77, 213), (600, 677, 25)] {
-        assert_eq!(FLUSH_AT.div_ceil(each), most, "how many answers of {each} bytes make 16 KiB");
+    for (long, each) in [(0, 75), (2, 77), (600, 677), (1_200, 1_278)] {
         for waits in [false, true] {
-            // One request, to an IO that takes every byte: how long an answer is.
-            assert_eq!(count(1, usize::MAX, waits, long).await, (1, each), "a body of {long} bytes, waits: {waits}");
+            assert_eq!(count(1, usize::MAX, true, waits, long).await, (1, vec![each]), "body: {long}, waits: {waits}");
             for takes in [0, 64] {
-                let (ran, took) = count(REQUESTS, takes, waits, long).await;
+                let (ran, writes) = count(REQUESTS, takes, true, waits, long).await;
                 let name = format!("a body of {long} bytes, waits: {waits}, an IO that takes {takes} bytes");
-                assert_eq!(took, takes, "{name}");
-                // Every handler but the last began with less than 16 KiB of answers unsent.
-                let bound = (FLUSH_AT + takes).div_ceil(each);
-                assert!(ran <= bound, "{name}: {ran} handlers ran, and {bound} answers make 16 KiB");
-                assert_eq!(ran, if waits { bound } else { 16 }, "{name}");
+                assert_eq!(writes.iter().sum::<usize>(), takes, "{name}");
+                let bound = 16.min((FLUSH_AT + takes).div_ceil(each));
+                assert_eq!(ran, bound, "{name}");
             }
         }
     }
+    let (ran, writes) = count(REQUESTS, usize::MAX, false, true, 0).await;
+    assert_eq!((ran, writes.iter().sum::<usize>()), (16, 16 * 75), "a flush that waits does not release the batch");
+    assert_eq!(count(32, usize::MAX, true, false, 0).await, (32, vec![16 * 75; 2]), "one write per batch");
+}
+
+#[derive(Default)]
+struct PipelineWrites {
+    writes: Vec<usize>,
+    flush_calls: usize,
+    flush_credit: usize,
+    blocked: Option<std::task::Waker>,
+}
+
+/// A pipe whose writes are ready but whose flushes need the test's permission.
+struct PipelineIo {
+    pipe: tokio::io::DuplexStream,
+    writes: Arc<std::sync::Mutex<PipelineWrites>>,
+}
+
+impl PipelineIo {
+    async fn new(requests: usize, flush_credit: usize) -> (Self, tokio::io::DuplexStream) {
+        let (mut client, pipe) = tokio::io::duplex(8 * 1024);
+        client.write_all(GET.repeat(requests).as_bytes()).await.unwrap();
+        let writes = Arc::new(std::sync::Mutex::new(PipelineWrites { flush_credit, ..PipelineWrites::default() }));
+        (Self { pipe, writes }, client)
+    }
+}
+
+impl AsyncRead for PipelineIo {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.pipe).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PipelineIo {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let wrote = std::task::ready!(std::pin::Pin::new(&mut self.pipe).poll_write(cx, buf))?;
+        self.writes.lock().unwrap().writes.push(wrote);
+        std::task::Poll::Ready(Ok(wrote))
+    }
+
+    fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        let mut writes = self.writes.lock().unwrap();
+        writes.flush_calls += 1;
+        if writes.flush_credit == 0 {
+            writes.blocked = Some(cx.waker().clone());
+            return std::task::Poll::Pending;
+        }
+        writes.flush_credit -= 1;
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+async fn poll_once<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx))).await
+}
+
+#[tokio::test]
+async fn a_pipeline_resumes_only_after_the_blocked_flush_completes() {
+    use crate::h1::PARSED;
+    let (io, _client) = PipelineIo::new(40, 0).await;
+    let writes = io.writes.clone();
+    let ending = AtomicBool::new(false);
+    let ran = std::cell::Cell::new(0);
+    let service = tower::service_fn(|_: Request<Body>| {
+        let called = ran.get() + 1;
+        ran.set(called);
+        let inner = Box::pin(async move {
+            // Break the fairness streak in both batches so only the count can stop parsing.
+            if called % 16 == 0 {
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+        });
+        crate::watch::Answer { inner, watch: None, connect: false }
+    });
+    PARSED.set(0);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
+    // First poll waits in the handler; the second finishes it and waits at the cap.
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert_eq!((PARSED.get(), ran.get()), (16, 16), "no next head or handler before the first flush");
+    let wake = {
+        let mut writes = writes.lock().unwrap();
+        assert_eq!(writes.writes.iter().sum::<usize>(), 16 * 75, "the first batch reached the transport");
+        writes.flush_credit = 1;
+        writes.blocked.take().expect("the flush registered a wake")
+    };
+    wake.wake();
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert_eq!((PARSED.get(), ran.get()), (32, 32), "the same connection stops at the second flush");
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.writes.iter().sum::<usize>(), 32 * 75, "both batches reached the transport");
+    assert_eq!(writes.flush_credit, 0, "only the first batch may flush");
+    assert!(writes.blocked.is_some(), "the second batch is still waiting to flush");
+}
+
+/// The sixteenth answer goes out while its request's body is still held. Only a completed
+/// flush clears its charge: an early flush leaves room for sixteen more answers, and a flush
+/// still pending when the body ends leaves no room even to parse the next head.
+#[tokio::test]
+async fn a_flush_while_the_sixteenth_requests_body_waits_controls_the_next_batch() {
+    use crate::h1::PARSED;
+    for flush_before_body_ends in [true, false] {
+        let (io, mut client) = PipelineIo::new(15, 0).await;
+        client.write_all(b"POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 1\r\n\r\n").await.unwrap();
+        let writes = io.writes.clone();
+        let allow_flush = || {
+            let wake = {
+                let mut writes = writes.lock().unwrap();
+                writes.flush_credit = 1;
+                writes.blocked.take().expect("the flush registered a wake")
+            };
+            wake.wake();
+        };
+        let written = || writes.lock().unwrap().writes.iter().sum::<usize>();
+        let ending = AtomicBool::new(false);
+        let ran = std::cell::Cell::new(0);
+        let held = std::cell::RefCell::new(None);
+        let service = tower::service_fn(|request: Request<Body>| {
+            let called = ran.get() + 1;
+            ran.set(called);
+            let held = &held;
+            let inner = Box::pin(async move {
+                // Break the fairness streak without completing a flush before the handler answers.
+                if called % 16 == 0 {
+                    tokio::task::yield_now().await;
+                }
+                if request.method() == ::http::Method::POST {
+                    held.replace(Some(request.into_body()));
+                }
+                Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+            });
+            crate::watch::Answer { inner, watch: None, connect: false }
+        });
+        PARSED.set(0);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        assert_eq!(written(), 15 * 75, "the first fifteen answers are written while handler sixteen yields");
+        if flush_before_body_ends {
+            allow_flush();
+        }
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        assert_eq!((PARSED.get(), ran.get()), (16, 16));
+        assert_eq!(written(), 16 * 75, "answer sixteen reaches the transport before its request body ends");
+        let flush_calls = {
+            let writes = writes.lock().unwrap();
+            assert_eq!(writes.flush_credit, 0);
+            assert_eq!(writes.blocked.is_none(), flush_before_body_ends);
+            writes.flush_calls
+        };
+
+        let body = held.take().expect("handler sixteen gave the body to its reader");
+        let mut reading = std::pin::pin!(crate::body::to_bytes(body, 1));
+        assert!(poll_once(reading.as_mut()).await.is_pending());
+        client.write_all(format!("x{}", GET.repeat(24)).as_bytes()).await.unwrap();
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        let std::task::Poll::Ready(Ok(body)) = poll_once(reading.as_mut()).await else { panic!("the body has ended") };
+        assert_eq!(body, "x");
+        if !flush_before_body_ends {
+            assert_eq!((PARSED.get(), ran.get()), (16, 16), "head seventeen waits for the pending flush, not for the body");
+            assert_eq!(written(), 16 * 75, "the first batch was already written");
+            assert!(writes.lock().unwrap().flush_calls > flush_calls, "the connection is waiting on the flush again");
+            allow_flush();
+            assert!(poll_once(serving.as_mut()).await.is_pending());
+        }
+        assert_eq!((PARSED.get(), ran.get()), (32, 32), "a completed flush allows sixteen new handlers");
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        assert_eq!((PARSED.get(), ran.get()), (32, 32), "head thirty-three waits for the next flush");
+        assert_eq!(written(), 32 * 75, "both batches reached the transport");
+        assert!(writes.lock().unwrap().blocked.is_some(), "the second batch is still waiting to flush");
+    }
+}
+
+#[tokio::test]
+async fn a_ready_pipeline_shorter_than_the_cap_shares_one_write_and_flush() {
+    let (io, _client) = PipelineIo::new(15, usize::MAX).await;
+    let writes = io.writes.clone();
+    let ending = AtomicBool::new(false);
+    let service = Does(|_| Response::new(Body::empty()));
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending(), "the connection waits for more requests");
+    let writes = writes.lock().unwrap();
+    assert_eq!((writes.writes.as_slice(), writes.flush_calls), (&[15 * 75][..], 1), "one write and one flush for the batch");
 }
 
 /// An answer its client has not taken stays with the connection while it waits for the next
@@ -1002,32 +1202,69 @@ impl tower_service::Service<Request<Body>> for Hi {
     }
 }
 
-/// The requests that are hyper's, by what makes each so: any of the four header names, in any
-/// case and whatever it says, `CONNECT`, and an HTTP/1.0 request that asks to keep its connection.
+/// A request with a body that is hyper's on both connections: its `Upgrade` line makes it so,
+/// whatever its route does with it.
+const HANDED: &str = "POST /read HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\ncontent-length: 5\r\n\r\nhello";
+
+/// The requests that are hyper's, by what makes each so: an `Upgrade` line, in any case and
+/// whatever it says, with whatever else its head has (a body, framed well or not, among it),
+/// `CONNECT`, and an HTTP/1.0 request that asks to keep its connection.
 fn hypers() -> Vec<String> {
     let with = |method: &str, line: &str, body: &str| format!("{method} /read HTTP/1.1\r\n{HOST}{line}\r\n\r\n{body}");
     vec![
-        with("POST", "content-length: 5", "hello"),
-        with("POST", "Content-Length: 0", ""),
-        with("GET", "CONTENT-LENGTH: 0", ""),
-        with("POST", "content-length: five", "hello"),
-        with("POST", "content-length: 5\r\ncontent-length: 6", "hello"),
-        with("POST", "transfer-encoding: chunked", "5\r\nhello\r\n0\r\n\r\n"),
-        with("POST", "Transfer-Encoding: gzip", "hello"),
-        with("POST", "transfer-encoding:", ""),
-        with("POST", "content-length: 5\r\ntransfer-encoding: chunked", "0\r\n\r\n"),
-        with("POST", "content-length: 5\r\nexpect: 100-continue", "hello"),
-        with("GET", "Expect: nothing", ""),
         with("GET", "connection: upgrade\r\nupgrade: echo", "behind"),
         with("GET", "UPGRADE: websocket", ""),
+        with("GET", "Upgrade:", ""),
+        HANDED.to_owned(),
+        with("POST", "content-length: 5\r\nUpgrade: echo", "hello"),
+        with("POST", "upgrade: echo\r\nContent-Length: 0", ""),
+        with("POST", "upgrade: echo\r\ncontent-length: five", "hello"),
+        with("POST", "upgrade: echo\r\ncontent-length: 5\r\ncontent-length: 6", "hello"),
+        with("POST", "upgrade: echo\r\ntransfer-encoding: chunked", "5\r\nhello\r\n0\r\n\r\n"),
+        with("POST", "Transfer-Encoding: gzip\r\nupgrade: echo", "hello"),
+        // Not one with a length and chunks too: that is refused before it would be handed over
+        // (`a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper`).
+        with("POST", "upgrade: echo\r\ncontent-length: 5\r\nexpect: 100-continue", "hello"),
         format!("CONNECT /tunnel HTTP/1.1\r\n{HOST}\r\nthrough"),
         format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}\r\n"),
-        "POST /read HTTP/1.0\r\ncontent-length: 5\r\n\r\nhello".to_owned(),
+        format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello"),
         // An HTTP/1.0 client that asks to keep its connection, however it says so.
         "GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n".to_owned(),
         "GET / HTTP/1.0\r\nConnection: close, Keep-Alive\r\n\r\n".to_owned(),
         "GET / HTTP/1.0\r\nconnection: close\r\nCONNECTION: x-keep-alive-y\r\n\r\n".to_owned(),
+        "POST /read HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\nhello".to_owned(),
     ]
+}
+
+/// A request with a body, of either framing, with `Expect` or on HTTP/1.0, is not hyper's: the
+/// connection answers it, and is not handed over.
+#[tokio::test(start_paused = true)]
+async fn a_request_with_a_body_is_not_hypers() {
+    let with = |line: &str, body: &str| format!("POST /read HTTP/1.1\r\n{HOST}{line}\r\n\r\n{body}");
+    let bodies = [
+        with("content-length: 5", "hello"),
+        with("Content-Length: 0", ""),
+        with("transfer-encoding: chunked", "5\r\nhello\r\n0\r\n\r\n"),
+        with("content-length: 5\r\nexpect: 100-continue", "hello"),
+        with("Expect: nothing", ""),
+        "POST /read HTTP/1.0\r\ncontent-length: 5\r\n\r\nhello".to_owned(),
+    ];
+    for request in bodies {
+        let (mut client, server) = tokio::io::duplex(1 << 20);
+        let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
+        let serving = crate::h1::serve(server, Hi(handled.clone()), 32 * 1024, &ending);
+        let asking = async {
+            client.write_all(format!("{request}GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let mut got = Vec::new();
+            client.read_to_end(&mut got).await.unwrap();
+            String::from_utf8(got).unwrap()
+        };
+        let (handed, got) = tokio::join!(serving, asking);
+        assert!(handed.is_none(), "{request:?}: the connection is not hyper's");
+        let answered: Vec<u16> = statuses(&got).into_iter().filter(|status| *status != 100).collect();
+        assert_eq!(answered.len(), handled.load(SeqCst), "{request:?}: {got}");
+        assert!(!answered.is_empty() && answered.iter().all(|status| *status == 200), "{request:?}: {got}");
+    }
 }
 
 /// The bytes hyper is given at a handoff are the ones the client sent from the head of the first
@@ -1099,15 +1336,15 @@ fn relay(req: &mut Request<Body>) {
     });
 }
 
-/// A request that is hyper's (one with a body, one that asks to switch, a `CONNECT`) is not
-/// answered by Corten's own connection: the answers before it go out, and the connection is
-/// hyper's from that request on, with everything the client sent behind it. So a route switches
-/// with hyper's `upgrade::on` on both, a body is read by hyper on both, and a client receives the
-/// same bytes from both: the answers before in their order, the `101` (or a tunnel's `200`), then
-/// the new protocol's bytes, those that came in one write with the request among them. A request
-/// with `Upgrade` its route does not take is answered, and so are the requests behind it.
-/// Shutdown closes a connection that was handed over and is idle, and lets one that was handed
-/// over at a request still being answered finish it.
+/// A request that is hyper's (one that asks to switch, a `CONNECT`) is not answered by Corten's
+/// own connection: the answers before it go out, and the connection is hyper's from that request
+/// on, with everything the client sent behind it, bodies among it. So a route switches with
+/// hyper's `upgrade::on` on both, and a client receives the same bytes from both: the answers
+/// before in their order, the `101` (or a tunnel's `200`), then the new protocol's bytes, those
+/// that came in one write with the request among them. A request with `Upgrade` its route does
+/// not take is answered, and so are the requests behind it. Shutdown closes a connection that
+/// was handed over and is idle, and lets one that was handed over at a request still being
+/// answered finish it.
 #[tokio::test]
 async fn a_request_that_is_hypers_takes_the_rest_of_its_connection() {
     let entered = Arc::new(AtomicUsize::new(0));
@@ -1202,12 +1439,14 @@ async fn a_request_that_is_hypers_takes_the_rest_of_its_connection() {
         let answer = one(&mut client).await;
         assert!(answer.ends_with("read 100000"), "own: {own}: {answer}");
         got.push(answer);
-        // hyper reads this one as chunked and closes after it, on both.
+        // A length and chunks: hyper reads the chunks and closes behind the answer; Corten's own
+        // connection refuses the head and closes (`h1/head.rs`, item 1), so this one is not
+        // among what the two must answer alike.
         let both = format!("POST /read HTTP/1.1\r\n{HOST}content-length: 5\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n");
         client.write_all(both.as_bytes()).await.unwrap();
         let (answer, closed) = read(&mut client, SOON).await;
-        assert!(closed && statuses(&answer) == [200], "own: {own}: {answer}");
-        got.push(answer);
+        let status = if own { 400 } else { 200 };
+        assert!(closed && statuses(&answer) == [status], "own: {own}: {answer}");
 
         // Shutdown: a connection handed over and idle since is closed, and one handed over at a
         // request still being answered finishes it and says that it closes.
@@ -1216,7 +1455,8 @@ async fn a_request_that_is_hypers_takes_the_rest_of_its_connection() {
         got.push(one(&mut idle).await);
         let mut busy = TcpStream::connect(addr).await.unwrap();
         let reached = entered.load(SeqCst);
-        busy.write_all(format!("{GET}{}", post("/held", "hello")).as_bytes()).await.unwrap();
+        let held = post("/held", "hello").replacen("content-length", "upgrade: echo\r\ncontent-length", 1);
+        busy.write_all(format!("{GET}{held}").as_bytes()).await.unwrap();
         got.push(one(&mut busy).await);
         let wait = tokio::time::timeout(SOON, async {
             while entered.load(SeqCst) == reached {
@@ -1240,10 +1480,10 @@ async fn a_request_that_is_hypers_takes_the_rest_of_its_connection() {
 /// hyper keeps a connection whose handler left a request's body unread only if the rest of that
 /// body had arrived when the answer was written, so where its reads ended decides whether the
 /// requests behind are answered. Corten's own connection reads less at a time than hyper does (a
-/// head no further than the app's limit, a first read of [`crate::h1::FIRST`] bytes), so the bytes
-/// it hands over can end inside a body that came whole in one write. hyper is given them with
-/// what waits in the socket in the same read, and so keeps the connection where it would have
-/// had it read the stream itself.
+/// head no further than the app's limit, a first read of [`crate::h1::FIRST`] bytes), so a read
+/// of its can end inside a body that came whole in one write. A piece that such a read cut is
+/// one piece with what waits in the socket, as it would have been in hyper's read, and so the
+/// connection is kept where hyper keeps it.
 #[tokio::test]
 async fn a_body_left_unread_behind_a_head_that_fills_a_read_keeps_its_connection() {
     // The app's limit on a head when it is lower than a first read, and a first read.
@@ -1280,10 +1520,10 @@ async fn a_body_left_unread_behind_a_head_that_fills_a_read_keeps_its_connection
     }
 }
 
-/// Where a client's own writes end decides the same thing on both connections, since the request
-/// is hyper's on both: a chunk whose data comes in two writes behind a handler that does not read
-/// it closes the connection after its answer, and the request behind it is not answered. So what
-/// the test above holds is that Corten's own connection adds no such cut, not that there is none.
+/// Where a client's own writes end decides the same thing on both connections: a chunk whose
+/// data comes in two writes behind a handler that does not read it closes the connection after
+/// its answer, and the request behind it is not answered. So what the test above holds is that
+/// Corten's own connection adds no such cut, not that there is none.
 #[tokio::test]
 async fn a_body_left_unread_that_comes_in_two_writes_closes_its_connection_on_both() {
     let mut all = Vec::new();
@@ -1323,10 +1563,17 @@ async fn a_connection_waits_for_a_head_only_as_long_as_the_app_allows() {
         let (got, closed) = served.within(format!("GET /slow HTTP/1.1\r\n{HOST}\r\n{GET}"), wait).await;
         assert!(closed && statuses(&got) == [200, 200] && got.ends_with("hi"), "own: {own}, a slow handler: {got}");
         assert!(began.elapsed() >= Duration::from_millis(900), "own: {own}: closed after {:?}", began.elapsed());
-        // Handed to hyper at a body, and idle since.
+        // Idle since a request with a body.
         let post = format!("{GET}POST /read HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello");
         let (got, closed) = served.within(post, wait).await;
         assert!(closed && statuses(&got) == [200, 200] && got.ends_with("read 5"), "own: {own}, after a body: {got}");
+        // A body that stops coming is not a head: the timeout does not cut it, as with hyper.
+        let half = format!("POST /read HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhe");
+        let (got, closed) = served.within(half, Duration::from_millis(900)).await;
+        assert_eq!((got.as_str(), closed), ("", false), "own: {own}, half a body");
+        // Handed to hyper, and idle since.
+        let (got, closed) = served.within(format!("{GET}{HANDED}"), wait).await;
+        assert!(closed && statuses(&got) == [200, 200] && got.ends_with("read 5"), "own: {own}, handed over: {got}");
         served.stop().await;
 
         // Without it, an idle connection stays.
@@ -1394,8 +1641,8 @@ async fn a_request_is_held_to_its_deadline() {
 
 /// A connection keeps one timer for its requests' deadlines on Corten's connection as on hyper's
 /// (`docs/design.md#choice-deadline-timer`): none at its first request to wait, made at its
-/// second, and taken by each that waits after it. The timer is the connection's task's, so a
-/// connection handed to hyper has the one it made, and a request with a body waits on it. It is
+/// second, and taken by each that waits after it, a request with a body as one without. The
+/// timer is the connection's task's, so a connection handed to hyper has the one it made. It is
 /// dropped with the connection.
 #[tokio::test]
 async fn a_connection_keeps_its_deadlines_timer_and_takes_it_to_hyper() {
@@ -1420,14 +1667,15 @@ async fn a_connection_keeps_its_deadlines_timer_and_takes_it_to_hyper() {
         let (timers, taken) = (LIVE.get(), TAKEN.get());
         let mut client = TcpStream::connect(served.addr).await.unwrap();
         let mut seen = Vec::new();
-        // The two with a body are hyper's on either connection, and everything behind them.
-        for request in [&waits[..], GET, &waits, &waits, &posts, &posts, GET, &waits] {
+        // The last three are hyper's on either connection: the first of them hands it over.
+        for request in [&waits[..], GET, &waits, &waits, &posts, &posts, GET, &waits, HANDED, &waits, &posts] {
             client.write_all(request.as_bytes()).await.unwrap();
             assert_eq!(statuses(&one(&mut client).await), [200], "own: {own}: {request}");
             seen.push((LIVE.get() - timers, TAKEN.get() - taken));
         }
         // How many timers the connection has, and how many of its deadlines have taken one.
-        assert_eq!(seen, [(0, 0), (0, 0), (1, 0), (1, 1), (1, 2), (1, 3), (1, 3), (1, 4)], "own: {own}");
+        let expected = [(0, 0), (0, 0), (1, 0), (1, 1), (1, 2), (1, 3), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7)];
+        assert_eq!(seen, expected, "own: {own}");
         drop(client);
         let dropped = tokio::time::timeout(Duration::from_secs(10), async {
             while LIVE.get() != timers {
@@ -1451,7 +1699,7 @@ async fn no_more_connections_are_open_than_the_app_allows() {
             held.write_all(GET.as_bytes()).await.unwrap();
             assert_eq!(statuses(&one(&mut held).await), [200]);
             if handed {
-                held.write_all(format!("POST /read HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello").as_bytes()).await.unwrap();
+                held.write_all(HANDED.as_bytes()).await.unwrap();
                 assert!(one(&mut held).await.ends_with("read 5"));
             }
             let addr = served.addr;
@@ -1807,6 +2055,7 @@ async fn the_future_a_connection_is_served_in_is_small() {
     let got = own.closed(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
     assert_eq!(statuses(&got), [200]);
     let size = crate::h1::SERVE.get();
+    eprintln!("own HTTP/1.1 connection future: {size} bytes");
     assert!((1..=1_024).contains(&size), "{size} bytes");
     own.stop().await;
 }
@@ -1839,21 +2088,29 @@ async fn turns() {
 /// The buffer of answers holds what is unsent and no more, however long its client keeps some of
 /// it unsent. A client leaves six kilobytes of answers unread, less than makes the connection
 /// wait for it, and from then on takes one answer and sends one request, thousands of times: the
-/// buffer is never empty, and it never holds more than a write's worth that has gone in front of
-/// a write's worth that has not, with the answer being written. (Before, it was emptied only
-/// once all of it had gone, so it held every byte sent since: 144 MB in a review's run of this
-/// client.)
+/// buffer stays partly unsent over successive writes within a batch, and it never holds more
+/// than a write's worth that has gone in front of a write's worth that has not, with the answer
+/// being written. Use answers long enough to exercise compaction before the count cap drains
+/// the batch.
 #[tokio::test]
 async fn the_buffer_of_answers_holds_what_is_unsent_and_no_more() {
     use crate::h1::{FLUSH_AT, OUT};
     const ROUNDS: usize = 3_000;
+    static PAGE: [u8; 3_000] = [b'p'; 3_000];
     let (mut client, server) = tokio::io::duplex(512);
     let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
-    let serving = crate::h1::serve(server, Hi(handled.clone()), 32 * 1024, &ending);
+    let service = {
+        let handled = handled.clone();
+        Does(move |_| {
+            handled.fetch_add(1, SeqCst);
+            Response::new(Body::from(Bytes::from_static(&PAGE)))
+        })
+    };
+    let serving = crate::h1::serve(server, service, 32 * 1024, &ending);
     let asking = async move {
         client.write_all(GET.as_bytes()).await.unwrap();
         let (mut first, mut buf) = (Vec::new(), [0u8; 256]);
-        while !first.ends_with(b"\r\n\r\nhi") {
+        while !first.ends_with(&PAGE) {
             let read = client.read(&mut buf).await.unwrap();
             assert!(read > 0, "closed after {:?}", String::from_utf8_lossy(&first));
             first.extend_from_slice(&buf[..read]);
@@ -1870,10 +2127,7 @@ async fn the_buffer_of_answers_holds_what_is_unsent_and_no_more() {
         let mut answer = vec![0u8; each];
         for _ in 0..ROUNDS {
             client.read_exact(&mut answer).await.unwrap();
-            assert!(
-                answer.starts_with(b"HTTP/1.1 200 OK\r\n") && answer.ends_with(b"\r\n\r\nhi"),
-                "an answer, whole and in its place"
-            );
+            assert!(answer.starts_with(b"HTTP/1.1 200 OK\r\n") && answer.ends_with(&PAGE), "an answer, whole and in its place");
             client.write_all(GET.as_bytes()).await.unwrap();
             turns().await;
         }
@@ -2126,6 +2380,35 @@ async fn a_head_that_is_wrong_is_refused_before_its_end_comes() {
     own.stop().await;
 }
 
+/// A later GET can supply the blank line of a head the server refuses. Neither the GET nor the
+/// client asks to close, so the refusal itself must close the connection, on both connections.
+#[tokio::test(start_paused = true)]
+async fn a_head_refused_when_a_later_get_ends_it_closes_by_itself() {
+    use super::h1_fuzz::{serve_app, WIDE};
+
+    let prefix = format!("GET / HTTP/1.1\r\n{HOST}x-long: {}\r\n", "v".repeat(3_000));
+    let (start, rest) = prefix.split_at(crate::h1::FIRST);
+    let wrong = format!("{rest}bad name: x\r\n");
+    for own in [false, true] {
+        let connect = serve_app(App::new(routes()), own, 32 * 1024);
+        let (mut client, server) = tokio::io::duplex(WIDE);
+        connect.send(server).expect("the server is listening");
+        for part in [start, &wrong] {
+            client.write_all(part.as_bytes()).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err(), "own: {own}");
+        }
+        client.write_all(GET.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        tokio::time::timeout(Duration::from_millis(1), client.read_to_end(&mut got))
+            .await
+            .unwrap_or_else(|_| panic!("own: {own}: the refusal did not close the connection"))
+            .unwrap();
+        let got = String::from_utf8(got).unwrap();
+        assert_eq!(statuses(&got), [400], "own: {own}: {got}");
+        assert!(got.ends_with("\r\n\r\n"), "own: {own}: {got}");
+    }
+}
+
 /// An answer written after the connection waited for its client to take the one before it says
 /// the time it is written at. The thread's `Date` text is brought up to date when a connection's
 /// task has waited, and a write that waits for its client is a wait: here for over a second,
@@ -2262,7 +2545,7 @@ impl tokio::io::AsyncWrite for Chopped {
 /// at any byte of those answers, the connection is over and is not handed to hyper.
 #[tokio::test]
 async fn a_handoff_follows_the_answers_before_it_however_the_socket_takes_them() {
-    let theirs = format!("POST /read HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello{GET}");
+    let theirs = format!("{HANDED}{GET}");
     let serve = |sent: String, most: usize, vectored: bool, fails_at: Option<usize>, seed: u64| async move {
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
         let io = Chopped { input: sent.into_bytes(), at: 0, output: output.clone(), dice: Dice(seed), most, vectored, fails_at };
@@ -2343,8 +2626,7 @@ async fn shutdown_begun_before_a_handoff_ends_the_connection_at_the_answers_befo
     let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
     let serving = crate::h1::serve(server, Hi(handled.clone()), 32 * 1024, &ending);
     let asking = async {
-        let theirs = format!("POST /read HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello");
-        client.write_all((GET.repeat(BEFORE) + &theirs).as_bytes()).await.unwrap();
+        client.write_all((GET.repeat(BEFORE) + HANDED).as_bytes()).await.unwrap();
         // The answers are more than the pipe holds: the connection waits for its client to take
         // them, with the request that is hyper's read behind them.
         turns().await;
@@ -2526,11 +2808,330 @@ async fn a_header_name_longer_than_http_takes_is_refused_as_hyper_refuses_it() {
     own.stop().await;
 }
 
+/// The names `h1::head` takes by their bytes, each in the two spellings it takes them in: all
+/// lower case, and each word's first letter a capital.
+const USUAL_NAMES: &[(&str, &str)] = &[
+    ("host", "Host"),
+    ("user-agent", "User-Agent"),
+    ("accept", "Accept"),
+    ("accept-language", "Accept-Language"),
+    ("accept-encoding", "Accept-Encoding"),
+    ("connection", "Connection"),
+    ("cookie", "Cookie"),
+    ("referer", "Referer"),
+    ("upgrade-insecure-requests", "Upgrade-Insecure-Requests"),
+    ("if-none-match", "If-None-Match"),
+    ("sec-fetch-site", "Sec-Fetch-Site"),
+    ("sec-fetch-mode", "Sec-Fetch-Mode"),
+    ("sec-fetch-dest", "Sec-Fetch-Dest"),
+    ("sec-fetch-user", "Sec-Fetch-User"),
+    ("sec-ch-ua", "Sec-Ch-Ua"),
+    ("sec-ch-ua-mobile", "Sec-Ch-Ua-Mobile"),
+    ("sec-ch-ua-platform", "Sec-Ch-Ua-Platform"),
+    ("priority", "Priority"),
+    ("purpose", "Purpose"),
+    ("corten", "Corten"),
+];
+
+/// The request Corten's connection makes of `head`, a whole head, scanned as the connection
+/// scans one.
+fn built(head: &str) -> Result<crate::h1::head::Head, crate::h1::head::Refusal> {
+    built_with_feed(head, &mut None)
+}
+
+fn built_with_feed(
+    head: &str,
+    feed: &mut Option<crate::h1::body::Feed>,
+) -> Result<crate::h1::head::Head, crate::h1::head::Refusal> {
+    let limit = 64 * 1024;
+    let bytes = Bytes::copy_from_slice(head.as_bytes());
+    let mut indices = Vec::new();
+    let scanned = crate::h1::head::scan(&bytes, limit, &mut indices)?.expect("a whole head");
+    assert_eq!(scanned.len, bytes.len(), "{head:?} is one head");
+    crate::h1::head::build(&bytes, scanned, &indices, &mut None, feed, limit)
+}
+
+/// A head's lines as a request's map holds them: each name's text and each value, in the map's
+/// order.
+fn lines(headers: &::http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str().to_owned(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
+        .collect()
+}
+
+fn usual_name_spellings() -> impl Iterator<Item = String> {
+    USUAL_NAMES.iter().flat_map(|(lower, capitals)| {
+        let mixed = lower.chars().enumerate().map(|(at, c)| if at % 2 == 1 { c.to_ascii_uppercase() } else { c }).collect();
+        [lower.to_string(), capitals.to_string(), lower.to_ascii_uppercase(), mixed]
+    })
+}
+
+/// Every name the connection takes by its bytes, in both spellings it takes and in two it leaves
+/// to `http` (upper case and mixed), and names it does not take, those close to one it does
+/// included, is the `HeaderName` `http` makes of it: equal to it, with its text, and found in the
+/// map by it, so a request reads as it did when `HeaderName::from_bytes` made every name.
+#[test]
+fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
+    let others = [
+        "x-a",
+        "X-Trace-Number",
+        "origin",
+        "Origin",
+        "cache-control",
+        "Cache-Control",
+        "pragma",
+        "if-modified-since",
+        "content-type",
+        "Content-Type",
+        "Sec-Fetch-Sit",
+        "sec-fetch-sites",
+        "Sec-CH-UA",
+        "Sec-CH-UA-Platform",
+        "sec-ch-ua-model",
+        "purposes",
+        "hosts",
+        "Hos",
+        "corten-page",
+    ];
+    for name in usual_name_spellings().chain(others.map(str::to_owned)) {
+        let head = built(&format!("GET / HTTP/1.1\r\n{name}: v\r\n\r\n")).expect(&name);
+        let made = ::http::HeaderName::from_bytes(name.as_bytes()).unwrap();
+        let (got, value) = head.parts.headers.iter().next().expect(&name);
+        assert_eq!(got, &made, "{name}");
+        assert_eq!(got.as_str(), made.as_str(), "{name}");
+        assert_eq!(value, "v", "{name}");
+        assert_eq!(head.parts.headers.get(&made), Some(value), "{name}");
+        assert_eq!(head.parts.headers.len(), 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
+    for own in BOTH {
+        let (seen, mut heads) = tokio::sync::mpsc::unbounded_channel();
+        let app = App::new(Routes::from(Table::new().route(
+            "/",
+            get(move |request: Request<Body>| {
+                seen.send(request.into_parts().0.headers).unwrap();
+                async { "seen" }
+            }),
+        )));
+        let server = Served::start(app, own).await;
+        let near = ["Sec-CH-UA", "Sec-Fetch-Sit", "sec-fetch-sites"];
+        for spelling in usual_name_spellings().chain(near.map(str::to_owned)) {
+            let name = ::http::HeaderName::from_bytes(spelling.as_bytes()).unwrap();
+            // Host must occur exactly once. The other names can be repeated with distinct values.
+            let (fields, expected): (String, &[&[u8]]) = if name == header::HOST {
+                (format!("{spelling}: localhost\r\n"), &[b"localhost"])
+            } else {
+                (format!("{HOST}{spelling}: first\r\n{name}: second\r\n"), &[b"first", b"second"])
+            };
+            let mut client = TcpStream::connect(server.addr).await.unwrap();
+            client.write_all(format!("GET / HTTP/1.1\r\n{fields}\r\n").as_bytes()).await.unwrap();
+            let answer = one(&mut client).await;
+            assert_eq!(statuses(&answer), [200], "own={own}, {spelling}: {answer}");
+            let headers = heads.try_recv().expect("the request reached the app");
+            let got = headers.keys().find(|got| **got == name).unwrap_or_else(|| panic!("own={own}, {spelling}: {headers:?}"));
+            assert_eq!(got.as_str(), name.as_str(), "own={own}, {spelling}");
+            let values: Vec<_> = headers.get_all(&name).iter().map(|value| value.as_bytes()).collect();
+            assert_eq!(values, expected, "own={own}, {spelling}");
+        }
+        for space in [' ', '\t'] {
+            let answer = server.closed(format!("GET / HTTP/1.1\r\n{HOST}Accept{space}: */*\r\n\r\n")).await;
+            assert_eq!(statuses(&answer), [400], "own={own}, pre-colon {space:?}: {answer}");
+            assert!(matches!(heads.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
+        }
+        server.stop().await;
+    }
+}
+
+/// A name `http` has no `HeaderName` for is refused where the connection makes the request (400),
+/// as before, those that differ from a name the connection takes by its bytes by one byte
+/// included. On a socket `httparse` refuses each of these first; here the head's places are given
+/// as `scan` gives them, so the refusal read is `build`'s own.
+#[test]
+fn a_header_name_http_refuses_is_refused() {
+    use crate::h1::head::{build, Refusal, Scanned};
+    let refused = [
+        "",
+        "x a",
+        "x\0a",
+        "x(a)",
+        "caf\u{e9}",
+        "Host ",
+        " Host",
+        "host\t",
+        "Sec-Fetch-Site\0",
+        "sec-ch-ua:",
+        "Accept\r",
+        "user agent",
+        "Corten\u{7f}",
+    ];
+    for name in refused {
+        assert!(::http::HeaderName::from_bytes(name.as_bytes()).is_err(), "{name:?}");
+        let request = "GET / HTTP/1.1\r\n";
+        let bytes = Bytes::from(format!("{request}{name}: v\r\n\r\n"));
+        let (at, end) = (request.len(), request.len() + name.len());
+        let scanned = Scanned { len: bytes.len(), method: ::http::Method::GET, target: (4, 5), http11: true, hypers: false };
+        let made = build(&bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None, 64 * 1024);
+        assert!(matches!(made, Err(Refusal::Bad)), "{name:?}");
+    }
+}
+
+/// The field lines come verbatim from four HTTP/1.1 heads printed by
+/// `node scripts/request-heads.mjs --heads` (Playwright 1.65.1: Chromium 159.0.8154.6, Firefox
+/// 159.0, WebKit 27.2): Chromium's navigation by a link and the fetch Corten's runtime makes for a
+/// visit, Firefox's fetch for a visit and WebKit's navigation by a link. The test builds its own
+/// heads with `GET / HTTP/1.1` and adds duplicates: each field with its name in upper case, and,
+/// where the connection takes the name, also in the other spelling it takes. The request made
+/// of each head is the one `http`'s own constructors make of its lines: the same names, values
+/// and order, and the connection kept.
+#[test]
+fn a_browsers_head_is_made_into_the_request_it_was_before() {
+    let chromium_navigation = [
+        "Host: 127.0.0.1:44455",
+        "Connection: keep-alive",
+        "sec-ch-ua: \"HeadlessChrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
+        "sec-ch-ua-mobile: ?0",
+        "sec-ch-ua-platform: \"Linux\"",
+        "Upgrade-Insecure-Requests: 1",
+        "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+        "Sec-Fetch-Site: same-origin",
+        "Sec-Fetch-Mode: navigate",
+        "Sec-Fetch-User: ?1",
+        "Sec-Fetch-Dest: document",
+        "Referer: http://127.0.0.1:44455/",
+        "Accept-Encoding: gzip, deflate, br, zstd",
+        "Cookie: s=1",
+    ];
+    let chromium_visit = [
+        "Host: 127.0.0.1:44455",
+        "Connection: keep-alive",
+        "sec-ch-ua-platform: \"Linux\"",
+        "corten: nav",
+        "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+        "sec-ch-ua: \"HeadlessChrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
+        "sec-ch-ua-mobile: ?0",
+        "Accept: */*",
+        "Sec-Fetch-Site: same-origin",
+        "Sec-Fetch-Mode: cors",
+        "Sec-Fetch-Dest: empty",
+        "Referer: http://127.0.0.1:44455/next",
+        "Accept-Encoding: gzip, deflate, br, zstd",
+        "Cookie: s=1",
+        "If-None-Match: \"v1\"",
+        "If-Modified-Since: Thu, 26 Nov 2026 00:00:00 GMT",
+    ];
+    let firefox_visit = [
+        "Host: 127.0.0.1:44455",
+        "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0",
+        "Accept: */*",
+        "Accept-Language: en-US,en;q=0.9",
+        "Accept-Encoding: gzip, deflate, br, zstd",
+        "Referer: http://127.0.0.1:44455/next",
+        "corten: nav",
+        "Connection: keep-alive",
+        "Cookie: s=1",
+        "Sec-Fetch-Dest: empty",
+        "Sec-Fetch-Mode: cors",
+        "Sec-Fetch-Site: same-origin",
+        "If-Modified-Since: Thu, 26 Nov 2026 00:00:00 GMT",
+        "If-None-Match: \"v1\"",
+        "Priority: u=4",
+    ];
+    let webkit_navigation = [
+        "Referer: http://127.0.0.1:44455/",
+        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Upgrade-Insecure-Requests: 1",
+        "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+        "Accept-Encoding: gzip, deflate",
+        "Accept-Language: en-US",
+        "Connection: Keep-Alive",
+        "Host: 127.0.0.1:44455",
+        "Cookie: s=1",
+        "Sec-Fetch-Dest: document",
+        "Sec-Fetch-Mode: navigate",
+        "Sec-Fetch-Site: same-origin",
+    ];
+    // Each line again, last, in the other spelling the connection takes where it takes the name,
+    // and once more as `http` alone reads it, in upper case.
+    let twice = |sent: &[&str]| -> Vec<String> {
+        let mut all: Vec<String> = sent.iter().map(|line| line.to_string()).collect();
+        for line in sent {
+            let (name, value) = line.split_once(':').unwrap();
+            let other = USUAL_NAMES.iter().find_map(|(lower, capitals)| match name {
+                _ if name == *lower => Some(*capitals),
+                _ if name == *capitals => Some(*lower),
+                _ => None,
+            });
+            if let Some(other) = other {
+                all.push(format!("{other}:{value}"));
+            }
+            all.push(format!("{}:{value}", name.to_ascii_uppercase()));
+        }
+        all
+    };
+    let heads = [&chromium_navigation[..], &chromium_visit[..], &firefox_visit[..], &webkit_navigation[..]];
+    for head in heads.map(twice) {
+        let mut made = ::http::HeaderMap::new();
+        for line in &head {
+            let (name, value) = line.split_once(':').unwrap();
+            let name = ::http::HeaderName::from_bytes(name.as_bytes()).unwrap();
+            made.append(name, ::http::HeaderValue::from_str(value.trim_start()).unwrap());
+        }
+        let got = built(&format!("GET / HTTP/1.1\r\n{}\r\n\r\n", head.join("\r\n"))).expect("taken");
+        assert_eq!(lines(&got.parts.headers), lines(&made), "{head:?}");
+        assert!(got.keep_alive, "{head:?}");
+    }
+}
+
+/// The names that decide what becomes of a request and its connection are read in any spelling:
+/// `Content-Length`, `Transfer-Encoding` and `Expect` configure the body reader, `Upgrade`
+/// hands off the connection, and `Connection` is read for keep-alive.
+#[test]
+fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
+    use crate::h1::body::Decoder;
+
+    let spell = |name: &str| [name.to_owned(), name.to_ascii_uppercase(), name[..1].to_ascii_uppercase() + &name[1..]];
+    for name in spell("content-length") {
+        let mut feed = None;
+        built_with_feed(&format!("POST / HTTP/1.1\r\n{HOST}{name}: 5\r\n\r\n"), &mut feed).expect(&name);
+        assert!(matches!(feed.expect(&name).reading().decoder, Decoder::Length(5)), "{name}");
+    }
+    for name in spell("transfer-encoding") {
+        let mut feed = None;
+        built_with_feed(&format!("POST / HTTP/1.1\r\n{HOST}{name}: chunked\r\n\r\n"), &mut feed).expect(&name);
+        assert!(matches!(feed.expect(&name).reading().decoder, Decoder::Chunked { .. }), "{name}");
+    }
+    for name in spell("expect") {
+        let mut feed = None;
+        let head = format!("POST / HTTP/1.1\r\n{HOST}content-length: 5\r\n{name}: 100-continue\r\n\r\n");
+        built_with_feed(&head, &mut feed).expect(&name);
+        assert!(feed.expect(&name).reading().expects, "{name}");
+    }
+    for name in spell("upgrade") {
+        let bytes = format!("GET / HTTP/1.1\r\n{HOST}{name}: 0\r\n\r\n");
+        let scanned = crate::h1::head::scan(bytes.as_bytes(), 64 * 1024, &mut Vec::new()).ok().flatten().expect(&name);
+        assert!(scanned.hypers, "{name}");
+    }
+    for name in ["connection", "Connection", "CONNECTION", "cOnNeCtIoN"] {
+        let closes = built(&format!("GET / HTTP/1.1\r\n{HOST}{name}: close\r\n\r\n")).expect(name);
+        assert!(!closes.keep_alive, "{name}");
+        let keeps = built(&format!("GET / HTTP/1.0\r\n{HOST}{name}: keep-alive\r\n\r\n")).expect(name);
+        assert!(keeps.keep_alive, "{name}");
+        let alone = built(&format!("GET / HTTP/1.0\r\n{HOST}\r\n")).expect(name);
+        assert!(!alone.keep_alive, "{name}");
+    }
+}
+
 /// A connection over an IO of the app's own (the step `serve_wrapped` takes), one that holds what
 /// it is written and gives it to the socket as it is flushed, as a TLS stream does, is handed to
-/// hyper as a plain one is: requests with a body, behind requests without and in front of them,
-/// are each answered once and in order, with the bytes hyper's connection answers, in one write
-/// and one request at a time.
+/// hyper as a plain one is, and reads a body as over a plain one: requests with a body, read by
+/// Corten's connection and, behind the one that hands it over, by hyper, with requests without
+/// one between them, are each answered once and in order, with the bytes hyper's connection
+/// answers, in one write and one request at a time.
 ///
 /// This is a stand-in and not TLS: the crate has no TLS library among its dependencies, those of
 /// its tests included, so a handoff under a real TLS stream has no test here
@@ -2551,17 +3152,17 @@ async fn a_connection_over_a_wrapped_io_is_handed_to_hyper_as_a_plain_one_is() {
         // In one write: the answers of Corten's connection are behind the stand-in's flush when
         // the connection becomes hyper's, and hyper's when it is closed.
         let mut client = TcpStream::connect(addr).await.unwrap();
-        let sent = format!("{GET}GET /stream HTTP/1.1\r\n{HOST}\r\n{post}{GET}{post}{}", last());
+        let sent = format!("{GET}GET /stream HTTP/1.1\r\n{HOST}\r\n{post}{GET}{HANDED}{GET}{post}{}", last());
         client.write_all(sent.as_bytes()).await.unwrap();
         let (all, closed) = read(&mut client, SOON).await;
         assert!(closed, "own: {own}: the connection is closed: {all:.300}");
-        assert_eq!(statuses(&all), [200; 6], "own: {own}: {all:.300}");
-        assert_eq!(all.matches("\r\n\r\nread 5").count(), 2, "own: {own}: each body was read once");
+        assert_eq!(statuses(&all), [200; 8], "own: {own}: {all:.300}");
+        assert_eq!(all.matches("\r\n\r\nread 5").count(), 3, "own: {own}: each body was read once");
         got.push(dateless(&all));
-        // One request at a time: a request without a body, the one that makes the connection
-        // hyper's, and one of each behind it.
+        // One request at a time: a request without a body, one with, the one that makes the
+        // connection hyper's, and one of each behind it.
         let mut client = TcpStream::connect(addr).await.unwrap();
-        for request in [GET, post.as_str(), GET, post.as_str()] {
+        for request in [GET, post.as_str(), HANDED, GET, post.as_str()] {
             client.write_all(request.as_bytes()).await.unwrap();
             let answer = one(&mut client).await;
             assert_eq!(statuses(&answer), [200], "own: {own}: {answer}");

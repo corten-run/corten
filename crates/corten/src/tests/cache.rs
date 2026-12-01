@@ -3,6 +3,28 @@ use super::security::{big_policy_page, inline_default_page, inline_page, relayed
 use super::url::serves_url;
 use super::*;
 
+#[test]
+fn a_tuple_with_an_erased_refusal_needs_the_submit_key_watch() {
+    use crate::response::{IntoResponse, IntoResponseParts, Response, ResponseParts};
+
+    struct Part;
+    impl IntoResponseParts for Part {
+        type Error = Response;
+
+        fn into_response_parts(self, parts: ResponseParts) -> Result<ResponseParts, Self::Error> {
+            Ok(parts)
+        }
+    }
+
+    assert!(<Response as IntoResponse>::may_share().0);
+    assert!(<(Part, ()) as IntoResponse>::may_share().0);
+    assert!(<(Option<Part>, ()) as IntoResponse>::may_share().0);
+    type Headers = [(&'static str, &'static str); 1];
+    assert!(<(Headers, ()) as IntoResponse>::may_share().0);
+    assert!(!<Headers as IntoResponse>::may_share().0);
+    assert!(!<(http::HeaderMap, ()) as IntoResponse>::may_share().0);
+}
+
 /// Pages marked for shared caches, one that sets a cookie, one that must never be stored, and one
 /// that says nothing.
 fn cached_routes() -> Table {
@@ -2152,10 +2174,21 @@ async fn a_cookie_a_middleware_sets_on_the_usual_page_takes_its_cdn_caching_head
 /// any answer that draws one does; one that draws none keeps it.
 #[tokio::test]
 async fn a_refused_write_s_page_is_not_shared() {
-    let refused = |keyed: bool, cache: &'static str| {
+    let refused = |keyed: bool, request_mark: bool, cache: &'static str| {
         let router = App::new(Routes::from(Table::new().route("/", get(|| async { "home" }).post(|| async { "saved" }))))
             .error_page(
                 move |_: Failure, req: Req| async move {
+                    let req = if request_mark {
+                        // Only the request sees this draw. The refusal body stays the same.
+                        tokio::task::spawn_blocking(move || {
+                            drop(req.rendered(crate::SubmitKey::field(KeyedWrite::FIELDS.submit)).into_string());
+                            req
+                        })
+                        .await
+                        .unwrap()
+                    } else {
+                        req
+                    };
                     let form = html! {
                         <form method="post">if keyed { {crate::SubmitKey::field(KeyedWrite::FIELDS.submit)} }</form>
                     };
@@ -2184,15 +2217,17 @@ async fn a_refused_write_s_page_is_not_shared() {
             res.headers().clone()
         }
     };
-    for (keyed, cache, sent) in [
-        (true, "no-store", "private, no-store"),
-        (true, "public, max-age=60", "private, no-cache"),
-        (false, "no-store", "private, no-store"),
-        (false, "public, max-age=60", "private, no-cache"),
+    for (keyed, request_mark, cache, sent) in [
+        (true, false, "no-store", "private, no-store"),
+        (true, false, "public, max-age=60", "private, no-cache"),
+        (false, false, "no-store", "private, no-store"),
+        (false, false, "public, max-age=60", "private, no-cache"),
+        (false, true, "no-store", "private, no-store"),
+        (false, true, "public, max-age=60", "private, no-cache"),
     ] {
-        let headers = refused(keyed, cache).await;
+        let headers = refused(keyed, request_mark, cache).await;
         assert_eq!(headers[header::CACHE_CONTROL], sent, "keyed {keyed}, {cache}");
-        if keyed {
+        if keyed || request_mark {
             assert!(!headers.contains_key(header::ETAG), "a keyed refusal sends no tag ({cache}): {headers:?}");
         } else {
             assert_eq!(headers[header::ETAG], "\"given\"", "a refusal with no key keeps its tag ({cache})");
@@ -7869,6 +7904,73 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
     }
 }
 
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodies() {
+    use crate::compress::{encode, finish, negotiate, Coding, Level};
+    use bytes::Bytes;
+    use http_body::Body as _;
+
+    let left = Bytes::from("first piece\n".repeat(100));
+    let right = Bytes::from("second piece\n".repeat(100));
+    let original = [left.as_ref(), right.as_ref()].concat();
+    let length = original.len() as u64;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ACCEPT_ENCODING, http::HeaderValue::from_static("gzip"));
+    let accepts = negotiate(&headers);
+    let expected = encode(Coding::Gzip, &original, Level::Fast);
+    let make = |body| {
+        Response::builder()
+            .header(header::CONTENT_TYPE, "text/plain")
+            .header(header::CONTENT_LENGTH, length)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::ETAG, "\"example\"")
+            .header(header::VARY, "accept-language")
+            .body(body)
+            .unwrap()
+    };
+    let mut frames = Frames::new(&[], None);
+    frames.length = length;
+    frames.frames.extend([left, right].map(|bytes| Ok(http_body::Frame::data(bytes))));
+    let whole = finish(make(Body::from(original)), accepts).await;
+    let split = finish(make(Body::new(frames)), accepts).await;
+    for res in [whole, split] {
+        let (parts, body) = res.into_parts();
+        assert_eq!(parts.status, StatusCode::OK);
+        assert_eq!(parts.headers[header::CONTENT_TYPE], "text/plain");
+        assert_eq!(parts.headers[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(parts.headers[header::ETAG], "W/\"example\"");
+        assert!(!parts.headers.contains_key(header::CONTENT_LENGTH));
+        assert!(!parts.headers.contains_key(header::ACCEPT_RANGES));
+        let vary: Vec<_> = parts.headers.get_all(header::VARY).iter().map(|line| line.to_str().unwrap()).collect();
+        assert_eq!(vary, ["accept-language", "accept-encoding"]);
+        assert_eq!(body.size_hint().exact(), Some(expected.len() as u64), "the compressed body must advertise its exact length");
+        assert_eq!(body.collect().await.unwrap().to_bytes().as_ref(), expected.as_slice(), "the compressed bytes changed");
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn compression_leaves_empty_and_drained_bodies_uncoded() {
+    use crate::compress::{finish, negotiate};
+    use http_body::Body as _;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ACCEPT_ENCODING, http::HeaderValue::from_static("gzip"));
+    let accepts = negotiate(&headers);
+    let mut drained = Body::from("held");
+    assert_eq!(drained.frame().await.unwrap().unwrap().into_data().unwrap(), "held");
+    for body in [Body::empty(), drained] {
+        let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
+        let answer = finish(res, accepts).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.headers()[header::VARY], "accept-encoding");
+        assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
+        assert!(answer.body().is_end_stream());
+        assert_eq!(answer.body().size_hint().exact(), Some(0));
+    }
+}
+
 #[cfg(all(feature = "compress", feature = "json"))]
 #[tokio::test]
 async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
@@ -7895,6 +7997,17 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "br");
     assert_eq!(sent.headers()[header::ETAG], tag);
     assert_eq!(sent.into_body().collect().await.unwrap().to_bytes(), stored);
+
+    // A slice of the same allocation has the same pointer, but is not the stored value.
+    let mut changed = fresh();
+    let original = changed.body().held().unwrap();
+    let shortened = original.slice(..original.len() - 1);
+    assert_eq!(shortened.as_ptr(), original.as_ptr());
+    *changed.body_mut() = Body::from(shortened.clone());
+    let sent = finish(changed, accepts).await;
+    assert_eq!(sent.headers()[header::CONTENT_ENCODING], "zstd");
+    let coded = sent.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(zstd::bulk::decompress(&coded, shortened.len()).unwrap(), shortened.as_ref());
 }
 
 /// A body that says it is 4 KiB long and fails as it is read: a page Corten cannot send.

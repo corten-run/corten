@@ -12,8 +12,10 @@
 #   <directory>/<side>/unbuilt (see compare.mjs's STOPPED) and fails nothing here.
 #   Exit status 1, with nothing built, when there is no merge base.
 # bash job.sh read <directory> <cpu>
-#   Each build's answers, then each run `compare.mjs --readings` names, on base and then on
-#   head, the probe held to <cpu>. A build with `unbuilt` is not run at all, whatever it left.
+#   Each build's switch capability, then the kept answers and readings (including idle) on both
+#   sides, then the turnover answers and readings. `compare.mjs --readings` names the runs.
+#   Each runs on base then head, the probe held to <cpu>. Clears both builds' previous evidence
+#   first. A build with `unbuilt` is not run at all, whatever it left.
 #   Just before launching timeout, sample the clock and skip the run if it is at or past
 #   STOP_AT (seconds since the epoch, required); otherwise the limit is the time left at that
 #   sample, at most 120 seconds, with 10 seconds' grace before KILL. A run that fails or is
@@ -105,16 +107,41 @@ read|diagnose)
   }
   output=$builds
   if [ "$mode" = read ]; then
-    began=$SECONDS
+    plan=readings
+    node "$kit/compare.mjs" --readings > "$output/$plan"
+    groups=$(node -p 'const {cases} = require(process.argv[1]); [false, true].map(turn => Object.keys(cases).filter(name => Boolean(cases[name].turnover) === turn).join(",")).join(" ")' "$kit/requests.mjs")
+    kept=${groups%% *}
+    turnover=${groups#* }
+    IFS=, read -r -a cases <<< "$kept,$turnover"
+    # Clear both sides before looking for a probe or checking the cutoff. Keep unrelated captures,
+    # commits, checksums and build logs.
+    for side in base head; do
+      at=$builds/$side
+      evidence=("$at/own-http1")
+      for name in "${cases[@]}"; do
+        evidence+=("$at/answers/$name.http" "$at/answers/$name.unsupported")
+      done
+      while read -r file _; do
+        evidence+=("$at/$file" "$at/$file.refused" "$at/$file.said")
+      done < "$output/$plan"
+      rm -f -- "${evidence[@]}"
+    done
+    capture_answers() {
+      local group=$1 side binary started=$SECONDS
+      [ -n "$group" ] || return 0
+      for side in base head; do
+        binary=$(probe "$side")
+        [ -n "$binary" ] || continue
+        within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null || echo "::warning::not every answer from $side"
+      done
+      answers_seconds=$((answers_seconds + SECONDS - started))
+    }
     for side in base head; do
       binary=$(probe "$side")
-      [ -n "$binary" ] || continue
-      within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" < /dev/null || echo "::warning::not every answer from $side"
+      if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
     done
-    if diff -r "$builds/base/answers" "$builds/head/answers"; then echo "the two builds answer the same"; fi
-    echo "answers $((SECONDS - began))" >> "$builds/seconds"
-    plan=readings
-    options=()
+    answers_seconds=0
+    capture_answers "$kept"
   else
     output=$4
     if ! mkdir -- "$output"; then
@@ -142,11 +169,23 @@ read|diagnose)
     mkdir -- "$output/base" "$output/head"
     printf '%s\n' "${diagnostic_probes[base]##*/}" "${diagnostic_probes[head]##*/}" > "$output/complete.tmp"
     plan=allocator-readings
-    options=(--allocator)
+    node "$kit/compare.mjs" --readings --allocator > "$output/$plan"
   fi
   began=$SECONDS
-  node "$kit/compare.mjs" --readings "${options[@]}" > "$output/$plan"
+  turnover_started=no
   while read -r file script options; do
+    # The plan puts turnover readings last. Take their captures on both sides just before them.
+    if [ "$mode" = read ] && [ "$turnover_started" = no ] && [ "$script" = count.mjs ]; then
+      name=${file#*-}
+      case ",$turnover," in
+        *,"${name%.json}",*)
+          before=$SECONDS
+          capture_answers "$turnover"
+          began=$((began + SECONDS - before))
+          turnover_started=yes
+          ;;
+      esac
+    fi
     for side in base head; do
       if [ "$mode" = diagnose ]; then
         binary=${diagnostic_probes[$side]}
@@ -183,6 +222,7 @@ read|diagnose)
       fi
     done
   done < "$output/$plan"
+  if [ "$mode" = read ]; then echo "answers $answers_seconds" >> "$output/seconds"; fi
   echo "$plan $((SECONDS - began))" >> "$output/seconds"
   if [ "$mode" = diagnose ]; then
     # Publish the commits and receipt digests only once the plan finishes.

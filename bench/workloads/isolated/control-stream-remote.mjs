@@ -153,14 +153,14 @@ export async function superviseControlStream(binding, admission, abort, runtime 
       publish("terminal", payload); draining = true;
       // Only the independently owned campaign process may observe the SSH tree
       // disappear. Local EOF is not an input to this proof.
-      const deadline = now() + 10000000000n;
+      const deadline = now() + 30000000000n;
       let stage = "campaign drain";
       try {
         for (let attempts = 0; ; attempts++) {
           stage = "campaign drain control invalid";
           assert.ok(!abort.signal.aborted && !existsSync(join(root, "stream-invalid.json")));
           stage = "campaign drain deadline";
-          assert.ok(attempts < 100 && now() < deadline);
+          assert.ok(attempts < 300 && now() < deadline);
           stage = "campaign drain probe start";
           const result = probe();
           if (result.error || result.signal || ![0, 3].includes(result.status)) {
@@ -171,7 +171,12 @@ export async function superviseControlStream(binding, admission, abort, runtime 
           }
           if (result.status === 0) {
             stage = "campaign drain invalid proof";
-            const proof = JSON.parse(result.stdout); verifyStreamDrain(binding, registration, proof); ended = true; return proof;
+            const proof = JSON.parse(result.stdout); verifyStreamDrain(binding, registration, proof);
+            stage = "campaign drain control invalid";
+            assert.ok(!abort.signal.aborted && !existsSync(join(root, "stream-invalid.json")));
+            stage = "campaign drain deadline";
+            assert.ok(now() < deadline);
+            ended = true; return proof;
           }
           stage = "campaign drain";
           await sleep(100);

@@ -6333,27 +6333,14 @@ mod tests {
     #[cfg(not(debug_assertions))]
     #[test]
     fn a_link_a_release_build_refuses_is_logged_once() {
-        use std::sync::{Arc, Mutex};
-        #[derive(Clone)]
-        struct Lines(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Lines {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let lines = Lines(Arc::default());
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        use crate::tests::{log_to, Lines};
         use logged::{one, two};
-        let unheard = tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-            one::Logged { path: "unheard/..".into() }.href()
-        });
+        let lines = Lines(std::sync::Arc::default());
+        let unheard =
+            tracing::dispatcher::with_default(&tracing::Dispatch::none(), || one::Logged { path: "unheard/..".into() }.href());
         assert_eq!(unheard, "/logged/one/unheard/..%FF");
-        let hrefs = tracing::subscriber::with_default(subscriber, || {
+        let hrefs = {
+            let _logging = log_to(&lines);
             [
                 one::Logged { path: "public/../private/x".into() }.href(),
                 one::Logged { path: "a/..".into() }.href(),
@@ -6361,7 +6348,7 @@ mod tests {
                 two::Logged { path: "..".into() }.href(),
                 Item { id: "a.b" }.href(),
             ]
-        });
+        };
         assert_eq!(
             hrefs,
             [

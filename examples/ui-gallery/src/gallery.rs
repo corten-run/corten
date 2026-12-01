@@ -17,7 +17,7 @@ use crate::glyphs;
 use crate::ui::{
     alert::{AlertEmphasis, FailedAlert, FormAlert},
     button::{Button, ButtonSize, ButtonVariant},
-    card::{Card, CardContent, CardFooter, CardHeader, CardSize},
+    card::{Card, CardContent, CardFooter, CardHeader, CardSize, CardSurface},
     checkbox::Checkbox,
     checkboxes::Checkboxes,
     combobox::Combobox,
@@ -357,7 +357,7 @@ pub fn Gallery<'a>(
             />
         </div>
         <div class={Grid}>
-            <section class={Card { size: CardSize::Md }}>
+            <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                 <header class={CardHeader {}}><h2>"List for sale"</h2></header>
                 <div class={CardContent {}}>
                     <form class={Order} method="post" action={DRAFT} data-patch>
@@ -424,7 +424,7 @@ pub fn Gallery<'a>(
             </section>
             <div class={Aside}>
                 // Built in the markup, so the panels' views live until the group has rendered them.
-                <section class={Card { size: CardSize::Md }}>
+                <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                     <header class={CardHeader {}}><h2>"Market"</h2></header>
                     <div class={CardContent {}}>
                         <Tabs>
@@ -456,7 +456,7 @@ pub fn Gallery<'a>(
                         </div>
                     </div>
                 </section>
-                <section class={Card { size: CardSize::Md }}>
+                <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                     <header class={CardHeader {}}><h2>"Sales"</h2></header>
                     <div class={CardContent {}}>
                         <Segmented width={SegmentedWidth::Fit}>
@@ -513,7 +513,7 @@ pub fn Gallery<'a>(
                         </div>
                     </div>
                 </section>
-                <section class={Card { size: CardSize::Md }}>
+                <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                     <header class={CardHeader {}}><h2>"Activity"</h2></header>
                     <div class={CardContent {}}>
                         <div class={Facts}>
@@ -534,7 +534,7 @@ pub fn Gallery<'a>(
                         </div>
                     </div>
                 </section>
-                <section class={Card { size: CardSize::Md }}>
+                <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                     <header class={CardHeader {}}><h2>"Draft"</h2></header>
                     <div class={CardContent {}}>
                         <div class={Buttons}>
@@ -592,7 +592,7 @@ pub fn Gallery<'a>(
                         </a>
                     </footer>
                 </section>
-                <section class={Card { size: CardSize::Md }}>
+                <section class={Card { size: CardSize::Md, surface: CardSurface::Raised }}>
                     <header class={CardHeader {}}><h2>"Stock"</h2></header>
                     <div class={CardContent {}}>
                         <Sku sku="ASH-DRAKE-NM" />

@@ -133,13 +133,15 @@ export async function run(args) {
     } finally { await remove(probe); }
   }
   async function phase(name, profile, expected, stage, path, priorTailUnobserved = false) {
-    const config = c.loadConfig(options, stage), k6 = `${runId}-k6`, up = upstreams[profile.payload].name;
+    const config = c.loadConfig(options, stage, profile.source), k6 = `${runId}-k6`, up = upstreams[profile.payload].name;
     const names = [name, ...(profile.source === "api" ? [up] : [])], roles = ["app", ...(profile.source === "api" ? ["upstream"] : [])];
     const statsPath = join(folder, path, `${stage}-stats.log`), context = c.runtimeContext(summary, profile);
     return phaseCapture.withPhaseCleanup(async () => {
       await own(["create", "--network", network, ...cpus.load.args, "--memory", "2g", "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "--sysctl", "net.ipv4.tcp_tw_reuse=1", ...mount,
         "-e", `BASE=http://${name}:8080`, "-e", `PAYLOAD=${profile.payload}`, "-e", `DURATION=${config.seconds}s`, "-e", `MODE=${config.mode}`,
-        "-e", `RATE=${config.rate}`, "-e", `VUS=${config.vus}`, ...(config.mode === "fixed" ? ["-e", "JSON_PROTOTYPE_OUTPUT=/tmp"] : []),
+        "-e", `RATE=${config.rate}`, "-e", `VUS=${config.vus}`,
+        ...(config.minIterationDuration === undefined ? [] : ["-e", `K6_MIN_ITERATION_DURATION=${config.minIterationDuration}`]),
+        ...(config.mode === "fixed" ? ["-e", "JSON_PROTOTYPE_OUTPUT=/tmp"] : []),
         summary.tools.k6.imageId, ...c.timedLoadCommand(config)], k6);
       return phaseCapture.capturePhase({ folder, path, stage, config, expected, options, tools: summary.tools, context, priorTailUnobserved,
         native: loadArtifact(summary.apps[expected.app].checks[profile.key].native), io: {

@@ -1377,7 +1377,11 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) 
     if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
         here.at_error_page(&mut parts, waits);
     }
-    let mut res = (shared.error_page)(failure, parts).await;
+    // The replacement page runs outside the route handler's submit-key watch.
+    let mut render = (shared.error_page)(failure, parts);
+    let mut watch = crate::form::KeyWatch::default();
+    let (mut res, drew_key) =
+        std::future::poll_fn(move |cx| watch.poll(Pin::new(&mut render), cx).map(|res| (res, watch.drew()))).await;
     if res.status().is_success() {
         *res.status_mut() = status;
     } else if !res.status().is_redirection() {
@@ -1390,6 +1394,10 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) 
             None => (status, "The page could not be shown.").into_response(),
         };
         res = crate::cache::unshared_in_place_of(res.extensions(), plain);
+    }
+    // Keep the observation even on the plain fallback when the render refused or failed.
+    if drew_key {
+        crate::cache::unrepeatable(&mut res);
     }
     // Search engines skip it, whatever the layout says: the offline page is a 200.
     res.headers_mut().insert(HeaderName::from_static("x-robots-tag"), HeaderValue::from_static("noindex"));
@@ -5021,7 +5029,7 @@ pub(crate) fn html_response(status: StatusCode, body: String, kind: Option<Heade
     // and the default error page 12. 13 makes 24 slots, which hold a header of the app's own too.
     // Measured when each held one more, the `Content-Length` the server now writes: fewer
     // instructions than 12 in every case, the ranges apart.
-    headers.reserve(13);
+    *headers = HeaderMap::with_capacity(13);
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     headers.insert(header::VARY, vary);
     if let Some(kind) = kind {

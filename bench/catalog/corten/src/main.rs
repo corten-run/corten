@@ -52,7 +52,7 @@ async fn show(req: Req, State(source): State<Source>, Params(at): Params<routes:
 }
 
 async fn json(State(source): State<Source>, Params(at): Params<api::Record<'_>>) -> JsonResult<Arc<Record>> {
-    Ok(Json(source.record(&at.id).await?.ok_or_else(corten::Error::not_found)?))
+    Ok(Json(source.native_record(&at.id).await?.ok_or_else(corten::Error::not_found)?))
 }
 
 fn app(source: Source, lean: bool) -> App {
@@ -303,6 +303,21 @@ mod tests {
                 .unwrap();
             answered = Some(std::time::Instant::now());
         }
+    }
+
+    #[tokio::test]
+    async fn native_json_does_not_reuse_upstream_connections() {
+        const RECORD: &str =
+            r#"{"id":"record_1","title":"One","subtitle":"","description":"","tags":[],"fields":[],"related":[]}"#;
+        let upstream = ClosingUpstream::start(RECORD);
+        let app = app(Source::api(&upstream.at).unwrap(), true).test();
+        let record = api::Record { id: "record_1" };
+        for _ in 0..2 {
+            assert_eq!(app.get(&record).await.status(), StatusCode::OK);
+        }
+        let seen = upstream.stop();
+        assert_eq!(connections(&seen, "GET /catalog/records/record_1 HTTP/1.1"), [0, 1], "{seen:?}");
+        assert_eq!(seen.iter().filter(|(_, _, event)| matches!(event, Seen::Answered(_))).count(), 2, "{seen:?}");
     }
 
     /// A page whose upstream connection sat idle past the fixture's keep-alive is answered from a

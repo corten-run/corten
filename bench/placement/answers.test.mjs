@@ -14,9 +14,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { cases } from "../request-cost/requests.mjs";
 import { capture, compare, create, handoff, masked, Refusal, sha256, turn } from "./answers.mjs";
 import { starts } from "./mask.mjs";
-import { readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
+import { problems } from "./plan.mjs";
+import { checkScript, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "placement-answers-")));
@@ -43,6 +45,7 @@ const refused = (p, word) => p.then(() => assert.fail(`not refused (${word})`), 
 const compared = (ports, more = {}) => compare({ dir: fresh(), ports, path: "/page", lines: [], status: 200, mask: [], say: () => {}, ...more });
 
 const POST = { method: "POST", path: "/root/../page?x=1", headers: ["Content-Type: text/plain"], body: "é\0", batch: 3 };
+const CHUNKED = { ...POST, chunked: [1, 2] };
 const frame = (body, { status = "200 OK", age = 2 } = {}) =>
   Buffer.concat([Buffer.from(`HTTP/1.1 ${status}\r\nContent-Length: ${Buffer.byteLength(body)}\r\nAge: ${age}\r\n\r\n`), Buffer.from(body)]);
 
@@ -80,6 +83,23 @@ test("a POST batch sends the declared target, headers and byte-counted body befo
   const one = Buffer.from(`POST /root/../page?x=1 HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\né\0`);
   assert.deepEqual(s.requests, [Buffer.concat([one, one, one])]);
   assert.deepEqual(replies.map((r) => r.body.toString()), ["first", "second", "third"]);
+});
+
+test("the verifier sends chunked batches with sizes in UTF-8 bytes and still reads length-framed replies", async (t) => {
+  const s = await batchServer(t, (socket) => socket.end(Buffer.concat([frame("1"), frame("2"), frame("3")])), CHUNKED);
+  const one = `POST /root/../page?x=1 HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n\xc3\r\n2\r\n\xa9\0\r\n0\r\n\r\n`;
+  const replies = await readBatch(s.port, CHUNKED, 1500);
+  assert.deepEqual(s.requests, [Buffer.from(one.repeat(3), "latin1")]);
+  assert.deepEqual(replies.map((r) => r.body.toString()), ["1", "2", "3"]);
+});
+
+test("a declared chunked request matches the request-cost case on both switch settings", () => {
+  const port = 8123;
+  const request = {
+    method: "POST", path: "/baseline11?a=1&b=2", headers: [`Host: localhost:${port}`, "Content-Type: text/plain"],
+    body: "123456789123456789", chunked: Array(18).fill(1),
+  };
+  for (const name of ["post-chunked", "post-chunked-own"]) assert.deepEqual(wireBytes(request, port), cases[name].request(port), name);
 });
 
 test("a standalone POST and a 16-deep GET can be declared independently", async (t) => {
@@ -140,18 +160,20 @@ test("expected differences and masks still bind every slot, including a reversed
   assert.equal(same.outcome, "same");
 });
 
-test("real wrk sends exactly the generated POST batch bytes on loopback", { skip: !process.env.PLACEMENT_TEST_WRK }, async (t) => {
-  const s = await batchServer(t, (socket) => socket.write(Buffer.concat([frame("1"), frame("2"), frame("3")])));
-  const script = join(fresh(), "request.lua");
-  writeFileSync(script, requestScript(POST));
-  const { stdout } = await new Promise((resolve, reject) => execFile(process.env.PLACEMENT_TEST_WRK,
-    ["-t1", "-c1", "-d1s", "-s", script, `http://127.0.0.1:${s.port}${POST.path}`],
-    { env: { ...process.env, PLACEMENT_REQUEST_PORT: String(s.port) }, timeout: 5000 },
-    (error, stdout, stderr) => error ? reject(new Error(`${error.message}\n${stdout}\n${stderr}`)) : resolve({ stdout })));
-  assert.match(stdout, /^RESULT [1-9]\d* 0 0 0 0 0$/m);
-  assert.ok(s.requests.length > 1);
-  assert.ok(s.requests.every((r) => r.equals(wireBytes(POST, s.port))));
-});
+for (const [framing, request] of [["length-framed", POST], ["chunked", CHUNKED]]) {
+  test(`real wrk sends exactly the generated ${framing} POST batch bytes on loopback`, { skip: !process.env.PLACEMENT_TEST_WRK }, async (t) => {
+    const s = await batchServer(t, (socket) => socket.write(Buffer.concat([frame("1"), frame("2"), frame("3")])), request);
+    const script = join(fresh(), "request.lua");
+    writeFileSync(script, requestScript(request));
+    const { stdout } = await new Promise((resolve, reject) => execFile(process.env.PLACEMENT_TEST_WRK,
+      ["-t1", "-c1", "-d1s", "-s", script, `http://127.0.0.1:${s.port}${request.path}`],
+      { env: { ...process.env, PLACEMENT_REQUEST_PORT: String(s.port) }, timeout: 5000 },
+      (error, stdout, stderr) => error ? reject(new Error(`${error.message}\n${stdout}\n${stderr}`)) : resolve({ stdout })));
+    assert.match(stdout, /^RESULT [1-9]\d* 0 0 0 0 0$/m);
+    assert.ok(s.requests.length > 1);
+    assert.ok(s.requests.every((r) => r.equals(wireBytes(request, s.port))));
+  });
+}
 
 test("the one request: Host and the plan's header lines alone, none of curl's own (no User-Agent or Accept), and the answer as curl wrote it", LINUX, async (t) => {
   const s = await serving(plain("aaaa", { "x-one": "1" }));
@@ -518,6 +540,75 @@ test("a handoff binds the outcome, diff.txt and bodies.txt: a regular file put i
 });
 
 const RESULT = "RESULT 100 0 0 0 0 0\n", PERF = "12345,,cycles:u,1000,100.00,,\n";
+test("an error workload must bind its exact timed status; ordinary GET scripts stay byte-identical", () => {
+  const plan = JSON.parse(readFileSync(join(here, "example/plan.json")));
+  const w = plan.workloads[0], r = w.request, original = readFileSync(join(here, "get.lua"));
+  const dir = fresh(), saved = join(dir, "plan.json"), lua = join(dir, "request.lua");
+  const admit = (script, status) => {
+    writeFileSync(saved, JSON.stringify(plan));
+    writeFileSync(lua, script);
+    return spawnSync(process.execPath, [join(here, "answers.mjs"), "wire", "start", saved, w.name, lua, status], { encoding: "utf8" });
+  };
+  assert.deepEqual(requestScript(r), original);
+  w.status = 404;
+  assert(problems(plan).some(x => x.includes("needs request.countStatus")));
+  assert.deepEqual(problems(plan, { historical: true }), []);
+  assert.match(admit(original, "404").stderr, /needs request.countStatus/);
+  r.countStatus = 404;
+  assert.deepEqual(problems(plan), []);
+  assert.throws(() => checkScript(r, original), /not the kit's script/);
+  const exact = requestScript(r);
+  assert.equal(admit(exact, "404").status, 0);
+  assert.match(admit(exact, "200").stderr, /effective status differs/);
+  assert.equal(checkScript(r, exact), null); // No change to the pre-turn single GET capture.
+  r.batch = 1;
+  assert.deepEqual(problems(plan), []);
+  assert.equal(admit(requestScript(r), "404").status, 0);
+  r.batch = 2;
+  assert(problems(plan).some(x => x.includes("one request per write")));
+  assert.match(admit(exact, "404").stderr, /one request per write/);
+  assert.throws(() => requestScript(r), /one request per write/);
+  delete r.batch;
+  r.countStatus = 500;
+  assert(problems(plan).some(x => x.includes("must match")));
+  assert.throws(() => checkScript(r, exact), /not the kit's script/);
+  for (const invalid of [200, 600, 404.5, "404", null]) {
+    r.countStatus = invalid;
+    assert(problems(plan).length);
+    assert.throws(() => requestScript(r), /invalid request.countStatus/);
+  }
+});
+
+test("a closing refusal is only one reply to a two-request batch", async (t) => {
+  const r = { path: "/", headers: [], batch: 2 };
+  const s = await batchServer(t, socket => socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 1\r\nConnection: close\r\n\r\n3"), r);
+  await assert.rejects(readBatch(s.port, r), /connection closed after 1 of 2 whole replies/);
+  assert.deepEqual(s.requests, [wireBytes(r, s.port)]);
+  assert.doesNotThrow(() => requestScript(r));
+  assert.throws(() => requestScript({ ...r, countStatus: 404 }), /one request per write/);
+});
+
+test("wrk distinguishes the expected refusal from another error or an unexpected success", {
+  skip: process.env.CORTEN_TEST_WRK !== "1" && "set CORTEN_TEST_WRK=1 on a host with wrk",
+}, async () => {
+  const dir = fresh(), script = join(dir, "request.lua");
+  writeFileSync(script, requestScript({ path: "/", headers: [], countStatus: 404 }));
+  for (const other of [404, 500, 200]) {
+    let n = 0;
+    const s = await serving((_, res) => {
+      res.writeHead(++n === 5 ? other : 404, { "Content-Length": "1" });
+      res.end("3");
+    });
+    try {
+      const output = await new Promise((resolve, reject) => execFile("wrk",
+        ["-t2", "-c4", "-d1s", "-s", script, `http://127.0.0.1:${s.port}/`], { timeout: 10000 },
+        (err, stdout) => err ? reject(err) : resolve(Buffer.from(stdout))));
+      assert(n > 5);
+      if (other === 404) assert(Number(turn(Buffer.from(PERF), output, "cycles:u", "loopback").requests) > 5);
+      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"), /errors in loopback/);
+    } finally { await s.close(); }
+  }
+});
 test("a turn is recorded only from exactly one complete RESULT line of decimal counts and each event once, a count above zero at 100%", () => {
   const ok = (perf, wrk, events = "cycles:u") => turn(Buffer.from(perf, "latin1"), Buffer.from(wrk, "latin1"), events, "pair 1 base");
   const no = (perf, wrk, word, events) => assert.throws(() => ok(perf, wrk, events), (e) => e instanceof Refusal && e.message.includes(word), `${word}: ${JSON.stringify([perf, wrk])}`);

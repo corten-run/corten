@@ -1,5 +1,5 @@
 #!/bin/sh
-# selftest.sh <work dir> [answers] [failed] [limit] [map] [inputs] [refusals] [zero]: after
+# selftest.sh <work dir> [answers] [failed] [status] [limit] [map] [inputs] [refusals] [zero]: after
 # build.sh, shows on the host that what must stop a placement, a build or a run does (every case
 # when none is named). It measures nothing and writes under <work dir>/selftest only.
 #   answers   a wrong answer: side B is a stand-in that answers 200 with another body
@@ -15,6 +15,7 @@
 #             answer alike, so the answers pass (the status asked of them is 404 here) and the
 #             load's requests all fail. wrk reports them, the turn must fail, and no row may be
 #             recorded for it.
+#   status    wrk admits an explicitly expected refusal and rejects a single wrong response.
 #   limit     a placement past its time limit: the same placement under `timeout 1` must be
 #             stopped, leave no recorded pair and no server running.
 #   map       a second pad of a wrong size: each side's first placement is linked with a second
@@ -40,23 +41,23 @@
 # The four cases that run turns require the default GET, including failed's path/status override.
 # Prints one line a case and SELFTEST-OK, or stops at the first that does not hold.
 set -u
-[ $# -ge 1 ] && [ -f "$1/plan/resolved.sh" ] || { echo "usage: selftest.sh <work dir> [answers] [failed] [limit] [map] [inputs] [refusals] [zero]" >&2; exit 2; }
+[ $# -ge 1 ] && [ -f "$1/plan/resolved.sh" ] || { echo "usage: selftest.sh <work dir> [answers] [failed] [status] [limit] [map] [inputs] [refusals] [zero]" >&2; exit 2; }
 . "$1/plan/resolved.sh"; shift
-[ $# -gt 0 ] || set -- answers failed limit map inputs refusals zero
+[ $# -gt 0 ] || set -- answers failed status limit map inputs refusals zero
 B=$WORK/bin; PL=$WORK/plan; out=$WORK/selftest
 bad() { echo "SELFTEST FAILED: $*" >&2; exit 1; }
 for case in "$@"; do
     case $case in
     answers|failed|limit|zero)
-        wire=$(env -i PATH="$PATH" timeout -k 5 30 node "$KIT/answers.mjs" wire selftest "$PL/plan.json" "$W" "$PL/request.lua") \
+        wire=$(env -i PATH="$PATH" timeout -k 5 30 node "$KIT/answers.mjs" wire selftest "$PL/plan.json" "$W" "$PL/request.lua" "$STATUS") \
             || bad "cannot check the request script"
-        [ -z "$wire" ] || bad "answers, failed, limit and zero require the default GET request"
+        [ -z "$wire" ] && cmp -s "$PL/request.lua" "$KIT/get.lua" || bad "answers, failed, limit and zero require the default GET request"
         break ;;
     esac
 done
 rm -rf "${out:?}"; mkdir -p "$out"
 export KIT START EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C PORT_A PORT_B
-export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK="$PL/mask.sed" MASK_JSON="$PL/mask.json" WARMUP=1 TURN=1 EXPECT=
+export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK_JSON="$PL/mask.json" WARMUP=1 TURN=1 EXPECT=
 first=$(echo "$PADS_P" | cut -d' ' -f1)
 run() { # <dir> <path> <status> <binary B> [<time limit>]
     PLACEMENT_PLAN=$PL/plan.json REQ_PATH=$2 STATUS=$3 timeout -k 30 "${5:-120}" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$1" "$W" 1 "$B/base-p$first" "$4" >"$1.log" 2>&1 </dev/null
@@ -97,6 +98,9 @@ for case in "$@"; do
             && tail -n 1 "$out/same/answers/diff.txt" | grep -qxF "bodies same: $(wc -c <"$body") bytes, sha256 $digest" && taken "$out/same/answers/diff.txt" \
             || { tail -5 "$out/same.log"; bad "the probe's body under other headers did not stop the placement with a diff.txt ending in its bodies same line (exit $rc, rows $(rows "$out/same"))"; }
         echo "answers: the probe's body under other headers stopped the placement before any turn (exit $rc, no counts file), its difference ending: $(tail -n 1 "$out/same/answers/diff.txt")" ;;
+    status)
+        CORTEN_TEST_WRK=1 node --test --test-name-pattern='wrk distinguishes the expected refusal' "$KIT/answers.test.mjs" \
+            || bad "wrk did not account for each expected refusal" ;;
     failed)
         run "$out/failed" /no-such-path 404 "$B/base-p$first"; rc=$?
         [ $rc != 0 ] && grep -q "errors in pair" "$out/failed.log" && [ "$(rows "$out/failed")" = 0 ] \

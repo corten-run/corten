@@ -64,25 +64,9 @@ async fn a_ready_check_past_its_limit_is_unavailable() {
 #[cfg(feature = "log")]
 #[test]
 fn a_hung_ready_check_is_logged_once_until_it_answers() {
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    };
-    #[derive(Clone)]
-    struct Lines(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
+    use std::sync::atomic::{AtomicBool, Ordering};
     let lines = Lines(Arc::default());
-    let writer = lines.clone();
     let warnings = || String::from_utf8(lines.0.lock().unwrap().clone()).unwrap().matches("did not answer in time").count();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
     let hung = Arc::new(AtomicBool::new(true));
     let router = App::new(Routes::new())
         .ready({
@@ -100,7 +84,8 @@ fn a_hung_ready_check_is_logged_once_until_it_answers() {
         .router();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
     let mut counts = Vec::new();
-    tracing::subscriber::with_default(subscriber, || {
+    {
+        let _logging = log_to(&lines);
         runtime.block_on(async {
             let ask = || async {
                 router.clone().oneshot(Request::get("/health/ready").body(Body::empty()).unwrap()).await.unwrap().status()
@@ -115,7 +100,7 @@ fn a_hung_ready_check_is_logged_once_until_it_answers() {
             assert_eq!(ask().await, StatusCode::SERVICE_UNAVAILABLE);
             counts.push(warnings());
         });
-    });
+    }
     assert_eq!(counts, [1, 2], "one warning per hang, not one per probe");
 }
 
@@ -125,23 +110,12 @@ fn a_hung_ready_check_is_logged_once_until_it_answers() {
 #[cfg(feature = "log")]
 #[test]
 fn an_app_with_a_stylesheet_and_no_error_page_is_told_once() {
-    use std::sync::Mutex;
-    #[derive(Clone)]
-    struct Lines(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let told = |app: fn() -> Router| {
         let lines = Lines(Arc::default());
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-        tracing::subscriber::with_default(subscriber, || drop(app()));
+        {
+            let _logging = log_to(&lines);
+            drop(app());
+        }
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         text.matches("no App::error_page").count()
     };

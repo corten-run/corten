@@ -228,7 +228,28 @@ after another stop was accepted is recorded as `outputError` and does not change
 outcome. A Docker client that cannot be started fails with Node's spawn error (its `exit` has no
 code or signal) unless a stop was accepted first; then that stop decides and the spawn error is
 recorded as `spawnError`. Saving the receipt is best effort and never replaces the
-failure, which still fails the run; nothing is retried and no command deadline changes.
+failure, which still fails the run; the failed start itself is never retried.
+A failed detached start can create a container after the receipt's first inspection. Before
+reusing its name for the next source, the runner looks for the exact app name and run label
+within a 10-second reconciliation window. It requests full IDs and removes a container
+only after inspecting that ID and confirming the exact ID, name and run label. Each cleanup
+command starts only within the window, with the remaining time as its deadline and the
+ordinary bounded stop grace. An empty search is not proof the daemon will never finish.
+If removal cannot be confirmed, the runner keeps the cleanup failure and does not reuse
+that name. If any starts remain unresolved, teardown lists containers once by run label
+before removing the network, without repeating the name filter. It considers only
+the unresolved names and shares one fresh 10-second budget across the inventory and
+all inspections and removals. It applies the same ID, name and run-label checks and keeps
+the first failure even if removal now succeeds. The final labelled inventory still runs
+separately, uses full container IDs after a failed start, and reports a failed query or surviving resources. The startup
+receipt still describes the original command and first inspection, not this later cleanup.
+The new lookup, inspection, removal and final container inventory failures record only the
+stage, a fixed reason or bounded exit status, and that cleanup is unconfirmed. They do not
+copy Docker output into the summary.
+An interrupt stops the runner from scheduling the next parity or preflight app. A detached
+start already dispatched still gets its failure receipt and owned cleanup if interrupted;
+an app not started gets neither a failure receipt nor a reconciliation window.
+Successful starts and the timed Docker commands keep their command lines and deadlines.
 Receipts cover the detached parity and preflight starts and these log collections, not the
 measured cold-start create and start. Commands in a timed phase, such as k6's `docker start
 -a`, take no receipt and do no receipt work: no lifetime record or clock, no receipt byte
@@ -294,6 +315,8 @@ against the pins of the checkout that loads `verify.mjs`, and the k6 reference i
 k6 was recorded, so evidence measured before a pin moved fails from a newer checkout. `verify.mjs`
 reports that refusal as it is: the pin it expected and the measured commit to verify from, never
 the saved reference. Every other failure stays "native evidence invalid or contradictory".
+The underlying command checks still compare the full saved entrypoint, executable path and
+arguments exactly. Their diagnostic names the differing observation, not either saved value.
 Complete and timed evidence does not compare the upstream and checker references with the
 checkout's pins; replay it from a checkout of its measured commit all the same.
 This is not host-isolation or independent source-audit approval. Those remain
@@ -324,7 +347,9 @@ node --test bench/catalog/check.test.mjs
 node bench/catalog/run.mjs c1 --build --check-only
 ```
 
-The hosted Catalog checks' runner steps use the exact Node in `.node-version`. The harness's and
+Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
+host for CI parity and diagnostics, not the host measured by a catalog round. Its job times
+are not benchmark results. Runner steps use the exact Node in `.node-version`. The harness's and
 the Gin, Drogon, Topcoat and Leptos cells' browser checks run in Playwright's image for the
 `@playwright/test` version in `package.json`, with the Node 26 that image installs by major
 version, which can differ in patch; their image step prints both versions in its log, or warns that
@@ -665,11 +690,15 @@ unchecked change can still select an app. A change to the directory of an app th
 and the apps that share a driver it changed (`aspnet-aot` runs the JSON jobs instead), a change
 to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, the toolchain
 files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
-`bench/marketplace/corten` and `bench/live/apps/corten`, like the listed fleet-controller files,
+`bench/marketplace/corten` and `bench/live/apps/corten`, this guide and the listed fleet-controller files
 select Corten and both JSON jobs. This includes `bench/workloads/fleet.mjs` and its unit
-test; the Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
+test. The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
+paired counter (`count-pairs.mjs`, `count-perf.mjs`), and its
+`count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
+run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
-selects them all. A manual run or a push without a usable base and diff also selects them all;
+selects them all. Editing the scope selector selects every app; editing only its tests runs
+them in `npm run check` without selecting an app. A manual run or a push without a usable base and diff also selects them all;
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 
@@ -710,6 +739,19 @@ and empty `comparisonEligibleApps` for a negative, with `baseline: false`. The n
 still exits one. Missing artifacts, browser assertions, network/harness errors, incomplete
 cleanup or absent source/host proof cannot be promoted through this path. Other failure
 classes remain incomplete until their native observations support equally strict replay.
+
+On failure the browser check reports the JavaScript mode and up to 16 Chromium script or
+stylesheet observations already received, even if a style or markup assertion failed first.
+Each identifies the numbered checker steps at request and failure and the main document by
+its network loader (a new document number on reload), or says unknown. An HTTP error and a
+later network failure can describe the same request. A failure reported during the next
+navigation still fails the check. Its timing alone does not explain the abort.
+Chromium may omit a terminal event from the diagnostic session during teardown. In
+that case a pending request is shown as such, not identified as the failed request by URL.
+With JavaScript disabled, Chromium's CSP blocks for scripts are listed after other
+confirmed failures so a page of blocked preloads cannot crowd out a stylesheet or HTTP error.
+Pending requests follow confirmed observations; if space permits, both kinds are shown.
+This display order does not excuse any failure.
 
 This first suite measures server rendering, JSON, cold start and CPU/memory under load. Its
 browser checks prove parity and functionality, not interactive timing; marketplace build,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { maxPackedPageBytes } from "./json-records.mjs";
 
 export const recordSchema = "native-fullstack-browser/v2";
 export const cellRecordName = (app, index) => `cell-${app}-${index}`;
@@ -12,7 +13,7 @@ export function saveSummary(folder, summary) {
     const ref = cell.evidence;
     assert.ok(isDeepStrictEqual(Object.keys(ref).sort(), ["bytes", "path", "sha256"])
       && /^[a-f0-9]{64}$/.test(ref.sha256) && ref.path === `native-evidence/blobs/${ref.sha256}`
-      && Number.isSafeInteger(ref.bytes) && ref.bytes >= 0 && ref.bytes <= 64 * 1024, "Raw observations must be retained before summary save");
+      && Number.isSafeInteger(ref.bytes) && ref.bytes >= 0 && ref.bytes <= maxPackedPageBytes, "Raw observations must be retained before summary save");
   }
   const text = JSON.stringify(summary, null, 2) + "\n";
   assert.ok(Buffer.byteLength(text) <= 32 * 1024 ** 2, "Summary exceeds bounded JSON parser budget");
@@ -27,7 +28,7 @@ export function retainCell(store, app, index, cell) {
 // outcome inventory, not a second inline copy of all raw observations.
 export function cellReader(summary, reader) {
   assert.equal(summary.schema, recordSchema);
-  assert.equal(reader.manifest.schema, "native-browser-evidence/v3");
+  assert.ok(["native-browser-evidence/v3", "native-browser-evidence/v4", "native-browser-evidence/v5"].includes(reader.manifest.schema));
   return (cell, app) => {
     if (cell.evidence === null) return cell;
     const index = summary.cells[app].indexOf(cell);

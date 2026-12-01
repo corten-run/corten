@@ -1,0 +1,1 @@
+- New dedicated benchmark hosts bound and report the first APT index update without changing package sources or saved runs. See [#2453 Bound the fresh benchmark droplet apt update after Mixed r154 times out before setup](https://github.com/corten-run/corten/issues/2453).

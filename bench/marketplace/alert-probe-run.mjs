@@ -34,11 +34,40 @@ const attachMargin = 120;
 // combined: return stderr after stdout, for a container log, which Docker splits across both.
 export const docker = async (args, { timeout = commandTimeout, combined = false } = {}) => {
   const run = spawnSync("docker", args, { encoding: "utf8", timeout, killSignal: "SIGKILL", windowsHide: true, maxBuffer: 64 * 2 ** 20 });
-  const what = `docker ${args.slice(0, 2).join(" ")}`;
-  if (run.error) throw new Error(`${what}: ${run.error.code === "ETIMEDOUT" ? `timeout after ${timeout} ms` : run.error.message}`);
-  if (run.status !== 0) throw Object.assign(new Error(`${what}: exit ${run.status}\n${(run.stderr || run.stdout).slice(-4096)}`), { status: run.status });
+  if (run.error || run.status !== 0) {
+    // The child pipes are private: on failure neither stream goes to a job log or artifact.
+    throw dockerFailure(args, { code: run.error?.code, status: run.status }, timeout);
+  }
   return combined ? run.stdout + run.stderr : run.stdout.trim();
 };
+// Choose an operation, never render argv: even a valid ID, name or filter is not an operation.
+function dockerOperation([command, subcommand]) {
+  switch (command) {
+    case "image": if (subcommand === "inspect") return "docker image inspect"; break;
+    case "network":
+      if (subcommand === "create") return "docker network create";
+      if (subcommand === "inspect") return "docker network inspect";
+      if (subcommand === "ls") return "docker network ls";
+      if (subcommand === "rm") return "docker network rm";
+      break;
+    case "container": if (subcommand === "inspect") return "docker container inspect"; break;
+    case "create": return "docker container create";
+    case "rm": return "docker container rm";
+    case "logs": return "docker container logs";
+    case "start": return subcommand === "-a" ? "docker start -a" : "docker start";
+    case "pull": return "docker pull";
+    case "ps": return "docker ps";
+  }
+  return "docker command";
+}
+function dockerFailure(args, error, timeout) {
+  const what = dockerOperation(args);
+  if (error?.sent === false) return Object.assign(new Error(`${what}: not sent, the run deadline is spent`), { sent: false });
+  const status = Number.isSafeInteger(error?.status) ? error.status : undefined;
+  const code = error?.code === "ETIMEDOUT" ? "ETIMEDOUT" : undefined;
+  const why = code ? `timed out after ${timeout} ms` : status === undefined ? "failed" : `failed (exit ${status})`;
+  return Object.assign(new Error(`${what} ${why}; its output is not kept`), { status, code });
+}
 const ids = (text) => text.split("\n").map((line) => line.trim()).filter(Boolean);
 const brief = (error) => String(error?.message ?? error).slice(0, 2048);
 // Docker's JSON answer, or a fixed error that says what was expected and nothing of what came back:
@@ -87,19 +116,20 @@ export function runClock({ total = Infinity, reserve = teardownReserve, now = Da
 // `owner` is the owner label key; each create's attempt label is `${owner}.create`. Cleanup-phase
 // commands are sent with `cleanup: true`, so a runner that refuses new work after an interrupt
 // (bench/catalog/output.mjs commandRunner) still runs them; the probe's own docker ignores it.
-// `describe` turns an error into the text the record keeps; the probe keeps a bounded message, and
-// steady-run.mjs keeps only the first line it composes, with the rest in its raw errors.log.
+// By default Docker failures keep only a fixed operation and status. The steady runner supplies
+// its own transport/description, which keeps Docker output separately in its raw errors.log.
 // The record is published (the probe's cleanup.json is a CI artifact, and a pass copies its counts
 // into summary.json), so it names an ID only once this run has it from its own create or has
 // confirmed the run's owner label on it. An ID a listing returned is untrusted until then: a failure
 // on it, a listing's own failure and what survived teardown are recorded as fixed messages and counts.
-export function ownedResources({ docker, runId, labels = [], timeout = commandTimeout, clock = runClock(), window = reconcileWindow, owner: key = ownerKey, describe = brief }) {
+export function ownedResources({ docker, runId, labels = [], timeout = commandTimeout, clock = runClock(), window = reconcileWindow, owner: key = ownerKey, describe }) {
   const attempt = `${key}.create`;
   const owner = ["--label", `${key}=${runId}`], extra = callerLabels(labels, key);
   const pending = new Map();
   let attempts = 0;
   const record = { runId, ownerLabel: `${key}=${runId}`, created: [], removed: [], recovered: [], unacknowledged: [], failures: [], remaining: null };
-  const fail = (resource, error) => record.failures.push({ resource, error: describe(error) });
+  const describeError = describe ?? brief;
+  const fail = (resource, error) => record.failures.push({ resource, error: describeError(error) });
   // IDs the record may name: returned by this run's own create, or confirmed to carry its owner label.
   const known = new Set();
   // IDs removed, or confirmed absent, by their own ID, whether or not the record may name them.
@@ -109,12 +139,15 @@ export function ownedResources({ docker, runId, labels = [], timeout = commandTi
   // An error whose message is fixed and names no ID, filter or Docker output (`unnamed`), so it may
   // be recorded against an ID the record does not name.
   const fixed = (message, unnamed = message) => Object.assign(new Error(message), { unnamed });
+  const callDocker = describe ? docker : async (args, options) => {
+    try { return await docker(args, options); } catch (error) { throw dockerFailure(args, error, options.timeout); }
+  };
   // Every command is bounded by its own timeout and by its phase's share of the run deadline: work
   // stops at the reserve, cleanup at the end. A command with no time left is not sent.
   const within = (left, phase = {}) => async (args, options = {}) => {
     const remaining = Math.floor(left());
-    if (remaining <= 0) throw Object.assign(new Error(`docker ${args.slice(0, 2).join(" ")}: not sent, the run deadline is spent`), { sent: false });
-    return docker(args, { ...options, ...phase, timeout: Math.min(options.timeout ?? timeout, remaining) });
+    if (remaining <= 0) throw dockerFailure(args, { sent: false });
+    return callDocker(args, { ...options, ...phase, timeout: Math.min(options.timeout ?? timeout, remaining) });
   };
   const work = within(clock.work), clean = within(clock.cleanup, { cleanup: true });
   const confirm = (kind, info, id) => {
@@ -153,7 +186,7 @@ export function ownedResources({ docker, runId, labels = [], timeout = commandTi
     const label = `${attempt}=${runId}-${++attempts}`;
     let id;
     try { id = await work(command([...owner, "--label", label, ...extra])); } catch (error) {
-      if (error.sent !== false) record.unacknowledged.push({ kind, name, label, error: describe(error) });
+      if (error.sent !== false) record.unacknowledged.push({ kind, name, label, error: describeError(error) });
       throw error;
     }
     if (!/^[0-9a-f]{64}$/.test(id)) {

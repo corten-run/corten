@@ -15,7 +15,7 @@ const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 28] = [
+const HELD: [(&str, &str, &str, &str); 27] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -60,7 +60,6 @@ const HELD: [(&str, &str, &str, &str); 28] = [
         "round browser-2 measured 29.5 ms for Corten, and three reruns of that step on one CPU model gave 4.9, 20.7 and 6.3 ms",
     ),
     (CERT, "corten-run 0.3", MANIFEST, "version = \"0.3."),
-    (SURFACE, "16.7 KB gzipped", README, "A 16.7 KB (gzip) runtime."),
     (AFTER, "there Corten rendered 29,160 a second", R24, "| corten | 29,160 [28,051, 29,803] (3/3) |"),
     (AFTER, "29,160 a second against 25,709", R24, "| axum-maud | 25,709 [25,201, 25,920] (3/3) |"),
     (AFTER, "from memory at 64 users", R24, "At 64 users, Corten had the highest successful page throughput"),
@@ -101,8 +100,30 @@ fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn runtime_size_agrees(readme: &str, site: &str) -> bool {
+    readme.match_indices(" KB (gzip) runtime").any(|(i, _)| {
+        let Some((lead, kb)) = readme[..i].rsplit_once(' ') else { return false };
+        let Some((whole, tenth)) = kb.split_once('.') else { return false };
+        let Some(before) = lead.strip_suffix("An").or_else(|| lead.strip_suffix('A')) else { return false };
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && !whole.is_empty()
+            && whole.bytes().all(|b| b.is_ascii_digit())
+            && tenth.len() == 1
+            && tenth.as_bytes()[0].is_ascii_digit()
+            && site.contains(&format!("Corten's runtime, {kb} KB gzipped"))
+    })
+}
+
+#[test]
+fn the_runtime_claim_is_not_a_historical_size_or_part_of_another_word() {
+    let readme = "An old build had a 9.9 KB (gzip) runtime. DATA 9.9 KB (gzip) runtime. An 11.0 KB (gzip) runtime;";
+    assert!(runtime_size_agrees(readme, "Corten's runtime, described below. Corten's runtime, 11.0 KB gzipped"));
+    assert!(!runtime_size_agrees(readme, "Corten's runtime, 9.9 KB gzipped"));
+}
+
 #[test]
 fn what_the_page_says_is_what_the_documents_say() {
+    assert!(runtime_size_agrees(README, SURFACE), "site runtime size differs from README");
     for (file, said, document, source) in HELD {
         assert!(flat(file).contains(said), "the page no longer says: {said}");
         assert!(flat(document).contains(source), "no document says: {source}");

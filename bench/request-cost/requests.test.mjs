@@ -2,7 +2,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import zlib from "node:zlib";
-import { Answers, cases, masked, named, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, OWN, cases, countCases, masked, named, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+
+test("pipelined counts omit split and one-connection-per-request cases and refuse them when named", () => {
+  assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
+  assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !/^(?:switch|close)(?:-own)?$/.test(name)));
+  for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
+    assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
+  }
+  for (const name of ["switch", "switch-own", "close", "close-own"]) {
+    assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
+  }
+});
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
 
@@ -57,7 +68,6 @@ test("each case is its request, byte for byte, to its configuration", () => {
     text: ["pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
     page: ["pages", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "page-public": ["public-page", `GET /page HTTP/1.1\r\n${host}\r\n`],
-    "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "get-browser": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}${browser}\r\n`],
     "text-browser": ["pages", `GET /text HTTP/1.1\r\n${host}${browser}\r\n`],
     "page-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}\r\n`],
@@ -70,13 +80,33 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-any-encoded": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4093)}%4a:8123\r\n\r\n`, "*"],
     "unstaged-any-short": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: a.test:8123\r\n\r\n", "*"],
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
+    "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
+    "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
+      "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],
+    "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
+    close: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
+    switch: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`, "switch"],
+  };
+  // The cases with App::own_http1 on, last: each the request of its case with the switch off.
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "close", "switch"];
+  assert.deepEqual(OWN, own);
+  const all = {
+    ...expected,
+    ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
+    "get-handed-own": [...expected.get, "own", "post"],
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, request }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, request, before, turnover }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(own ? ["own"] : []), ...(before ? [before] : [])]]),
     ),
-    expected,
+    all,
   );
+  assert.deepEqual(Object.keys(cases), Object.keys(all));
+  for (const name of own) {
+    const { own: on, ...rest } = /** @type {typeof cases[string]} */ (cases[`${name}-own`]);
+    assert.equal(on, true, name);
+    assert.deepEqual(rest, cases[name], name);
+  }
   // The names other than `localhost`: 40 bytes, 4,096 whose last is the only one not a letter,
   // 4,096 whose last three are its only percent-encoded byte, 6, fewer than the 8 read in line,
   // and one under `localhost` whose part before it is 11 bytes, between the 8 and 16 read in line.
@@ -93,6 +123,32 @@ test("each case is its request, byte for byte, to its configuration", () => {
   assert.equal(cases["unstaged-subdomain"]?.hosts, undefined);
   // Host last of eight: seven browser lines before it.
   assert.equal(cases["get-any-last"]?.request(8123).latin1Slice().split("\r\n").slice(1, -2).indexOf("Host: localhost:8123"), 7);
+});
+
+test("turnover answers distinguish HTTP framing from the exact post-101 bytes", () => {
+  const head = "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nUpgrade: WebSocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n";
+  for (const name of ["switch", "switch-own"]) {
+    const check = (/** @type {string} */ bytes) => unexpected(name, Buffer.from(bytes, "latin1"));
+    assert.equal(check(head + "\r\n\x88\x00"), null);
+    assert.match(String(check(head)), /whole answer head/);
+    assert.match(String(check(head.replace("101", "200") + "\r\n\x88\x00")), /not a 101/);
+    assert.match(String(check(head.replace("connection: Upgrade", "connection: close") + "\r\n\x88\x00")), /Connection: upgrade/);
+    assert.match(String(check(head.replace("Upgrade: WebSocket", "Upgrade: other") + "\r\n\x88\x00")), /Upgrade: websocket/);
+    assert.match(String(check(head.replace("s3pPL", "A3pPL") + "\r\n\x88\x00")), /Sec-WebSocket-Accept/);
+    assert.match(String(check(head + "sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n\x88\x00")), /duplicate Sec-WebSocket-Accept/);
+    assert.match(String(check(head + "Content-Length: 2\r\n\r\n\x88\x00")), /cannot frame HTTP content/);
+    assert.match(String(check(head + "sEc-WeBsOcKeT-pRoToCoL: chat\r\n\r\n\x88\x00")), /unsolicited Sec-WebSocket-Protocol/);
+    assert.match(String(check(head + "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n\x88\x00")), /unsolicited Sec-WebSocket-Extensions/);
+    assert.match(String(check(head + "Sec-WebSocket-Extensions:\r\n\r\n\x88\x00")), /unsolicited Sec-WebSocket-Extensions/);
+    for (const bytes of ["", "\x88", "\x88\x01", "\x88\x00x"]) assert.match(String(check(head + "\r\n" + bytes)), /not the body/);
+  }
+  for (const name of ["close", "close-own"]) {
+    const reply = answer("ok", "Connection: Close\r\n");
+    assert.equal(unexpected(name, reply), null);
+    assert.match(String(unexpected(name, answer("ok"))), /Connection: close/);
+    assert.match(String(unexpected(name, reply.subarray(0, -1))), /whole Content-Length answer/);
+    assert.match(String(unexpected(name, Buffer.concat([reply, reply]))), /whole Content-Length answer/);
+  }
 });
 
 test("a list of cases is refused when it names one that is not a case", () => {
@@ -142,6 +198,8 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     get: "3",
     post: "23",
     "post-absolute": "23",
+    "post-chunked": "123456789123456792",
+    "post-chunked-own": "123456789123456792",
     unstaged: "3",
     pipeline: "ok",
     text: "ok",
@@ -157,6 +215,15 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "unstaged-any-encoded": "3",
     "unstaged-any-short": "3",
     "unstaged-subdomain": "3",
+    "get-own": "3",
+    "post-own": "23",
+    "unstaged-own": "3",
+    "pipeline-own": "ok",
+    "get-browser-own": "3",
+    "unstaged-any-long-own": "3",
+    "get-handed-own": "3",
+    "unstaged-any-long-split": "3",
+    "unstaged-any-long-split-own": "3",
   })) {
     assert.equal(unexpected(name, answer(body)), null, name);
     assert.match(String(unexpected(name, answer(body, "", "404 Not Found"))), /^not a 200: HTTP\/1\.1 404 Not Found$/, name);
@@ -171,6 +238,8 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     assert.match(String(unexpected("page-public", answer(page, policy))), /Cache-Control/);
   }
   assert.equal(unexpected("page-browser", answer(zstd(page), "content-encoding: zstd\r\n")), null);
+  assert.equal(unexpected("page-browser-own", answer(zstd(page), "content-encoding: zstd\r\n")), null);
+  assert.match(String(unexpected("page-browser-own", answer(page))), /^Content-Encoding none, not zstd$/);
   assert.match(String(unexpected("page-browser", answer(zstd(page)))), /^Content-Encoding none, not zstd$/);
   assert.match(String(unexpected("page-browser", answer(zstd(page), "content-encoding: br\r\n"))), /^Content-Encoding br, not zstd$/);
   assert.match(String(unexpected("page-browser", answer(page, "content-encoding: zstd\r\n"))), /^not a zstd body: /);

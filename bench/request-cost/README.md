@@ -9,8 +9,9 @@ Three numbers for a change to the request path
 ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests), Pull requests, item 2), each read from a
 small Corten app, the [probe](probe/src/main.rs), built against the commit being measured:
 
-1. Instructions a request: what the thread that serves runs to read one HTTP/1.1 request off a
-   keep-alive connection and write its answer, counted by callgrind.
+1. Instructions a request, counted by callgrind. Kept-connection cases count the serving
+   thread's work. Turnover cases count all probe threads, including accepting and closing the
+   socket and the clock's cleanup.
 2. Allocations a request: calls into the allocator, from the same callgrind profile.
 3. Memory idle connections hold: growth in allocator live bytes after one request, after three,
    or before any byte. The same run also reports resident growth; it does not decide the gate.
@@ -24,7 +25,7 @@ only, and a POSIX shell.
 | --- | --- | --- |
 | [`crates/corten/tests/router_cost.rs`](../../crates/corten/tests/router_cost.rs) | The router in process, called with `oneshot`: no socket, no connection | Routing, the stages, the handler and the answer's body. Not reading or parsing the request, the connection's task, timers, or writing the answer. Use it for a change inside the router. |
 | [`bench/fullstack/cost-by-crate.sh`](../fullstack/cost-by-crate.sh) and [`cost-by-default.sh`](../fullstack/cost-by-default.sh) | `examples/card-market` (or the benchmark's axum app) as a server, one keep-alive connection, under callgrind | The whole request, as this kit counts it, for the item page and its JSON, of the checkout as it is: split by crate, or with each production default removed by a patch. Use them for where an app's request spends its instructions and for what a default costs. |
-| This kit | The probe as a server, one connection, under callgrind | The whole request too: the read, the parse, the connection, the router, the write. What it adds to the two scripts above: requests whose handlers do nearly nothing, so that a change to the connection is a large part of the count, a build of any named commit beside another, the requests written 16 at a time, allocations, and the memory of an idle connection. Use it to compare two commits on a change to the connection or to anything a request passes on its way in or out. |
+| This kit | The probe as a server under callgrind, with one kept connection or one connection a request | The whole request too: the read, the parse, the connection, the router, the write. What it adds to the two scripts above: requests whose handlers do nearly nothing, so that a change to the connection is a large part of the count, a build of any named commit beside another, the requests written 16 at a time, allocations, and the memory of an idle connection. Use it to compare two commits on a change to the connection or to anything a request passes on its way in or out. |
 | [`bench/fullstack/count.mjs`](../fullstack/count.mjs) | A catalog app's container under load, counted by `perf stat` | User and kernel instructions and cycles of the catalog's item page or JSON. Use it when the change is exercised by those routes, and for cycles. |
 
 Callgrind counts user-space instructions only: it does not see the kernel. A count from this kit
@@ -33,13 +34,13 @@ item 2 asks for cycles under load as well, which this kit does not give.
 
 ## The cases
 
-Each case is one request. The `api` and `pages` configurations keep every `App` default:
-the former has an API and no pages; the latter has pages and no API. The `public-page`
-configuration serves the same document as `pages` at the same address, but the handler returns
-`Public<HtmlResult>` and `kept_answers(0)` disables the store. Each request therefore measures
-public-page handling, not a cache hit. All configurations answer
+Each case measures one request. The `api` and `pages` configurations keep every `App` default
+unless a case asks for the HTTP/1.1 switch: the former has an API and no pages; the latter has
+pages and no API. The `public-page` configuration serves the same document as `pages` at the
+same address, but the handler returns `Public<HtmlResult>` and `kept_answers(0)` disables the
+store. Each request therefore measures public-page handling, not a cache hit. All configurations answer
 to the names an app answers to by default (`localhost`, a name under it and IP addresses) but in
-the eight cases with `-any` in their name, where the probe is started with `HOSTS=*` and answers
+the cases with `-any` in their name, where the probe is started with `HOSTS=*` and answers
 to any host. A `HOSTS` in the environment the kit is run in never reaches the probe.
 
 | Case | Configuration | Request | Answer |
@@ -47,6 +48,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
+| `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
+| `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
+| `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -61,6 +65,50 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-encoded` | `api`, `HOSTS=*` | As `unstaged` to a name of 4,093 `a` and `%4a` and the port | `3` |
 | `unstaged-any-short` | `api`, `HOSTS=*` | As `unstaged` to `Host: a.test` and the port, a name of 6 bytes | `3` |
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
+| `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
+| `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
+| `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post`, which Corten's connection reads (before it read bodies, the POST handed the connection to hyper); bodiless `get` requests follow on the same connection | `3` |
+
+**The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
+an app has it unless it asks. All but `get-handed-own` repeat switch-off
+requests, so that a change to Corten's own HTTP/1.1 connection
+([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
+`get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
+browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
+of 2,560 bytes. Corten's connection reads request bodies too, so `post-own` and
+`post-chunked-own` count POSTs it reads; before it read them, the first warm-up POST handed the
+connection to hyper and the count was of later POSTs on hyper's. In `get-handed-own`, the
+initial POST's answer is checked before sending any GET, and the 240 warm-up requests and the
+counted window contain only bodiless GETs. No case ever counted a handoff itself. The probe is
+started for the switch-on cases with
+`PROBE_OWN_HTTP1=1`, read once as it starts; every other case is started without it, whatever
+the environment the kit runs in holds, so the cases without `-own` count what they counted
+before the switch was a case. The probe's `READY` line says which mode it applied. A switch-on
+run requires `own_http1=on` on that line; a probe that omits the mode can only be used for
+switch-off runs.
+
+The split case sends one request at a time. Outside Valgrind, after each nonfinal write the
+client uses Linux `ss -ti` (iproute2) to check the probe's endpoint: it must have received
+all bytes written so far, then a later sample must show its receive queue empty. The two
+fields of one sample are not an atomic snapshot. Under Valgrind the client instead waits for
+actual reads of the accepted socket in Valgrind's syscall log. After the run it checks the
+whole log against the planned cuts, including every request's end. A piece may take several
+reads, but a read across a cut gives no figure. Neither check adds code to the serving thread.
+
+[`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
+`App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate
+a successful build. The kit tries without the feature only when the failed build's output is
+structured and Cargo's only compiler error is
+that the probe's guarded call in `switched` has no such method. The diagnostic must point to
+that call in the copied source; moving it keeps the match, but changing the guard, signature
+or call requires updating the matcher. Before saving a build with the switch, `build.sh` checks
+both modes on the compiled probe with an uncounted loopback GET: only hyper sends the test
+answer's `Trailer` header. The build records `with` or `without` beside the binary.
+The launcher accepts the probe's exact `NO own_http1:` line only with exit status 1, the
+switch requested and a `without` build record. Any other stop before `READY` fails the run.
+For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a figure, as
+`not run:` or, with `--json`, as the run's `unsupported`; `count.mjs --answers` writes it to
+`<case>.unsupported` in place of the answer. Each goes on to the next case and exits 0.
 
 The screen has its own route tree. Before saving its JSON answer, `--answers` requests the
 same listing without an `Accept` line and requires the HTML document with its title and name.
@@ -72,7 +120,32 @@ inputs on both sides with the new probe; that is not a measurement of a framewor
 
 `get` and `unstaged` differ by more than the stages. The staged handler, which also answers
 `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
-refuses it), so that one reads none.
+refuses it), so that one reads none. The chunked pair uses the same handler: it collects the
+whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
+chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
+per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a
+[placement workload](../placement/README.md#the-plan-file) for the bulk reading. The pair
+adds one answer capture, three depth-one instruction windows and one allocation window per
+case per build, with no new depth-16 or idle runs.
+
+The four turnover cases use one staged route in a separate probe configuration: a route that
+says `unstaged` cannot take `Option<Upgrade>`, so both answers carry the stages' security
+headers, and the plain answer its `Content-Type` and `Vary`. With an upgrade it calls
+`Upgrade::websocket` and writes only an empty close frame before dropping the stream. The frame
+proves the upgraded task received the stream, not just that HTTP sent a 101. The fixed key is
+the RFC 6455 example (the base64 of `the sample nonce`), with version 13. The request offers no
+subprotocol or extension, so the client rejects either negotiation header in the answer
+([RFC 6455, section 4.1](https://www.rfc-editor.org/rfc/rfc6455#section-4.1)). Without an upgrade
+the handler returns `ok`. The client waits for server EOF in both cases; the plain close pair
+controls for connection turnover without a protocol switch. Each adds one answer capture, three
+depth-one instruction windows and one allocation window per build. There are no depth-16 or
+idle runs for them.
+
+A request that ends its connection also makes work for Corten's clock: it holds a weak
+reference to the connection's watch and frees it on its next tick. The turnover figures
+include that work and the clock's allocator calls, not just the serving thread's work.
+[How a number is read](#how-a-number-is-read) explains how the kit checks the counts of
+matching cleanup calls on either side of the boundary, without identifying individual frees.
 
 Every request has a `Host` line and nothing else it does not need. An app that answers to any host
 reads its `Host` by itself and not against names, and finds it on a later line by other searches
@@ -90,11 +163,12 @@ are written; a name it holds subdomains under is matched at the end, and what is
 read as a name (a name it matches no way is read whole before its 421):
 `unstaged-subdomain` counts the subdomain's read, of `seller-desk` in `seller-desk.localhost`, 11 bytes,
 which are read in line. Every answer is checked
-against the table: a 200, the encoding or none, and the body, which for the page is the whole of
-it from its doctype to its last row. The compressed page is decompressed (with Node's own zstd)
-and checked as the page is. `count.mjs --depth 16` writes 16
-requests at a time, as a client that pipelines does; the rows read that way have been
-`pipeline`, `get`, `unstaged` and `text`.
+against the table: the status, the encoding or none, and the response bytes, which for the page
+are the whole of it from its doctype to its last row. The compressed page is decompressed (with
+Node's own zstd) and checked as the page is. `count.mjs --depth 16` writes 16 requests at a time,
+as a client that pipelines does. Without `--cases`, depths above one omit split and turnover
+cases; explicitly naming one at those depths is an error. `idle.mjs` also refuses turnover cases. The rows read that way have been
+`pipeline`, `get`, `unstaged` and `text`, and are those four and `pipeline-own`.
 
 ## Running it
 
@@ -103,7 +177,7 @@ zstd), `git`, `taskset`, `getconf`, valgrind, jemalloc (`libjemalloc.so.2`), `pk
 headers. On Debian 13, or in the `rust:1-trixie` container with Node added:
 
 ```sh
-apt-get update && apt-get install -y valgrind libjemalloc2 pkg-config libzstd-dev
+apt-get update && apt-get install -y iproute2 valgrind libjemalloc2 pkg-config libzstd-dev
 ```
 
 Build the probe against each commit to compare, one after another in one directory outside the
@@ -116,7 +190,9 @@ sh bench/request-cost/build.sh <commit> <directory>
 [`build.sh`](build.sh) puts the commit's `crates`, `docs`, `README.md`, `Cargo.toml` and
 `Cargo.lock` at `<directory>/work` and a copy of the probe beside it with that `Cargo.lock`,
 builds it with the repository's release profile and leaves the binary at
-`<directory>/bin/<commit>`. Three things about it:
+`<directory>/bin/<commit>`, with the build record at `<directory>/bin/<commit>.own-http1`.
+Keep the record with its binary, including when copying or renaming the binary. Three things
+about the build:
 
 1. It removes `work` and `probe` in the directory first, so it refuses a directory inside this
    checkout or inside any git repository, where a `probe` could be a checkout's own.
@@ -143,15 +219,27 @@ Then, with `<probe>` for one of those binaries and `<cpu>` for a CPU the server 
 ```sh
 node bench/request-cost/count.mjs <probe> --cpu <cpu> --answers <directory>/answers
 node bench/request-cost/count.mjs <probe> --cpu <cpu>
-node bench/request-cost/count.mjs <probe> --cpu <cpu> --depth 16 --cases pipeline,get,unstaged,text
+node bench/request-cost/count.mjs <probe> --cpu <cpu> --depth 16 --cases pipeline,get,unstaged,text,pipeline-own
 node bench/request-cost/count.mjs <probe> --cpu <cpu> --allocations
 node bench/request-cost/idle.mjs <probe> --cpu <cpu> --allocator
 node bench/request-cost/idle.mjs <probe> --cpu <cpu> --allocator --case get-browser --requests 3
 node bench/request-cost/idle.mjs <probe> --cpu <cpu> --allocator --silent
+node bench/request-cost/idle.mjs <probe> --cpu <cpu> --allocator --case pipeline-own
+node bench/request-cost/idle.mjs <probe> --cpu <cpu> --allocator --case get-browser-own --requests 3
+node bench/request-cost/idle.mjs <probe> --cpu <cpu> --allocator --silent --case pipeline-own
 ```
 
-1. `--answers` writes each case's answer as sent, with its `Date` and `ETag` values replaced.
-   When reusing a directory, it removes the selected cases' old captures before starting a probe.
+The last three are the idle readings with `App::own_http1` on. Each is decided against base's
+reading with the switch on, not against the one with it off.
+
+1. `--answers` clears past captures and refusals for the selected cases, then writes each
+   answer as sent, with its `Date` and `ETag` values replaced, or the probe's refusal.
+   It captures every kept case first. Each turnover capture has a 10-second deadline shared
+   by probe startup, all three answers through EOF and probe shutdown; an expired deadline kills
+   the probe. All four can spend 40 seconds of a hosted turnover batch's 120-second cap before
+   overhead. A failed turnover capture leaves no file for that case; the kit takes the remaining
+   captures and switch-on refusals before
+   reporting the failure.
    Compare the two builds' directories (`diff -r`) before counting: item 2 asks that the answers
    be verified, and a count of two builds that answer differently compares two different jobs.
    Every reading also checks each answer against the case's own, as above.
@@ -159,9 +247,12 @@ node bench/request-cost/idle.mjs <probe> --cpu <cpu> --allocator --silent
    (`--reps`) and the counts themselves, in instructions a request. Between them are two
    columns to read a count by: `seconds`, how long the longest of the three windows lasted, and
    `other threads`, the most that threads other than the serving one ran in a window and how
-   many they were (`243 in 1`). [How a number is read](#how-a-number-is-read) says what each
-   is for.
+   many they were (`243 in 1`). Turnover rows also show the serving and other threads' raw
+   instructions and the warm-up and counted watch frees for each window.
+   [How a number is read](#how-a-number-is-read) says what each is for.
 3. `--allocations` prints allocations and frees a request, and the calls they are made of.
+   Turnover rows also show the exact allocation total, the serving and other threads' rates
+   separately, and the same watch-free counts.
 4. `idle.mjs` prints bytes a connection for 5,000 connections (`--connections`), the resident
    growth in bytes and the page size it is read from (Idle memory, below). One client
    address has ports for about 28,000: for more, `--addresses` spreads them over that many
@@ -170,13 +261,14 @@ node bench/request-cost/idle.mjs <probe> --cpu <cpu> --allocator --silent
 `--cases` takes a list of cases, and `--port` (8080 by default) the port the probe listens on,
 for two runs side by side on CPUs of their own. `--depth` takes at most 240. `--json`, on a
 count, on `--allocations` or on `idle.mjs`, prints in place of the text a line of JSON a case
-with what was measured, unrounded: each window's instructions, seconds and other threads, the
-allocator's calls and the requests they are over, an idle run's bytes a connection, its
-connections, its resident before and after, growth and page size. It is what
+with what was measured, unrounded: each window's counted instructions, seconds and other
+threads' instructions, the allocator's calls and the requests they are over, an idle run's bytes
+per connection, its connections, its resident before and after, growth and page size. It is what
 [`compare.mjs`](compare.mjs) reads; the text is for people. A count of several cases prints
-each case's line as it is counted, so one that fails at a later case has printed the earlier
-ones: the hosted job counts one case an invocation. `idle.mjs` prints its line once the probe
-has stopped.
+each case's line as it is counted. A failed turnover case leaves no figure, but both manual
+counters still take the remaining cases before reporting the failure. A failed kept case stops
+the command. The hosted job counts one case an invocation. `idle.mjs` prints its line once the
+probe has stopped.
 
 ### Allocator diagnostics
 
@@ -195,13 +287,15 @@ retries. Before running either probe, the collector checks that both are executa
 match the SHA-256 records left by their successful builds. Use a trusted local host and
 build directory. Do not rebuild either probe or edit the build or collection files while
 collection runs.
-This runs the same three idle cases three times per build, without capturing answers
+This runs the same six idle readings three times per build, with the switch off and on, without capturing answers
 or repeating the instruction or allocation counts. The completion record holds the commits
 and the SHA-256 of each receipt in its base or head run slot. The report checks the exact bytes
 it reads, so moving or substituting a receipt with different bytes refuses the match even if it
 describes the same case. An interrupted collection, a record without the digests, or a missing
-or mismatched diagnostic pair leaves the report incomplete and it exits 1. An older complete
-directory still reports only its own pair, not the current contents of the build directory.
+or mismatched diagnostic pair leaves the report incomplete and it exits 1. Read a retained
+collection with the originating version of the kit. This reader reports a plan mismatch for the
+earlier switch-off-only plan (18 receipt slots), not a current match (36 slots). A report reads
+only the collection's own pair, not the current contents of the build directory.
 The report shows resident growth alongside all three allocator growths for each run. Neither
 the observed RSS nor missing diagnostics can change the verdict from the required observer-on
 runs. The hosted job does not run this optional plan.
@@ -214,39 +308,55 @@ readings. There is no fallback to observer-off receipts or to RSS if live bytes 
 
 ## How a number is read
 
-**Instructions.** A count is one run of the probe under callgrind. A client opens a connection
-and sends 240 requests, each after it has read the answer before it; the probe is then made to
-dump its counts (`callgrind_control -d`), which also sets them to zero; the client sends 1,000
-more requests on the same connection; and the probe dumps again. The count is what the second
-dump holds for the thread that serves, over 1,000 (over 992 at a depth of 16, which sends whole
-batches), to the nearest instruction. So the probe's start, the connection's opening and
-closing, the first requests' one-time work and shutdown are before the first dump or after the
-second, and are not in it. What is in it beside the requests: what the serving thread does to
-write a dump, 775 instructions measured over a window with no request (under 1 a request); and
-what it does by the clock, below.
+**Instructions.** A count is one run of the probe under callgrind. The client checks the case's
+first request if it has one and sends 240 warm-up requests; the probe then dumps and zeros its
+counts (`callgrind_control -d`), the client sends 1,000 more requests, and the probe dumps again.
+The count is what the second dump holds for the threads the case counts, divided by the
+requests and rounded to the nearest instruction. Kept-connection cases open before the first
+dump and close after the second. At a depth of 16 they send whole batches, so the window holds
+992 requests. For turnover cases each request opens a fresh connection and reads through its
+close. The kit waits 1.25 seconds after the last close of both warm-up and counted requests,
+before each dump. The probe's default header and send timeouts make `Clock::start` use its
+one-second maximum tick interval; the extra 250 ms gives the connection task and clock time
+to finish. The probe uses those fixed timeouts; the kit does not calibrate for another tick
+interval. A different tick interval can fit both windows; the reading includes any extra idle
+work without subtracting it.
 
-*One thread's work, and only that.* The probe has two threads. Its first serves: its runtime is
-a current-thread one, on the thread `main` starts on. The other is the clock Corten starts to
-close idle connections, which wakes once a second, runs 243 instructions and sleeps. Callgrind
-is run with `--separate-threads=yes`, so a dump is a file a thread, and the count is read from
-the file of callgrind's thread 1, the process's first thread. Nothing another thread runs is in
-a count. That is right for the clock and wrong for anything else: a commit that moved a
-request's work to another thread would read as a saving it is not, and Corten has such a thread
-outside this probe's cases (`corten-compress`, which compresses held values off the request).
-So each run
-reads every thread's file of the window, and `count.mjs` prints, in `other threads`, what the
-others ran together and how many they were. A run is refused, with no figure, in two cases:
+The wait is not the proof. Both kinds of run count direct external calls to `free` whose
+Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other
+than the serving thread. The dumps give no Rust call-site file or line for these edges, so a
+free of another kind in either clock function would count too. Each dump must have exactly
+one matching call per request, all on the same non-serving thread by Callgrind's `thread:` ID:
+240 before the counted window and 1,000 inside it. Matching totals do not identify which
+objects were freed. A short warm-up total or an excess in the second dump can mean a late warm-up
+sweep; a short counted total can mean a missed counted sweep. Either excess or shortfall can
+also mean the clock frees a watch differently or the compiler lays out the call differently.
+The refusal prints both totals and expectations without naming a cause. The receipt retains
+the thread ID, matching calls, all direct external `free` calls and instructions per non-serving profile;
+the comparator checks the same rule and cross-checks the counted profiles against the
+instruction split or allocator totals.
+Neither mode includes the probe's start, the first requests' one-time work or shutdown. Both
+include writing a dump (775 instructions measured on the serving thread over a window with no
+request, under one a request) and the serving thread's work by the clock, below.
+
+*Which threads count.* The probe has two threads. Its first serves: its runtime is a
+current-thread one, on the thread `main` starts on. The other is Corten's clock, which wakes
+once a second and ran 243 instructions a tick with one connection open. Callgrind runs with
+`--separate-threads=yes`, so each dump has a file per thread. The kit reads them all and reports
+what the threads other than thread 1 ran and how many they were. Kept-connection cases count
+thread 1 alone. Turnover cases add every thread's work to the count and show the split for
+each window. Besides the turnover sweep proof, the kit refuses a run in two cases:
 
 1. The first thread ran less than one instruction a request: it did not serve them. The probe
    rebuilt on a multi-thread runtime with one worker is refused this way ("the probe's first
    thread ran 0 instructions for 1000 requests, so it did not serve them (2 other threads ran
    19574250)"). The kit cannot count such a probe.
-2. The other threads together ran more than the clock's ticks explain: 300 instructions a tick,
-   for each whole second of the window and two more (600 for a window under a second). The 300
-   is the 243 with room for a commit that changes the clock a little; it is not measured again
-   for each commit.
-
-Work of another thread below that allowance is not refused and not counted: read the column.
+2. In a kept-connection case, the other threads together ran more than the clock's ticks
+   explain: 300 instructions a tick for each whole second of the window and two more (600 for
+   a window under a second). The 300 allows a little more than the clock's measured 243; it is
+   not measured again for each commit. Work within the allowance is reported but not counted.
+   Without this check, work moved off the serving thread could look like a saving. Turnover
+   cases count that work, so this second refusal does not apply.
 
 The clock is also why a count is not callgrind's total at exit, nor the difference of two such
 totals (a run of 240 requests and one of 1,240), which is how this kit first read it. When the
@@ -284,11 +394,39 @@ added this kit
 read one binary's counts up to 3 apart within one condition (24 and 22 counts each of four
 cases) and up to 4 apart across the two.
 
-**Allocations.** The same dump, written without name compression. The serving thread's calls to
-`malloc`, `calloc`, `realloc`, the aligned forms and jemalloc's `mallocx` and `rallocx` are the
-allocations, and to `free`, `sdallocx` and `dallocx` the frees; calls the allocator makes to
-itself are left out. A dump with fewer allocations than requests is refused: every case
-allocates for each request, so it is not a profile of them.
+**Allocations.** The same dump, written without name compression. As for instructions, kept
+connections count only the serving thread and turnover cases count all probe threads, reporting
+the serving and other threads separately. Calls to `malloc`, `calloc`, `realloc`, the aligned
+forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free`, `sdallocx` and
+`dallocx` are frees; calls the allocator makes to itself are left out. A dump with fewer
+allocations than requests is refused: every case allocates for each request, so it is not a
+profile of them.
+
+How many watches accumulate before a sweep can change the number of `realloc` calls as the
+clock's watch list grows. The switch cases share that call site with other reallocations, so
+rather than subtract calls the kit paces the counted turnover connections: batches of at most
+160, with a 1.25-second pause after the last connection closes before opening the next batch.
+Warm-up still sends its 240 connections without pauses. In syscall traces of each turnover case
+on builds of main and the historical switches branch, all 240 arrived in one warm-up tick
+([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431)).
+That leaves a capacity of 256: the watch list's vector doubles as it grows and keeps its capacity
+on sweep. The paced window had at most 160 arrivals per tick in those traces, leaving 96 slots
+of headroom. The six extra pauses add an estimated 7.5 seconds per allocation reading, or
+60 seconds to the hosted job across both builds, before retries. Instruction windows and kept
+cases do not use this pace.
+
+The pace makes growth in the counted window unlikely, not impossible. A turnover allocation
+reading is refused if any allocator function's calls, including frees, are not a whole
+multiple of the requests counted, on the serving thread or across all threads. The refusal
+names the scope, function, calls and requests. The JSON receipt keeps both call maps and the
+batch size and pause as `pace`; the comparator checks the same rule before comparing exact
+totals. The rule cannot tell even work from uneven work that sums to a multiple: allocating
+twice on half the requests can pass it. A non-multiple has no figure; no calls are subtracted.
+
+The hosted job takes a failed collection again once if time remains. If both attempts fail,
+the row has `no figure` and the check fails and names the row for two distinct binaries with
+`Request path: counted`. This is not a pass. Run the job again first to fill the missing row,
+not to replace a decided miss. A change that really allocates unevenly takes the measured way.
 
 **Idle memory.** The probe is started without callgrind and warmed with 50 connections. The
 client then opens the connections one after another, sends what the case says on each and reads
@@ -348,7 +486,7 @@ give each a container of its own.
 
 **The allocator** is jemalloc by `LD_PRELOAD`, with the thread cache the image `corten new`
 writes sets (`tcache_max:524288`). That image also turns jemalloc's background thread on; here
-it is off, so what the allocator does is done by the thread that asked and is in its count. The
+it is off, so what the allocator does is done by the thread that asked. The
 probe refuses to start when jemalloc is not the allocator in use. With the 64 KiB cache of
 earlier images the nine cases measured then counted up to 22 instructions fewer (`get` 18,972 against 18,987,
 `unstaged` 12,838 against 12,860, `page-browser` the same).
@@ -374,12 +512,13 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
      with the same crates built one after the other in one directory gave the same binary, byte
      for byte. Build every commit of a comparison in one directory.
 2. Not time or cycles, and not the kernel's work: see the table above.
-3. Not HTTP/2, TLS, a streamed or chunked answer, or a request body longer than two bytes: the
-   probe serves none, and the client reads answers by their `Content-Length`.
-4. Not an app's runtime, and not what any thread but the first runs. The probe serves on one
-   thread; the app `corten new` writes runs a runtime of several. A count says nothing of what
-   threads cost each other, and work a commit does on another thread is not in it: the run is
-   refused when that is more than the clock's ticks, and printed beside the count either way.
+3. Not HTTP/2, TLS, or a streamed or chunked HTTP answer: the client reads ordinary answers
+   by `Content-Length` even when the request is chunked. The switch reads the 101's head and
+   post-upgrade bytes through EOF instead.
+4. Not an app's runtime. The probe serves on one thread; the app `corten new` writes runs a
+   runtime of several. Even turnover counts, which include all probe threads, do not measure
+   what those threads cost each other. Kept-connection counts exclude work on other threads
+   and refuse it above the clock's allowance.
 5. Not memory under attack. Peak memory under a list of hostile clients needs those clients and
    a sampler of the container's memory, which this kit does not have.
 
@@ -391,10 +530,13 @@ The probe is shaped as the placement kit asks of a plan's probe
 can name it for these requests rather than write another: its binary is called `probe` and it
 takes Corten from `../work/crates/corten`. It is started as `<bin> <port> <configuration>`, says
 `READY` on standard error once it listens, and `PROBE_ALLOCATOR` makes it refuse to start under
-another allocator, which a plan's `probe.start` would have to say. No placement run has been
-made with it, so the spread such a run records has not been recorded for this probe. Until one
-is, a difference between two commits of a few tens of instructions, as the 32 to 37 above, may
-be where the code was placed and not the change.
+another allocator, which a plan's `probe.start` would have to say. Three placement plans have
+been run with it, all on Corten's own HTTP/1.1 connection
+([design Choice 78](../../docs/design.md#choice-own-http1) gives their readings; their records
+are under the tag `evidence/own-http1-on-off-2361`), and each declared that it records no
+placement spread. So the spread such a run records has still not been recorded for this probe.
+Until one is, a difference between two commits of a few tens of instructions, as the 32 to 37
+above, may be where the code was placed and not the change.
 
 ## The hosted job
 
@@ -424,20 +566,33 @@ On one runner it does what [Running it](#running-it) says, the first three by
    build leaves its error or `timeout`'s status and timing, as below. That build is not run at
    all, whatever it left, and the table is written without its figures. A successful build
    leaves its probe's SHA-256, which the log prints (`the probe built against base: sha256 ...`).
-2. Writes both builds' answers (`count.mjs --answers`).
+2. Clears prior answers, figures, refusals and capability records in both readings directories
+   before either build can be skipped, then takes kept-case answers on base and head
+   (`count.mjs --answers`).
 3. Takes each run [`compare.mjs`](compare.mjs) names (`node compare.mjs --readings`) with
-   `--json`, on base and then on head, a case a run: each case's instructions, three counts
-   each, the four at a depth of 16, each case's allocations, and the three idle readings
-   three times a build. Just before starting `timeout`, the job samples the clock. It skips
-   starting a reading if the sample is at or past `STOP_AT`, 24 minutes from the first step.
-   Otherwise it gives the reading the remaining time at that sample, at most 120 seconds.
-   A launch can cross the cutoff after the sample, and a stopped run can take 10 more seconds
-   to end. The six minutes left for the table are a reserve, not a guarantee. The checkout,
-   the toolchain and the builds are not held to those 24 minutes: a job they take past its 30
-   minutes ends with no table. A failed reading is tried once more in the same job if time
-   remains. The job keeps the status and timing for statuses 124 and 137, and otherwise the
-   kit's error, its last line or its exit status.
-   A reading is never taken again for its figure.
+   `--json`, a case a run, base then head for each: kept instructions (three windows each),
+   five kept rows at depth 16, kept allocations, and the six idle readings (three with the
+   switch off and three with it on, each repeated three times a build). Only after these
+   does it take turnover answers on both sides, then turnover instructions and allocations.
+   The cases with the switch
+   on took the readings from 297 seconds to 452 on an 8-CPU host (`job.sh read`, one run
+   each, with the kit at `2f8984ddc` and at `8c4957bea`), about half as long again; the hosted
+   job's readings took 155 to 288 seconds before them, in its last four runs of the pull
+   request that adds the switch (on `17aa12549`, `69bfdbebf`, `554e0c57f` and `2f8984ddc`),
+   so the estimate is 236 to 438 seconds of readings, not total job time. Just before starting
+   `timeout`, the job samples the clock. It skips starting a reading if the sample is at or
+   past `STOP_AT`, 24 minutes from the first step. Otherwise it gives the reading the
+   remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
+   the sample, and a stopped run can take 10 more seconds to end. The six minutes left for
+   the table are a reserve, not a guarantee. The checkout, the toolchain and the builds are
+   not held to those 24 minutes: the workflow's 30-minute job limit bounds everything, and
+   if setup or builds spend it there is no table. Turnover runs last inside those limits.
+   A failed reading, including a turnover allocation window with a non-multiple, gets one
+   retry (at most two attempts) in the same job if time remains. The job keeps the status
+   and timing for statuses 124 and 137, and otherwise the kit's error, its last line or its
+   exit status. If neither attempt gives a count, the summary says `no figure` for the row
+   and lists each reason under **Runs that gave no figure**. A reading is never taken again
+   for its figure.
 4. Runs `compare.mjs` on the two builds' directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
    the percent, every count of every run with its longest window and the most that other
@@ -447,11 +602,17 @@ On one runner it does what [Running it](#running-it) says, the first three by
    no figure, and one
    line of verdict. Its exit status is the job's.
 
+The hosted job starts with a fresh directory. When reusing one locally, `job.sh read` clears
+known readings and case captures from both sides before looking for a probe or checking the
+cutoff. It leaves unrelated captures and the build records alone. `compare.mjs` compares only
+validated case captures; `job.sh read` does not compare the directories. It appends its `answers` and
+`readings` times to `seconds`, so that file also holds the times from prior invocations.
+`compare.mjs` does not read it.
+
 `compare.mjs` holds the figures to the rule of
 [CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) (Pull requests, item 2.1, Counted): no
 case's instructions a request more than +0.5% over base's by the kit's medians, no case's
-allocations up (by the allocator's calls over the same requests, so 16,004 against 16,000 in
-1,000 requests is a rise, though both print as 16.00), and no idle reading that rises by
+allocations up, and no idle reading that rises by
 [`idleRise`](figures.mjs): head's median live growth exceeds base's median by more than
 the larger of base's three-run span and four pages ([The idle floor](#the-idle-floor)).
 At a 16,384-byte allowance, an increase of 16,384 live bytes passes and 16,385 fails,
@@ -460,12 +621,37 @@ requests and connections, complete allocator counters and sweep times, and resid
 after, growth and page size. Missing live bytes mean no figure. The job's connections stay 5,000: on a runner whose page
 has more bytes than that (65,536-byte pages), four pages are more than four bytes a connection
 (52), and `idleRise` refuses the reading; `compare.mjs` refuses six runs not all of one page size before
-asking `idleRise`. Either way the reading is not decided and cannot be counted. An answer is a capture that is one
-whole answer, by its `Content-Length`, with nothing after it, and the case's. Anything else
-is no figure or no answer, and a reading with no figure on either build, a case either build
+asking `idleRise`. Either way the reading is not decided and cannot be counted. Allocation
+rows compare the allocator's exact calls over the same requests: 16,004 against 16,000 in
+1,000 requests is a rise even though both print as 16.00. Turnover allocation rows require
+the paced window described under [Allocations](#how-a-number-is-read). Both kinds of turnover
+reading must carry the sweep proof.
+
+An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
+after it, and must match the case. A switch capture instead contains the 101 head and exactly
+the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
+that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
+the complete saved bytes with the case oracle. Anything else is no figure or no answer, and a
+reading with no figure on either build, a case either build
 gave no answer to, an idle reading not decided, and a base that did not build are each a case
 that cannot be counted. The
 job fails when the head does not build, whatever is declared.
+
+`compare.mjs` treats the missing switch as a fact about a build, not about one file. Base's
+kept switch-on rows require a `without` build record and the probe's exact refusal in place
+of every kept switch-on figure and capture. Turnover rows also require every turnover
+switch-on refusal. Missing or contradictory turnover evidence is a miss but cannot remove
+the waiver for kept rows. A waived row with valid head evidence is `not compared`, neither
+passing nor failing; the verdict names what was not compared. The same checks apply to head
+whether or not base can run the switch:
+for idle memory, all three runs must give a figure in one page size with at least as many
+connections as the page has bytes. Missing or invalid head evidence is still a miss, even
+when neither probe can turn the switch on. A change whose code only the skipped rows would run is still of
+the fifth kind of item 2.1's list.
+
+The kit, and so the probe's source, is the checkout's for both builds: a pull request against
+a branch whose Corten has `App::own_http1` but whose kit has no switch-on rows counts them on
+both builds and compares them as any other.
 The description's line says what a miss does:
 
 | The description says | The rule holds | It does not |
@@ -502,7 +688,10 @@ probe differed from the unedited build when a comment was added at the top of
 `crates/corten/src/app.rs`, moving every line below it. It matched the unedited build when a
 separate edit added a different comment at the end, one build of each version. The line
 numbers a panic's location carries are a likely cause, not checked) and misses is measured,
-by item 2.1 as it stands.
+by item 2.1 as it stands. The job's verdict is of the comparison it ran and nothing earlier:
+whether an older miss still keeps a pull request measured is read in review, by
+[item 2.1](../../CONTRIBUTING.md#pull-requests), which since 2026-11-29 excepts an idle miss
+by resident growth beside unchanged live bytes.
 
 The description is the one the event carried when the run started. A line added afterwards is
 read by the next run a push or a reopening of the pull request starts, not by a rerun, and an
@@ -559,9 +748,14 @@ whose builds are one binary, and for one that declares no way when the rule hold
 `measured`, figures alone cannot make it red; an ordinary head build failure or a
 `Nothing compared:` build verdict still does
 ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests), Pull requests, item 2.1, Counted).
+The kit checks whether the archived base can compile the call, and checks the record against
+its outputs. A change confined to head's framework source cannot change the archived base,
+but a change to this shared kit can change how either probe is built or checked. A green
+check is not independent evidence that base lacked the method or that its switch-on rows ran.
 
-The same comparison of two builds counted on a host of one's own, each run's `--json` output in
-a file named as `--readings` names it:
+The same comparison of two builds counted on a host of one's own: put the `--json` outputs
+in files as `--readings` names them, `--answers` captures under `answers/`, and copy each
+binary's `.own-http1` file to `own-http1` in its readings directory, as `job.sh read` does.
 
 ```sh
 node bench/request-cost/compare.mjs --readings
@@ -731,18 +925,18 @@ for them.
 
 | File | What it holds |
 | --- | --- |
-| `requests.test.mjs` | Each case's request byte for byte, its `HOSTS`, and the answer it must get, splitting a connection's bytes into answers, the masking |
+| `requests.test.mjs` | Each case's request byte for byte, its `HOSTS` and whether it turns `App::own_http1` on, and the answer it must get, splitting a connection's bytes into answers, the masking |
 | `figures.test.mjs` | The arithmetic of a count and of an idle reading, and when a window or a run is refused |
 | `allocations.test.mjs` | Reading a profile |
 | `probe.test.mjs` | The client against a stand-in server: every request sent, whole batches at a depth, an answer that is not the case's refused, an answer that never comes |
-| `run.test.mjs` | `count.mjs` and `idle.mjs` run whole against the stand-ins: which dump and which thread a count reads, that its window holds the 1,000 requests on the connection of the 240 and neither its opening nor its closing, the `HOSTS` each case starts the probe with, what is printed, and each refusal |
-| `build.test.mjs` | `build.sh` with a stand-in cargo: the directories it refuses, the versions it refuses, and that a failed build leaves no binary |
-| `compare.test.mjs` | `compare.mjs` against two builds' directories written as the kit prints with `--json`: inside the budget, over it on one case, an allocation rise smaller than a rate shows, idle memory decided by growths in bytes (one to four pages over base's agreeing three passing, five pages failing, a span of base's over four pages governing and more than it failing), a reading over too few connections for its page or of two page sizes not decided, a run without its page size and growth no figure, a run refused on one build, a refusal taken again, output cut short or of another run, a build that failed, either build ending with status 124 or 137, answers missing, empty, cut short or with more after them, which lines declare, what each declaration does with the verdict, one binary passing under each declaration whatever its figures, and missing, unusable or different checksums compared as two binaries |
-| `job.test.mjs` | `job.sh` with stand-ins in a checkout made for it: no merge base, both probes' checksums, ordinary failures, `timeout` statuses and timings (including TERM, KILL, and early exits), real comparison of the records, and readings retried once or not at all |
+| `run.test.mjs` | `count.mjs` and `idle.mjs` against the stand-ins: the counted window and thread, per-case `HOSTS` and `PROBE_OWN_HTTP1`, observer-on allocator readings, and refusals, including what a probe without the switch leaves |
+| `build.test.mjs` | `build.sh` with a stand-in Cargo: refused directories and lockfile versions, failure leaving neither binary nor capability record, and the diagnostic that permits `own-http1` to be disabled. Also pins the probe markup's source positions |
+| `compare.test.mjs` | `compare.mjs` against two builds' directories: budgets, the four-page idle floor and larger base spans, undecidable idle readings, malformed or missing evidence, build failures and timeouts, declarations and checksums, verified switch absence and invalid head evidence, and the separate allocator report |
+| `job.test.mjs` | `job.sh` with stand-ins in a checkout made for it: merge base, checksums and capability records, build failures and timeout statuses, reading retries and cutoffs, clearing reused evidence, and collecting separate allocator diagnostics |
 
 `run.test.mjs` (but its refusals of an option), `build.test.mjs` and `job.test.mjs` need Linux
-with `sh` or `bash` and `git`, and are skipped elsewhere. The unreadable-checksum test needs
-unprivileged Linux.
+with `sh` or `bash` and `git`. The markup position check runs on any platform. The
+unreadable-checksum test needs unprivileged Linux.
 The hosted check runs on Linux. What no test covers is checked by running the kit: the probe
 itself, callgrind's own dumps, and a real build. Of the hosted job, the workflow's own steps
 around `job.sh` have no test but the workflow's shape (`scripts/benchmark-scope.test.mjs`).

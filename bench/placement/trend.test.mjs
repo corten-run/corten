@@ -61,6 +61,7 @@ test("the trend's plan is usable, and each field that is not is named", () => {
   bad((t) => { t.plan.head = HEAD; }, "plan.head: the run gives it");
   bad((t) => { t.plan.workloads[1].seed = 7; }, "workload unstaged: seed: the run gives it, from its date");
   bad((t) => { t.plan.workloads[0].expect = "expect.txt"; }, "workload plain: expect: the run records how the release and main answer differently");
+  bad((t) => { Object.assign(t.plan.workloads[0], { balancedPhase: true, phaseFrom: "1".repeat(64) }); }, "workload plain: trend does not run balanced blocks");
   bad((t) => { t.plan.workloads[0].K = 69; t.plan.workloads[0].sizedFrom = "last week's run"; }, 'workload plain: K: "pilot", since every run sizes K from its own pilot');
   bad((t) => { t.plan.probe.dir = "/srv/probe"; }, "plan.probe.dir: a path from this file to the probe's crate");
   bad((t) => { delete t.plan.probe; }, "plan.probe.dir");
@@ -872,7 +873,7 @@ function check(name, base, head, seconds, { expect = null, path = "/page", start
   mkdirSync(join(work, "plan"), { recursive: true });
   mkdirSync(join(work, "bin"));
   writeFileSync(join(work, "plan", "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}='${v}'\n`).join(""));
-  for (const [f, text] of [["headers.txt", ""], ["mask.sed", ""], ["mask.json", "[]\n"], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(work, "plan", f), text);
+  for (const [f, text] of [["headers.txt", ""], ["mask.json", "[]\n"], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(work, "plan", f), text);
   for (const [side, script] of [["base", base], ["head", head]]) writeFileSync(join(work, "bin", side), `#!/usr/bin/env node\n${script}\n`, { mode: 0o755 });
   const expected = join(work, "plan", "expect.txt"), command = expect === null ? ANSWERS : ANSWERS.replace(" EXPECT= exec ", ' EXPECT="$2" exec ');
   if (expect !== null) { assert.notEqual(command, ANSWERS); writeFileSync(expected, expect); }
@@ -1102,7 +1103,8 @@ s.listen(0, "127.0.0.1", () => fs.writeFileSync(at("port"), String(s.address().p
   const child = spawn(process.execPath, ["-e", script, dir], { stdio: "ignore" });
   const ended = new Promise((done) => child.on("exit", (code, signal) => done({ code, signal })));
   let port = null;
-  for (let i = 0; i < 200 && port === null; i++) { try { port = Number(readFileSync(join(dir, "port"), "utf8")); } catch { await new Promise((done) => setTimeout(done, 25)); } }
+  // The file is there, empty, for a moment before the port is written to it: that reads as 0.
+  for (let i = 0; i < 200 && !port; i++) { try { port = Number(readFileSync(join(dir, "port"), "utf8")); } catch {} if (!port) await new Promise((done) => setTimeout(done, 25)); }
   assert.ok(port, "the stand-in proxy never listened");
   const url = `http://127.0.0.1:${port}`, env = { http_proxy: url, HTTP_PROXY: url, ALL_PROXY: url, all_proxy: url, NO_PROXY: "", no_proxy: "" };
   const r = answers("answers-proxied", serve("aaaa"), serve("aaaa"), 60, { env });
@@ -1173,7 +1175,7 @@ async function stopping(t, name, { base, head, path = "/page", signal = null, wh
   const work = join(tmp, name), plan = join(work, "plan");
   mkdirSync(plan, { recursive: true });
   mkdirSync(join(work, "bin"));
-  for (const [f, text] of [["headers.txt", ""], ["mask.sed", ""], ["mask.json", "[]\n"], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(plan, f), text);
+  for (const [f, text] of [["headers.txt", ""], ["mask.json", "[]\n"], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(plan, f), text);
   for (const [side, body] of [["base", base], ["head", head]]) writeFileSync(join(work, "bin", side), servers[side] ?? stubborn(body), { mode: 0o755 });
   t.after(async () => {
     const until = Date.now() + LIFE + 5000;
@@ -1183,7 +1185,7 @@ async function stopping(t, name, { base, head, path = "/page", signal = null, wh
     }
   });
   if (before !== null) await before(work);
-  const env = { ...process.env, KIT: here, PORT_A: "18081", PORT_B: "18082", START: "$BIN $PORT", REQ_PATH: path, STATUS: "200", EVENTS: "cycles:u", CPU_SERVER: cpu, CPU_LOAD: cpu, WRK_T: "1", WRK_C: "1", TURN: "1", WARMUP: "0", EXPECT: "", HEADERS: join(plan, "headers.txt"), SCRIPT: join(plan, "request.lua"), MASK: join(plan, "mask.sed"), MASK_JSON: join(plan, "mask.json"), ...(first ? { PATH: `${first}:${process.env.PATH}` } : {}) };
+  const env = { ...process.env, KIT: here, PORT_A: "18081", PORT_B: "18082", START: "$BIN $PORT", REQ_PATH: path, STATUS: "200", EVENTS: "cycles:u", CPU_SERVER: cpu, CPU_LOAD: cpu, WRK_T: "1", WRK_C: "1", TURN: "1", WARMUP: "0", EXPECT: "", HEADERS: join(plan, "headers.txt"), SCRIPT: join(plan, "request.lua"), MASK_JSON: join(plan, "mask.json"), ...(first ? { PATH: `${first}:${process.env.PATH}` } : {}) };
   const began = Date.now(), child = spawn("sh", [join(here, "turns.sh"), join(work, "compare"), "plain", String(pairs), join(work, "bin", "base"), join(work, "bin", "head")], { stdio: ["ignore", "pipe", "pipe"], env });
   let said = "";
   child.stdout.on("data", (d) => { said += d; });

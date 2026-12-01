@@ -633,9 +633,26 @@ report replays each original attempt, checks the successful archives, the
 extracted trees against the pinned archive bytes and confirmed deletion, and
 verifies each group against its original contract and roster. It does not use a
 cached report as evidence. A changed current contract does not invalidate the
-original result or make it eligible to rerun in this root. The report shows the
-measured contract and roster, with `matchesCurrentContract: false` when they
-differ from today's matchup. The measured
+original result. A contract hash change or app reorder alone does not permit
+another host. Only Catalog can launch a higher monitored round for a different
+current app membership beside one indexed result. The original must be
+verified, with confirmed deletion, and its exact indexed archive and extracted
+tree must pass strict replay at its measured commit. Admission replays this
+archive only when selecting Catalog. Approval binds the original host ID,
+state, archive and tree. Before handing off the create, dispatch rechecks
+their hashes, then checks the archive and tree identities, indexed locks and
+intent bytes again without rereading payloads. The complete same-account
+census must fit one response and must not list that ID even if its name or tags
+have changed. Other peer and census checks are unchanged, including those for
+a retained download.
+Do not change the index or the original files. The report keeps the original
+and replacement attempts separate and shows the original result until the
+replacement is verified. The replacement's saved launch approval must bind
+the exact indexed result. A later roster change marks the replacement stale;
+it does not invalidate the pair, block unrelated admission, or permit a
+third launch beside it.
+Each report attempt shows its measured contract and roster, with
+`matchesCurrentContract: false` when they differ from today's matchup. The measured
 commits must be ancestors of the report checkout, but groups need not have the
 same commit, date, framework versions or host. Preserve target failures (including
 comparison-ineligibility) in verified group results; a failed or incomplete
@@ -687,6 +704,66 @@ launch approval includes the stopped host's original ID: even a renamed or
 retagged host still present in the account prevents creation. An active cleanup
 blocks admission. This does not retire or retry the failed group, or publish a result.
 
+If a monitored independent group reached its bound terminal marker and only its
+later read-only archive download lost acknowledgement, keep that attempt, its
+allocation, the operation lock and the original download unchanged. To run a
+different monitored group in the same continuation, stop dispatch while a
+separate reviewer checks the original collection exit, the exact read-only
+request, the absence of further mutation authority from its collector, and the
+original same-account allocation. Save the reviewed record outside the state
+roots and bind its SHA-256 as `operatorProofSha256`. Put exactly
+`{ schema: "benchmark-retained-download/v1", binding, operatorProofSha256 }` in
+the old slot's exclusive `receipts/retained-download.json`. Obtain `binding`
+read-only from `retainedDownloadBinding(readFleet(slot, round, { priorSelection: true }))`.
+
+The binding checks the whole closed monitor journal: the saved registration,
+progress and lease records, and the terminal frame for this round. An audit
+journal is not eligible. It also requires the absent collector PID, the
+retained lock and original zero-byte destination, and only
+the original download outstanding. If the collector saved the original hash in
+`results.tgz.expected.sha256`, keep it unchanged too. The binding pins that file
+when present; it does not treat a recorded hash as a downloaded archive.
+A PID check does not establish process-tree closure. The other group's normal
+preview and launch approval bind this receipt. Its complete provider census must
+still contain the exact original host with unchanged ownership and placement,
+and the host still counts toward capacity. A change to the receipt or local
+custody refuses at the create dispatch fence. This receipt alone does not
+authorize offline handoff, a retry of the old group, collection, cleanup or publication.
+
+If the original download cannot be recovered, a separate independent review can
+abandon that attempt for this campaign and name one higher replacement round for
+the same group. Record why the original archive cannot be authenticated, why the
+old collector has no remaining mutation authority, the exact retained receipt
+hash, and the new round. Keep that proof outside the state roots. Under the same
+dispatch stop, publish an exclusive `receipts/retained-download-abandonment.json`
+beside the original receipt, with exactly these fields:
+`{ schema: "benchmark-retained-download-abandonment/v1", retainedReceiptSha256,
+successorRound, operatorProofSha256 }`. The proof hash must differ from the first
+review's. Prepare and approve only the named round, monitored, in the same
+continuation and account. Its approval and dispatch recheck bind both receipts;
+the full census must still see the old allocation and count it toward capacity.
+The old attempt remains `retained-download`, not retired or a result. Nothing
+here authorizes collecting, repacking or deleting it, or running offline. Only
+the new round's own collected and verified evidence can qualify the group.
+
+If the exact named replacement consumed that unchanged proof and was
+subsequently retired with verified native-failure evidence and confirmed
+destruction, a still-unqualified group can prepare a normal higher monitored
+retry. The named replacement must hold no operation, launch or recovery lock.
+The controller replays its retirement at admission and binds its state and
+launch digests in the new exact approval. Before dispatching create, the
+private fleet worker rechecks that proof, the original peer and the approved
+intervening attempts. A higher reservation left with only its manifest (for
+example, after placement was withdrawn before launch intent) can be superseded
+only by a higher round on a different commit. Keep that manifest unchanged:
+preparation rechecks it, and the next approval binds its digest. Dispatch
+refuses if the slot no longer contains only that exact manifest. A consumed
+no-create attempt must still satisfy its no-create custody check. The worker's
+complete same-account census must not list the retired replacement ID, even if
+renamed or untagged. It still requires the
+exact original allocation and counts it toward capacity. These checks are not
+atomic with the provider POST.
+
 A monitored attempt that reached native setup but then failed can remain locked
 after audited external deletion. Do not clear its locks or mark it collected.
 After independent review of the original failed archive, the evidence that the
@@ -718,6 +795,35 @@ and the same census before create. This records the failed attempt without
 trying to recover or qualify it.
 Replay checks the roster in the original digest-bound subject. A newly listed
 adapter is required for new deliveries, not for a previously sealed audit.
+
+For a monitored JSON API attempt stopped at audit wait, use
+`benchmark-external-failed-host/v3` only after the same independent archive and
+external-retirement review. The reviewed proof must cover both stopped
+controller trees, confirm the exact host's terminal failure without queued jobs
+or live benchmark work, bind the original failed archive hash, and establish the
+exact-ID 404 and complete same-account inventory. Review must rule out timing
+data or recoverable results. Keep the archive and operator proof outside the
+attempt and outside Git. Use the v2 receipt fields, with
+`binding` from `externalFailedHostBinding(fleet, { stoppedAuditWait: true })`.
+The reader requires a revoked, locally closed stream with the matching ready
+record, exported JSON preparation subject, active progress with the same campaign
+ID and plan digest, and audit begin/end frames, but no published or accepted
+delivery or terminal frame. The acknowledged
+unit start and sealed bootstrap may be followed only by the unacknowledged SSH
+unit-status query.
+The original three locks and the distinct stopped recovery lock must all remain
+unchanged. The reader pins their bytes and file identities and does not infer
+that either PID was reused. The external archive and proof hashes bind reviewed
+evidence; the receipt does not replay the archive or qualify the attempt.
+Other groups use normal approval. A JSON API replacement must be monitored and
+needs a higher round and a different reviewed merged commit. Preparation and
+approval both refuse offline mode, including a previously saved reservation.
+Both paths recheck
+the receipt and custody and require the complete same-account pre-create census
+to exclude the old ID, name and tag. A v3 receipt refusal at the last local
+check is a known unsent create: the controller clears the unchanged successor
+intent and a new round needs a new approval. This is not a way to retry
+collection or delete the old host.
 
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
@@ -777,6 +883,11 @@ between them. There is no extra setup host and no `--admit-remaining` action.
 The continuation does not grant approval; the existing exact merged-source,
 native readiness, independent review and operator approval requirements apply.
 
+After publishing terminal, the campaign has up to 30 seconds to verify the
+monitored SSH drain, with the same one-second bound on each probe. A terminal
+result or a closed local monitor is not that proof. An expired wait still
+refuses collection as a qualified result.
+
 If prepare or detach refuses before writing intent, `fleet-operation-failed`
 can name the failing stage: `continuation-admission`, `prepare-reservation`,
 `initial-plan` or `locked-plan` (including exact approval checks), or
@@ -821,8 +932,10 @@ terminal clock of the verified empty command lifetime. Both clocks must
 support the wait, the workers must be gone, and the final boundary must pass
 the ordinary cleanup checks. In-window workers, missing proof, survivors and
 foreign processes still block advancement. The untimed JSON preparation
-keeps its existing pre-phase cutoff. The offline timing phase's zero-SYN
-qualification fence stays open through the settle wait and second census.
+keeps its existing pre-phase cutoff. A shared daemon/worker binary is covered by the
+[udev settle proof](isolated/CAMPAIGN.md#post-command-udev-settle).
+The offline timing phase's zero-SYN qualification fence stays open through the
+settle wait and second census.
 A denied SYN after native command exit can still disqualify the phase; keep
 probes stopped throughout the fenced phase, not just during measurement.
 This does not change the measured workload window or qualify older evidence:
@@ -2381,6 +2494,8 @@ replay result refuses. This route records only `destroyedAt`; it cannot connect
 to the guest or send another DELETE. Other collection paths keep their source
 requirements.
 
+Ordinary local collection allows 15 minutes per replay. A timed-out or cancelled
+replay does not qualify a result. Replay is not part of framework timing.
 If a completed monitored child already has a saved archive and extraction but
 ordinary replay exceeded its deadline, run the
 `cloud-production.mjs ROUND --state-dir PATH --collect --sealed-measured-checkout CHECKOUT --print-approval`
@@ -2700,6 +2815,9 @@ The public classification survives cached teardown and failed create reconciliat
 diagnostic only and changes no action schema, ownership proof, retry, deadline,
 approval, uncertainty or lock-release rule. Missing/invalid diagnostics remain
 generic errors, not evidence about the provider's response.
+`provider-request-deadline` replaces the generic command failure when the budget
+expires before the first HTTP request starts. A phase that already has a more
+specific diagnosis keeps it. Neither label authorizes a retry.
 For native account-request failures, the optional closed `detail` is the rejection
 site: `internal-refusal`, `connect`, `send`, `request-error`, `response-error`,
 `response-aborted`, `response-status`, `body-limit`, `invalid-json`, `deadline` or
@@ -2772,6 +2890,23 @@ manager with no main PID before cloud-init and again before native entry.
 New jobs also count UID 0 logind sessions at the early gate: a held login
 is refused even if it never started a manager. The service logs the count,
 monotonic sample time and presence of root's linger file, not session identities.
+For a newly allocated monitored single Catalog attempt, the controller saves
+`rootSessionDiagnostic: true` with `quietBootstrap: "prelogin"`. There is no flag
+or change to existing attempts: states without the field regenerate their
+original job, unit and packer. The early gate still refuses any root row in the
+original `ListSessions` reply. Only on that refusal, the marked job reads fixed
+`loginctl show-session` properties for up to 16 rows, with at most one additional
+second and never beyond the existing quiet window. It verifies the UID, logind
+ID, scope and creation clock before counting state or looking for the canonical
+scope in same-boot bootstrap guardian registrations sampled between the
+session's creation and the observation. Registration reads are capped at 256 directory entries and 32
+records of 64 KiB each. These are nearby observations, not an atomic session
+snapshot: a scope match does not establish process identity, ownership, drainage
+or cause. The probe does not parse, use, or retain leader IDs. It does not stop
+sessions or allow another wait.
+The existing packer archives only the resulting counts and fixed unavailable
+classes in `run.log`. Raw output and identities are never logged or added to
+guardian custody. Missing, stale or unreadable observations remain unknown.
 The final gate permits the registered monitor's session; all existing ownership
 and process checks still apply. A linger file alone does not explain an active manager.
 A late early proof fails rather than admitting a sample from after polling
@@ -2836,6 +2971,25 @@ generated scripts with a private sshd and nftables table in Linux namespaces.
 
 The generated job records a fixed preparation stage, source line and original
 exit code on command failure, never the failed command or an environment dump.
+Only newly allocated controlled prelogin v5 reservations save
+`boundedBootstrapApt: true`. Their first index update uses the image's APT
+sources and trust configuration unchanged. HTTP and HTTPS use 10-second
+connection and data timeouts. `Acquire::Retries=0` disables APT's configured
+acquire retries, not all repeated HTTP requests. `--error-on=any` refuses partial
+fetch failures even if old indexes are present. The job invokes `apt-get` at
+most twice, with 60 seconds and up to 5 seconds of kill grace per attempt
+(130 seconds of command budget total). The private `run.log` records
+fixed `apt-index-update` attempt and outcome markers before packaging; raw APT
+output stays in that log, not in public controller errors. If both attempts
+fail, the job exits before package installation.
+Each attempt sends KILL to its isolated process group, even if APT itself
+exited while a fetch helper was still running. A bounded process census must
+confirm there is no live process in the attempt's session before another
+attempt or package installation. Unconfirmed settlement ends the job without
+a retry. Install commands and native timing are unchanged, and unmarked
+reservations regenerate their original job, packer and unit bytes. This bounds
+the setup failure seen in r154; the archived timeout did not identify a mirror.
+
 The EXIT handler retains the original failure and packages the terminal logs.
 The production adapter also names campaign-directory, source-cleanliness and
 bootstrap-marker stages before native entry. These diagnostics do not convert
@@ -2861,7 +3015,37 @@ not acquire proof from later observations: failed historical r21 stays invalid.
 Collection hashes the remote archive, reserves a download destination, preserves
 interrupted bytes and verifies SHA256 before extraction. A separate synced copy is
 kept as `results.tgz`. The original download remains retained too. A retry never
-replaces an unexplained download/archive. Extraction destinations are fresh private
+replaces an unexplained download/archive. For an ordinary collect of a terminal
+unit with a closed monitor, the controller retains the original boot-bound hash
+observation in `results.tgz.expected.sha256` before reserving the download. An
+existing observation must stay unchanged and match a fresh read-only hash before
+the first download, even if systemd has discarded the unit's terminal history.
+Once an observation exists, the controller will not repack a missing archive.
+Without one, the initial terminal collection can still reconstruct a missing
+archive when its unit history permits. The observation is pinned only after the
+final name is published; a lone `.stage` is discarded, not used as an original
+observation. A hard stop can leave the final observation and its `.stage` as two
+hard links to the same file. Collection refuses that pair. After resolving
+retained-lock custody, verify the links name the same
+regular file, keep a byte copy and the proof outside the state roots, and remove
+only the proved `.stage` alias. Do not continue if the links or bytes cannot be
+accounted for or a download was already reserved.
+The supervised transfer checks its lock and reserved download file even without
+a saved observation. It also checks any saved observation. These checks run
+before SFTP, before saving its acknowledgement and before archive publication;
+the transfer requires its exact pending state at dispatch. The acknowledgement
+replaces that state only through the controller's own synced receipt stage.
+Ordinary collection publishes the verified synced copy by hard link and never
+replaces an existing `results.tgz`; it needs hard-link support in the state
+directory. An unexplained
+final archive or interrupted `.synced` copy stays for custody inspection, not
+automatic adoption. Supervised collection still checks its lock before DELETE.
+This file is not a verified local archive, a transport acknowledgement or an
+authorization to collect again. If the download is unacknowledged, retain the
+original lock, ledger and download without retrying or repacking. Verify the
+original process tree under the retained-lock custody step before any operator
+action. Older attempts without this file do not gain the missing original digest
+from a later hash read. Extraction destinations are fresh private
 directories recorded before writing. Failed partial directories remain retained;
 a retry uses a new one. No evidence is imported into the measured repository.
 
@@ -3468,6 +3652,17 @@ rmdir -- "$WORK_PARENT"
 ```
 
 ## Readiness And Verification
+
+Before allocating a host, verify the merged commit's successful
+[Benchmark Evidence](../../.github/workflows/benchmark-evidence.yml) jobs. If replay
+passed but the push skipped native Linux, dispatch on `main` with `native_only=true`.
+Default manual inputs run all suites. Check the run's SHA and required job results.
+Neither mode allocates a host or produces timings.
+
+For Fullstack Browser, [script-disabled document journeys](../fullstack-browser/LIFECYCLE.md#script-disabled-full-document-journeys)
+are functional proof, not a timing comparison.
+
+For a local replay, follow [Building the CI image locally](../../CONTRIBUTING.md#building-the-ci-image-locally).
 
 Fresh independent exact-head review cleared the provider worker-snapshot security
 repair, including the complete executable closure and pre-unlock shutdown boundary.
