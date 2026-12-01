@@ -35,6 +35,9 @@ for (const [index, scenario] of ["wrong image", "oversized output", "missing ack
   test("runtime observation refuses " + scenario, () => run("success", 87 + index, scenario));
 }
 test("interrupt before runtime probe dispatch does not reconcile an unstarted container", () => run("success", 91, "interrupt before probe"));
+for (const [index, scenario] of ["interrupt after probe acknowledgement", "interrupt without probe acknowledgement"].entries()) {
+  test(scenario + " reaps only the owned probe without saving output", () => run("success", 92 + index, scenario));
+}
 for (const [i, mode] of ["interrupt before parity", "interrupt during parity start"].entries()) {
   test(mode, () => run(mode, 81 + i));
 }
@@ -199,11 +202,16 @@ cp.spawn = (binary, args, options) => {
       if (name !== runId + '-nextjs-version' || containers.has(name)) throw Error('expected a new probe container');
       if (runtimeVersions === 'hex name fallback') containers.set(id, { probe: true, foreign: true });
       else containers.set(name, { probe: true, image: runtimeVersions === 'wrong image' ? 'sha256:' + 'b'.repeat(64) : imageId });
-      if (runtimeVersions !== 'missing acknowledgement') write(cid, id);
+      if (!['missing acknowledgement', 'interrupt without probe acknowledgement'].includes(runtimeVersions)) write(cid, id);
       if (runtimeVersions === 'oversized output') {
         // A valid suffix would parse if the runner returned trimmed or truncated stdout.
         child.stdout.write(' '.repeat(4090));
         child.stdout.write(' '.repeat(8));
+      }
+      if (['interrupt after probe acknowledgement', 'interrupt without probe acknowledgement'].includes(runtimeVersions)) {
+        child.stdout.write('synthetic-private-probe-stdout');
+        child.stderr.write('synthetic-private-probe-stderr');
+        process.emit('SIGINT');
       }
       output = 'v26.13.1';
     } else if (['run', 'create'].includes(args[0])) {
@@ -302,7 +310,7 @@ syncBuiltinESMExports();
       cwd: repo, encoding: "utf8", windowsHide: true, timeout: 15000, env: { ...process.env, DOCKER_DEFAULT_PLATFORM: "linux/amd64" },
     });
     const fallback = runtimeVersions === "hex name fallback";
-    const probeInterrupted = runtimeVersions === "interrupt before probe";
+    const probeInterrupted = typeof runtimeVersions === "string" && runtimeVersions.startsWith("interrupt ");
     assert.equal(result.status, mode === "success" && !fallback && !probeInterrupted ? 0 : 1, result.stderr + result.stdout);
     const summary = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
     const trace = JSON.parse(readFileSync(journal, "utf8"));
@@ -312,10 +320,25 @@ syncBuiltinESMExports();
       assert.ok(summary.failures.some(({ error }) => /interrupt/i.test(error)));
       assert.equal(summary.apps.nextjs.checks.fixture.jsonRecords, 500, "fixture parity reached the probe");
       assert.deepEqual(summary.apps.nextjs.runtimeObservation, { status: "unavailable", reason: "probe-failed" });
-      assert.ok(!trace.journal.some(args => args.includes("--cidfile")), "probe did not dispatch");
       assert.deepEqual(summary.cleanupFailures, []);
-      assert.ok(!trace.journal.some(args => args[0] === "ps" && args.some(arg => /^name=.*-version\$$/.test(arg))),
-        "pre-dispatch interrupt must not reconcile an unstarted name");
+      const name = `${summary.runId}-nextjs-version`, containerId = idOf(name);
+      const dispatched = runtimeVersions !== "interrupt before probe";
+      assert.equal(trace.journal.filter(args => args.includes("--cidfile")).length, dispatched ? 1 : 0);
+      assert.equal(trace.journal.filter(args => args[0] === "ps" && args.includes(`name=^/${name}$`)).length,
+        runtimeVersions === "interrupt without probe acknowledgement" ? 1 : 0, "only an unacknowledged dispatch needs look-up");
+      const removals = trace.journal.flatMap((args, i) => args[0] === "rm" && [containerId, name].includes(args.at(-1)) ? [i] : []);
+      assert.equal(removals.length, dispatched ? 1 : 0);
+      if (dispatched) {
+        const [removed] = removals;
+        assert.deepEqual(trace.journal.slice(removed - 1, removed + 1), [
+          ["inspect", "--type", "container", containerId], ["rm", "-f", "-v", containerId],
+        ]);
+      }
+      assert.equal(existsSync(join(folder, "fixture", "nextjs", ".runtime-version.cid")), false);
+      assert.deepEqual(JSON.parse(readFileSync(join(folder, "cleanup.json"), "utf8")), { runId: summary.runId, containers: [], networks: [] });
+      for (const published of [JSON.stringify(summary), readFileSync(join(folder, "run.log"), "utf8"), result.stdout, result.stderr]) {
+        assert.doesNotMatch(published, /synthetic-private-probe-/);
+      }
       return;
     }
     if (mode === "success") {
