@@ -129,6 +129,17 @@ class MarketplaceTest < ActionDispatch::IntegrationTest
     assert_empty response.body
   end
 
+  def test_invalid_locale_rejects_a_missing_item_before_lookup
+    MarketplaceSource.instance_variable_set(:@fixture, nil)
+    http = Object.new
+    http.define_singleton_method(:get) { |_| raise "Invalid locale must not fetch a marketplace record" }
+    Thread.current[:marketplace_api] = http
+
+    get "/marketplace/es-ES/item_missing"
+    assert_response :bad_request
+    assert_empty response.body
+  end
+
   def test_http_fetches_once_per_request_and_never_caches_records
     MarketplaceSource.instance_variable_set(:@fixture, nil)
     bodies = [RECORDS["item_1"], RECORDS["item_2"]].map { |record| JSON.generate(record) }
