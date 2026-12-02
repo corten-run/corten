@@ -8626,8 +8626,8 @@ rules something out.
     That watch is passive, so it says only what `corten dev` saw: a release build reads the body
     before the answer leaves, within the route's deadline and before the request's signal ends,
     and `corten dev` after, so a body that read whole is said to be kept if that build reads it
-    whole within its deadline (a slow one may not be), and one that failed is said to have failed
-    as `corten dev` read it, with no status that build answers (one that fails only once the
+    whole within its deadline (a slow one may not be) and the final write check passes. A failure
+    is described as `corten dev` saw it, with no status that build answers (one that fails only once the
     signal has ended reads whole there). Reading it the release way under `corten dev` would tell
     more and change the answer the app's middleware and the client see. The reasons come from the code
     that decides, not from a second list of its rules, which could drift from what the build does.
