@@ -13730,6 +13730,12 @@ rules something out.
     the long release gate with all features, 741 listed and passing its pin, and with the
     default features, 705 listed (230, 1 of them held by a replay, 8, 59, 288 and 120; 40
     refusals replayed), the set now pinned without `compress`, none failed in either;
+    2026-12-02, the hosted request-cost count of `f4caf8036` against `main` at `31f71a87f`,
+    which meets the Revisit-when condition above for a count with the switch off more than 48 instructions
+    from `main`: `switch` counts 58 fewer (42,394 and 42,336; 95 fewer against `66beb9449` at
+    an earlier head of the same change), and every other case with the switch off 5 to 17
+    more. A fall leaves what the switch-off path costs no higher, so the Choice stands, and
+    where the fall comes from was not traced;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
