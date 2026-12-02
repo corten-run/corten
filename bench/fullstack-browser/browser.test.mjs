@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
-import { readStore, semanticSignature, waitForSemanticChange, observedFrame } from "./journey.mjs";
+import { readStore, semanticSignature, waitForSemanticChange, waitForAstroRoute, observedFrame } from "./journey.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { nuxtWriteEndpoint } from "./navigation.mjs";
@@ -125,6 +125,38 @@ test("resource audit observes real retirement, leaked callbacks/timers, and dest
       assert.ok(snapshot.scopes.every((s) => Object.values(s.owned).every((n) => n === 0)));
     } finally { await disabled.close(); }
   } finally { if (browser) await browser.close(); server.closeAllConnections(); await new Promise((r) => server.close(r)); }
+});
+
+test("Astro route settling needs a fresh announcement and the end of the transition", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div aria-live="assertive" class="astro-route-announcer">Previous</div>');
+    const prior = await page.locator(".astro-route-announcer").elementHandle();
+    try {
+      const samples = [];
+      const controlled = {
+        async evaluate(fn, previous) {
+          const settled = await page.evaluate(fn, previous);
+          samples.push(settled);
+          if (samples.length === 1) await page.evaluate(() => {
+            const old = document.querySelector(".astro-route-announcer");
+            const next = old.cloneNode(false);
+            old.replaceWith(next);
+            document.documentElement.setAttribute("data-astro-transition", "forward");
+          });
+          if (samples.length === 2) await page.locator(".astro-route-announcer").evaluate((node) => { node.textContent = "Next"; });
+          if (samples.length === 3) await page.evaluate(() => document.documentElement.removeAttribute("data-astro-transition"));
+          return settled;
+        },
+      };
+      await waitForAstroRoute(controlled, prior, performance.now() + 5000);
+      assert.deepEqual(samples, [false, false, false, true]);
+      await assert.rejects(waitForAstroRoute(page, prior, performance.now() - 1), /within the action deadline/);
+      await assert.rejects(waitForAstroRoute({ evaluate: () => new Promise(() => {}) }, prior, performance.now() + 25),
+        /within the action deadline/);
+    } finally { await prior.dispose(); }
+  } finally { await browser.close(); }
 });
 
 test("CDP reads TanStack's mounted lexical binding without submitting or saving scope contents", { timeout: 30000 }, async () => {

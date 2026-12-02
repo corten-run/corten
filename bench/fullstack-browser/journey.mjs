@@ -41,6 +41,7 @@ function lateHomeBinding(evidence, events) {
 }
 
 const nativeNetworkEvent = ({ event }) => event.startsWith("Network.") || event === "native-response-body" || event === "native-document-body";
+const astroRouteActions = new Set(["navigate", "filter", "sort", "show-all", "accepted-write", "invalid-email", "invalid-price"]);
 
 // A semantic DOM observation, not an application-provided "hydrated" mark.
 export function semanticSignature() {
@@ -65,6 +66,26 @@ export async function waitForSemanticChange(page, before, transitions = [], dead
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(`Native semantic DOM change not observed within ${settings.actionTimeoutMs} ms`);
+}
+
+export async function waitForAstroRoute(page, priorAnnouncer, deadline) {
+  const timeout = new Error("Astro route announcement and transition did not settle within the action deadline");
+  while (performance.now() < deadline) {
+    let timer;
+    const settled = await Promise.race([
+      page.evaluate((prior) => {
+        const announcer = document.querySelector(".astro-route-announcer[aria-live=assertive]"), root = document.documentElement;
+        return Boolean(announcer && announcer !== prior && announcer.textContent.trim()
+          && CSS.supports("selector(:active-view-transition)") && !root.matches(":active-view-transition")
+          && !root.hasAttribute("data-astro-transition") && !root.hasAttribute("data-astro-transition-fallback"));
+      }, priorAnnouncer),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(timeout), Math.max(0, Math.ceil(deadline - performance.now()))); }),
+    ]).finally(() => clearTimeout(timer));
+    if (settled && performance.now() < deadline) return;
+    const remaining = deadline - performance.now();
+    if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(25, remaining)));
+  }
+  throw timeout;
 }
 function message(step, locale, record) {
   if (step.kind === "invalid-email") return labels[locale].invalid_email;
@@ -195,7 +216,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         return visibleDOM(page, observation, { context: evidence.context, case: profile.key, action: step.id, scope: sample.scope,
           originatingResponse: network.originatingDocument(lifecycle.realms.get(sample.realm)) });
       };
+      let astroBefore;
       try {
+        if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind))
+          astroBefore = await page.evaluateHandle(() => document.querySelector(".astro-route-announcer[aria-live=assertive]"));
         const response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" }) : await dispatch(page, step);
         if (response?.status) row.navigationResponse = { status: response.status(), path: new URL(response.url()).pathname };
         row.timing.dispatchMs = performance.now() - at;
@@ -205,6 +229,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         await page.evaluate(() => globalThis.navigation?.transition?.finished);
         await page.waitForLoadState("networkidle");
         await network.settle(offset, deadline, Boolean(step.input));
+        if (astroBefore && (await resources.checkpoint()).realm === previousResources?.realm)
+          await waitForAstroRoute(page, astroBefore, deadline);
         if (profile.js) await observedFrame(page, deadline);
         await network.settle(offset, deadline, Boolean(step.input));
         row.timing.settledObservedMs = performance.now() - at;
@@ -241,6 +267,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           row.failurePage = observation ? { captureFailure: "native-dom-extraction-unavailable" }
             : { native: sanitizeNative(await page.evaluate(nativeDOM)), text: (await page.locator("body").innerText()).slice(0, 4096) };
         } catch (error) { row.failurePage = { error: error.message }; }
+      } finally {
+        if (astroBefore) await astroBefore.dispose();
       }
       if (observation && (row.dom?.extractionComplete !== true || row.document && row.document.extractionComplete !== true))
         evidence.gaps.push(`${step.id}: typed native DOM extraction incomplete`);
