@@ -146,12 +146,14 @@ branch for one patch, not a maintained release branch.
    `git diff vX.Y.W CANDIDATE_SHA -- .github/workflows/ci.yml` prints nothing beyond what step 3
    added. Run `node scripts/changelog.mjs --check-release` and the
    [patch candidate checks](#patch-candidate-checks) at that SHA. The Release run still reuses
-   CI on the tagged commit before anything publishes. Right before tagging, confirm the patch
-   branch still points to the checked SHA and `vX.Y.W` is still the newest published release:
-   check the [`corten-run` versions on crates.io](https://crates.io/api/v1/crates/corten-run/versions)
+   CI on the tagged commit before anything publishes. Confirm `vX.Y.W` is still the newest
+   published release: check the [`corten-run` versions on crates.io](https://crates.io/api/v1/crates/corten-run/versions)
    and take the highest version that is not yanked. This is the framework package users install. If a
    newer minor shipped meanwhile, patch from its tag instead. Prepare one release at a time, so a
-   patch and a minor are never tagged in parallel. Then [publish](#publish) that SHA.
+   patch and a minor are never tagged in parallel. Immediately before tagging, run
+   `git ls-remote --exit-code origin refs/heads/patch/X.Y.Z` with the actual patch ref. Stop if
+   the remote lookup fails or its SHA differs from the checked SHA. Then [publish](#publish)
+   that SHA.
 5. After the release, add its versioned section to `main` in a pull request, keeping only the
    newest release in `CHANGELOG.md`. Move the older of the two sections unchanged into its
    own `CHANGELOG.X.Y.Z.md` and link it under `## Release archive` in version order. Remove the
