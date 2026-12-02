@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nativeOriginId } from "./cancellations.mjs";
 import { replayJSReplacement } from "./document-navigation.mjs";
-import { reconcileNativeNetwork } from "./ledger.mjs";
+import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
+import { encodedSha256 } from "./json-records.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 
@@ -11,7 +12,7 @@ const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "http://example.test";
 const first = "/marketplace/en-US/item_1", second = "/marketplace/en-US/item_2";
 
-function fixture({ sameDocument = true, js = true } = {}) {
+function fixture({ sameDocument = true, js = true, architecture = "corten" } = {}) {
   const target = { target: "page", context: "browser-context", type: "page", scheme: "about:", path: null };
   const namespace = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "network", targetId: "page", receivedAt: 7 };
   const journal = { schema: "native-browser-platform-lifetimes/v2", target, contextConfiguration: { javaScriptEnabled: js },
@@ -55,12 +56,14 @@ function fixture({ sameDocument = true, js = true } = {}) {
         method: "GET", status: 200, dateSha256: null, bodySha256, bytes: 6, queuedAt: start + 9, startedAt: start + 10 });
     if (commit) documentOrigin = { requestId: originId, sha256: bodySha256 };
     const observer = `dom-${num}`, scope = `scope-${num}`, publicURL = { path, query: Object.fromEntries(url.searchParams) };
-    const semantic = { id: `browser-${num}`, ...publicURL, urlSha256, scheme, method: "GET", transport: commit ? "document" : "fetch",
+    const transport = commit ? "document" : architecture === "hotwire" ? "turbo" : "fetch";
+    const semantic = { id: `browser-${num}`, ...publicURL, urlSha256, scheme, method: "GET", transport,
       resource: type.toLowerCase(), status: 200, completed: true, failure: null, type: "text/html; charset=utf-8", bodySha256, bytes: { decodedBody: 6 } };
     const resourcesAtDOM = { at: start + 15, realm, scope, scriptExecutionEnabled: js };
     ledger.push(semantic);
     steps.push({ action: { id: kind, kind, path, query }, dispatchStartedAt: start, requests: [structuredClone(semantic)], resourcesAtDOM,
-      dom: { observer, scope, url: publicURL, action: kind, extractionComplete: true, originatingResponse: documentOrigin },
+      dom: { observer, scope, url: publicURL, action: kind, extractionComplete: true, originatingResponse: documentOrigin,
+        ...(kind === "initial" && architecture === "hotwire" ? { native: { turbo: true, turboDisabled: false } } : {}) },
       resources: { ...resourcesAtDOM, at: start + 17 } });
     documents.push({ observer, scope, realm, frame, loader, path, observedAt: start + 18, hasMetaCsp: false, preloads: [], assets: [],
       identityObservation: { uniqueId, documentSha256: urlSha256, startedAt: start + 19, finishedAt: start + 20 } });
@@ -81,7 +84,7 @@ function fixture({ sameDocument = true, js = true } = {}) {
   add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: 1.77 });
   add("Target.getTargets", 785, { phase: "terminal", startedAt: 783, targets: [target],
     observedContexts: [{ context: binding.context, uniqueId: binding.uniqueId, frame: binding.frame, default: true }] });
-  return { evidence: { architecture: "corten", platformLifecycle: journal, requestLedger: ledger, steps }, journal,
+  return { evidence: { architecture, platformLifecycle: journal, requestLedger: ledger, steps }, journal,
     retirement: { realm: oldBinding.realm, retiredAt } };
 }
 
@@ -163,7 +166,8 @@ test("a native route read alone cannot authorize an action", async (t) => {
     "wrong current DOM location": ({ evidence }) => { evidence.steps[1].dom.url.path = first; },
     "wrong action for the parser observation": ({ evidence }) => { evidence.steps[1].dom.action = "reset"; },
     "mandatory Document action": ({ evidence }) => { evidence.steps[1].action.kind = "reset"; },
-    "not the Corten architecture": ({ evidence }) => { evidence.architecture = "other"; },
+    "unrecognized architecture": ({ evidence }) => { evidence.architecture = "other"; },
+    "Turbo transport on Corten": ({ evidence }) => { evidence.steps[1].requests[0].transport = evidence.requestLedger[1].transport = "turbo"; },
     "new response substituted as Document origin": ({ evidence }) => { evidence.steps[1].dom.originatingResponse = { requestId: "fetch", sha256: hash("html-2") }; },
     "unassigned route response": ({ evidence }) => { evidence.steps[1].requests = []; },
     "one response assigned to multiple actions": ({ evidence }) => { evidence.steps[2].requests.push(evidence.steps[1].requests[0]); },
@@ -189,8 +193,8 @@ test("script-disabled journals cannot borrow the same-document route proof", () 
   assert.equal(validatePlatformRetirement(journal, retirement).outcome, "unknown");
 });
 
-function productionReplay() {
-  const { evidence, journal, retirement } = fixture();
+function productionReplay(options) {
+  const { evidence, journal, retirement } = fixture(options);
   const reset = evidence.steps.at(-1), before = evidence.steps.at(-2).resources;
   reset.resources.document = { path: reset.action.path };
   reset.retired = replacedRealm(before, reset.resources);
@@ -223,6 +227,61 @@ test("production JS replacement proves peer absence across four same-document ro
   assert.equal(proof.cleanup, false);
   const peer = replayPeerApplicability(journal, workers, network);
   assert.equal(peer.applicability, "empty-set", peer.blocked.join("; "));
+});
+
+test("Rails Turbo HTML GETs keep their Fetch type, Turbo transport and original Document", () => {
+  const { evidence, journal, profile, settings } = productionReplay({ architecture: "hotwire" });
+  const network = reconcileNativeNetwork(evidence, false);
+  assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
+  const original = network.requests[0];
+  assert.equal(original.dispatch.type, "Document");
+  assert.deepEqual(reconciledRouteOrigins(network, journal, encodedSha256(journal)),
+    new Map(journal.documents.slice(1, 5).map((doc) => [doc, original.dispatch])));
+  for (const [i, request] of network.requests.slice(1, 5).entries()) {
+    const row = evidence.steps[i + 1];
+    assert.equal(request.dispatch.type, "Fetch");
+    assert.equal(request.body.event, "native-response-body");
+    assert.equal(row.requests[0].transport, "turbo");
+    assert.equal(evidence.requestLedger[i + 1].transport, "turbo");
+    assert.deepEqual(row.dom.originatingResponse, { requestId: original.body.originId, sha256: original.body.bodySha256 });
+  }
+  const proof = replayJSReplacement(evidence, profile, settings);
+  assert.equal(proof.outcome, "proved", proof.reason);
+  assert.deepEqual(proof.actions, ["reset"]);
+  assert.equal(proof.cleanup, false);
+});
+
+test("Rails Turbo route attribution requires the same unique action, body and Document binding", async (t) => {
+  const binding = /does not bind to the action, original Document or observation window/;
+  const assignment = /lacks one matching action and final HTML response/;
+  const architecture = /requires a supported action ledger architecture/;
+  const changeTransport = (evidence, transport) => {
+    evidence.steps[1].requests[0].transport = evidence.requestLedger[1].transport = transport;
+  };
+  for (const [name, reason, change] of [
+    ["wrong original Document", binding, ({ evidence }) => { evidence.steps[1].dom.originatingResponse = evidence.steps.at(-1).dom.originatingResponse; }],
+    ["wrong action realm", binding, ({ evidence }) => { evidence.steps[1].resourcesAtDOM.realm = evidence.steps.at(-1).resources.realm; }],
+    ["duplicate action assignment", assignment, ({ evidence }) => { evidence.steps[2].requests.push(evidence.steps[1].requests[0]); }],
+    ["missing native body", /Parser URL identity observation unavailable or unmatched/, ({ journal }) => {
+      journal.events = journal.events.filter((e) => e.event !== "native-response-body" || e.request !== "request-2");
+    }],
+    ["unrecognized architecture with Turbo receipts", architecture, ({ evidence }) => { evidence.architecture = "other"; }],
+    ["controller fallback with Turbo receipts", architecture, ({ evidence }) => { evidence.architecture = "rails-controller"; }],
+    ["unobserved Turbo", architecture, ({ evidence }) => { delete evidence.steps[0].dom.native.turbo; }],
+    ["disabled Turbo", architecture, ({ evidence }) => { evidence.steps[0].dom.native.turboDisabled = true; }],
+    ["relabeled generic fetch", assignment, ({ evidence }) => changeTransport(evidence, "fetch")],
+    ["unrecognized semantic transport", assignment, ({ evidence }) => changeTransport(evidence, "other")],
+    ["phase transport differs from final", /action response differs from its final ledger row/, ({ evidence }) => {
+      evidence.steps[1].requests[0].transport = "fetch";
+    }],
+  ]) await t.test(name, () => {
+    const run = productionReplay({ architecture: "hotwire" });
+    change(run);
+    const network = reconcileNativeNetwork(run.evidence, false);
+    assert.equal(network.outcome, "unknown");
+    assert.match(network.reasons.join("; "), reason);
+    assert.equal(reconciledRouteOrigins(network, run.journal, encodedSha256(run.journal)), null);
+  });
 });
 
 test("peer parser coverage refuses absent, forged, foreign or stale reconciliation", async (t) => {

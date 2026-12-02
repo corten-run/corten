@@ -205,18 +205,23 @@ target, root and host at each checkpoint. A nested root, a missing or disconnect
 or host, or movement to a different root or between light and shadow trees does not carry
 that identity. It is not a live landing exemption or a change to the DOM proof.
 
-### Corten same-document routes
+<a id="corten-same-document-routes"></a>
 
-Corten's contents link, filter and sort GET forms, and show-all link can fetch HTML and
-update the live address without a Chromium Document navigation. The parser inventory keeps
-the original Document's dispatch, commit and inventory. A changed live address needs one
+### Same-document routes
+
+Corten and Rails with enabled Hotwire can use an HTML GET for the contents link, filter, sort
+and show-all actions and update the live address without a Chromium Document navigation. The
+parser inventory keeps the original Document's dispatch, commit and inventory. A changed live address needs one
 completed same-origin native HTML GET from the previous observed address in the same frame,
 loader and continuously live default context. The complete URL digests include the query.
 The Fetch keeps its own type and bounded body receipt; it never replaces the DOM's original
 Document response reference. Native retirement uses this check only for parser coverage.
 The Browser ledger independently binds that Fetch to the named action, expected public query,
-DOM checkpoint and matching final browser response. Missing, duplicate, late or unrelated
-route evidence refuses. Script-disabled actions and actual replacements still need native Documents.
+DOM checkpoint and matching final browser response. The semantic transport must be `fetch`
+for Corten or `turbo` for Hotwire, with Turbo observed and enabled on the initial page.
+The latter remains a Chromium `Fetch`, not a semantic `fetch` or a `Document`. Missing,
+duplicate, late or unrelated route evidence refuses. Script-disabled actions and actual
+replacements still need native Documents.
 The JS peer check reuses those action-bound matches only for that exact journal, including
 its original completed Documents. It still checks workers, sockets, streams and unfinished
 requests independently. A saved match or a match from another journal is not proof.
@@ -225,6 +230,13 @@ Read-only r163 evidence at measured source `6bb99172405e13fead92709ad4ceb729dd4b
 showed these four reads in each of 12 Corten JS cells. This is evidence for the route check,
 not a new measurement or qualification of r163. Resource ownership, live landing, peer,
 upstream and cleanup requirements are unchanged.
+
+In r175 at measured source `c610af4f6090bad7ba3b38aa206f15ff0ef9bd57`, four Rails JS cells
+retained complete network evidence for all four reads. The other eight JS cells lacked a
+landing Fetch body; the no-JS stylesheet attribution failures are also separate. This route
+check does not waive those failures or qualify r175.
+
+### Corten landing and cleanup
 
 When the actual cleanup link replaces the document, landing work must settle within the
 cleanup deadline and before terminal observation. This variant supports the landing document
