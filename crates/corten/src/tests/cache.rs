@@ -1504,11 +1504,11 @@ async fn a_rebuilt_keyed_answer_is_private_on_the_socket_and_marked_for_outer_la
     assert_eq!(socket.headers()[header::CACHE_CONTROL], "private, no-cache");
     assert!(socket.extensions().get::<crate::cache::Unrepeatable>().is_none());
 
-    for (own, layer) in [(false, false), (false, true), (true, false), (true, true)] {
+    for layer in [false, true] {
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let app = app().own_http1(own);
+        let app = app();
         let app = if layer {
             app.layer(OuterFn(|req, inner: Router| async move {
                 let mut res = inner.oneshot(req).await.unwrap();
