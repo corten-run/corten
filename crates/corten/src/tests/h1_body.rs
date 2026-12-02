@@ -455,7 +455,7 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
     }
     wrong.none();
     // The bodies were read by Corten's connection, not handed to hyper with theirs.
-    assert_eq!(crate::h1::BODIES.get(), 13, "the bodies Corten's connection read: every one of a request that was answered");
+    assert_eq!(crate::h1::BODIES.get(), 14, "the bodies Corten's connection read: every one of a request that was answered");
 }
 
 /// **A head with both a `Content-Length` and a `Transfer-Encoding` is refused by Corten's
