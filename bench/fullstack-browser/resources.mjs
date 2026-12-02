@@ -250,6 +250,7 @@ export function installResourceObserver(traceCortenLanding = false) {
     return result;
   };
   Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: {
+    get realm() { return realm; },
     checkpoint(allowRootNotReady = false) {
       const html = documentElement.call(doc);
       if (!html && allowRootNotReady) return { rootNotReady: { realm, url: location.href } };
@@ -287,6 +288,11 @@ export class ResourceAudit {
     this.lifecycle = lifecycle;
     cdp.on("Runtime.executionContextDestroyed", (event) => this.events.push({ kind: "execution-context-destroyed", id: event.executionContextId }));
     cdp.on("Runtime.executionContextsCleared", () => this.events.push({ kind: "execution-contexts-cleared" }));
+  }
+  async readRealm() {
+    const realm = await this.page.evaluate(() => globalThis.__fullstackBrowserAudit?.realm);
+    if (!realm) throw new Error("Document-start resource instrumentation absent");
+    return realm;
   }
   async checkpoint(allowRootNotReady = false) {
     let observed = await this.page.evaluate((allow) => globalThis.__fullstackBrowserAudit?.checkpoint(allow) ?? null, allowRootNotReady);

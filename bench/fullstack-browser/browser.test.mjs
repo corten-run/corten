@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
-import { readStore, semanticSignature, waitForSemanticChange, waitForAstroRoute, observedFrame } from "./journey.mjs";
+import { readStore, semanticSignature, waitForSemanticChange, readAstroAnnouncement, waitForAstroRoute, observedFrame } from "./journey.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { nuxtWriteEndpoint } from "./navigation.mjs";
@@ -127,6 +127,21 @@ test("resource audit observes real retirement, leaked callbacks/timers, and dest
   } finally { if (browser) await browser.close(); server.closeAllConnections(); await new Promise((r) => server.close(r)); }
 });
 
+test("Astro announcement cannot authorize dispatch after the deadline or leak a late handle", { timeout: 5000 }, async () => {
+  const { promise: handle, resolve: finishRead } = Promise.withResolvers();
+  const { promise: disposed, resolve: release } = Promise.withResolvers();
+  let read = false, dispatched = false;
+  const page = { evaluateHandle: () => { read = true; return handle; } };
+  await assert.rejects(readAstroAnnouncement(page, performance.now() - 1), /before the action deadline/);
+  assert.equal(read, false);
+  const action = readAstroAnnouncement(page, performance.now() + 100).then(() => { dispatched = true; });
+  assert.equal(read, true);
+  await assert.rejects(action, /before the action deadline/);
+  finishRead({ dispose: async () => { release(); } });
+  await disposed;
+  assert.equal(dispatched, false);
+});
+
 test("Astro route settling needs a fresh announcement and the end of the transition", { timeout: 15000 }, async () => {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -155,7 +170,45 @@ test("Astro route settling needs a fresh announcement and the end of the transit
       await assert.rejects(waitForAstroRoute(page, prior, performance.now() - 1), /within the action deadline/);
       await assert.rejects(waitForAstroRoute({ evaluate: () => new Promise(() => {}) }, prior, performance.now() + 25),
         /within the action deadline/);
+      await page.addStyleTag({ content: "::view-transition-old(root), ::view-transition-new(root) { animation-duration: 30s; }" });
+      await page.evaluate(() => {
+        const transition = document.startViewTransition(() => { document.body.dataset.updated = ""; });
+        globalThis.finishNativeTransition = async () => { transition.skipTransition(); await transition.finished; };
+        return transition.ready;
+      });
+      const nativeSamples = [];
+      await waitForAstroRoute({
+        async evaluate(fn, previous) {
+          const settled = await page.evaluate(fn, previous);
+          nativeSamples.push(settled);
+          if (nativeSamples.length === 1) await page.evaluate(() => globalThis.finishNativeTransition());
+          return settled;
+        },
+      }, prior, performance.now() + 5000);
+      assert.deepEqual(nativeSamples, [false, true]);
     } finally { await prior.dispose(); }
+  } finally { await browser.close(); }
+});
+
+test("a realm-only read does not attribute temporarily moved native resources", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const cdp = await page.context().newCDPSession(page);
+    const audit = new ResourceAudit(page, cdp, true);
+    await page.setContent('<article class="marketplace"></article><button>Site action</button>');
+    await page.evaluate(installResourceObserver);
+    await page.evaluate(() => {
+      const button = document.querySelector("button");
+      button.addEventListener("site", () => {});
+      document.querySelector("article").append(button);
+    });
+    const realm = await audit.readRealm();
+    await page.evaluate(() => document.body.append(document.querySelector("button")));
+    const snapshot = await audit.checkpoint();
+    assert.equal(realm, snapshot.realm);
+    assert.equal(snapshot.unattributed.listeners, 1);
+    assert.equal(snapshot.scopes.find((s) => s.scope === snapshot.scope).owned.listeners, 0);
   } finally { await browser.close(); }
 });
 
