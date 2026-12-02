@@ -65,8 +65,13 @@ test("Proa changes select the real hosted check-only runner, not unrelated Catal
   const folder = "bench/fullstack/apps/proa/";
   const gin = "bench/fullstack/apps/gin/go.sum";
   const steps = workflow.jobs.parity.steps;
-  const catalog = steps.find(({ run }) => run === 'node bench/catalog/run.mjs c1 --apps ${{ matrix.app }} --build --check-only');
+  // Require the shared invocation, not adapter-specific arguments appended to it.
+  const checkOnly = /^node bench\/catalog\/run\.mjs c1 --apps \$\{\{ matrix\.app \}\} --build --check-only(?:\s|$)/;
+  const catalog = steps.find(({ run }) => run && checkOnly.test(run));
   assert.ok(catalog);
+  assert.ok(!checkOnly.test(catalog.run.replace("--check-only", "--check-only-other")));
+  assert.ok(!checkOnly.test(catalog.run.replace("--check-only", "")));
+  assert.ok(!checkOnly.test(catalog.run.replace("${{ matrix.app }}", "proa")));
   assert.equal(catalog.if, undefined, "both Proa and existing adapters run Catalog");
   const marketplace = steps.find(({ id }) => id === "marketplace");
   assert.match(marketplace?.run, /bench\/marketplace\/run\.mjs/);
