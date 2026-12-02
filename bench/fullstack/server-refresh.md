@@ -299,3 +299,16 @@ definitions stay fixed.
 Compare later builds using their recorded lock and image. Saved results and reservations
 retain their original dependencies. Run the existing Rails conformance and parity checks
 before measuring the new builds. This refresh makes no performance claim.
+
+## Rails WebSocket dependencies
+
+The Fullstack Rails and Live Rails locks take [websocket-driver 0.9.2](https://rubygems.org/gems/websocket-driver/versions/0.9.2)
+and [websocket-extensions 0.3.0](https://rubygems.org/gems/websocket-extensions/versions/0.3.0),
+up from 0.8.2 and 0.1.5. Bundler regenerated each lock with its own pinned
+version; no unrelated gem, app source, base image, or workload definition changed.
+The production builds passed their existing Rails tests, and Live Rails passed
+the six bounded Action Cable browser scenarios with these locks.
+
+These locks are inputs to future builds. Saved results and reservations retain
+their original dependencies. The checks establish compatibility in those cases,
+not a performance improvement.
