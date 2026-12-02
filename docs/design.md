@@ -915,7 +915,9 @@ rules something out.
    one host refuses real visitors on a larger one or does not protect a smaller one. The guide gives
    what each connection may hold and the peak repeated floods reach, so an app exposed directly sets
    it from its container's memory; a proxy in front bounds connections and heads before they reach
-   the app.
+   the app. The process's file-descriptor limit is not a memory budget and includes the app's own
+   files and outbound sockets. The starter does not choose a cap without a deployment budget
+   ([#2603 Decide whether serve caps connections by default: slow readers and undeadlined bodies are bounded only by max_connections](https://github.com/corten-run/corten/issues/2603)).
 
    Stands on: bet (an app's requests fit in 32 KiB: Corten's own headers and cookie are a few
    hundred bytes); measured, runs not recorded (under hyper's own ceiling, 4,000 unfinished heads
