@@ -207,6 +207,9 @@ std::thread_local! {
     pub(crate) static OUT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// How many requests with a body the connections of this thread have read the body of.
     pub(crate) static BODIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many of those bodies were given to the app through a feed, not as one frame that had
+    /// already arrived with the head ([`Conn::request`]).
+    pub(crate) static FEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many bodies their app dropped unfinished the connections of this thread have read
     /// past or given up ([`Conn::pass`]), and how many times a piece that a read of the
     /// connection's had cut was taken for one with what followed.
@@ -795,6 +798,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             head::Framing::Chunked => (body::Decoder::chunked(self.limit), false),
             head::Framing::None => unreachable!("head frames a body"),
         };
+        #[cfg(test)]
+        FEEDS.set(FEEDS.get() + 1);
         let feed = Feed::new(decoder, said.expects && parts.version == Version::HTTP_11, within);
         let (coming, expects) = feed.coming();
         self.feed = Some(feed);
@@ -1679,4 +1684,55 @@ where
     #[cfg(test)]
     SERVE.set(SERVE.get().max(std::mem::size_of_val(&serve)));
     serve
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether [`Conn::request`] gave the body of `sent`, a whole head and what came with it,
+    /// through a feed, and the first frame the app is given of it.
+    async fn fed(sent: &str) -> (bool, Bytes) {
+        let (io, _client) = tokio::io::duplex(64);
+        let mut conn = Conn::new(io, 64 * 1024);
+        conn.inbox = Inbox::holding(sent.as_bytes());
+        let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
+        assert!(!scanned.hypers, "{sent:?}");
+        let bytes = conn.inbox.take(scanned.len);
+        let mut said = None;
+        let made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said, &mut conn.switch).unwrap();
+        let before = FEEDS.get();
+        let request = conn.request(made.parts, said.expect("a body"), bytes.len());
+        let fed = FEEDS.get() > before;
+        let first = if said.is_some_and(|said| said.expects) {
+            Bytes::new()
+        } else {
+            let frame = http_body_util::BodyExt::frame(&mut request.into_body()).await;
+            frame.expect("a frame").unwrap().into_data().unwrap()
+        };
+        (fed, first)
+    }
+
+    /// A fixed-length body that came whole with its head is given as one frame without a feed;
+    /// one a byte short, one whose client waits to be told to send it, and one of a request that
+    /// may switch protocols (`Upgrade`, `CONNECT`) are given through the feed.
+    #[tokio::test]
+    async fn a_body_that_came_whole_with_its_head_needs_no_feed() {
+        const HOST: &str = "host: localhost\r\n";
+        let whole = format!("POST / HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello");
+        assert_eq!(fed(&whole).await, (false, Bytes::from_static(b"hello")), "a whole body");
+        let short = format!("POST / HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhell");
+        assert_eq!(fed(&short).await, (true, Bytes::from_static(b"hell")), "a byte short");
+        let cases = [
+            ("expects", format!("POST / HTTP/1.1\r\n{HOST}content-length: 5\r\nexpect: 100-continue\r\n\r\nhello")),
+            (
+                "upgrade",
+                format!("POST / HTTP/1.1\r\n{HOST}upgrade: echo\r\nconnection: upgrade\r\ncontent-length: 5\r\n\r\nhello"),
+            ),
+            ("connect", format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello")),
+        ];
+        for (name, sent) in cases {
+            assert!(fed(&sent).await.0, "{name}: a whole body stays on the feed");
+        }
+    }
 }

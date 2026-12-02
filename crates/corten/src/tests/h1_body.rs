@@ -859,6 +859,18 @@ async fn a_complete_buffered_body_returned_as_the_answer_logs_its_bytes() {
         closes: false,
         pipe: WIDE,
     };
+    // The access events logged since the log was `seen` bytes long, and its length now.
+    let events = |seen: usize| {
+        let log = lines.0.lock().unwrap();
+        let new = String::from_utf8_lossy(&log[seen..]).into_owned();
+        let events: Vec<String> = new
+            .lines()
+            .filter(|line| line.contains("corten::access:") && line.contains("path=\"/copy\""))
+            .map(str::to_owned)
+            .collect();
+        (events, new, log.len())
+    };
+    let mut seen = 0;
     let mut results = Vec::new();
     for own in [false, true] {
         let copy = any(|req: Request<Body>| async move {
@@ -872,13 +884,13 @@ async fn a_complete_buffered_body_returned_as_the_answer_logs_its_bytes() {
         assert_eq!(answers(&result.before.0)[0].status, 200);
         assert!(result.before.0.ends_with(b"\r\n\r\nhello"), "{result:?}");
         results.push(result);
+        let (logged, new, len) = events(seen);
+        seen = len;
+        assert_eq!(logged.len(), 1, "own={own}: one access event for the exchange\n{new}");
+        let fields: Vec<&str> = logged[0].split_whitespace().collect();
+        assert!(fields.contains(&"status=200") && fields.contains(&"bytes=5"), "own={own}: {}", logged[0]);
     }
     assert_eq!(results[0], results[1]);
-    let log = lines.0.lock().unwrap();
-    let log = String::from_utf8_lossy(&log);
-    let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:") && line.contains("path=\"/copy\"")).collect();
-    assert_eq!(events.len(), 2, "{log}");
-    assert!(events.iter().all(|line| line.contains("status=200 bytes=5")), "{log}");
 }
 
 /// An app's limit on a body holds as it does with hyper: a length over it is a 413 before the
