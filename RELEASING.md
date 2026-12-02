@@ -195,9 +195,9 @@ and do not push the tag. GitHub creates an environment a
 workflow names without protection rules, so `publish` would run with no approval. A repository
 admin restores the protection first.
 
-For a patch release, run `git ls-remote --exit-code origin refs/heads/patch/X.Y.Z` with the
-actual patch ref immediately before tagging. Stop if the remote lookup fails or returns a SHA
-different from `CANDIDATE_SHA`.
+For a candidate prepared on `patch/X.Y.Z`, run
+`git ls-remote --exit-code origin refs/heads/patch/X.Y.Z` with the actual patch ref immediately
+before tagging. Stop if the remote lookup fails or returns a SHA different from `CANDIDATE_SHA`.
 
 Then replace `X.Y.Z` and `CANDIDATE_SHA` below, tag the validated commit explicitly and push
 only that tag:
