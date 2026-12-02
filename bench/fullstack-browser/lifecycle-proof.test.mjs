@@ -16,7 +16,11 @@ test("real no-JS document replacement proves only platform retirement and journa
     else if (req.url === "/r2") { res.writeHead(307, { location: "/before?secret=SECRET" }); res.end(); }
     else if (req.url === "/site.css") { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); }
     else if (req.url === "/module.js") { res.setHeader("content-type", "text/javascript"); res.end('throw new Error("must not execute")'); }
-    else { res.setHeader("content-type", "text/html"); res.end('<!doctype html><html lang="en-US"><head><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"></head><body>Actual native document</body></html>'); }
+    else {
+      res.setHeader("content-type", "text/html");
+      if (req.url.startsWith("/before?")) res.setHeader("Link", "</site.css>; rel=preload; as=style; nopush, </alternate?token=HEADER-CANARY>; rel=alternate");
+      res.end('<!doctype html><html lang="en-US"><head><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"></head><body>Actual native document</body></html>');
+    }
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   let browser, journal;
@@ -47,9 +51,31 @@ test("real no-JS document replacement proves only platform retirement and journa
       const classified = classifyNoJSRequests(snapshot);
       assert.equal(classified.outcome, "classified", JSON.stringify(classified));
       assert.deepEqual(classified.requests.filter((r) => r.terminal?.event === "native-redirect").map((r) => [r.dispatch.path, r.terminal.status]), [["/r1", 302], ["/r2", 307]]);
-      assert.ok(classified.requests.some((r) => r.classification === "parser-asset" && r.dispatch.path === "/site.css"));
+      const headerStyle = classified.requests.find((r) => r.dispatch.path === "/site.css" && r.dispatch.document.path === "/before");
+      assert.equal(headerStyle?.dispatch.initiator.type, "other");
+      assert.equal(headerStyle.classification, "parser-asset");
+      assert.equal(headerStyle.proof.stylesheetHeaderPreload, true);
+      assert.ok(classified.requests.some((r) => r.classification === "parser-asset" && r.dispatch.path === "/site.css" && r.dispatch.document.path === "/after"));
       assert.ok(classified.requests.some((r) => r.classification === "intentionally-disabled-preload" && r.dispatch.path === "/module.js" && r.terminal.event === "Network.loadingFailed"));
-      assert.equal(JSON.stringify(snapshot), original); assert.ok(!original.includes("SECRET"));
+      assert.equal(JSON.stringify(snapshot), original); assert.ok(!original.includes("SECRET")); assert.ok(!original.includes("HEADER-CANARY"));
+
+      for (const [label, alter] of [
+        ["missing header", (doc) => { delete doc.stylePreloadSha256; }],
+        ["different stylesheet", (doc) => { doc.stylePreloadSha256 = ["0".repeat(64)]; }],
+        ["ambiguous header digest", (doc) => { doc.stylePreloadSha256.push(...doc.stylePreloadSha256); }],
+        ["wrong frame", (doc) => { doc.frame = "unrelated"; }],
+        ["response timestamp after CSS dispatch", (doc, css) => { doc.at = css.at + 0.01; }],
+        ["wrong stylesheet media type", (doc, css, j) => { j.events.find((row) => row.event === "Network.responseReceived" && row.request === css.request).mime = "text/plain"; }],
+        ["stylesheet absent from DOM", (doc, css, j) => { j.documents.find((row) => row.loader === css.loader).assets = []; }],
+      ]) {
+        const altered = structuredClone(snapshot);
+        const css = altered.events.find((e) => e.event === "Network.requestWillBeSent" && e.request === headerStyle.dispatch.request);
+        const doc = altered.events.find((e) => e.event === "Network.responseReceived" && e.type === "Document" && e.loader === css.loader);
+        alter(doc, css, altered);
+        const replay = classifyNoJSRequests(altered);
+        assert.equal(replay.outcome, "unknown", label);
+        assert.notEqual(replay.requests.find((r) => r.dispatch.request === css.request)?.classification, "parser-asset", label);
+      }
 
       const cssIds = new Set(snapshot.events.filter((e) => e.event === "Network.requestWillBeSent" && e.type === "Stylesheet").map((e) => e.request));
       const deletionProbes = [
