@@ -877,7 +877,11 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) 
     if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
         here.at_error_page(&mut parts, waits);
     }
-    let mut res = (shared.error_page)(failure, parts).await;
+    // The replacement page runs outside the route handler's submit-key watch.
+    let mut render = (shared.error_page)(failure, parts);
+    let mut watch = crate::form::KeyWatch::default();
+    let (mut res, drew_key) =
+        std::future::poll_fn(move |cx| watch.poll(Pin::new(&mut render), cx).map(|res| (res, watch.drew()))).await;
     if res.status().is_success() {
         *res.status_mut() = status;
     } else if !res.status().is_redirection() {
@@ -890,6 +894,10 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) 
             None => (status, "The page could not be shown.").into_response(),
         };
         res = crate::cache::unshared_in_place_of(res.extensions(), plain);
+    }
+    // Keep the observation even on the plain fallback when the render refused or failed.
+    if drew_key {
+        crate::cache::unrepeatable(&mut res);
     }
     // Search engines skip it, whatever the layout says: the offline page is a 200.
     res.headers_mut().insert(HeaderName::from_static("x-robots-tag"), HeaderValue::from_static("noindex"));
@@ -1302,6 +1310,7 @@ impl Action<'_> {
         let mut res = html_response(status, body, Some(PATCH_HEADER));
         // A form's submit key is new on every render, so this body's tag would never match.
         if drawing.drew() {
+            self.0.signal.mark_key_drawn();
             res.extensions_mut().insert(crate::cache::Unrepeatable);
         }
         Ok(HtmlResponse::new(res))
@@ -1565,6 +1574,15 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
     }
 }
 
+/// The signal of a request a middleware passed on without one ([`crate::signal::Detached`]),
+/// shared by every `Req` of it and read as its answer comes back, or a signal of the `Req`'s own
+/// where there is none (a bare router in a test).
+#[cold]
+#[inline(never)]
+fn detached(extensions: &Extensions) -> crate::Signal {
+    extensions.get::<crate::signal::Detached>().map_or_else(crate::Signal::default, |detached| detached.0.clone())
+}
+
 impl Req {
     /// `notice`: read the request's notice (its answer then removes it). Only a write's `Origin`
     /// is looked at for the plain cookie; a `GET` looks up one header more, the notice a page
@@ -1583,7 +1601,7 @@ impl Req {
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let whole_action =
             mode == Mode::Action && write && signal.map_or_else(|| prefers_whole(headers), |signal| signal.draws_whole(headers));
-        let signal = signal.cloned().unwrap_or_default();
+        let signal = signal.cloned().unwrap_or_else(|| detached(extensions));
         Req {
             mode,
             nonce: extensions.get::<NonceSlot>().cloned(),
@@ -1902,6 +1920,7 @@ impl Req {
         }
         // A form's submit key is new on every render, so this body's tag would never match.
         if drawing.drew() {
+            self.signal.mark_key_drawn();
             res.extensions_mut().insert(crate::cache::Unrepeatable);
         }
         Ok(HtmlResponse::new(res))
@@ -2043,10 +2062,16 @@ impl Req {
 
     /// Renders `view` once, as the page would (in the visitor's time zone under
     /// [`crate::App::zoned_dates`]), to place in several answers: see [`crate::Rendered`].
+    /// One that draws a form's new submit key keeps this request's answer out of shared caches,
+    /// as a page whose render drew one is, wherever it is placed.
     pub fn rendered(&self, view: impl Render) -> crate::Rendered {
         #[cfg(feature = "zones")]
         let _zone = self.zone_scope();
-        crate::Rendered::new(view)
+        let rendered = crate::Rendered::new(view);
+        if rendered.drew_key() {
+            self.signal.mark_key_drawn();
+        }
+        rendered
     }
 
     /// This request's CSP nonce, for the layout's own inline scripts. Empty without a policy.

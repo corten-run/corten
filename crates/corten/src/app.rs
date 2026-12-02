@@ -1328,9 +1328,20 @@ impl<M: Middleware> App<M> {
     /// address as a [`crate::PeerAddr`] in its extensions, which [`crate::ClientIp`] starts from,
     /// and writes each answer's `Content-Length` from its body's `size_hint`, as hyper's HTTP/1
     /// server does: the router sets the header only on a `HEAD`, whose body it drops.
-    pub fn router(mut self) -> Router {
+    pub fn router(self) -> Router {
+        self.build_router(false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn socket_router_for_tests(self) -> Router {
+        self.build_router(true)
+    }
+
+    fn build_router(mut self, for_socket: bool) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
+        // Only Corten's connection loop can see answers after the stages on this path.
+        let wire_only = for_socket && !dev && self.layers.is_empty() && !self.access_log;
         // An API inside another takes what it leaves unset from the nearest one around it, which
         // took its own first (outermost first); then the innermost comes first, so the first
         // whose prefix holds a path is the request's.
@@ -1650,9 +1661,9 @@ impl<M: Middleware> App<M> {
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
         let mut router = if plain {
-            staged(table, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) })
+            staged(table, Layer { shared, bounds, policy, scopes, wire_only, steps: Plain(self.middleware) })
         } else {
-            staged(table, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) })
+            staged(table, Layer { shared, bounds, policy, scopes, wire_only, steps: Scoped(self.middleware) })
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
@@ -1851,7 +1862,7 @@ where
     let connections = Connections { drain: app.drain(), ..app.connections };
     let finishing = app.finishing.clone();
     // Built first: a startup panic (a misplaced area) starts no task.
-    let router = app.router();
+    let router = app.build_router(true);
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
     serve_router(listeners, wrap, router, connections, async {
@@ -2489,11 +2500,12 @@ fn staged<S: Steps>(table: Table, layer: Layer<S>) -> Router {
 }
 
 /// The rest of the request under the deadline and the panic catch: the app's middleware, then the
-/// area's or API's, then the route and its handler.
+/// area's or API's, then the route and its handler, with the stages' signal for its answer
+/// ([`crate::middleware::Ends`]).
 pub(crate) struct Next<'a, S: Steps> {
     steps: &'a S,
     scope: S::Scope<'a>,
-    route: Option<Route>,
+    ends: &'a crate::middleware::Ends<'a>,
 }
 
 impl<'a, S: Steps> Next<'a, S> {
@@ -2502,13 +2514,13 @@ impl<'a, S: Steps> Next<'a, S> {
     }
 
     pub(crate) fn route_can_answer_action_page(&self) -> bool {
-        !self.route.as_ref().is_some_and(|route| route.action_patches())
+        !self.ends.route.as_ref().is_some_and(|route| route.action_patches())
     }
 
     // Not an `async fn`: a layer of its own would move the request once more.
     #[inline]
     pub(crate) fn run(self, req: Request) -> impl Future<Output = Response> + Send + 'a {
-        self.steps.run(req, self.route, self.scope)
+        self.steps.run(req, self.ends, self.scope)
     }
 }
 
@@ -2526,7 +2538,7 @@ pub(crate) trait Steps: Send + Sync + 'static {
     fn run<'a>(
         &'a self,
         req: Request,
-        route: Option<Route>,
+        ends: &'a crate::middleware::Ends<'a>,
         scope: Self::Scope<'a>,
     ) -> impl Future<Output = Response> + Send + 'a;
 }
@@ -2545,8 +2557,13 @@ impl<M: Middleware> Steps for Plain<M> {
     }
 
     #[inline]
-    fn run<'a>(&'a self, req: Request, route: Option<Route>, (): ()) -> impl Future<Output = Response> + Send + 'a {
-        self.0.call(req, crate::middleware::Handle(route))
+    fn run<'a>(
+        &'a self,
+        req: Request,
+        ends: &'a crate::middleware::Ends<'a>,
+        (): (),
+    ) -> impl Future<Output = Response> + Send + 'a {
+        self.0.call(req, crate::middleware::Handle(ends))
     }
 }
 
@@ -2569,13 +2586,13 @@ impl<M: Middleware> Steps for Scoped<M> {
     fn run<'a>(
         &'a self,
         req: Request,
-        route: Option<Route>,
+        ends: &'a crate::middleware::Ends<'a>,
         stack: Self::Scope<'a>,
     ) -> impl Future<Output = Response> + Send + 'a {
         use futures_util::future::Either;
         match stack {
-            [] => Either::Left(self.0.call(req, crate::middleware::Handle(route))),
-            stack => Either::Right(self.0.call(req, crate::middleware::Rest { stack, route })),
+            [] => Either::Left(self.0.call(req, crate::middleware::Handle(ends))),
+            stack => Either::Right(self.0.call(req, crate::middleware::Rest { stack, ends })),
         }
     }
 }
@@ -2589,6 +2606,8 @@ struct Layer<S> {
     policy: Applied,
     /// The scope of a request whose route does not say it.
     scopes: Arc<Scopes>,
+    /// No outer layer, diagnostics, or app caller reads the finished response.
+    wire_only: bool,
     /// The app's middleware, and the areas' and APIs' where some have their own.
     steps: S,
 }
@@ -2636,8 +2655,6 @@ impl<S: Steps> Layer<S> {
         }
         // The body limit, the same way, carried by the request's signal.
         let body_limit = scope.body_limit;
-        // The middleware of the area or API the request is in, where one has some.
-        let steps = self.steps.scope(scope);
         let cors = mount.filter(|mount| !mount.origins().is_empty()).and_then(|mount| mount.allowed_origin(origin.value()));
         if let Some(mount) = mount {
             if let Some(mut res) = mount.preflight(req.method(), headers, cors) {
@@ -2667,7 +2684,12 @@ impl<S: Steps> Layer<S> {
                     let page = page::error_page(&self.shared, asked, Failure::CrossSite).await;
                     // The error page's language, as on any other answer (below).
                     let asked = watch.0.asked_language();
+                    // A render on the request can mark it outside the error page's own poll.
+                    let drew_key = watch.0.key_drawn();
                     let mut page = signal::follow(page, watch, self.zoned());
+                    if drew_key {
+                        cache::unrepeatable(&mut page);
+                    }
                     let vary = page::vary_on_language(asked, page.headers_mut());
                     (page, vary)
                 }
@@ -2724,11 +2746,23 @@ impl<S: Steps> Layer<S> {
         // prefetch the runtime gave up on (it aborts one it drops) is named too.
         #[cfg(debug_assertions)]
         let mut prefetched = (mount.is_none() && page::is_prefetch(req.headers())).then(|| page::Prefetched::new(req.uri()));
-        let next = Next { steps: &self.steps, scope: steps, route };
+        // The route and the stages' signal, which the route's answer marks as it comes back past
+        // the middleware when it drew a form's new submit key, from whatever thread polled it.
+        let ends = crate::middleware::Ends { route, signal: &watch.0 };
+        // The middleware of the area or API the request is in, where one has some. Taken after
+        // the signal, so it is dropped before it: `Next` holds both for one lifetime.
+        let steps = self.steps.scope(scope);
+        let next = Next { steps: &self.steps, scope: steps, ends: &ends };
         // The signal ends when this future is dropped, then when the response is dropped.
         let res = page::render_errors(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
+        drop(ends);
         let caller = watch.0.is_personal();
         let asked = watch.0.asked_language();
+        // Held by the stages' signal, which the route's answer marks as it comes back past the
+        // middleware too (`crate::middleware::Ends`), so a middleware's new response in place of
+        // the one it was given, to a request it may have rebuilt, on whatever thread it polled
+        // `next`, still goes out as an answer that drew a form's new submit key.
+        let drew_key = watch.0.key_drawn();
         let mut res = signal::follow(res, watch, self.zoned());
         // Whatever answered (a page, JSON, a redirect, the error page, a middleware after
         // `next`): a locale it negotiated from `Accept-Language` is in its `Vary`.
@@ -2765,10 +2799,15 @@ impl<S: Steps> Layer<S> {
             nonce: nonced,
             dev: self.shared.dev,
         };
+        // Direct settlement already has the signal's mark. Do not restore a discarded
+        // extension unless settlement is skipped, tagging may read it, or the app can see it.
+        if drew_key && (ready || has.is_some() || !self.wire_only) {
+            cache::unrepeatable(&mut res);
+        }
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
         if !ready {
-            cache::settle(&mut res, seen, path.as_deref().unwrap_or(""));
+            cache::settle_drawn(&mut res, seen, path.as_deref().unwrap_or(""), drew_key);
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
         // when its headers as sent let a shared cache keep it.
