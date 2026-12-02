@@ -71,12 +71,16 @@ fn sized(body: Body, length: &'static str) -> Response {
     response
 }
 
-/// Checks a complete head and consumes exactly that head, not whatever bytes follow it.
 fn framed<'a>(wire: &'a [u8], tag: &str, framing: (&str, &[u8])) -> &'a [u8] {
+    framed_in(wire, 1, tag, framing)
+}
+
+/// Checks a complete head and consumes exactly that head, not whatever bytes follow it.
+fn framed_in<'a>(wire: &'a [u8], minor: u8, tag: &str, framing: (&str, &[u8])) -> &'a [u8] {
     let mut headers = [httparse::EMPTY_HEADER; 32];
     let mut head = httparse::Response::new(&mut headers);
     let httparse::Status::Complete(at) = head.parse(wire).unwrap() else { panic!("incomplete {tag} head") };
-    assert_eq!((head.version, head.code, head.reason), (Some(1), Some(200), Some("OK")), "{tag}");
+    assert_eq!((head.version, head.code, head.reason), (Some(minor), Some(200), Some("OK")), "{tag}");
     let named = |name| head.headers.iter().filter(move |line| line.name.eq_ignore_ascii_case(name)).map(|line| line.value);
     assert!(named("x-reply-tag").eq([tag.as_bytes()]), "wrong reply tag: {head:?}");
     let mut frames = head
@@ -225,6 +229,230 @@ async fn an_unsendable_response_head_leaves_the_previous_reply_whole() {
     }
 }
 
+/// A final informational answer is replaced with an empty `500` that ends the connection, while a
+/// task the handler started holds the request's unfinished upload. The own connection's `101` to
+/// HTTP/1.0 is a switch it refuses: as for a refused switch on HTTP/1.1, the connection closes
+/// without waiting for the rest of the upload, and the task's read fails. Any other final status
+/// is replaced by the encoder as hyper's replaces it, and both connections read the rest of the
+/// upload for the task before they close (hyper ends a connection whose encoder failed only once
+/// its reading is done).
+#[tokio::test(start_paused = true)]
+async fn a_replaced_informational_answer_waits_for_an_upload_unless_it_refuses_a_switch() {
+    use http_body_util::BodyExt;
+
+    for (own, minor, status, sent) in [
+        (true, 0, 101, "HTTP/1.0 500"),
+        (true, 0, 103, "HTTP/1.0 500"),
+        (true, 1, 103, "HTTP/1.1 500"),
+        (false, 0, 103, "HTTP/1.1 500"),
+        (false, 1, 103, "HTTP/1.1 500"),
+    ] {
+        let scenario = (own, minor, status);
+        let refused = status == 101;
+        let (finished, read) = tokio::sync::oneshot::channel();
+        let finished = Arc::new(Mutex::new(Some(finished)));
+        let case = crate::router::any(move |req: Request<Body>| {
+            let finished = finished.lock().unwrap().take().unwrap();
+            tokio::spawn(async move {
+                let mut body = req.into_body();
+                finished.send(matches!(body.frame().await, Some(Err(_)))).unwrap();
+            });
+            ready(StatusCode::from_u16(status).unwrap())
+        });
+        let app = App::new(Routes::from(Table::new().route("/case", case)));
+        let mut client = BufReader::new(connect(app, own, PIPE));
+        let request =
+            format!("POST /case HTTP/1.{minor}\r\nhost: localhost\r\nconnection: keep-alive\r\ncontent-length: 2\r\n\r\n");
+        client.get_mut().write_all(request.as_bytes()).await.unwrap();
+        let written = head(&mut client).await;
+        let expected = format!("{sent} Internal Server Error\r\ncontent-length: 0\r\ndate: -\r\n\r\n");
+        assert_eq!(Sent(undated(&written)), Sent(expected.into_bytes()), "{scenario:?}");
+        // The upload stays unfinished and the client's side open while it waits for the end.
+        let mut rest = Vec::new();
+        let ended = tokio::time::timeout(SOON, client.read_to_end(&mut rest)).await;
+        if refused {
+            assert!(matches!(ended, Ok(Ok(0))), "{scenario:?}; closed without the upload: {ended:?}");
+        } else {
+            assert!(ended.is_err(), "{scenario:?}; open while the upload is unfinished: {ended:?}");
+            client.get_mut().write_all(b"hi").await.unwrap();
+            assert!(eof(&mut client).await.is_empty(), "{scenario:?}; closed behind the upload");
+        }
+        let failed = tokio::time::timeout(SOON, read).await.unwrap().unwrap();
+        assert_eq!(failed, refused, "{scenario:?}; the task's read fails only where the upload was given up");
+    }
+}
+
+/// The body an HTTP/1.0 answer's framing fields are tried with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Content {
+    /// `hi`, its size known.
+    Exact,
+    /// `hi`, its size unknown.
+    Unknown,
+    /// None: no length is written for it but `content-length: 0`.
+    Empty,
+}
+
+/// What follows the answer to a pipelined HTTP/1.1 request when a kept HTTP/1.0 request behind it
+/// is answered with `headers`, in that order, and then a last HTTP/1.0 request is sent.
+async fn http10_reply_after_previous(own: bool, content: Content, headers: [(&'static str, &'static str); 2]) -> Vec<u8> {
+    let ran = Ledger::default();
+    let case = move || {
+        let body = match content {
+            Content::Exact => Body::from("hi"),
+            Content::Unknown => unknown(stream::iter([Ok(Bytes::from_static(b"hi"))])),
+            Content::Empty => Body::empty(),
+        };
+        let mut response = reply("case", body);
+        for (name, value) in headers {
+            response.headers_mut().append(name, http::HeaderValue::from_static(value));
+        }
+        response
+    };
+    let panics = PANICS.get();
+    let mut client = connect(app(&ran, case), own, PIPE);
+    let old = "GET /case HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
+    let after = "GET /after HTTP/1.0\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+    client.write_all([BEFORE, old, after].concat().as_bytes()).await.unwrap();
+    let wire = eof(&mut client).await;
+    let scenario = (own, content, headers);
+    assert_eq!(PANICS.get(), panics, "{scenario:?}; a refusal is not a panic");
+    let rest = tagged(&wire, "before");
+    let expected: &[_] = if rest.is_empty() { &["before", "case"] } else { &["before", "case", "after"] };
+    assert_eq!(ran.lock().unwrap().as_slice(), expected, "{scenario:?}");
+    undated(rest)
+}
+
+/// The kept answer `case` with `length` and `body`, then the answer `after`, each HTTP/1.0.
+fn kept_http10_reply(wire: &[u8], length: &[u8], body: &[u8]) {
+    let rest = framed_in(wire, 0, "case", ("content-length", length)).strip_prefix(body).expect("whole case body");
+    assert_eq!(framed_in(rest, 0, "after", ("content-length", b"5")), b"after");
+}
+
+/// Where a length is written, lengths that disagree are refused before any of the head is
+/// written, whichever comes first. hyper refuses them on a body of unknown size; on an exactly
+/// sized body it asserts that each matches in debug builds and writes the first in release, so
+/// it is not compared there. Where no length is written, both connections drop them.
+#[tokio::test(start_paused = true)]
+async fn http10_conflicting_response_lengths_are_refused_in_either_order() {
+    count_panics();
+    let mut sent = Vec::new();
+    for (own, content) in [(false, Content::Unknown), (true, Content::Unknown), (true, Content::Exact)] {
+        for (first, second) in [("2", "3"), ("3", "2")] {
+            let wire = http10_reply_after_previous(own, content, [("content-length", first), ("content-length", second)]).await;
+            if !wire.is_empty() {
+                sent.push((own, content, first, second, Sent(wire)));
+            }
+        }
+    }
+    assert!(sent.is_empty(), "a refused head leaves only the preceding answer: {sent:?}");
+
+    for own in BOTH {
+        for content in [Content::Exact, Content::Unknown] {
+            let wire = http10_reply_after_previous(own, content, [("content-length", "02"), ("content-length", "2")]).await;
+            kept_http10_reply(&wire, b"02", b"hi");
+        }
+        for (first, second) in [("2", "3"), ("3", "2")] {
+            let wire =
+                http10_reply_after_previous(own, Content::Empty, [("content-length", first), ("content-length", second)]).await;
+            kept_http10_reply(&wire, b"0", b"");
+        }
+    }
+}
+
+/// Where a length is written, one beside a `Transfer-Encoding` is refused before any of the head
+/// is written, whichever comes first. hyper refuses a coding behind a length, but on HTTP/1.0
+/// skips a coding ahead of one and writes the length. Where no length is written, both
+/// connections drop the length and the coding.
+#[tokio::test(start_paused = true)]
+async fn http10_response_length_beside_transfer_coding_is_refused_in_either_order() {
+    count_panics();
+    let length = ("content-length", "2");
+    let coding = ("transfer-encoding", "chunked");
+    for content in [Content::Exact, Content::Unknown] {
+        assert!(http10_reply_after_previous(false, content, [length, coding]).await.is_empty(), "{content:?}");
+        let hyper = http10_reply_after_previous(false, content, [coding, length]).await;
+        kept_http10_reply(&hyper, b"2", b"hi");
+
+        let length_first = Sent(http10_reply_after_previous(true, content, [length, coding]).await);
+        let coding_first = Sent(http10_reply_after_previous(true, content, [coding, length]).await);
+        assert_eq!((length_first, coding_first), (Sent(vec![]), Sent(vec![])), "{content:?}");
+    }
+    for own in BOTH {
+        for headers in [[length, coding], [coding, length]] {
+            let wire = http10_reply_after_previous(own, Content::Empty, headers).await;
+            kept_http10_reply(&wire, b"0", b"");
+        }
+    }
+}
+
+/// What follows the answer to `BEFORE` when `case` answers `CASE`, pipelined behind it with
+/// `AFTER`, all HTTP/1.1.
+async fn http11_reply_after_previous(own: bool, case: impl Fn() -> Response + Clone + Send + Sync + 'static) -> Vec<u8> {
+    let ran = Ledger::default();
+    let panics = PANICS.get();
+    let mut client = connect(app(&ran, case), own, PIPE);
+    client.write_all([BEFORE, CASE, AFTER].concat().as_bytes()).await.unwrap();
+    let wire = eof(&mut client).await;
+    assert_eq!(PANICS.get(), panics, "own: {own}; a refusal is not a panic");
+    let rest = tagged(&wire, "before");
+    let expected: &[_] = if rest.is_empty() { &["before", "case"] } else { &["before", "case", "after"] };
+    assert_eq!(ran.lock().unwrap().as_slice(), expected, "own: {own}");
+    undated(rest)
+}
+
+/// Where an HTTP/1.1 answer sends a body of exact size, each `Content-Length` it carries has to
+/// be that size, or the bytes behind the body would be read as the next answer: the own
+/// connection refuses the answer with none of its head sent, whatever the order of the lines.
+/// hyper's release build writes the header and frames the body by its size; its debug build
+/// asserts that they agree, so hyper is not asked here.
+#[tokio::test(start_paused = true)]
+async fn a_length_that_is_not_the_size_of_the_body_is_refused() {
+    count_panics();
+    let case = |lengths: &'static [&'static str]| {
+        move || {
+            let mut response = reply("case", Body::from("hello"));
+            for length in lengths {
+                response.headers_mut().append(header::CONTENT_LENGTH, http::HeaderValue::from_static(length));
+            }
+            response
+        }
+    };
+    for lengths in [&["3"][..], &["10"], &["abc"], &["5", "7"], &["7", "5"]] {
+        let wire = http11_reply_after_previous(true, case(lengths)).await;
+        assert!(wire.is_empty(), "{lengths:?}: {:?}", Sent(wire));
+    }
+    for lengths in [&["5"][..], &["05", "5"]] {
+        let wire = http11_reply_after_previous(true, case(lengths)).await;
+        let rest = framed(&wire, "case", ("content-length", lengths[0].as_bytes())).strip_prefix(b"hello");
+        assert!(tagged(rest.expect("the whole body"), "after").is_empty(), "{lengths:?}");
+    }
+}
+
+/// A `204` cannot carry a `Content-Length` (RFC 9110 8.6). The own connection drops a handler's,
+/// as it does on HTTP/1.0; hyper writes it. Neither sends the body, and both go on to the next
+/// request.
+#[tokio::test(start_paused = true)]
+async fn a_204_is_sent_without_its_length() {
+    for own in BOTH {
+        let case = || {
+            let mut response = reply("case", Body::from("hello"));
+            *response.status_mut() = StatusCode::NO_CONTENT;
+            response.headers_mut().insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("5"));
+            response
+        };
+        let wire = http11_reply_after_previous(own, case).await;
+        let mut headers = [httparse::EMPTY_HEADER; 32];
+        let mut head = httparse::Response::new(&mut headers);
+        let httparse::Status::Complete(at) = head.parse(&wire).unwrap() else { panic!("own: {own}: incomplete head") };
+        assert_eq!(head.code, Some(204), "own: {own}");
+        let lengths: Vec<_> = head.headers.iter().filter(|line| line.name.eq_ignore_ascii_case("content-length")).collect();
+        let expected: &[_] = if own { &[] } else { &[b"5".as_slice()] };
+        assert!(lengths.iter().map(|line| line.value).eq(expected.iter().copied()), "own: {own}: {head:?}");
+        assert!(tagged(&wire[at..], "after").is_empty(), "own: {own}; no body, and the next answer whole");
+    }
+}
+
 /// An IO that counts the times it is shut down, and passes everything on.
 struct Shut {
     io: DuplexStream,
@@ -313,9 +541,11 @@ impl tracing::Subscriber for Logged {
 /// connection task, and Corten's own connection refused it. On both connections, compare ordinary
 /// replies and a `101` from Corten's helper. On hyper alone, also compare a raw `101`. A successful
 /// `CONNECT` opens a tunnel on hyper and becomes an empty, closing `501` on the own connection.
-/// In each case the HTTP/3 and HTTP/0.9 markers give the same bytes, transport shutdowns and
-/// access events as the HTTP/1.1 marker on that connection, with the preceding answers whole.
-/// Only the coercion adds a `debug!`; none of the cases logs a warning or error.
+/// A `103` to HTTP/1.0 becomes an empty `500`, written as HTTP/1.1 by hyper and as HTTP/1.0 by
+/// the own connection. In each case the HTTP/3 and HTTP/0.9 markers give the same bytes,
+/// transport shutdowns and access events as the HTTP/1.1 marker on that connection, with the
+/// preceding answers whole. Only the coercion adds a `debug!`; none of the cases logs a warning
+/// or error on the own connection, nor on hyper's but its replaced `103`, which is not held to it.
 #[tokio::test(start_paused = true)]
 async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     count_panics();
@@ -329,6 +559,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     enum Then {
         Kept,
         Closed,
+        ReplacedInformational,
         HelperSwitch,
         RawSwitch,
         Tunnel,
@@ -347,6 +578,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
         ("HTTP/1.1, behind a pipelined answer", BEFORE, CASE, 1, 200, Then::Kept),
         ("HTTP/1.0", BEFORE, OLD, 0, 200, Then::Closed),
         ("HTTP/1.0 keep-alive", BEFORE, OLD_KEPT, 0, 200, Then::Kept),
+        ("103 to HTTP/1.0", BEFORE, OLD, 1, 103, Then::ReplacedInformational),
         ("101 through Corten's Upgrade helper", BEFORE, UPGRADE, 1, 101, Then::HelperSwitch),
         ("101 through raw hyper upgrade", BEFORE, UPGRADE, 1, 101, Then::RawSwitch),
         ("2xx to CONNECT", BEFORE, TUNNEL, 1, 200, Then::Tunnel),
@@ -431,7 +663,13 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 connect.send(io).unwrap();
                 logged.0.lock().unwrap().clear();
                 let panics = PANICS.get();
-                let (status, then) = if own && then == Then::Tunnel { (501, Then::RefusedTunnel) } else { (status, then) };
+                let (status, then) = match then {
+                    Then::Tunnel if own => (501, Then::RefusedTunnel),
+                    Then::ReplacedInformational => (500, then),
+                    _ => (status, then),
+                };
+                // hyper writes its replacement as HTTP/1.1; Corten's own connection, in the request's version.
+                let minor = if own && then == Then::ReplacedInformational { 0 } else { minor };
                 let after = if matches!(then, Then::HelperSwitch | Then::RawSwitch | Then::Tunnel) { "" } else { AFTER };
                 client.write_all([before, request, after].concat().as_bytes()).await.unwrap();
                 let wire = eof(&mut client).await;
@@ -452,9 +690,11 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 );
                 let named =
                     |name| head.headers.iter().filter(move |line| line.name.eq_ignore_ascii_case(name)).map(|line| line.value);
-                if then == Then::RefusedTunnel {
+                if matches!(then, Then::RefusedTunnel | Then::ReplacedInformational) {
                     assert!(named("x-reply-tag").next().is_none(), "{scenario:?}: {head:?}");
-                    assert!(named("connection").eq([b"close".as_slice()]), "{scenario:?}: {head:?}");
+                    if then == Then::RefusedTunnel {
+                        assert!(named("connection").eq([b"close".as_slice()]), "{scenario:?}: {head:?}");
+                    }
                     assert!(named("content-length").eq([b"0".as_slice()]), "{scenario:?}: {head:?}");
                 } else {
                     assert!(named("x-reply-tag").eq([b"case".as_slice()]), "{scenario:?}: {head:?}");
@@ -468,6 +708,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                         assert!(tagged(rest, "after").is_empty(), "{scenario:?}; the connection kept for the next request");
                     }
                     Then::Closed => assert_eq!(rest, b"case", "{scenario:?}; the answer whole, then closed"),
+                    Then::ReplacedInformational => assert!(rest.is_empty(), "{scenario:?}; no body or further reply: {rest:?}"),
                     Then::HelperSwitch | Then::RawSwitch | Then::Tunnel => {
                         assert_eq!(rest, SWITCHED, "{scenario:?}; the route's bytes through the switched connection");
                         assert_eq!(switched.load(Relaxed), 1, "{scenario:?}; the route's upgrade future given the socket");
@@ -495,7 +736,9 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 let seen = Seen { wire: Sent(undated(&wire)), shut, access, others };
                 if version == http::Version::HTTP_11 {
                     assert!(coerced.is_empty(), "{scenario:?}: {coerced:?}");
-                    assert!(seen.others.is_empty(), "{scenario:?}; no warning or error: {:?}", seen.others);
+                    if own || then != Then::ReplacedInformational {
+                        assert!(seen.others.is_empty(), "{scenario:?}; no warning or error: {:?}", seen.others);
+                    }
                     let case = format!(" status={status}");
                     assert!(
                         seen.access.iter().any(|(level, _, line)| *level == tracing::Level::INFO
@@ -519,7 +762,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 );
             }
         }
-        if !matches!(then, Then::RawSwitch | Then::Tunnel) {
+        if !matches!(then, Then::RawSwitch | Then::Tunnel | Then::ReplacedInformational) {
             let [Some(hyper), Some(own)] = &marked_http11 else { unreachable!() };
             assert_eq!(hyper.wire, own.wire, "{name}; the same bytes on both connections");
         }

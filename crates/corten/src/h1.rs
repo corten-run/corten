@@ -5,12 +5,11 @@
 //!
 //! [`serve`] is one connection: a loop that reads a request's head ([`head`]), calls the
 //! connection's service with it, reads the request's body as the app asks for it ([`body`]),
-//! writes the answer, and goes on to the next request. At the first request it does not answer
-//! itself (an HTTP/1.0 request that asks to keep the connection) it stops, and the rest of the
-//! connection is hyper's ([`handoff`]). A final 101 with the current request's switch takes the
-//! watched IO and unread bytes instead, once the request has ended and the answer is flushed.
-//! The service ([`crate::app::Connection`]), watched IO ([`crate::watch::Watched`]),
-//! connection cap and HTTP timeouts and shutdown are shared with the hyper path.
+//! writes the answer, and goes on to the next request, including on a kept HTTP/1.0 connection.
+//! A final 101 with the current request's switch takes the watched IO and unread bytes instead,
+//! once the request has ended and the answer is flushed. The service ([`crate::app::Connection`]),
+//! watched IO ([`crate::watch::Watched`]), connection cap, HTTP timeouts and shutdown are shared
+//! with the separately selected hyper path.
 //!
 //! **A request's body.** Where it ends is said by its head, read as hyper's server reads one
 //! ([`head::Framing`]), and found in the bytes by [`body::Decoder`]. The app is given what
@@ -122,8 +121,8 @@
 //! **What it does not do**: open a `CONNECT` tunnel, send an answer's trailers (they are
 //! dropped, and `Trailer` with them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
 
+mod apart;
 pub(crate) mod body;
-mod handoff;
 pub(crate) mod head;
 
 use std::{
@@ -139,8 +138,8 @@ use bytes::{Buf, Bytes, BytesMut};
 use http::{header, HeaderMap, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+pub(crate) use apart::Apart;
 use body::{Asks, Broken, Feed, Step};
-pub(crate) use handoff::{Apart, Handed, Rewound};
 use head::{Asked, Coding, Head, Known, Refusal};
 
 use crate::{body::Body, upgrade::Offered, watch::Answered};
@@ -313,7 +312,7 @@ impl Inbox {
         self.buf.split_to(count).freeze()
     }
 
-    /// Everything not read, for hyper to read ([`handoff`]).
+    /// Everything not read, for the committed switch's stream.
     fn rest(self) -> Bytes {
         self.buf.freeze()
     }
@@ -435,20 +434,6 @@ impl Inbox {
     }
 }
 
-/// Why the bytes a connection has read hold a whole head and no request for it to answer.
-enum Instead {
-    /// The head is refused.
-    Refused(Refusal),
-    /// The request is hyper's, with the rest of the connection. Nothing of it has been taken.
-    Hypers,
-}
-
-impl From<Refusal> for Instead {
-    fn from(refusal: Refusal) -> Instead {
-        Instead::Refused(refusal)
-    }
-}
-
 std::thread_local! {
     static SPARE_OUT: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
 }
@@ -489,6 +474,8 @@ struct Conn<I> {
     /// The read that brought the last of those bytes filled what it was offered and no read has
     /// waited since, so the bytes the next read brings came with them ([`Conn::parse`]).
     together: bool,
+    /// The last successfully parsed request's version, or HTTP/1.1 before any request.
+    http11: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -575,6 +562,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             inbox: Inbox::new(),
             partial: 0,
             together: false,
+            http11: true,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -599,7 +587,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     fn parse<S: tower_service::Service<http::Request<Body>>>(
         &mut self,
         service: &mut S,
-    ) -> Result<Option<(Asked, S::Future)>, Instead> {
+    ) -> Result<Option<(Asked, S::Future)>, Refusal> {
         let bytes = self.inbox.data();
         if bytes.is_empty() {
             return Ok(None);
@@ -627,24 +615,20 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         let Some(scanned) = found else {
             // A head that reaches the limit unfinished is refused without waiting for the rest.
             if bytes.len() >= self.limit {
-                return Err(Refusal::TooLarge.into());
+                return Err(Refusal::TooLarge);
             }
             self.partial = bytes.len();
             self.together = self.inbox.filled;
             return Ok(None);
         };
         self.partial = 0;
-        // Before anything is taken: hyper is given the bytes as they were read, unless they frame
-        // a body twice, which is refused here as for a head of this connection's own.
-        if scanned.hypers {
-            head::hand_over(bytes, &self.indices)?;
-            return Err(Instead::Hypers);
-        }
         let bytes = self.inbox.take(scanned.len);
+        let http11 = scanned.http11;
         let mut body = None;
         let Head { parts, keep_alive } =
             head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body, &mut self.switch)?;
-        let asked = Asked { head: parts.method == Method::HEAD, http11: parts.version == Version::HTTP_11, keep_alive };
+        self.http11 = http11;
+        let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
         let answering = if let Some(said) = body {
             service.call(self.request(parts, said, bytes.len()))
         } else {
@@ -1141,8 +1125,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         let mut running = answering.as_mut().as_pin_mut().expect("the handler is still running");
         loop {
             if let Poll::Ready(Ok(mut answer)) = running.as_mut().poll(cx) {
-                if self.switch.is_some() || answer.status() == StatusCode::SWITCHING_PROTOCOLS {
+                if self.switch.is_some() || answer.status() == StatusCode::SWITCHING_PROTOCOLS && asked.http11 {
                     self.final_switch(cx, &mut answer, &mut asked);
+                } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
+                    // HTTP/1.0 has no switch: the encoder replaces this `101` with an empty `500`
+                    // that ends the connection. As a refused switch does on HTTP/1.1, the request's
+                    // body is given up with it, so closing does not wait for the rest of an upload
+                    // a task still holds, and that task's read fails.
+                    self.feed = None;
+                    self.ends = true;
                 }
                 answering.set(None);
                 return Poll::Ready(Ok(self.write_head(answer, asked, closing, turn)));
@@ -1518,7 +1509,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if !head::speaks_h2(self.inbox.data()) {
             head::tick();
             self.lend();
-            head::refuse(&mut self.out, refusal.status());
+            head::refuse(&mut self.out, refusal.status(), self.http11);
         }
         self.close().await;
     }
@@ -1526,19 +1517,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
 
 type Written = (Answered, Option<(Coding, bool)>);
 
-/// Who takes the socket after this HTTP loop ends.
-pub(crate) enum Next<S> {
-    Hyper(S),
-    Switch(Offered),
-}
-
 /// Serves one connection until the client closes it, a request or its answer ends it, an error
 /// does, or `closing` is set and the request in progress, if any, has been answered. Setting
 /// `closing` wakes nothing: the caller polls again after setting it.
 ///
-/// On handoff, gives hyper the unread HTTP request and the service. On switch, gives the app
-/// the bytes after the request and its registered work. All answers have gone before either
-/// takes the IO.
+/// A committed switch returns the IO, bytes after the request, and registered work only after
+/// the switch head and all preceding answers have been flushed.
 ///
 /// **What the future holds** is held by every connection from when it is accepted, so it is kept
 /// small: the connection is made before the future and moved into it once (an `async fn` has
@@ -1550,7 +1534,7 @@ pub(crate) fn serve<'a, I, S>(
     mut service: S,
     head_limit: usize,
     closing: &'a AtomicBool,
-) -> impl Future<Output = Option<(I, Bytes, Next<S>)>> + 'a
+) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
@@ -1560,7 +1544,7 @@ where
         let mut first = true;
         // How many requests have been answered since the task last waited.
         let mut turn = 0;
-        let next = 'requests: loop {
+        let offer = loop {
             // Asked before a head is read, as hyper asks, and not with the request in hand: what is
             // held across a wait is held by every connection, in this future.
             if poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
@@ -1570,20 +1554,7 @@ where
                 match conn.parse(&mut service) {
                     Ok(Some(started)) => break started,
                     Ok(None) => {}
-                    // The answers before it go first; then the connection is hyper's. Not if shutdown
-                    // began while they went: a request found behind an answer is not begun then
-                    // (below), by hyper either.
-                    Err(Instead::Hypers) => {
-                        if conn.send().await.is_err() {
-                            return None;
-                        }
-                        if !first && closing.load(Relaxed) {
-                            conn.close().await;
-                            return None;
-                        }
-                        break 'requests Next::Hyper(service);
-                    }
-                    Err(Instead::Refused(refusal)) => {
+                    Err(refusal) => {
                         conn.refuse(refusal).await;
                         return None;
                     }
@@ -1637,7 +1608,7 @@ where
                 conn.send().await.ok()?;
                 // Only a committed upgrade is left here: a CONNECT is answered 501 or as HTTP.
                 let Some(SwitchRequest::Upgrade(offer)) = conn.switch.take() else { return None };
-                break 'requests Next::Switch(offer);
+                break offer;
             }
             if coding != Coding::Length(0) {
                 let mut ahead = None;
@@ -1712,7 +1683,7 @@ where
                 return None;
             }
         };
-        Some((conn.io, conn.inbox.rest(), next))
+        Some((conn.io, conn.inbox.rest(), offer))
     };
     #[cfg(test)]
     SERVE.set(SERVE.get().max(std::mem::size_of_val(&serve)));
@@ -1753,7 +1724,6 @@ mod tests {
         let mut conn = Conn::new(io, 64 * 1024);
         conn.inbox = Inbox::holding(sent.as_bytes());
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
-        assert!(!scanned.hypers, "{sent:?}");
         let bytes = conn.inbox.take(scanned.len);
         let mut said = None;
         let made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said, &mut conn.switch).unwrap();

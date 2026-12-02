@@ -920,23 +920,31 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
     // hyper keeps an upgrade ready from a `CONNECT` of any version, or an HTTP/1.1 request with
     // an `Upgrade` line whatever it says (`role.rs`, `Server::parse`), until one is taken.
     let mut offered = false;
+    let mut previous_http10 = false;
     let rest = after_requests(sent, answers(prior).len(), |req| {
+        previous_http10 = req.version == Some(0);
         offered |= req.method == Some("CONNECT")
             || (req.version == Some(1) && req.headers.iter().any(|line| line.name.eq_ignore_ascii_case("upgrade")));
     })?;
     let theirs = hyper_sent.strip_prefix(prior)?;
-    const REFUSED: &[u8] = b"\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
-    const BAD: &[u8] = b"HTTP/1.1 400 Bad Request";
-    const LONG: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large";
-    let parser_refusal = |status: &[u8]| last.strip_prefix(status) == Some(REFUSED);
-    if offered && [BAD, b"HTTP/1.1 414 URI Too Long", LONG].into_iter().any(parser_refusal) {
+    // Read the exact refusal shape from the last parsed request, not either server's output
+    // or the version on the head rejected by the parser.
+    let (version, end): (&[u8], &[u8]) = if previous_http10 {
+        (b"HTTP/1.0 ", b"\r\ncontent-length: 0\r\ndate: -\r\n\r\n")
+    } else {
+        (b"HTTP/1.1 ", b"\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n")
+    };
+    const BAD: &[u8] = b"400 Bad Request";
+    const LONG: &[u8] = b"431 Request Header Fields Too Large";
+    let parser_refusal = |status: &[u8]| last.strip_prefix(version).and_then(|line| line.strip_prefix(status)) == Some(end);
+    if offered && [BAD, b"414 URI Too Long", LONG].into_iter().any(parser_refusal) {
         let prefix = refusal_prefix(theirs)?;
         if prefix.len() < last.len() && last.starts_with(&prefix) {
-            return Some(SwitchDifference::RefusalCut { has_status: prefix.len() >= b"HTTP/1.1 400".len() });
+            return Some(SwitchDifference::RefusalCut { has_status: prefix.len() >= version.len() + 3 });
         }
         // A cut of the first class's other refusal: hyper's 400 where own's is 431, or 431 where
         // 400. Only a replay can list it ([`SwitchDifference::listed`]).
-        let other = [[BAD, REFUSED].concat(), [LONG, REFUSED].concat()].into_iter().find(|other| other != last);
+        let other = [[version, BAD, end].concat(), [version, LONG, end].concat()].into_iter().find(|other| other != last);
         if (parser_refusal(BAD) || parser_refusal(LONG))
             && other.is_some_and(|other| prefix.len() < other.len() && other.starts_with(&prefix))
         {
@@ -1034,6 +1042,20 @@ fn bases() -> Vec<Vec<u8>> {
         format!("{get}GET /json HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"),
         "HEAD /stream HTTP/1.1\r\nhost: localhost\r\n\r\n".to_owned(),
         "GET /seen?a=1 HTTP/1.0\r\nconnection: keep-alive\r\n\r\n".to_owned(),
+        format!("GET /seen HTTP/1.0\r\nConnection: anything\r\nconnection: KeEp-AlIvE, keep-alive\r\n\r\n{get}"),
+        format!("GET / HTTP/1.0\r\nconnection: x-keep-alive-y\r\n\r\n{get}"),
+        format!("GET / HTTP/1.0\r\nconnection: close, KEEP-ALIVE\r\n\r\n{get}"),
+        format!("GET / HTTP/1.0\r\nconnection: KEEP-ALIVE, close\r\n\r\n{get}"),
+        format!("GET / HTTP/1.0\r\nconnection: close\r\nconnection: keep-alive\r\n\r\n{get}"),
+        format!("GET / HTTP/1.0\r\nconnection: keep-alive\r\nconnection: close\r\n\r\n{get}"),
+        format!("{get}GET /empty HTTP/1.0\r\nconnection: keep-alive\r\n\r\nGET /none HTTP/1.0\r\n\r\n"),
+        format!("HEAD /stream HTTP/1.0\r\nconnection: keep-alive\r\n\r\n{get}"),
+        format!("GET /stream HTTP/1.0\r\nconnection: keep-alive\r\n\r\n{get}"),
+        format!("GET /close HTTP/1.0\r\nconnection: keep-alive\r\n\r\n{get}"),
+        format!("GET / HTTP/1.0\r\nconnection: keep-alive\r\nhost: other.example\r\n\r\n{get}"),
+        format!("POST /seen HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 5\r\nExpect: 100-Continue\r\n\r\nhello{get}"),
+        format!("POST /read HTTP/1.0\r\ntransfer-encoding: chunked\r\n\r\n{get}"),
+        format!("GET / HTTP/1.0\r\nconnection: keep-alive, upgrade\r\nUpgrade: echo\r\n\r\n{get}"),
         format!("{get}POST /read HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\n\r\nhello{get}"),
         format!("{get}POST /seen HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n{get}"),
         format!("{get}POST /read HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\nexpect: 100-continue\r\n\r\nhello"),
@@ -2059,9 +2081,9 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // CONNECT; then the refusals and the limit refusals held by a replay. Account:
         // docs/design.md#choice-own-http1.
         let (features, expected) = if cfg!(feature = "compress") {
-            ("with `compress` (as `--all-features` builds it, and CI)", (254_436, 738, [229, 8, 58, 327, 116], 34, 1))
+            ("with `compress` (as `--all-features` builds it, and CI)", (257_077, 741, [230, 8, 59, 324, 120], 33, 1))
         } else {
-            ("without `compress` (as the default features build it)", (254_473, 701, [229, 8, 58, 290, 116], 41, 1))
+            ("without `compress` (as the default features build it)", (257_113, 705, [230, 8, 59, 288, 120], 40, 1))
         };
         let limit_or_grammar = all.listed - all.bare_lfs - all.both_framings - all.unused_upgrades - all.connects;
         let classes = [limit_or_grammar, all.bare_lfs, all.both_framings, all.unused_upgrades, all.connects];
@@ -2330,6 +2352,26 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert_eq!(switch_difference(offer.as_bytes(), &whole, &short), None);
     // A refused `CONNECT` leaves hyper an upgrade ready as well.
     assert_eq!(switch_difference(connect.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
+    let connect10 = "CONNECT localhost:443 HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
+    let bad = "GET / HTTP/1.2\r\n\r\n";
+    let sent = format!("{connect10}{bad}");
+    let prior10 = "HTTP/1.0 404 Not Found\r\nconnection: keep-alive\r\ncontent-length: 0\r\n\r\n";
+    let refused10 = "HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
+    let whole10 = outcome(&format!("{prior10}{refused10}"));
+    let cut10 = outcome(&format!("{prior10}HTTP/1.0 400 Bad Request\r\nconten"));
+    assert_eq!(switch_difference(sent.as_bytes(), &cut10, &whole10), Some(UNUSED_UPGRADE));
+    let short10 = outcome(&format!("{prior10}HTTP/1.0 40"));
+    assert_eq!(switch_difference(sent.as_bytes(), &short10, &whole10), None);
+    let replay = self::switch_difference(sent.as_bytes(), &short10, &whole10).unwrap();
+    assert_eq!(replay.listed(&short10, Some(&whole10), &whole10, false), Some(UNUSED_UPGRADE));
+    let wrong_version = outcome(&format!("{prior10}{refused}"));
+    let cut11 = outcome(&format!("{prior10}HTTP/1.1 400 Bad Request\r\nconnection:"));
+    assert_eq!(switch_difference(sent.as_bytes(), &cut11, &wrong_version), None);
+    let get10 = "GET / HTTP/1.0\r\nconnection: keep-alive, upgrade\r\nupgrade: echo\r\n\r\n";
+    assert_eq!(switch_difference(format!("{get10}{bad}").as_bytes(), &cut10, &whole10), None);
+    let extra =
+        outcome(&format!("{prior10}{}", refused10.replace("\r\ncontent-length:", "\r\nconnection: close\r\ncontent-length:")));
+    assert_eq!(switch_difference(sent.as_bytes(), &cut10, &extra), None);
     // The cut can come in the answer to the last request, behind the same answers.
     let to_last =
         |after: &str, closed: bool| Outcome { before: prior.into(), closed: false, after: after.into(), closed_after: closed };
@@ -2381,6 +2423,38 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     let last = |after: &str| Outcome { before: Sent::default(), closed: false, after: after.into(), closed_after: true };
     assert_eq!(switch_difference(connect.as_bytes(), &last(tunnel), &last(refusal)), Some(CONNECT_REFUSED));
     assert_eq!(switch_difference(get.as_bytes(), &last(tunnel), &last(refusal)), None);
+}
+
+/// Stream 54149 reduced to its kept CONNECT and the malformed head. A narrow pipe can cut
+/// hyper's refusal without changing the agreed refusal version or any preceding answer.
+#[tokio::test(start_paused = true)]
+async fn an_http_1_0_refusal_after_connect_is_whole_on_the_own_connection() {
+    let sent = b"CONNECT localhost:443 HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\nGET / HTTP/1.2\r\n\r\n";
+    let (hyper, own) = (serve(false, 700), serve(true, 700));
+    let refused = b"HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
+    let mut cut = None;
+    for pipe in std::iter::once(512).chain(64..1200) {
+        let stream = Stream { index: 0, writes: vec![sent.to_vec()], closes: false, pipe };
+        let (theirs, ours) = (exchange(&hyper, &stream).await, exchange(&own, &stream).await);
+        let wire = ours.wire();
+        let (prior, last) = final_head(&wire).unwrap();
+        assert!(prior.starts_with(b"HTTP/1.0 404 ") && last == refused, "{ours:?}");
+        assert!(ours.closed && theirs.closed, "pipe {pipe}: {theirs:?}\n{ours:?}");
+        if theirs != ours {
+            let other = theirs.wire();
+            let tail = other.strip_prefix(prior).expect("each preceding answer agrees");
+            let tail = refusal_prefix(tail).expect("a cut Date still has the shape of a Date");
+            assert!(refused.starts_with(&tail) && tail.len() < refused.len(), "{theirs:?}");
+            if tail.starts_with(b"HTTP/1.0 400") {
+                let candidate = switch_difference(sent, &theirs, &ours).expect("the agreed version determines the refusal");
+                assert_eq!(candidate.listed(&theirs, None, &ours, false), Some(UNUSED_UPGRADE));
+                cut = Some((pipe, tail.len()));
+                break;
+            }
+        }
+    }
+    let (pipe, bytes) = cut.expect("hyper cuts this refusal on at least one size of pipe");
+    println!("HTTP/1.0 refusal: hyper wrote a {bytes}-byte prefix on a {pipe}-byte pipe; own sent the whole head");
 }
 
 /// The judge fails what the gate says it fails: a difference is never taken for none, and a

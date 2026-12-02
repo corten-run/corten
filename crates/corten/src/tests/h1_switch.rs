@@ -447,7 +447,7 @@ async fn a_middleware_replaced_switch_stays_http_without_starting_work() {
 
 #[tokio::test]
 async fn a_switch_can_be_converted_on_a_thread_without_a_runtime() {
-    for (own, handed) in [(false, false), (true, false), (true, true)] {
+    for (own, kept_http10) in [(false, false), (true, false), (true, true)] {
         let route = get(|upgrade: Upgrade| async move {
             let answer = upgrade.switch(HeaderMap::new(), |mut stream, _| async move {
                 stream.write_all(b"switched").await.unwrap();
@@ -456,7 +456,7 @@ async fn a_switch_can_be_converted_on_a_thread_without_a_runtime() {
         });
         let server = Server::start(routes(Table::new().route("/switch", route)), own, None);
         let mut client = server.client();
-        if handed {
+        if kept_http10 {
             client.write_all(b"GET /sentinel HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n").await.unwrap();
             assert!(head(&mut client).await.starts_with("HTTP/1.0 200 "));
             let mut body = [0; b"sentinel answer".len()];
@@ -465,7 +465,7 @@ async fn a_switch_can_be_converted_on_a_thread_without_a_runtime() {
         }
         client.write_all(ask("/switch", "echo", "").as_bytes()).await.unwrap();
         let answer = head(&mut client).await;
-        assert!(switching_to(&answer, "echo"), "own={own}, handed={handed}: {answer}");
+        assert!(switching_to(&answer, "echo"), "own={own}, kept_http10={kept_http10}: {answer}");
         assert_eq!(tail(&mut client).await, b"switched");
         server.stop().await;
     }
@@ -1423,13 +1423,12 @@ async fn connect_target_forms_with_and_without_a_body() {
     }
 }
 
-/// Until the HTTP/1.0 keep-alive handoff is removed, a later CONNECT is hyper's even with the
-/// own connection enabled. The route returns a success but does not relay to another endpoint.
+/// A kept HTTP/1.0 request does not change which server handles a later CONNECT.
 #[tokio::test]
-async fn connect_after_http10_keep_alive_is_hypers_until_the_handoff_is_removed() {
+async fn connect_after_http10_keep_alive_stays_on_the_selected_connection() {
     for own in [false, true] {
-        let tunnel = crate::router::any(|req: Request<Body>| async move {
-            assert!(req.extensions().get::<hyper::upgrade::OnUpgrade>().is_some());
+        let tunnel = crate::router::any(move |req: Request<Body>| async move {
+            assert_eq!(req.extensions().get::<hyper::upgrade::OnUpgrade>().is_some(), !own);
             StatusCode::CREATED
         });
         let server = Server::start(routes(Table::new().route("/tunnel", tunnel)), own, None);
@@ -1441,8 +1440,13 @@ async fn connect_after_http10_keep_alive_is_hypers_until_the_handoff_is_removed(
         assert_eq!(&body, b"sentinel answer");
         client.write_all(b"CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
         let answer = head(&mut client).await;
-        assert!(answer.starts_with("HTTP/1.1 201 "), "own={own}: {answer}");
-        assert!(!answer.contains("content-length:") && !answer.contains("transfer-encoding:"));
+        if own {
+            assert!(answer.starts_with("HTTP/1.1 501 "), "{answer}");
+            assert!(answer.contains("content-length: 0\r\n") && answer.contains("connection: close\r\n"), "{answer}");
+        } else {
+            assert!(answer.starts_with("HTTP/1.1 201 "), "{answer}");
+            assert!(!answer.contains("content-length:") && !answer.contains("transfer-encoding:"), "{answer}");
+        }
         assert!(tail(&mut client).await.is_empty());
         server.stop().await;
     }
@@ -1531,6 +1535,36 @@ async fn access_logging_counts_the_final_status_once() {
         let field = format!("path=\"{path}\"");
         let line = log.lines().find(|line| line.contains(&field)).unwrap_or_else(|| panic!("no {field} in {log}"));
         assert!(line.contains(&format!("status={status} bytes=0")), "{line}");
+    }
+}
+
+#[cfg(feature = "log")]
+#[tokio::test]
+async fn access_logging_counts_an_http_1_0_101_with_a_foreign_marker_as_a_500() {
+    let markers = kept_markers().await;
+    let lines = Lines(Arc::new(Mutex::new(Vec::new())));
+    let _logging = log_to(&lines);
+    for (from_own, marker) in markers {
+        let route = get(move || {
+            let marker = marker.clone();
+            async move {
+                let mut response = StatusCode::SWITCHING_PROTOCOLS.into_response();
+                *response.extensions_mut() = marker;
+                response
+            }
+        });
+        let server = Server::start(routes(Table::new().route("/bare", route)).access_log(true), true, None);
+        let mut client = server.client();
+        let request = b"GET /bare HTTP/1.0\r\nHost: localhost\r\nConnection: upgrade, keep-alive\r\nUpgrade: echo\r\n\r\n";
+        client.write_all(request).await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.0 500 ") && answer.contains("content-length: 0\r\n"), "{answer}");
+        assert!(tail(&mut client).await.is_empty());
+        server.stop().await;
+        let log = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
+        let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
+        assert_eq!(events.len(), 1, "marker from own={from_own}: {log}");
+        assert!(events[0].contains("path=\"/bare\"") && events[0].contains("status=500 bytes=0"), "{log}");
     }
 }
 
@@ -2007,10 +2041,10 @@ async fn the_final_101s_connection_options_in_each_spelling_and_list() {
     }
 }
 
-/// On a connection handed to hyper after an HTTP/1.0 keep-alive request, a helper's 101 a layer
-/// made invalid is an empty 500 that closes the connection, and starts nothing.
+/// A later HTTP/1.1 request on the own connection still gets an empty 500 for a helper's
+/// 101 a layer made invalid, after a kept HTTP/1.0 request. No switched work starts.
 #[tokio::test]
-async fn an_invalid_101_after_the_handoff_to_hyper_is_a_500_that_closes() {
+async fn an_invalid_101_after_kept_http_1_0_is_a_500_that_closes() {
     let (started, mut runs) = mpsc::unbounded_channel();
     let route = get(move |upgrade: Upgrade| {
         let started = started.clone();
@@ -2036,12 +2070,11 @@ async fn an_invalid_101_after_the_handoff_to_hyper_is_a_500_that_closes() {
     assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None);
 }
 
-/// Exactly one access event for a switched request on each of hyper's entry points: a server
-/// without the own connection, with connection data and without, and a connection the own
-/// connection handed to hyper after an HTTP/1.0 keep-alive request.
+/// Exactly one access event for a switch on either connection, with connection data and
+/// without. On the own connection, a kept HTTP/1.0 request comes before the HTTP/1.1 switch.
 #[cfg(feature = "log")]
 #[tokio::test]
-async fn access_logging_counts_a_switch_once_on_hypers_entry_points() {
+async fn access_logging_counts_a_switch_once_on_each_connection() {
     let lines = Lines(Arc::new(Mutex::new(Vec::new())));
     let _logging = log_to(&lines);
     let (mut expected, mut switches) = (0, 0);
@@ -2229,6 +2262,16 @@ async fn a_request_layer_that_removes_the_upgrade_option_leaves_no_switch_to_tak
 /// Then they come in order, then its 101, and its work starts behind that.
 #[tokio::test(start_paused = true)]
 async fn a_switch_as_request_seventeen_waits_for_the_blocked_flush_of_sixteen_answers() {
+    switch_after_sixteen_answers(false).await;
+}
+
+// Include kept HTTP/1.0 answers in the same count, with a 1.0 reply immediately before the 101.
+#[tokio::test(start_paused = true)]
+async fn a_switch_as_request_seventeen_waits_for_mixed_version_answers() {
+    switch_after_sixteen_answers(true).await;
+}
+
+async fn switch_after_sixteen_answers(mixed: bool) {
     use crate::h1::PARSED;
     use std::sync::atomic::AtomicUsize;
     let flush = Arc::new(Flush::default());
@@ -2263,7 +2306,16 @@ async fn a_switch_as_request_seventeen_waits_for_the_blocked_flush_of_sixteen_an
     let table = Table::new().route("/count", count).route("/switch", switch);
     let server = Server::start(routes(table), true, Some(flush.clone()));
     let mut client = server.client();
-    let sent = "GET /count HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(16) + &ask("/switch", "echo", "");
+    let is_http10 = |index| mixed && index % 2 == 1;
+    let mut sent = String::new();
+    for index in 0..16 {
+        sent.push_str(if is_http10(index) {
+            "GET /count HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
+        } else {
+            "GET /count HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        });
+    }
+    sent.push_str(&ask("/switch", "echo", ""));
     client.write_all(sent.as_bytes()).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     let state = || (PARSED.get(), handled.load(SeqCst), asked.load(SeqCst));
@@ -2273,7 +2325,11 @@ async fn a_switch_as_request_seventeen_waits_for_the_blocked_flush_of_sixteen_an
     flush.set(0);
     for index in 0..16 {
         let answer = head(&mut client).await;
-        assert!(answer.starts_with("HTTP/1.1 200 "), "answer {index}: {answer}");
+        let status = if is_http10(index) { "HTTP/1.0 200 " } else { "HTTP/1.1 200 " };
+        assert!(answer.starts_with(status), "answer {index}: {answer}");
+        if is_http10(index) {
+            assert!(answer.contains("\r\nconnection: keep-alive\r\n"), "answer {index}: {answer}");
+        }
         let mut body = [0; 2];
         tokio::time::timeout(WAIT, client.read_exact(&mut body)).await.unwrap().unwrap();
         assert_eq!(body, format!("{index:02}").as_bytes(), "the answers come in order");
