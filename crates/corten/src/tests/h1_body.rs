@@ -60,7 +60,10 @@ async fn framing(req: Request<Body>) -> (StatusCode, String) {
     };
     let (read, failed) = frames(body, false).await;
     let status = if failed { StatusCode::BAD_REQUEST } else { StatusCode::OK };
-    (status, format!("cl={:?} te={:?} {read} ct={:?}", values("content-length"), values("transfer-encoding"), values("content-type")))
+    (
+        status,
+        format!("cl={:?} te={:?} {read} ct={:?}", values("content-length"), values("transfer-encoding"), values("content-type")),
+    )
 }
 
 async fn hints(req: Request<Body>) -> String {
