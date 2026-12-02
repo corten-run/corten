@@ -68,41 +68,37 @@ export async function waitForSemanticChange(page, before, transitions = [], dead
   throw new Error(`Native semantic DOM change not observed within ${settings.actionTimeoutMs} ms`);
 }
 
-async function astroRead(read, deadline, error, discard) {
+async function readAstroRoute(page, deadline, error) {
   if (performance.now() >= deadline) throw error;
-  let timer, expired = false;
+  let timer;
   try {
-    return await Promise.race([
+    const sample = await Promise.race([
       new Promise((_, reject) => {
-        timer = setTimeout(() => { expired = true; reject(error); }, Math.ceil(deadline - performance.now()));
+        timer = setTimeout(() => reject(error), Math.ceil(deadline - performance.now()));
       }),
-      read().then((value) => {
-        if (!expired && performance.now() < deadline) return value;
-        discard?.(value);
-        throw error;
-      }),
+      page.evaluate(() => globalThis.__fullstackBrowserAudit?.astroRoute()),
     ]);
+    if (performance.now() >= deadline) throw error;
+    if (!sample?.realm) throw new Error("Document-start resource instrumentation absent");
+    return sample;
   } finally { clearTimeout(timer); }
 }
 
-const releaseAstroHandle = (handle) => { void handle.dispose().catch(() => {}); };
-const astroBeforeTimeout = () => new Error("Astro route announcement not observed before the action deadline");
-
 export function readAstroAnnouncement(page, deadline) {
-  return astroRead(() => page.evaluateHandle(() => document.querySelector(".astro-route-announcer[aria-live=assertive]")),
-    deadline, astroBeforeTimeout(), releaseAstroHandle);
+  return readAstroRoute(page, deadline, new Error("Astro route announcement not observed before the action deadline"));
 }
 
-export async function waitForAstroRoute(page, priorAnnouncer, deadline) {
+export async function waitForAstroRoute(page, prior, deadline) {
   const timeout = new Error("Astro route announcement and transition did not settle within the action deadline");
   while (performance.now() < deadline) {
-    const settled = await astroRead(() => page.evaluate((prior) => {
-      const announcer = document.querySelector(".astro-route-announcer[aria-live=assertive]"), root = document.documentElement;
-      return Boolean(announcer && announcer !== prior && announcer.textContent.trim()
-        && CSS.supports("selector(:active-view-transition)") && !root.matches(":active-view-transition")
-        && !root.hasAttribute("data-astro-transition") && !root.hasAttribute("data-astro-transition-fallback"));
-    }, priorAnnouncer), deadline, timeout);
-    if (settled && performance.now() < deadline) return;
+    try {
+      const sample = await readAstroRoute(page, deadline, timeout);
+      // A replacement uses the existing strict document-retirement checks.
+      if (sample.realm !== prior.realm || sample.settled && sample.announcement !== prior.announcement) return;
+    } catch (error) {
+      if (!/Execution context was destroyed|Cannot find context with specified id/.test(error.message)) throw error;
+      // Context loss alone proves nothing. Read the new realm within the same deadline.
+    }
     const remaining = deadline - performance.now();
     if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(25, remaining)));
   }
@@ -139,23 +135,29 @@ export async function readStore(base, specification, request, observation = null
     return { ...observed, outcome: "read" };
   } catch (e) { e.readback = { ...observed, reason: e.message }; throw e; }
 }
-export async function dispatch(page, step) {
+export async function dispatch(page, step, deadline) {
+  const options = () => {
+    if (deadline === undefined) return undefined;
+    const timeout = deadline - performance.now();
+    if (timeout <= 0) throw new Error("Native action not dispatched before the action deadline");
+    return { timeout };
+  };
   if (["initial", "reset", "missing", "return"].includes(step.kind)) return page.goto(new URL(step.path, page.url()).href, { waitUntil: "load" });
-  if (step.kind === "navigate") return page.locator(`.marketplace__contents a[href="${step.path}"]`).first().click();
-  if (step.kind === "show-all") return page.locator(".marketplace__more").click();
+  if (step.kind === "navigate") return page.locator(`.marketplace__contents a[href="${step.path}"]`).first().click(options());
+  if (step.kind === "show-all") return page.locator(".marketplace__more").click(options());
   if (["filter", "sort"].includes(step.kind)) {
     const form = page.locator(".marketplace__listings form");
-    await form.locator('[name="seller"]').fill(step.query.seller);
-    await form.locator('[name="sort"]').selectOption(step.query.sort ?? "asc");
-    return form.locator('[type="submit"]').click();
+    await form.locator('[name="seller"]').fill(step.query.seller, options());
+    await form.locator('[name="sort"]').selectOption(step.query.sort ?? "asc", options());
+    return form.locator('[type="submit"]').click(options());
   }
   const form = page.locator(".marketplace__alert form");
-  await form.locator('[name="email"]').fill(step.input.email);
-  await form.locator('[name="target_price"]').fill(step.input.target_price);
+  await form.locator('[name="email"]').fill(step.input.email, options());
+  await form.locator('[name="target_price"]').fill(step.input.target_price, options());
   // Only bypass HTML validation for the server-invalid test. Native submit,
   // CSRF/session controls and framework enhancement are otherwise untouched.
-  if (step.kind === "invalid-email") await form.evaluate((f) => { f.noValidate = true; });
-  return form.locator('[type="submit"]').click();
+  if (step.kind === "invalid-email") await form.evaluate((f) => { f.noValidate = true; }, undefined, options());
+  return form.locator('[type="submit"]').click(options());
 }
 
 export async function runJourney({ browser, app, base, profile, records, readback, counters, bindingArtifact = null, observation = null }) {
@@ -239,11 +241,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       };
       let astroBefore;
       try {
-        if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind)) {
+        if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind))
           astroBefore = await readAstroAnnouncement(page, deadline);
-          if (performance.now() >= deadline) throw astroBeforeTimeout();
-        }
-        const response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" }) : await dispatch(page, step);
+        const response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
+          : await dispatch(page, step, astroBefore ? deadline : undefined);
         if (response?.status) row.navigationResponse = { status: response.status(), path: new URL(response.url()).pathname };
         row.timing.dispatchMs = performance.now() - at;
         if (step.kind !== "initial") await waitForSemanticChange(page, before, row.observerTransitions, deadline);
@@ -252,10 +253,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         await page.evaluate(() => globalThis.navigation?.transition?.finished);
         await page.waitForLoadState("networkidle");
         await network.settle(offset, deadline, Boolean(step.input));
-        if (astroBefore) {
-          const realm = await astroRead(() => resources.readRealm(), deadline, new Error("Astro realm not observed within the action deadline"));
-          if (realm === previousResources?.realm) await waitForAstroRoute(page, astroBefore, deadline);
-        }
+        if (astroBefore) await waitForAstroRoute(page, astroBefore, deadline);
         if (profile.js) await observedFrame(page, deadline);
         await network.settle(offset, deadline, Boolean(step.input));
         row.timing.settledObservedMs = performance.now() - at;
@@ -292,8 +290,6 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           row.failurePage = observation ? { captureFailure: "native-dom-extraction-unavailable" }
             : { native: sanitizeNative(await page.evaluate(nativeDOM)), text: (await page.locator("body").innerText()).slice(0, 4096) };
         } catch (error) { row.failurePage = { error: error.message }; }
-      } finally {
-        if (astroBefore) releaseAstroHandle(astroBefore);
       }
       if (observation && (row.dom?.extractionComplete !== true || row.document && row.document.extractionComplete !== true))
         evidence.gaps.push(`${step.id}: typed native DOM extraction incomplete`);

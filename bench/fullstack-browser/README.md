@@ -555,8 +555,9 @@ Unrecognized markers stay explicitly unverified.
 On Astro's JavaScript-enabled same-document actions, the settled sample waits for the
 new route announcer to contain text and the native view transition to end, within the
 existing action deadline. The visible-change timestamp is taken before this wait.
-The prior announcement must be read before that deadline or the action is not sent.
-Checking whether the document changed does not take a resource-ownership sample.
+The prior announcement and action dispatch share that deadline. Each poll reads
+the realm and announcement together without retaining the old node or taking a
+resource-ownership sample.
 No-JavaScript and document replacements keep their existing checks. This changes
 when the stable DOM is read, not request attribution, DOM mutation refusal or cleanup.
 
