@@ -13963,9 +13963,9 @@ rules something out.
     and the pipe, release builds with LTO off in a container held to four CPUs: the long gate
     with all features (733 listed) and with the default ones (698), each passing its pin, the
     changed streams under both generators with the trace in both builds, and the gate at the
-    nine more seeds with all features and with the default ones, none failing; on the tree of
-    `814b9545da`, the long gate with each feature set's binary in containers held to two and to
-    eight CPUs, the same totals as on four;
+    nine more seeds with all features and with the default ones, none failing;
+    2026-12-02, on the tree of `814b9545da`, the long gate with each feature set's release
+    binary in containers held to two and to eight CPUs, the same totals as on four;
     2026-12-02, the HttpArena resilience profile (`MDA2AV/HttpArena@42feb9fe37`)
     on `4614847263` with the switch on and off, a two-CPU, 4 GiB server container with
     jemalloc on a dedicated 16-CPU Debian 13 host (kernel 6.12.117), each image's connection
