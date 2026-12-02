@@ -22,7 +22,11 @@ keeping or changing the cadence. No schedule is in effect until approved.
 2. Require passing [checks](CONTRIBUTING.md#checks), [independent review](CONTRIBUTING.md#review)
    and [performance evidence](CONTRIBUTING.md#pull-requests) where a change affects rendering,
    the runtime or the request path. Apply these to the changes being shipped, not only the
-   version bump. Take
+   version bump. A necessary correctness, security, privacy or reliability fix can ship with an
+   [accepted performance cost](CONTRIBUTING.md#accepting-a-correctness-cost). Record the decision
+   for the candidate and link the recovery issue in the release-preparation pull request. This
+   does not waive review, required checks, candidate-versus-tag evidence below, publication
+   approval or any applicable P0/P1 defect. Take
    [`bench/request-cost`](bench/request-cost/README.md)'s counts of the candidate and of the
    last release's tag and record both in the release-preparation pull request, or that its
    probe does not build against that tag, unless

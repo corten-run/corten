@@ -10300,13 +10300,14 @@ rules something out.
     [design Choice 72](#choice-placement-runs) gives against gating a release: it reads every
     change since that release together and cannot attribute a cost to one.
 
-    There is one narrower decision within the measured way. A maintainer may accept a
-    measured cost on an exceptional path to restore correct or private behavior under
-    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests). A correct refusal need not
-    be as cheap as an incorrect one. The affected-path comparison shows what correctness
-    costs in the units actually read; the ordinary control and independent review check
-    that unrelated requests do not pay for it. Neither establishes a cycle bound. This
-    is a judgment about an acceptable cost, not a new performance threshold.
+    The performance verdict and the decision to ship a necessary fix answer different
+    questions. Under the [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost),
+    a maintainer can accept a cost on an exceptional or ordinary path rather than keep
+    incorrect or unsafe behavior. Affected and unaffected comparisons show where the work
+    changed in the units actually read; neither an instruction count nor a decision establishes
+    a cycle bound. Independent review, an exact-head decision and a linked recovery issue
+    keep the tradeoff visible. This follows the README's ordering of values; it is not a new
+    performance threshold.
 
     The budget is +0.5% of base's instructions in a case, about 95 on `get`. It is a proposal,
     not a measured threshold. It is well over the 4-instruction spread measured for
@@ -10766,8 +10767,9 @@ rules something out.
     fast: a claim has the number that can see it behind it, instructions where a count sees
     the change and cycles where only cycles do, README Values).
 
-    Revisit when: a fix accepted on exceptional-path evidence is later shown to regress
-    ordinary requests; the kit's counts of a release's candidate against the last release's tag,
+    Revisit when: a fix accepted with a performance cost is later shown to regress paths not
+    identified in its review or to cost materially more than the decision allowed for;
+    the kit's counts of a release's candidate against the last release's tag,
     which [RELEASING.md](../RELEASING.md#readiness-checkpoints) has a release take, are over 2%
     more in a case (four budgets, a proposal as the budget is) at a release after the first to
     record them, whose count is the baseline, the changes before it not having been counted,
