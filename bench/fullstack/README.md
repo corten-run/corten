@@ -2809,7 +2809,57 @@ The output retains individual host-clock samples and the checkout and browser id
 Each sample includes the file write, development rebuild and browser observation. It includes
 Playwright polling and is not a timestamp from the first painted frame. Save any output outside
 Git with the host and toolchain details; do not put these diagnostic samples in a production ranking.
-There is no cross-framework save-to-reload result yet.
+
+### Paired save to visible reload
+
+This separate diagnostic compares one warm development edit in Corten Card Market and Next.js.
+Configure both English home pages at `/` to use the same committed item fixture. Both temporarily
+change the visible “Popular items” heading, not the page title or data. One untimed save per app
+checks that development updates reach the open tab and makes the heading a literal on both sides.
+Subsequent saves change that same literal and alternate which app goes first, with the same
+number of samples per app. Before and after sampling, the probe checks all rendered item links and titles
+against the committed fixture. That checks the visible shelf, not which file either server opened.
+
+Use a clean, disposable linked worktree, free loopback ports, and the repository's Node
+version. Install the locked root dependencies and Playwright Chromium. From the checkout root:
+
+```sh
+fixture="$PWD/examples/card-market/fixtures/smoke.json"
+cargo build --locked -p corten-cli -p card-market
+npm ci --prefix bench/fullstack/apps/nextjs
+```
+
+Then start the two native dev servers in separate terminals in that checkout (define `fixture`
+in each shell as above). Dependency downloads and initial builds are outside the observation;
+keep the same Cargo and Next.js caches throughout and use no external item API.
+
+```sh
+(cd examples/card-market && ITEM_SOURCE=fixture FIXTURE_PATH="$fixture" HOST=127.0.0.1 CARGO_NET_OFFLINE=true ../../target/debug/corten dev --port 18483)
+(cd bench/fullstack/apps/nextjs && ITEM_SOURCE=fixture FIXTURE_PATH="$fixture" NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 18484)
+```
+
+Once both are listening, from the checkout root:
+
+```sh
+node bench/fullstack/paired-reload.mjs 18483 18484 4
+```
+
+Chromium keeps a separate context per app, blocks service workers and off-origin HTTP requests,
+and disables the HTTP cache through request interception. Local dev SSE and WebSocket are
+allowed. The saved samples include the write, native development rebuild/update, and Playwright
+visibility polling. They are not first-paint timestamps, production timings, or measurements of
+equal build work. The receipt records the checkout, declared fixture digest and observed shelf, lock digests, effective Next
+TypeScript config digest, browser, Node, host platform, sampling order and raw samples. Record the
+actual dev commands, toolchain versions, host and cache conditions beside it. This command does not
+publish a baseline.
+
+No other editor or build should write in the worktree. The probe restores both originals after
+success or handled failure when it still owns their bytes, and emits no receipt if either restore
+fails. Stop the two dev servers afterward. On abrupt termination check both source paths and
+`.paired-reload` before reusing the checkout; the lock and source safety limits above apply here
+too. Next dev can rewrite its TypeScript config on startup and generate local files. Do not commit
+those writes; discard the disposable checkout afterward. Keep receipts outside Git. The paired
+probe is not scheduled by any official workload or included in a production ranking.
 
 ## What the repository keeps
 

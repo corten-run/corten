@@ -132,6 +132,12 @@ export const retainedFamilies = freeze([
   { id: "distributed-failover", entry: "examples/listings-feed/bench/failover.mjs", scope: "corten-only" },
 ]);
 
+// Separate from retainedFamilies (including its historical wording), which is
+// serialized verbatim into official workload plans and receipts.
+export const standaloneDiagnostics = freeze([
+  { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },
+]);
+
 export function validateInventory() {
   const allowed = new Set([...Object.keys(allApps), ...Object.keys(catalogPeers), ...Object.keys(jsonPeers), "react", "vue", "solid", "svelte", "remix"]);
   for (const name of groupNames) {
