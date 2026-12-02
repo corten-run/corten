@@ -2000,8 +2000,8 @@ fn host_lines(headers: &HeaderMap) -> (Option<&HeaderValue>, bool) {
 /// target, two things are refused with a `400`, which the same section lets a server answer an
 /// invalid request-line with: a byte outside ASCII, which no URI holds (RFC 3986 2; a client
 /// sends it percent-encoded), and `*` with a method other than `OPTIONS`, the one it is for
-/// (3.2.4). A `CONNECT` to a host and port is answered `501` before either host is checked
-/// ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
+/// (3.2.4). A `CONNECT` to a host and port is answered `501` once both hosts are each one,
+/// whichever they name ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
 /// no hex) and a target that is a host alone with a method other than `CONNECT` (3.2.3) are
 /// answered as before. The `Host` is read once for these and for the names, so a request the
 /// app answers costs a look at whether any name has two lines, a look at whether its target is
@@ -2256,22 +2256,27 @@ fn unnamed(req: &Request) -> Asked {
 /// server should answer an invalid request-target with a `400` or a redirect, each less than
 /// 3.2 says of `Host`. The rest of the target is held to what an origin-form one is held to
 /// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel, which Corten does not
-/// make, and is answered so first ([`Asked::Tunnel`]): whose host it names, or whether its
-/// `Host` is one, does not change that no route can take it.
+/// make: once its `Host` and its target's host and port are each one (a `400` where either is
+/// not, as 3.2 has it of every request), it is answered so ([`Asked::Tunnel`]), whichever host it
+/// names, since no route can take it.
 #[cold]
 #[inline(never)]
 fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
-    if *req.method() == Method::CONNECT && req.uri().scheme().is_none() {
-        return Asked::Tunnel;
-    }
-    if let Some(asked) = unordinary(req) {
-        return asked;
+    let tunnel = *req.method() == Method::CONNECT && req.uri().scheme().is_none();
+    if !tunnel {
+        if let Some(asked) = unordinary(req) {
+            return asked;
+        }
     }
     let line = match host {
         Some(host) => named(host.as_bytes(), None),
         None => unnamed(req),
     };
     match line {
+        Asked::Here if tunnel => match named(target.as_bytes(), None) {
+            Asked::Here => Asked::Tunnel,
+            refused => refused,
+        },
         Asked::Here => named(target.as_bytes(), hosts),
         refused => refused,
     }
@@ -3391,9 +3396,13 @@ mod tests {
             assert_eq!(asked(policy, "POST", "*", &["localhost"]), Asked::Malformed);
             assert_eq!(asked(policy, "OPTIONS", "*", &["localhost"]), Asked::Here);
             assert_eq!(asked(policy, "OPTIONS", "*", &["localhost", "localhost"]), Asked::Malformed);
-            // A tunnel is refused before either host is read; a `CONNECT` to a path is not one.
+            // A tunnel is refused once its `Host` and its target are each a host and maybe a
+            // port, whichever host either names; a `CONNECT` to a path is not one.
             assert_eq!(asked(policy, "CONNECT", "other.example:443", &["other.example:443"]), Asked::Tunnel);
-            assert_eq!(asked(policy, "CONNECT", "localhost:443", &["a, b"]), Asked::Tunnel);
+            assert_eq!(asked(policy, "CONNECT", "localhost:443", &[]), Asked::Tunnel);
+            assert_eq!(asked(policy, "CONNECT", "localhost:443", &["a, b"]), Asked::Malformed);
+            assert_eq!(asked(policy, "CONNECT", "localhost:443", &["localhost/path"]), Asked::Malformed);
+            assert_eq!(asked(policy, "CONNECT", "localhost:abc", &["localhost"]), Asked::Malformed);
             assert_eq!(asked(policy, "CONNECT", "localhost:443", &["localhost", "localhost"]), Asked::Malformed);
             assert_eq!(asked(policy, "CONNECT", "/", &["localhost"]), Asked::Here);
             // The target's host is the one asked for; `Host` is only held to being one.
