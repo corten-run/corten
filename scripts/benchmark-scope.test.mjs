@@ -64,7 +64,15 @@ test("the ntex lock runs JSON checks without unrelated Catalog adapters", () => 
 test("Proa changes select the real hosted check-only runner, not unrelated Catalog or JSON jobs", () => {
   const folder = "bench/fullstack/apps/proa/";
   const gin = "bench/fullstack/apps/gin/go.sum";
-  assert.ok(workflow.jobs.parity.steps.some(({ run }) => run === 'node bench/catalog/run.mjs c1 --apps ${{ matrix.app }} --build --check-only'));
+  const steps = workflow.jobs.parity.steps;
+  const catalog = steps.find(({ run }) => run === 'node bench/catalog/run.mjs c1 --apps ${{ matrix.app }} --build --check-only');
+  assert.ok(catalog);
+  assert.equal(catalog.if, undefined, "both Proa and existing adapters run Catalog");
+  const marketplace = steps.find(({ id }) => id === "marketplace");
+  assert.match(marketplace?.run, /bench\/marketplace\/run\.mjs/);
+  for (const step of [marketplace, steps.find(({ run }) => run === "node bench/marketplace/fixtures.mjs")]) {
+    assert.equal(step?.if, "matrix.app != 'proa'", "only the Catalog-only row skips Marketplace");
+  }
   for (const file of ["Cargo.toml", "Cargo.lock", "Dockerfile", "src/main.rs"]) {
     const path = folder + file;
     assert.deepEqual(selectScope(allApps, [path]), { apps: ["proa"], json: false });
