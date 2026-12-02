@@ -722,7 +722,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if dropped > EMPTY_LINES {
             #[cfg(test)]
             EMPTIED.set(EMPTIED.get() + 1);
-            return Err(Refusal::Bad);
+            return Err(Refusal::EmptyLines);
         }
         let ended = self.partial != 0 && head::lines_end(self.tail, before, &bytes[..at], self.partial);
         self.tail = std::array::from_fn(|byte| match (dropped + byte).checked_sub(3) {
@@ -1611,9 +1611,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
 
     /// Answers a head that is refused, after the answers before it, and closes. A client that
     /// speaks HTTP/2 is not answered, as hyper does not answer it: what is unread, where hyper
-    /// looks, begins with what such a client opens its connection with.
+    /// looks, begins with what such a client opens its connection with; but more empty lines
+    /// than are taken before a head are answered their 400 whatever is behind them, and those
+    /// lines are not walked again to look ([`Refusal::EmptyLines`]).
     async fn refuse(&mut self, refusal: Refusal) {
-        if !head::speaks_h2(self.inbox.data()) {
+        if refusal == Refusal::EmptyLines || !head::speaks_h2(self.inbox.data()) {
             head::tick();
             self.lend();
             head::refuse(&mut self.out, refusal.status(), self.http11);

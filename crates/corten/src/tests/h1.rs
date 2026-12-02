@@ -1008,6 +1008,44 @@ async fn a_client_that_does_not_send_a_request_gets_no_answer() {
     }
 }
 
+/// An HTTP/2 preface behind as many empty lines as Corten's connection takes (32 bytes) gets no
+/// answer on either connection, sent at once or with the lines split over two reads; behind more,
+/// Corten's answers the cap's `400` whatever follows the lines, counted across reads too, where
+/// hyper's reads the lines on and closes without one.
+#[tokio::test]
+async fn an_http2_preface_behind_more_empty_lines_than_are_taken_gets_the_cap_s_400() {
+    const PREFACE: &str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    for own in BOTH {
+        let served = Served::start(App::new(routes()), own).await;
+        for (first, then, past_the_cap) in [
+            ("\n".repeat(32), String::new(), false),
+            ("\n".repeat(20), "\n".repeat(12), false),
+            ("\r\n".repeat(10), "\r\n".repeat(6), false),
+            ("\n".repeat(33), String::new(), true),
+            ("\n".repeat(20), "\n".repeat(13), true),
+            ("\r\n".repeat(10), "\r\n".repeat(7), true),
+        ] {
+            let mut client = TcpStream::connect(served.addr).await.unwrap();
+            client.write_all(first.as_bytes()).await.unwrap();
+            if !then.is_empty() {
+                // Read by the connection before the rest is sent.
+                client.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            client.write_all(format!("{then}{PREFACE}").as_bytes()).await.unwrap();
+            let (got, closed) = read(&mut client, SOON).await;
+            let lines = (first.len(), then.len());
+            assert!(closed, "own: {own}, {lines:?}: {got}");
+            if own && past_the_cap {
+                assert_eq!(statuses(&got), [400], "own, {lines:?}: {got}");
+            } else {
+                assert_eq!(got, "", "own: {own}, {lines:?}");
+            }
+        }
+        served.stop().await;
+    }
+}
+
 /// Requests sent in one write (pipelined) are each answered, whole and in the order they were
 /// sent, with the bytes hyper's connection answers them with: short answers, a streamed one
 /// between them, one whose handler waits, and a request for a page that is not there.

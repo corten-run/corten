@@ -80,12 +80,15 @@ pub(crate) enum Refusal {
     UriTooLong,
     /// 501: a method as long as the limit on a head, which no server implements (RFC 9112 3).
     NotImplemented,
+    /// 400: more empty lines before a request line than are taken (`Conn::drop_empty_lines`).
+    /// Answered whatever follows them, an HTTP/2 preface included ([`speaks_h2`] is not asked).
+    EmptyLines,
 }
 
 impl Refusal {
     pub fn status(self) -> StatusCode {
         match self {
-            Refusal::Bad => StatusCode::BAD_REQUEST,
+            Refusal::Bad | Refusal::EmptyLines => StatusCode::BAD_REQUEST,
             Refusal::TooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             Refusal::UriTooLong => StatusCode::URI_TOO_LONG,
             Refusal::NotImplemented => StatusCode::NOT_IMPLEMENTED,
@@ -208,11 +211,11 @@ pub(crate) fn lines_end(tail: [u8; 3], before: usize, new: &[u8], had: usize) ->
 
 /// Whether `bytes`, without the line ends before them, begin with all of what a client opens an
 /// HTTP/2 connection with (hyper's `consume_leading_lines` and `has_h2_prefix`): a refusal is not
-/// answered when what is unread begins so. Line ends are looked at only as far as the cap on
-/// empty lines before a head ([`super::EMPTY_LINES`]), one byte past it: what the cap has refused
-/// is answered, and the buffer it left is not walked again.
+/// answered when what is unread begins so. Not asked of a refusal of too many empty lines
+/// ([`Refusal::EmptyLines`]), which is answered whatever is behind them, so the lines it left
+/// unread are not walked again.
 pub(crate) fn speaks_h2(bytes: &[u8]) -> bool {
-    let lines = bytes.iter().take(super::EMPTY_LINES + 1).take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
+    let lines = bytes.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
     bytes[lines..].starts_with(H2_PREFACE)
 }
 
