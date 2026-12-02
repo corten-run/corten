@@ -446,10 +446,10 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     server.await.unwrap().unwrap();
 }
 
-/// A declined upgrade keeps the own body representation. An HTTP/1.0 keep-alive request and
-/// every request after it get hyper's, whether pipelined or sent after the handoff's answer.
+/// A declined upgrade and a kept HTTP/1.0 request retain each server's body representation,
+/// whether the next request is pipelined or sent after the HTTP/1.0 answer.
 #[tokio::test]
-async fn a_bodiless_request_before_and_after_handoff_has_its_connections_body() {
+async fn bodiless_requests_keep_their_connections_body_across_versions() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let first = concat!(
@@ -458,28 +458,32 @@ async fn a_bodiless_request_before_and_after_handoff_has_its_connections_body() 
         "GET /told HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n",
     );
     let last = "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
-    let routes = Table::new().route("/told", crate::router::any(told));
-    let connect = super::h1_fuzz::serve_app(App::new(Routes::from(routes)), true, 32 * 1024);
     let assert_answers = |got: &str, expected: &[&str]| {
         assert_eq!(super::h1::statuses(got), vec![200; expected.len()], "{got}");
         let bodies: Vec<_> = got.split("HTTP/1.").skip(1).map(|answer| answer.split_once("\r\n\r\n").unwrap().1).collect();
         assert_eq!(bodies, expected);
     };
 
-    for pipelined in [true, false] {
-        let (mut client, server) = tokio::io::duplex(16 * 1024);
-        connect.send(server).unwrap();
-        let mut got = String::new();
-        if pipelined {
-            client.write_all([first, last].concat().as_bytes()).await.unwrap();
-        } else {
-            client.write_all(first.as_bytes()).await.unwrap();
-            got = super::h1::several(&mut client, 3).await;
-            assert_answers(&got, &[OWN_ENDED, OWN_ENDED, HYPER_ENDED]);
-            client.write_all(last.as_bytes()).await.unwrap();
+    for own in [false, true] {
+        let routes = Table::new().route("/told", crate::router::any(told));
+        let connect = super::h1_fuzz::serve_app(App::new(Routes::from(routes)), own, 32 * 1024);
+        let hyper_offer = HYPER_ENDED.replace("switches false", "switches true");
+        let expected = if own { [OWN_ENDED; 4] } else { [HYPER_ENDED, &hyper_offer, HYPER_ENDED, HYPER_ENDED] };
+        for pipelined in [true, false] {
+            let (mut client, server) = tokio::io::duplex(16 * 1024);
+            connect.send(server).unwrap();
+            let mut got = String::new();
+            if pipelined {
+                client.write_all([first, last].concat().as_bytes()).await.unwrap();
+            } else {
+                client.write_all(first.as_bytes()).await.unwrap();
+                got = super::h1::several(&mut client, 3).await;
+                assert_answers(&got, &expected[..3]);
+                client.write_all(last.as_bytes()).await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got)).await.unwrap().unwrap();
+            assert_answers(&got, &expected);
         }
-        tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got)).await.unwrap().unwrap();
-        assert_answers(&got, &[OWN_ENDED, OWN_ENDED, HYPER_ENDED, HYPER_ENDED]);
     }
 }
 

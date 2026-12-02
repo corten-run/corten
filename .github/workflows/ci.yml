@@ -10,8 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Full SHA of a verified earlier ancestor of main
-        required: true
+        description: For main, full SHA of a verified earlier ancestor
+        required: false
+        type: string
+      candidate:
+        description: For patch/X.Y.Z, exact full SHA of the merged patch candidate
+        required: false
         type: string
   workflow_call:
 
@@ -37,12 +41,14 @@ env:
 jobs:
   main-tip:
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
-      && github.workflow_ref == format('{0}/.github/workflows/ci.yml@refs/heads/main', github.repository)
+      github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)
+      && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1')
+      || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
     timeout-minutes: 1
     steps:
       - name: Stop a superseded main push
+        if: github.event_name == 'push'
         shell: bash
         run: |
           tip_pattern=$'^([0-9a-f]{40})\trefs/heads/main$'
@@ -55,6 +61,80 @@ jobs:
           else
             echo "::warning::Could not read the live main tip; checking the original push."
           fi
+      - name: Validate direct CI dispatch inputs
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          DISPATCH_BASE: ${{ inputs.base }}
+          PATCH_SHA: ${{ inputs.candidate }}
+        run: |
+          sha_pattern='^[0-9a-f]{40}$'
+          patch_pattern='^refs/heads/patch/[0-9]+\.[0-9]+\.[0-9]+$'
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            if [[ ! "$DISPATCH_BASE" =~ $sha_pattern || "$DISPATCH_BASE" == "$GITHUB_SHA" || -n "$PATCH_SHA" ]]; then
+              echo "::error::Dispatch on main with a full earlier base SHA and no candidate."
+              exit 1
+            fi
+          elif [[ "$GITHUB_REF" =~ $patch_pattern ]]; then
+            if [[ ! "$PATCH_SHA" =~ $sha_pattern || -n "$DISPATCH_BASE" ]]; then
+              echo "::error::Dispatch on patch/X.Y.Z with a full candidate SHA and no base."
+              exit 1
+            fi
+            if [[ "$GITHUB_SHA" != "$PATCH_SHA" ]]; then
+              echo "::error::The dispatch SHA does not match the requested candidate."
+              exit 1
+            fi
+          else
+            echo "::error::Dispatch CI only on main or a patch/X.Y.Z branch."
+            exit 1
+          fi
+      - name: Verify the dispatch base is an earlier main ancestor
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          DISPATCH_BASE: ${{ inputs.base }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! comparison=$(timeout -k 2s 15s gh api \
+              "repos/$GITHUB_REPOSITORY/compare/$DISPATCH_BASE...$GITHUB_SHA?per_page=1" \
+              --jq '[.status,.base_commit.sha,.merge_base_commit.sha] | @tsv' 2>/dev/null) ||
+              [[ "$comparison" != ahead$'\t'"$DISPATCH_BASE"$'\t'"$DISPATCH_BASE" ]]; then
+            echo "::error::Cannot verify base as a commit strictly before the dispatched main commit."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the requested patch and its live branch tip
+        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')
+        env:
+          PATCH_SHA: ${{ inputs.candidate }}
+        run: bash scripts/ci-patch-tip.sh
+
+  patch-preflight:
+    needs: [main-tip, rust, msrv, browser]
+    if: >-
+      !cancelled() && needs.main-tip.result == 'success'
+      && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')
+      && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every ordinary CI verdict
+        run: |
+          test "${{ needs.rust.result }}" = success
+          test "${{ needs.msrv.result }}" = success
+          test "${{ needs.browser.result }}" = success
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Recheck the candidate after CI
+        env:
+          PATCH_SHA: ${{ inputs.candidate }}
+        run: bash scripts/ci-patch-tip.sh
 
   # The required check `rust`: both lanes must run and pass. A failure, cancellation or skip
   # in either lane is not a pass. The release lane includes the long HTTP/1.1 differential gate.
@@ -261,6 +341,7 @@ jobs:
         env:
           PUSH_BEFORE: ${{ github.event.before }}
           DISPATCH_BASE: ${{ inputs.base }}
+          DISPATCH_ADMISSION: ${{ needs.main-tip.result }}
           GITHUB_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: |
           case "$GITHUB_EVENT_NAME" in
@@ -277,13 +358,19 @@ jobs:
                 base=$PUSH_BEFORE
               fi ;;
             workflow_dispatch)
-              if [[ "$GITHUB_REF" != refs/heads/main || ! "$DISPATCH_BASE" =~ ^[0-9a-f]{40}$ || "$DISPATCH_BASE" = "$GITHUB_SHA" ]] ||
+              if [[ "$DISPATCH_ADMISSION" == success && -z "$DISPATCH_BASE" &&
+                  "$GITHUB_REF" =~ ^refs/heads/patch/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                # Patch admission already bound the dispatch SHA. Check everything the
+                # candidate brings beyond main, as a new release tag would.
+                base=0000000000000000000000000000000000000000
+              elif [[ "$GITHUB_REF" != refs/heads/main || ! "$DISPATCH_BASE" =~ ^[0-9a-f]{40}$ || "$DISPATCH_BASE" = "$GITHUB_SHA" ]] ||
                   [[ "$(git cat-file -t "$DISPATCH_BASE" 2>/dev/null)" != commit ]] ||
                   ! git merge-base --is-ancestor "$DISPATCH_BASE" "$GITHUB_SHA" 2>/dev/null; then
-                echo "::error::Dispatch CI on main with a full commit SHA that is a verified earlier ancestor."
+                echo "::error::Dispatch CI on main with a verified earlier ancestor as base, or on patch/X.Y.Z with candidate and no base."
                 exit 1
-              fi
-              base=$DISPATCH_BASE ;;
+              else
+                base=$DISPATCH_BASE
+              fi ;;
             *) base= ;;
           esac
           if [ -z "$base" ]; then
