@@ -9346,7 +9346,7 @@ rules something out.
     instructions for plain JSON, and five allocations and about 936 instructions for keyed JSON.
     The ordinary plain, keyed and unstaged keyed controls each moved by less than one
     instruction per request with allocations unchanged. These counts do not measure cycles;
-    2026-11-30 for a late fill: the router test
+    2026-12-02 at `517685aa3` for a late fill: the router sequence covered by the test
     `a_body_read_across_a_write_does_not_displace_the_fresh_answer` holds the old body after
     admission, finishes a same-path write and observes a fresh fill and hit before releasing it.
     The next GET remains a hit rather than rendering and filling again;
