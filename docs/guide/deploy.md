@@ -30,9 +30,11 @@ the response, and the head timeout does not cover body reads. A file-descriptor 
 separate constraint: leave descriptors for listeners, files and outbound connections. Behind a
 proxy, coordinate its upstream connection limit with the app's budget.
 
-Count long-lived WebSockets, tunnels and live streams within that same cap. Leave capacity
-for ordinary requests and health probes alongside them; a full cap makes those connections
-wait too. See [the app guide's sizing notes](app.md#connection-budget).
+Each listener reserves a slot while waiting to accept a connection. Set the cap at least as
+high as the number of listeners; a smaller cap can leave a listener waiting even when no
+connections are open. Within the same budget, count long-lived WebSockets, tunnels and live
+streams, and leave capacity for ordinary requests and health probes. See
+[the app guide's sizing notes](app.md#connection-budget).
 
 ## Client certificates
 
