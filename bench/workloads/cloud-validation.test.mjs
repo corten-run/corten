@@ -537,14 +537,15 @@ test("replay after confirmed host absence is still bounded, but permits 25 minut
   await rejected;
 });
 
-test("an approved sealed replay has a bounded 45 minute budget", async (t) => {
+test("an approved sealed replay stays live past the old cutoff and stops at 90 minutes", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.mock.method(performance, "now", () => 0);
   let stops = 0;
   const pending = inspectCampaign({}, { sealedRecovery: true, start: () => ({
     result: new Promise(() => {}), stop: () => stops++,
   }) });
   const rejected = assert.rejects(pending, { controllerStage: "collect-native-replay-deadline" });
-  t.mock.timers.tick(45 * 60_000 - 1);
+  t.mock.timers.tick(90 * 60_000 - 1);
   try { assert.equal(stops, 0); }
   finally {
     t.mock.timers.tick(1);
