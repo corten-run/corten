@@ -12646,9 +12646,12 @@ rules something out.
     a stream out of the class (`a_431_sent_before_its_head_reached_the_limit_is_not_listed` and
     `a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed`, the two gaps of
     [#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446)).
-    The bytes are counted at the end of the exchange and not where the refusal begins, so a
-    431 begun below the limit while the rest of its head was still being accepted is not told
-    apart yet: that issue stays open for it.
+    The gate records the accepted-input count on the successful server write containing the
+    first raw byte of the 431 status line. That byte can share a write with the previous reply,
+    or arrive in a write that does not contain the rest of the status line. Bytes accepted later
+    cannot justify the 431. A wide replay checks its own first write; when it identifies a cut
+    that had begun a 431 in the original exchange, the original first write must also meet the
+    limit (`later_input_cannot_justify_the_start_of_a_431`).
     (Two reviews found the gate had
     compared the whole stream's length, which let a short head's refusal through behind requests
     that were long together, and had compared text read leniently, which lets bytes that only
