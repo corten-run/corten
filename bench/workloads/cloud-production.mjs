@@ -415,6 +415,19 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   }
   stage = "exact-approval";
   assert.equal(approval, plan.approvalSha256, "explicit operator-approved exact action required");
+  // An approval predating the binding cannot create beside an unbound pinned
+  // slot. Do not try to replay its archive from the child.
+  const checkUnboundExitOne = (fleetRoot) => {
+    const root = dirname(fleetRoot);
+    for (const { round, group } of failedExitOneAttempts)
+      for (const slot of [group, `${group}--${round}`]) {
+        const prior = join(root, slot);
+        if (prior === fleetRoot || exitOneRetirements.some((row) => row.root === prior)
+            || !lstatSync(join(prior, `fleet-${round}.json`), { throwIfNoEntry: false })) continue;
+        const { state } = readGroup(readFleet(prior, round, { priorSelection: true }), group);
+        assert.ok(!failedExitOneScope(state) || !state.archiveSha256, "prior exit-one retirement custody is not bound; do not create");
+      }
+  };
   const checkFleetAdmission = admission && ((beforeCreate = false) => {
     const current = readAdmission(), job = current.subject.jobs.find(({ group }) => group === options.group);
     assert.equal(current.sha256, admission.sha256, "fleet admission changed");
@@ -469,16 +482,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         }
         const setupIdleChecks = checkCustody(() => setupRetirements.map((row) => recheckSetupRetirement(root, row, indexedCustody)));
         for (const row of exitOneRetirements) recheckExitOneRetirement(root, row);
-        // An approval predating the binding cannot create beside an unbound
-        // pinned slot. Do not try to replay its archive from the child.
-        for (const { round, group } of failedExitOneAttempts)
-          for (const slot of [group, `${group}--${round}`]) {
-            const prior = join(root, slot);
-            if (prior === current.fleetRoot || exitOneRetirements.some((row) => row.root === prior)
-                || !lstatSync(join(prior, `fleet-${round}.json`), { throwIfNoEntry: false })) continue;
-            const { state } = readGroup(readFleet(prior, round, { priorSelection: true }), group);
-            assert.ok(!failedExitOneScope(state) || !state.archiveSha256, "prior exit-one retirement custody is not bound; do not create");
-          }
+        checkCustody(() => checkUnboundExitOne(current.fleetRoot));
         if (beforeCreate === "dispatch" && setupIdleChecks.length) {
           checkCustody(() => {
             recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
@@ -503,6 +507,14 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       try { return checkFleetAdmission("dispatch"); } catch (error) {
         // A local admission refusal here is positively before provider dispatch.
         if ((quarantined.length || retainedDownload || indexedCatalog) && error instanceof Error) createDispatchRefusals.add(error);
+        throw error;
+      }
+    };
+  } else if (admission && manifest.single) {
+    // Even an approval with no historical rows might encounter a restored slot.
+    checkHistoricalDispatch = () => {
+      try { checkUnboundExitOne(admission.fleetRoot); } catch (error) {
+        if (error instanceof Error) createDispatchRefusals.add(error);
         throw error;
       }
     };

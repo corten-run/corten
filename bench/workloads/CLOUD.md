@@ -2134,8 +2134,9 @@ archived plan and receipts, not a new plan with the current retained families.
 
 The same two fresh observations, fenced DELETE and exact-ID absence rules apply.
 Until absence is recorded, continuation refuses; after that it may use the
-retirement receipt, not r175 as a qualified result. No repack, native validation
-or publication is authorized.
+retirement receipt, not r175 as a qualified result. A pinned slot restored after
+admission also refuses a successor at dispatch, before its create request is
+sent. No repack, native validation or publication is authorized.
 
 ### Earlier Failed Native Migrations
 

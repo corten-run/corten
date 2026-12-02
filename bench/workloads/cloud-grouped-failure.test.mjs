@@ -1257,13 +1257,15 @@ test("a torn exit-one withdrawal of a positively unsent DELETE leaves its own st
 test("the production child refuses changed exit-one custody after the successor fleet intent", async (t) => {
   const r78Cases = ["receipt", "retained lock", "receipt after child intent", "archive after child intent",
     "extraction after child intent", "missing binding", "none"];
-  for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "none"]]])
+  for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none"]]])
     for (const changed of cases) await t.test(`${browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
     const { f, preview, retire, deps } = await handoffFixture(t, {
       exitOne: true, browserExitOne, ...(browserExitOne ? { measuredSource: browserMeasuredSource } : {}),
     });
-    assert.equal(await retire(await preview()), 1);
     const { h, repairCommit } = f, continuation = dirname(f.root);
+    const restoreSlot = changed === "restore unresolved slot after child intent", hidden = join(h.temp, "fixture-hidden-slot");
+    if (restoreSlot) renameSync(f.root, hidden);
+    else assert.equal(await retire(await preview()), 1);
     const group = browserExitOne ? "fullstack-browser" : "client-heavy", round = browserExitOne ? "r176" : "r79";
     const admitted = await continuationAdmission(continuation, group, { repo: h.repo, inspect: deps.inspect });
     const root = join(continuation, `${group}--${round}`);
@@ -1290,9 +1292,12 @@ test("the production child refuses changed exit-one custody after the successor 
       if (changed.endsWith("after child intent") && !changedAfterIntent && existsSync(statePath)
           && JSON.parse(readFileSync(statePath)).createIntentAt) {
         changedAfterIntent = true;
-        const path = changed.startsWith("receipt") ? "failed-native-host.json"
-          : changed.startsWith("archive") ? "results.tgz" : join(h.saved().evidence, "run.log");
-        appendFileSync(join(h.local, path), "\n");
+        if (restoreSlot) renameSync(hidden, f.root);
+        else {
+          const path = changed.startsWith("receipt") ? "failed-native-host.json"
+            : changed.startsWith("archive") ? "results.tgz" : join(h.saved().evidence, "run.log");
+          appendFileSync(join(h.local, path), "\n");
+        }
       }
       return false;
     }
@@ -1314,12 +1319,14 @@ test("the production child refuses changed exit-one custody after the successor 
     await assert.rejects(productionMain([round, "--state-dir", options.stateDir, "--detach", "--commit", repairCommit,
       "--ssh-key", "42", "--account-id", accountId, "--context", context, "--group", group, "--fleet", fleet.path,
       "--approve-reviewed-merged-ready", plan.approvalSha256], { ...deps, ...integrations, interrupted, providerFactory }),
-    changed === "none" ? /synthetic POST reached/ : /exit-one retirement.*(?:changed or holds custody|not bound)/);
+    changed === "none" ? /synthetic POST reached/ : restoreSlot ? /local custody or cancellation refused create before dispatch/
+      : /exit-one retirement.*(?:changed or holds custody|not bound)/);
     assert.ok(afterCatalog >= 3, JSON.stringify(calls));
     assert.equal(creates, Number(changed === "none"));
     assert.equal(changedAfterIntent, changed.endsWith("after child intent"));
     const state = JSON.parse(readFileSync(statePath));
-    assert.equal(!!state.createIntentAt, changed === "none" || changed.endsWith("after child intent"));
+    assert.equal(!!state.createIntentAt, changed === "none" || (!restoreSlot && changed.endsWith("after child intent")));
+    if (restoreSlot) assert.equal(state.status, "reserved");
   });
 });
 
