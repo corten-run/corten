@@ -12748,21 +12748,25 @@ rules something out.
     name up among those it has a constant for, and copies any other into an allocation of its own. A
     navigation from Chromium has seven names of that kind (four `Sec-Fetch-` lines and three
     client hints). Runtime requests that set `corten` add another name of that kind. So
-    `field_name` (`crates/corten/src/h1/head.rs`) matches twenty names by their bytes first, each
+    `field_name` (`crates/corten/src/h1/head.rs`) matches twenty-three names by their bytes first, each
     in two spellings, and gives `http`'s constant for it or the same `HeaderName` made once when
     the crate compiles; a debug build checks each against what `from_bytes` makes of the same
     bytes, so every debug test holds every arm (a release build counts the same with the check
     and without it). A `HeaderName` compares and hashes
     by its lower-case text, so each is equal to what `from_bytes` makes of the same bytes, which
     every name in another spelling and every other name still goes to, to be read and refused as
-    it was; a name with a byte `from_bytes` refuses is equal to none of the twenty. A socket
+    it was; a name with a byte `from_bytes` refuses is equal to none of the twenty-three. A socket
     test on both connections checks the app's names and duplicate value order in these and
     other spellings, with one `Host` per request, and the refusal of space or tab before the
-    colon. `Upgrade`, `Content-Length`, `Transfer-Encoding` and `Expect` are not in the
-    byte-matched list. `build` reads them as `HeaderName`s in any spelling, uses the framing
-    fields to start a body where there is one, and checks for a switch offer after framing.
-    `scan` hands off only for HTTP/1.0 keep-alive, not for a protocol offer.
-    `Connection` is read for keep-alive by the same `HeaderName` whichever way it came. The twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
+    colon. `Upgrade` and `Expect` are not in the byte-matched list. `build` reads every field
+    as a `HeaderName`, whichever way it came, so `Content-Length` and `Transfer-Encoding` frame a
+    body, and `Upgrade` and `Expect` are read, by the same rules in any spelling; it uses the
+    framing fields to start a body where there is one, and checks for a switch offer after
+    framing. `scan` hands off only for HTTP/1.0 keep-alive, not for a protocol offer.
+    `Connection` is read for keep-alive by the same `HeaderName` whichever way it came. Three of
+    the twenty-three, `Content-Length`, `Content-Type` and `Transfer-Encoding`, are the names that
+    frame and type a request's body, added for requests that have one (each went through
+    `from_bytes` on every POST before). The other twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
     27.2 had over HTTP/1.1 in a manual sample of requests without a body. Through Playwright
     1.65.1, `node scripts/request-heads.mjs` captures a navigation, a link followed, a reload,
     a stylesheet, an image and handwritten fetches that mirror selected runtime requests, and
