@@ -469,7 +469,15 @@ exit "$STATUS"
       .replaceAll("${{ needs.rust-release.result }}", result);
     assert.equal(run(script, {}).status, result === "success" ? 0 : 1, result);
   }
-  // The gate at more seeds, behind the long one, requires a report for each of its nine seeds.
+  // The gate at more seeds, behind the long one, requires one report for each of its nine seeds,
+  // each seed once and of the streams the test sends at each, as h1_fuzz.rs declares them.
+  const fuzz = readFileSync(new URL("crates/corten/src/tests/h1_fuzz.rs", root), "utf8");
+  const declared = /const MORE_SEEDS: \[u64; 9\] = \[([^\]]+)\];/.exec(fuzz);
+  const atEach = /const AT_MORE_SEEDS: usize = ([\d_]+);/.exec(fuzz);
+  assert.ok(declared && atEach, "MORE_SEEDS and AT_MORE_SEEDS in h1_fuzz.rs");
+  const moreSeeds = declared[1].split(",").map(seed => seed.trim().replaceAll("_", "")).filter(Boolean);
+  const streams = atEach[1].replaceAll("_", "");
+  assert.equal(moreSeeds.length, 9);
   const seedsIndex = release.steps.findIndex(step => step.name === seedsGateName);
   assert.equal(seedsIndex, release.steps.indexOf(gate) + 1);
   const seeds = release.steps[seedsIndex];
@@ -479,15 +487,23 @@ exit "$STATUS"
   for (const word of [seedsTestName, "--exact", "--ignored"]) {
     assert.ok(seeds.run.split(/\s+/).includes(word), word);
   }
-  const reports = (/** @type {number} */ count) =>
-    Array.from({ length: count }, (_, at) => `H1 FUZZ seed=${at + 1} streams=7000`).join("\n");
+  assert.ok(seeds.run.includes(`printf '%s ${streams}\\n' ${moreSeeds.join(" ")} | sort`), "the step's seeds");
+  const reports = (/** @type {string[]} */ seeds, count = streams) =>
+    seeds.map(seed => `H1 FUZZ seed=${seed} streams=${count} same=6980 listed=20 failed=0`).join("\n");
+  const all = reports(moreSeeds);
   for (const [SUMMARY, REPORT, STATUS, want] of /** @type {[string, string, string, number][]} */ ([
-    [pass, reports(9), "0", 0],
-    [pass, reports(8), "0", 1],
-    [pass, reports(10), "0", 1],
-    ["test result: ok. 0 passed; 0 failed; 1 ignored;", reports(9), "0", 1],
-    [`${pass}\n${pass}`, reports(9), "0", 1],
-    [pass, reports(9), "101", 101],
+    [pass, all, "0", 0],
+    [pass, reports([...moreSeeds].reverse()), "0", 0],
+    [pass, reports(moreSeeds.slice(1)), "0", 1],
+    [pass, `${all}\n${reports(["4"])}`, "0", 1],
+    [pass, reports(moreSeeds.map(() => "1")), "0", 1],
+    [pass, reports([...moreSeeds.slice(1), "2"]), "0", 1],
+    [pass, reports([...moreSeeds.slice(1), "4"]), "0", 1],
+    [pass, reports(moreSeeds, "6999"), "0", 1],
+    [pass, `${reports(moreSeeds.slice(1))}\n${reports(["1"], "70000")}`, "0", 1],
+    ["test result: ok. 0 passed; 0 failed; 1 ignored;", all, "0", 1],
+    [`${pass}\n${pass}`, all, "0", 1],
+    [pass, all, "101", 101],
   ])) {
     const result = run(seeds.run, {
       PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY, REPORT, STATUS,

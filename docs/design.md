@@ -12902,13 +12902,18 @@ rules something out.
     every feature), and three of its runs failed one stream each, every one with Corten's
     connection the laxer: stream 23274 of seed 918273645, 24317 of seed 1234567890123 and 16429
     of seed 555000111. In each, Corten's connection sent one answer, or the head of one, behind
-    everything hyper's sent, and both closed; no framing differed. Each was a stream hyper's
-    first read took whole and Corten's did not: a held body in one write of 8,045 bytes over a
-    pipe of 4,096, which the generator took for whole because it counted hyper's read and not
-    the pipe, and two bodies given back by the route that echoes them, in single writes of 829
-    and 2,759 bytes under the 700-byte limit, where Corten's first read stops. hyper knew how
-    each body ended before it wrote; Corten's connection, which writes what an answer has
-    given before it reads on, did not. The generator now sends a held body, or one given back,
+    everything hyper's sent, and both closed; no framing differed. Two were streams hyper's
+    first read took whole and Corten's did not: bodies given back by the route that echoes
+    them, in single writes of 829 and 2,759 bytes through a pipe of 1 MiB under the 700-byte
+    limit, where Corten's first read stops. Each body failed (a request line read as a trailer,
+    and a body the client's close cut short); hyper's connection wrote nothing of that answer,
+    and Corten's, which writes the head an answer has given before it reads on, wrote its head.
+    The third, at seed 918273645, came whole in no first read: one write of 8,045 bytes through
+    a pipe of 4,096, which the generator took for whole because it counted hyper's read and not
+    the pipe, behind a request to the route that holds a body. It differs by the pipe and by how
+    far each connection reads ahead: Corten's connection answered a `POST /read` in it, whole,
+    that hyper's never answered (how far hyper's had read when it closed was not traced). The
+    generator now sends a held body, or one given back,
     only in a stream no longer than either connection's first read and than the pipe, and any
     other such stream to a route the app does not have; no class was added, the judge is
     unchanged, and the difference is held from both sides by a fixed test (what the gate does
@@ -12918,9 +12923,10 @@ rules something out.
     (3 more, one held by a replay as before), 8, 59, 322 refusals behind an unused Upgrade (2
     fewer) and 111 refused tunnels (9 fewer), with 33 refusals held by a replay as before; and
     without it 257,120 alike (7 more) and 698 listed: 233, 8, 59, 287 (1 fewer) and 111, with
-    35 refusals held by a replay (5 fewer). None failed in either. Every changed stream was
-    sent under both generators in both builds with the trace, and each that moved is
-    accounted for. Eight streams alike before are now of the first class (62183, 104641,
+    35 refusals held by a replay (5 fewer). None failed in either. Each build's binary gave the
+    same totals in Linux containers held to 2, 4 and 8 CPUs; no other system was run. Every
+    changed stream was sent under both generators in both builds with the trace, and each that
+    moved is accounted for. Eight streams alike before are now of the first class (62183, 104641,
     126495, 135879, 173551, 178639, 234595 and 241167) and five of it are now alike (24193,
     116673, 119607, 131733 and 253925): each named `/held`, was sent in one write as a whole
     one, and is now cut into several as its draw said, each with a head at the 700-byte limit,
@@ -13387,9 +13393,11 @@ rules something out.
     gives back as its answer in a stream longer than either connection's first read (hyper's
     8,192 bytes, Corten's 2,560 or the limit on a head where that is lower) or than the pipe
     holds: such a stream goes to a route the app does not have. Where hyper's first read took
-    such a stream whole and Corten's did not, hyper knows how the body ends before it writes and
-    Corten's connection does not, so Corten's begins one answer, or an answer's head, that hyper
-    never does, and both close. For the three streams the long run failed on at other seeds
+    such a stream whole and Corten's did not, a body given back that fails ends hyper's
+    connection before it writes that answer, and Corten's has written the answer's head; where
+    the pipe held less than the stream, how far each connection reads ahead decides what it
+    answers: in both, Corten's sends one answer, or an answer's head, that hyper's never does,
+    and both close. For the three streams the long run failed on at other seeds
     before the generator counted both reads and the pipe,
     `a_stream_longer_than_cortens_first_read_begins_one_answer_more_there` holds that
     difference from both sides, sent as they were then, and
@@ -13945,7 +13953,9 @@ rules something out.
     and the pipe, release builds with LTO off in a container held to four CPUs: the long gate
     with all features (733 listed) and with the default ones (698), each passing its pin, the
     changed streams under both generators with the trace in both builds, and the gate at the
-    nine more seeds with all features and with the default ones, none failing;
+    nine more seeds with all features and with the default ones, none failing; on the tree of
+    `814b9545da`, the long gate with each feature set's binary in containers held to two and to
+    eight CPUs, the same totals as on four;
     2026-12-02, the HttpArena resilience profile (`MDA2AV/HttpArena@42feb9fe37`)
     on `4614847263` with the switch on and off, a two-CPU, 4 GiB server container with
     jemalloc on a dedicated 16-CPU Debian 13 host (kernel 6.12.117), each image's connection

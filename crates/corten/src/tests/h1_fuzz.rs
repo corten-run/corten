@@ -2105,8 +2105,8 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         const EXPECTED_GENERATED: usize = 250_000;
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
-        // Exact for each feature set, and measured the same in Linux containers held to 2 to 8
-        // CPUs (the account says which). Behind an unused Upgrade, hyper drops the part of a
+        // Exact for each feature set, and measured the same in Linux containers held to 2, 4 and
+        // 8 CPUs (the account says which). Behind an unused Upgrade, hyper drops the part of a
         // parser refusal it has not flushed when its connection ends, and how much that is
         // depends on the bytes of the answers before it, which `compress` changes (`vary:
         // accept-encoding`): so the fourth class's cuts, and the replays that hold some of them,
@@ -2200,13 +2200,26 @@ fn the_streams_three_seeds_failed_on_are_answered_alike() {
 /// The same three streams as they were made before ([`the_streams_three_seeds_failed_on_are_answered_alike`]),
 /// to the routes that hold a body and give one back, in one write: the difference the generator
 /// keeps from the gate, held from both sides (`docs/design.md#choice-own-http1`, what the gate
-/// does not send). hyper's first read takes the whole stream and Corten's does not (it is longer
-/// than Corten's, or than the pipe holds), so Corten's connection begins one answer, or an
-/// answer's head, behind everything hyper sent, which hyper never does; both close, and nothing
-/// else differs.
+/// does not send). Corten's connection sends one answer of the app's, or its head, behind
+/// everything hyper's sent, which hyper's never does; both close, and nothing else differs.
+///
+/// The held body's stream, 8,045 bytes over a pipe of 4,096, comes whole in no first read: it
+/// differs by the pipe and by how far each connection reads ahead, and Corten's answers the
+/// request behind it, `POST /read`, whole. The two bodies given back come whole in hyper's first
+/// read and not in Corten's, 700 bytes under the lower limit; each body fails (a request line
+/// read as a trailer, and a body that ends short at the client's close), and Corten's connection
+/// sends the answer's head the app gave before it reads on, and nothing of its body.
 #[tokio::test(start_paused = true)]
 async fn a_stream_longer_than_cortens_first_read_begins_one_answer_more_there() {
-    for (seed, index) in [(918_273_645, 23_274), (1_234_567_890_123, 24_317), (555_000_111, 16_429)] {
+    // The seed and stream, then what Corten's connection sends more: its status line, how its
+    // body is framed (a length, chunks, or the close of an HTTP/1.0 answer), and what of its body
+    // comes before the close.
+    let cases: [(u64, usize, &str, Option<(&str, &[u8])>, &[u8]); 3] = [
+        (918_273_645, 23_274, "HTTP/1.1 200 OK\r\n", Some(("content-length", b"9")), b"read 7635"),
+        (1_234_567_890_123, 24_317, "HTTP/1.1 200 OK\r\n", Some(("transfer-encoding", b"chunked")), b""),
+        (555_000_111, 16_429, "HTTP/1.0 200 OK\r\n", None, b""),
+    ];
+    for (seed, index, status_line, framing, body) in cases {
         let made = stream(seed, index, &bases());
         let mut bytes = made.bytes();
         for (now, was) in [(b" /hold ", b" /held "), (b" /ekho ", b" /echo ")] {
@@ -2222,10 +2235,21 @@ async fn a_stream_longer_than_cortens_first_read_begins_one_answer_more_there() 
         assert!(hyper.closed && own.closed && hyper.after.0.is_empty() && own.after.0.is_empty(), "{label}");
         let (theirs, ours) = (&hyper.before.0, &own.before.0);
         let more = ours.strip_prefix(theirs.as_slice()).unwrap_or_else(|| panic!("{label}"));
-        // One status line, and a complete head with CRLF line ends behind it.
+        // The app's answer and not the connection's refusal, with one complete head with CRLF line
+        // ends, framed as the app's answer is, and what of its body came before the close.
+        assert!(more.starts_with(status_line.as_bytes()), "{label}");
+        assert_eq!(answers(more), [Answer { status: 200, apps: true }], "{label}");
         let mut fields = [httparse::EMPTY_HEADER; 32];
         let mut answer = httparse::Response::new(&mut fields);
-        assert!(response_head(more, &mut answer).is_some() && answers(more).len() == 1, "{label}");
+        let end = response_head(more, &mut answer).unwrap_or_else(|| panic!("{label}"));
+        let framed: Vec<(&str, &[u8])> = answer
+            .headers
+            .iter()
+            .filter(|field| ["content-length", "transfer-encoding"].contains(&field.name))
+            .map(|field| (field.name, field.value))
+            .collect();
+        assert_eq!(framed, framing.into_iter().collect::<Vec<_>>(), "{label}");
+        assert_eq!(&more[end..], body, "{label}");
         assert_eq!(answers(ours).len(), answers(theirs).len() + 1, "{label}");
     }
 }
