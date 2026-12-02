@@ -2017,7 +2017,8 @@ fn a_head_with_a_length_and_chunks_differs_by_its_class_alone_wherever_it_is_cut
 /// `compress` and for one without it. `H1_FUZZ_TRACE` prints a line for each listed stream (its
 /// number, its class by its number on the list, whether a replay held it, and for a refusal
 /// behind an unused Upgrade the length of hyper's cut and of own's refusal, each with its Date
-/// masked), to compare two runs stream by stream, and changes nothing else.
+/// masked), to compare two runs stream by stream, and changes nothing else. The lines come in the
+/// order the workers finish, which differs between runs: sort them by `stream=` to compare.
 #[test]
 #[ignore]
 fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {

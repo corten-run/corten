@@ -13588,9 +13588,10 @@ rules something out.
     the pin per feature set, the long release gate built with all features, with the default
     ones and with `compress` alone, each passing on four CPUs with 738, 701 and 738 listed;
     2026-12-02, at `4c3a51571` (`main` at `9ca049d0e` merged, with its new body reader for the
-    own connection): the long release gate with the default features, 701 listed as before
-    (229, 1 of them held by a replay, 8, 58, 290 and 116; 41 refusals replayed), the pin with
-    the replayed limit refusals passing on four CPUs;
+    own connection): the long release gate with the default features on four CPUs, 701 listed
+    as before (229, 1 of them held by a replay, 8, 58, 290 and 116; 41 refusals replayed), from
+    a tree that counted the limit refusals a replay held without pinning them: `712c1dda1` pins
+    the 1 it counted;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
