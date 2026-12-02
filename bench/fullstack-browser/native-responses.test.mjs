@@ -195,21 +195,28 @@ test("the native alert form's hidden route fields are public only as an exact bo
     assert.equal(observation.failure, null);
     comparePage(replayBrowserDOM(observation, expectation(observation)).page, records().item_2, "en-US");
   });
-  await t.test("form-associated custom control counts without a form property", async () => {
+  for (const customName of ["tag", "other"]) await t.test(`form-associated custom control ${customName} contributes a duplicate`, async () => {
     f.setBody(alert(fields));
     const { identity } = await f.read();
-    const count = await f.page.evaluate(() => {
+    const count = await f.page.evaluate((name) => {
+      const token = "private-custom-control-canary";
       class ExtraRouteField extends HTMLElement {
         static formAssociated = true;
-        constructor() { super(); this.attachInternals().setFormValue("private-custom-control-canary"); }
+        constructor() {
+          super();
+          const data = new FormData();
+          data.append("tag", token);
+          this.attachInternals().setFormValue(name === "tag" ? token : data);
+        }
       }
       customElements.define("extra-route-field", ExtraRouteField);
       const extra = document.createElement("extra-route-field");
-      extra.setAttribute("name", "tag");
+      extra.setAttribute("name", name);
       const form = document.querySelector(".marketplace__alert form");
       form.append(extra);
+      document.querySelector("article label").htmlFor = token;
       return new FormData(form).getAll("tag").length;
-    });
+    }, customName);
     assert.equal(count, 2);
     const observation = await collectBrowserDOM(f.page, identity);
     assert.equal(observation.failure, "credential-filter-blocked");

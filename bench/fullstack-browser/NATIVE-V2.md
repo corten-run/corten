@@ -368,8 +368,9 @@ Two fixed public form contracts exclude values already known from the page:
 2. The unique direct `tag` and `item_id` input pair of the sole marketplace alert
    POST form, only when its canonical same-origin action keeps the current
    item path. Both fields must repeat the path's locale and item respectively.
-   All controls associated with that form, including custom controls and image
-   submitters, count by name, not by ID.
+   Native controls associated with that form, including image submitters, count
+   by name, not by ID. A form with a custom control does not use this exception:
+   the control can submit a name other than the one in its markup.
 
 Each excluded input must be hidden, have only name/type/value attributes, and
 agree in its live, default and attribute values. No hidden reads are added to
