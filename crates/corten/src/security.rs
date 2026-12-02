@@ -1930,13 +1930,12 @@ impl Asked {
     #[cold]
     #[inline(never)]
     fn refused(self) -> Response {
-        let answer = match self {
-            Asked::Elsewhere => (StatusCode::MISDIRECTED_REQUEST, "Misdirected request."),
-            Asked::Malformed => (StatusCode::BAD_REQUEST, "Bad request."),
-            Asked::Tunnel => (StatusCode::NOT_IMPLEMENTED, "Not implemented."),
+        match self {
+            Asked::Elsewhere => crate::cache::unshared((StatusCode::MISDIRECTED_REQUEST, "Misdirected request.").into_response()),
+            Asked::Malformed => crate::cache::unshared((StatusCode::BAD_REQUEST, "Bad request.").into_response()),
+            Asked::Tunnel => crate::cache::unshared((StatusCode::NOT_IMPLEMENTED, "Not implemented.").into_response()),
             Asked::Here => unreachable!("Asked::refusal lets a request it is for through"),
-        };
-        crate::cache::unshared(answer.into_response())
+        }
     }
 }
 

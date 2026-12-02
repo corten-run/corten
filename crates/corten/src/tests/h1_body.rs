@@ -691,9 +691,14 @@ async fn a_size_line_the_grammar_does_not_have_fails_the_body_where_hyper_reads_
             format!("{shown:?}: {}", brief(&ours))
         });
         wrong.unless(find(&ours.before.0, b"\r\n\r\nhi").is_none(), || format!("{shown:?}: {}", brief(&ours)));
-        wrong.unless(did(&theirs) == Does::Answers.did() && find(&theirs.before.0, b"body=5").is_some(), || {
-            format!("hyper's, {shown:?}: {}", brief(&theirs))
-        });
+        // hyper reads the body, answers it and then the `GET` behind it, and goes on.
+        let read_on = (vec![(200, true), (200, true)], true);
+        wrong.unless(
+            did(&theirs) == read_on
+                && find(&theirs.before.0, b"body=5").is_some()
+                && find(&theirs.before.0, b"\r\n\r\nhi").is_some(),
+            || format!("hyper's, {shown:?}: {}", brief(&theirs)),
+        );
     }
     wrong.none();
 }
