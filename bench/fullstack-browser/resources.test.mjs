@@ -17,21 +17,32 @@ test("unattributed details omit a collected listener target and keep a live one"
     await page.goto("data:text/html,<article class=marketplace></article>");
     const listeners = () => page.evaluate(() => {
       const sample = globalThis.__fullstackBrowserAudit.checkpoint();
-      return [sample.unattributed.listeners, sample.unattributedDetails.filter((r) => r.kind === "listeners").length];
+      return { count: sample.unattributed.listeners, details: sample.unattributedDetails.filter((r) => r.kind === "listeners") };
     });
     await page.evaluate(() => {
-      const orphan = new EventTarget(), live = new EventTarget();
-      orphan.addEventListener("orphan", () => {});
+      const live = new EventTarget();
       live.addEventListener("live", () => {});
-      window.listenerTargets = { orphan, live, witness: new WeakRef(orphan) };
+      window.listenerTargets = { live };
     });
-    assert.deepEqual(await listeners(), [2, 2]);
+    const live = await listeners();
+    assert.equal(live.count, 1);
+    assert.equal(live.details.length, 1);
+    await page.evaluate(() => {
+      const orphan = new EventTarget();
+      orphan.addEventListener("orphan", () => {});
+      Object.assign(window.listenerTargets, { orphan, witness: new WeakRef(orphan) });
+    });
+    const both = await listeners();
+    assert.equal(both.count, 2);
+    assert.equal(both.details.length, 2);
+    assert.deepEqual(both.details[0], live.details[0]);
+    assert.notDeepEqual(both.details[1], live.details[0]);
     await page.evaluate(() => { delete window.listenerTargets.orphan; });
     const cdp = await context.newCDPSession(page);
     await cdp.send("HeapProfiler.collectGarbage");
     await cdp.send("HeapProfiler.collectGarbage");
     assert.equal(await page.evaluate(() => window.listenerTargets.witness.deref() === undefined), true);
-    assert.deepEqual(await listeners(), [1, 1]);
+    assert.deepEqual(await listeners(), live);
   } finally { await browser.close(); }
 });
 
