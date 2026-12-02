@@ -86,6 +86,30 @@ export function regular(path, limit = smallLimit) {
   try { const bytes = Buffer.alloc(file.size); readAt(file.fd, bytes, 0); file.unchanged(); return bytes; }
   finally { closeSync(file.fd); }
 }
+// Visit complete newline-delimited records using the same physical-file checks
+// as regular(), without holding the entire journal in memory.
+export function scanEvidenceLines(path, visit, limit = smallLimit) {
+  bounded(limit, archiveLimit);
+  const file = opened(path, limit);
+  try {
+    let consumed = 0, pendingBytes = 0, parts = [];
+    chunks(file, (chunk) => {
+      for (let start = 0; start < chunk.length;) {
+        const end = chunk.indexOf(10, start), part = chunk.subarray(start, end === -1 ? chunk.length : end);
+        const bytes = pendingBytes + part.length;
+        assert.ok(bytes <= smallLimit, "evidence record bound");
+        consumed += part.length;
+        if (end === -1) {
+          parts.push(Buffer.from(part)); pendingBytes = bytes;
+          break;
+        }
+        visit(parts.length ? Buffer.concat([...parts, part], bytes) : part, file.size, ++consumed === file.size);
+        parts = []; pendingBytes = 0; start = end + 1;
+      }
+    });
+    assert.equal(pendingBytes, 0, "incomplete evidence record");
+  } finally { closeSync(file.fd); }
+}
 export function fileHash(path, limit = archiveLimit) {
   bounded(limit, archiveLimit);
   const file = opened(path, limit);

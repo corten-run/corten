@@ -133,7 +133,7 @@ async function running(script, args, asked = {}, { preload = true, capability, i
     const connections = existsSync(noted) ? /** @type {string[][]} */ (JSON.parse(readFileSync(noted, "utf8"))) : null;
     const started = existsSync(join(stand.directory, "started.json"));
     const startup = started ? stand.notes("started.json") : null;
-    return { ...run, port, started, observer: startup?.PROBE_IDLE_MEMORY ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, connections };
+    return { ...run, port, started, observer: startup?.PROBE_IDLE_MEMORY ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, accessLog: startup?.PROBE_ACCESS_LOG ?? null, connections };
   } finally {
     stand.remove();
   }
@@ -513,6 +513,36 @@ test("the handed case captures the GET answer, not the first POST's answer", { s
   assert.equal(readFileSync(join(answers, "get-handed-own.http"), "latin1"), "HTTP/1.1 200 OK\r\ncontent-length: 1\r\ndate: -\r\n\r\n3");
 });
 
+test("the HTTP/1.0 and access-log cases count requests on one kept connection", { skip }, async () => {
+  for (const name of ["get", "get-10", "get-10-own", "get-log", "get-10-log-own"]) {
+    const { window, started, parts, connections } = await counting(name, 1, { PROBE_ACCESS_LOG: "ignored" });
+    assert.equal(started.PROBE_OWN_HTTP1, name.endsWith("-own") ? "1" : null);
+    assert.equal(started.PROBE_ACCESS_LOG, name.includes("-log") ? "1" : null);
+    assert.equal(window.serving, 1_000_600);
+    assert.deepEqual(parts, [
+      { requests: 240, opened: 1, closed: 0, mostInARead: 1 },
+      { requests: 1000, opened: 0, closed: 0, mostInARead: 1 },
+      { requests: 0, opened: 0, closed: 1, mostInARead: 0 },
+    ]);
+    assert.deepEqual(connections, [Array(1240).fill(sent(name, Number(started.port)))]);
+  }
+});
+
+test("answer captures and idle runs apply the log setting of the named case", { skip }, async (t) => {
+  const answers = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(answers, { recursive: true, force: true }));
+  for (const name of ["get", "get-log", "get-10-log-own"]) {
+    const log = name === "get" ? null : "1";
+    const capture = await running("count.mjs", ["--cases", name, "--answers", answers], { PROBE_ACCESS_LOG: "ignored" });
+    assert.equal(capture.status, 0, capture.stderr);
+    assert.equal(capture.accessLog, log);
+    assert.equal(unexpected(name, readFileSync(join(answers, `${name}.http`))), null);
+    const idle = await running("idle.mjs", ["--case", name, "--connections", "4"], { PROBE_ACCESS_LOG: "ignored" });
+    assert.equal(idle.status, 0, idle.stderr);
+    assert.equal(idle.accessLog, log);
+  }
+});
+
 test("at a depth both the 240 and the 1,000 are written that many at a time, in whole batches", { skip }, async () => {
   const { window, parts, started } = await counting("text", 7);
   assert.equal(window.serving, 994_600);
@@ -577,7 +607,7 @@ test("a case with own_http1 on starts the probe with PROBE_OWN_HTTP1=1, and the 
   assert.deepEqual([own.started.PROBE_OWN_HTTP1, own.started.HOSTS, own.started.configuration], ["1", "*", "api"]);
   assert.equal(own.window.serving, 1_000_600);
   // Cases the stand-in answers, with the switch on and off.
-  for (const name of ["get", "get-own", "pipeline-own", "get-any", "text"]) {
+  for (const name of ["get", "get-own", "pipeline-own", "get-any", "text", "rebuilt-json"]) {
     const { started } = await counting(name, 1, { PROBE_OWN_HTTP1: "1" });
     assert.equal(started.PROBE_OWN_HTTP1, cases[name]?.own ? "1" : null, name);
   }

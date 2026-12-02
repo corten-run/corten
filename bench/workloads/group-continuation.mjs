@@ -229,7 +229,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       const roster = group === "catalog-page" ? manifest.selection.groups.find((row) => row.group === group) : undefined;
       const exitOne = failedExitOneCandidate(saved.local, state);
       if (failedExitOneScope(state) && state.archiveSha256 && !terminal(saved))
-        assert.fail("unresolved custody: the bound Client Heavy attempt requires confirmed absence");
+        assert.fail("unresolved custody: the bound exit-one attempt requires confirmed absence");
       if (exitOne) assert.ok(!pinned, "failed exit one is not a retained result");
       // Only bound historical allocations past create/bootstrap (or with a
       // recorded terminal setup) can have cleanup settled by an account census.
@@ -361,7 +361,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       const saved = readGroup(fleet, group);
       assert.equal(saved.stateSha256, row.stateSha256, "continuation state changed");
       if (failedExitOneScope(saved.state) && saved.state.archiveSha256 && !terminal(saved))
-        assert.fail("unresolved custody: the bound Client Heavy attempt requires confirmed absence");
+        assert.fail("unresolved custody: the bound exit-one attempt requires confirmed absence");
       if (failedExitOneCandidate(saved.local, saved.state))
         assert.equal(row.outcome, "native-failed-retired", "unresolved custody: failed exit one needs confirmed retirement");
       const setup = row.outcome === "uncollected" && setupCensus(fleet, saved, lock, launch);

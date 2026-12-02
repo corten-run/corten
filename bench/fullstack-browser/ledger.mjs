@@ -47,7 +47,12 @@ function sameDocumentQuery(action) {
 function bindSameDocumentReads(evidence, network) {
   if (!network.routeReads.length) return;
   const { steps, requestLedger: ledger } = evidence;
-  need(evidence.architecture === "corten" && Array.isArray(steps), "Same-document parser URL requires the Corten action ledger");
+  need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
+  const initial = steps[0]?.dom?.native;
+  // The native request is a Fetch in both cases; the semantic transport is not interchangeable.
+  const transport = evidence.architecture === "corten" ? "fetch"
+    : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : null;
+  need(transport, "Same-document parser URL requires a supported action ledger architecture");
   const ordered = (...times) => times.every((t, i) => finite(t) && (!i || times[i - 1] <= t));
   const used = new Set();
   for (const { before, doc, document, request } of network.routeReads) {
@@ -69,7 +74,7 @@ function bindSameDocumentReads(evidence, network) {
     const rows = Array.isArray(row.requests) ? row.requests.filter(html) : [];
     const assigned = rows[0];
     const final = rows.length === 1 && ledger.find((r) => r.id === assigned.id);
-    need(final && !used.has(assigned.id) && final.transport === "fetch" && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
+    need(final && !used.has(assigned.id) && final.transport === transport && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
       && isDeepStrictEqual(final.query, query) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
       && steps.filter((s) => Array.isArray(s.requests) && s.requests.some((r) => r.id === final.id)).length === 1,
     "Same-document parser URL lacks one matching action and final HTML response");
