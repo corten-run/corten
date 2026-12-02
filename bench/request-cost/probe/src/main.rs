@@ -171,6 +171,37 @@ fn switched(_: App, _: bool) -> Result<(App, bool), Box<dyn std::error::Error>> 
     Err(word.into())
 }
 
+/// Count producing the access event, not formatting it or writing it to a terminal.
+struct AccessSink;
+
+impl tracing::Subscriber for AccessSink {
+    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+        meta.is_event() && meta.target() == "corten::access" && *meta.level() == tracing::Level::INFO
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// With no request to log, leave `serve_on`'s normal subscriber and the app default alone.
+fn access_log(app: App) -> Result<App, Box<dyn std::error::Error>> {
+    match std::env::var("PROBE_ACCESS_LOG") {
+        Err(std::env::VarError::NotPresent) => Ok(app),
+        Ok(asked) if asked == "1" => {
+            tracing::subscriber::set_global_default(AccessSink)?;
+            Ok(app.access_log(true))
+        }
+        _ => Err("PROBE_ACCESS_LOG is 1 or not set".into()),
+    }
+}
+
 #[corten::routes]
 mod mode_check {
     #[route("/", get = crate::trailed, unstaged)]
@@ -221,6 +252,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let requested = own_http1()?;
     let (app, own) = if requested { switched(app, requested)? } else { (app, false) };
+    let app = access_log(app)?;
     let listener = listen(port, &args[2], own)?;
     let address = listener.local_addr()?;
     let serve = corten::serve_on(vec![listener], app);

@@ -4,9 +4,12 @@ import test from "node:test";
 import zlib from "node:zlib";
 import { Answers, OWN, cases, countCases, masked, named, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
 
-test("pipelined counts omit split and one-connection-per-request cases and refuse them when named", () => {
+test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !/^(?:switch|close)(?:-own)?$/.test(name)));
+  assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !/^(?:(?:switch|close|get-10)(?:-own)?|get-10-log-own)$/.test(name)));
+  for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
+    assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
+  }
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
@@ -87,21 +90,24 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
       "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],
+    "get-10": ["api", `GET /baseline11?a=1&b=2 HTTP/1.0\r\n${host}Connection: keep-alive\r\n\r\n`],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
     close: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     switch: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`, "switch"],
+    "get-log": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "log"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
-  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "close", "switch"];
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "close", "switch", "get-10"];
   assert.deepEqual(OWN, own);
   const all = {
     ...expected,
     ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
     "get-handed-own": [...expected.get, "own", "post"],
+    "get-10-log-own": [...expected["get-10"], "own", "log"],
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, own, request, before, turnover }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(own ? ["own"] : []), ...(before ? [before] : [])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, turnover }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
     ),
     all,
   );
@@ -152,6 +158,24 @@ test("turnover answers distinguish HTTP framing from the exact post-101 bytes", 
     assert.match(String(unexpected(name, answer("ok"))), /Connection: close/);
     assert.match(String(unexpected(name, reply.subarray(0, -1))), /whole Content-Length answer/);
     assert.match(String(unexpected(name, Buffer.concat([reply, reply]))), /whole Content-Length answer/);
+  }
+});
+
+test("a kept HTTP/1.0 answer must keep the connection and frame the byte 3 by length", () => {
+  const head = "HTTP/1.0 200 OK\r\nConnection: Keep-Alive\r\nContent-Length: 1\r\n";
+  for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
+    const check = (/** @type {string} */ bytes) => unexpected(name, Buffer.from(bytes, "latin1"));
+    assert.equal(check(head + "\r\n3"), null);
+    assert.match(String(check(head)), /whole answer head/);
+    assert.match(String(check(head.replace("HTTP/1.0", "HTTP/1.1") + "\r\n3")), /not a 200/);
+    assert.match(String(check(head.replace("200 OK", "404 Not Found") + "\r\n3")), /not a 200/);
+    for (const connection of ["", "Connection: close\r\n", "Connection: keep-alive, close\r\n", "Connection: keep-alive\r\nConnection: keep-alive\r\n"]) {
+      assert.match(String(check(head.replace("Connection: Keep-Alive\r\n", connection) + "\r\n3")), /Connection: keep-alive/);
+    }
+    for (const length of ["", "Content-Length: 2\r\n", "Content-Length: 1\r\nContent-Length: 1\r\n", "Content-Length: 1\r\nTransfer-Encoding: chunked\r\n"]) {
+      assert.match(String(check(head.replace("Content-Length: 1\r\n", length) + "\r\n3")), /whole Content-Length answer/);
+    }
+    assert.match(String(check(head + "\r\n4")), /not the body/);
   }
 });
 
@@ -216,6 +240,7 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
   const zstd = (/** @type {string} */ text) => zlib.zstdCompressSync(Buffer.from(text, "latin1")).latin1Slice();
   for (const [name, body] of Object.entries({
     get: "3",
+    "get-log": "3",
     post: "23",
     "post-absolute": "23",
     "post-chunked": "123456789123456792",

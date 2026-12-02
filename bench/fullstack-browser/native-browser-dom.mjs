@@ -100,9 +100,33 @@ function recordBrowserDOM(identity, makeSnapshot, missing, publicURL, phrases) {
       const action = publicURL(form.action, location.href, true);
       return new URL(form.action).origin === location.origin && action.path === urlBefore.path && Object.keys(action.query).length === 0;
     };
+    const publicAlertRouteFields = () => {
+      const forms = document.querySelectorAll("main article.marketplace .marketplace__alert form"), form = forms[0];
+      if (forms.length !== 1 || form.method !== "post") return [];
+      const controls = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get.call(form);
+      if (!(controls instanceof HTMLFormControlsCollection)) return [];
+      const nativeControls = [...controls], names = ["tag", "item_id"];
+      // Custom controls and dirname can submit keys other than the control's name.
+      if (nativeControls.some(field => field.localName.includes("-") || field.hasAttribute("is") || names.includes(field.getAttribute("dirname")))) return [];
+      const fields = nativeControls.filter(field => names.includes(field.getAttribute("name")));
+      // Image submitters are intentionally absent from form.elements.
+      for (const field of document.querySelectorAll('input[name="tag"],input[name="item_id"]')) {
+        if (field.type === "image" && field.form === form) fields.push(field);
+      }
+      if (fields.length !== 2) return [];
+      const action = publicURL(form.action, location.href, true);
+      if (new URL(form.action).origin !== location.origin || action.path !== urlBefore.path || action.path.endsWith("/item_missing")) return [];
+      const [, , tag, item] = action.path.split("/");
+      return [["tag", tag], ["item_id", item]].every(([name, expected]) => {
+        const field = fields.find(field => field.getAttribute("name") === name);
+        return field instanceof HTMLInputElement && field.form === form && field.parentElement === form && field.type === "hidden"
+          && field.value === expected && field.defaultValue === expected && field.getAttribute("value") === expected
+          && field.getAttributeNames().sort().join(",") === "name,type,value";
+      }) ? fields : [];
+    };
     // Inventory actual private native fields before recording anything. Never
     // return these values, source names, or a diagnostic containing them.
-    const privateRoots = [document]; let privateMembers = 0;
+    const alertRouteFields = publicAlertRouteFields(), privateRoots = [document]; let privateMembers = 0;
     for (let root = 0; root < privateRoots.length; root++) {
       const privateSources = privateRoots[root].querySelectorAll("input,textarea,select,meta,template");
       if ((privateMembers += privateSources.length) > 10000) throw Error("credential-filter-blocked");
@@ -115,7 +139,7 @@ function recordBrowserDOM(identity, makeSnapshot, missing, publicURL, phrases) {
           privateValue(el.getAttribute("value")); privateValue(el.content);
         } else {
           if (el.localName === "input" && el.type === "file" && el.files?.length) throw Error("credential-filter-blocked");
-          if (root === 0 && publicOffersField(el)) continue;
+          if (root === 0 && (publicOffersField(el) || alertRouteFields.includes(el))) continue;
           // Inert template controls are private even if their own style appears visible.
           if (root === 0 && el.type !== "hidden" && el.type !== "password" && visible(el)) continue;
           privateValue(el.getAttribute("value")); privateValue(el.value); privateValue(el.defaultValue);

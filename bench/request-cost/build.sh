@@ -88,7 +88,7 @@ rm "$directory/locked.txt"
 # Check the actual connection on each setting before publishing a capable probe for counting.
 if [ "$capability" = with ]; then
     (
-        unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1
+        unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1 PROBE_ACCESS_LOG
         "$directory/target/release/probe" 0 check-mode
         PROBE_OWN_HTTP1=1 "$directory/target/release/probe" 0 check-mode
     )
