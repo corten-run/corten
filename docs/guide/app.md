@@ -222,6 +222,9 @@ or relay handler uses the same `Upgrade`, `Switch` and `Stream` on either connec
 [WebSockets and relays](#websockets-and-relays) for what the own connection checks before a switch
 and why it does not open `CONNECT` tunnels.
 
+When a connection ends, its thread keeps at most one empty 1 KiB answer buffer for the next
+connection that needs to write. A buffer that grew beyond that size is not kept.
+
 An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the version it is
 marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
 `Version::HTTP_3`) is marked HTTP/1.1 before it is encoded, with the switch on or off, as hyper
