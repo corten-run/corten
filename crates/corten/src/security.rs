@@ -2004,8 +2004,8 @@ fn host_lines(headers: &HeaderMap) -> (Option<&HeaderValue>, bool) {
 /// ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
 /// no hex) and a target that is a host alone with a method other than `CONNECT` (3.2.3) are
 /// answered as before. The `Host` is read once for these and for the names, so a request the
-/// app answers costs a look at whether any name has two lines, a look at whether its target
-/// begins with `/` and is ASCII, and the read of its `Host`.
+/// app answers costs a look at whether any name has two lines, a look at whether its target is
+/// ASCII, and the read of its `Host`.
 #[inline]
 fn asked<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, bool), hosts: Option<&[String]>) -> Asked {
     match read(req, lines, hosts) {
@@ -2039,31 +2039,33 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
     }
 }
 
-/// Whether a path and query begin with `/` and are ASCII, as an origin-form target's are: one
-/// look at bytes the parse has already read, a word at a time. The high bits of eight bytes at
-/// a time are ORed together and the last eight (or four) read once more, overlapping, in place
-/// of a tail a byte at a time, so a target of 30 bytes is four loads and one test.
-/// `<[u8]>::is_ascii`, which aligns its reads and inlines as several loops, counted about 20
-/// instructions a request more here.
+/// Whether a path and query has nothing [`unordinary`] refuses: it is ASCII, and not `*`, which
+/// is only looked for in a target shorter than four bytes. One look at bytes the parse has
+/// already read, a word at a time: the high bits of the first and the last eight bytes (or
+/// four), which overlap in a shorter target, are ORed together, and those of the words between
+/// them only in a target longer than 16 bytes, so one of 9 to 16 bytes is two loads and one
+/// test, and one of 30 is four loads. `<[u8]>::is_ascii`, which aligns its reads and inlines as
+/// several loops, a fold over every word whatever the length, and a look at the first byte for
+/// `/` each counted instructions a request more here.
 #[inline(always)]
 fn ordinary(target: &[u8]) -> bool {
     const HIGH: u64 = 0x8080_8080_8080_8080;
-    let word = |eight: &[u8]| u64::from_ne_bytes(eight.try_into().expect("eight bytes"));
-    let half = |four: &[u8]| u32::from_ne_bytes(four.try_into().expect("four bytes"));
-    let high = match target.len() {
-        len @ 8.. => {
-            target.as_chunks::<8>().0.iter().fold(word(&target[len - 8..]), |seen, eight| seen | u64::from_ne_bytes(*eight))
-                & HIGH
-        }
-        len @ 4..8 => u64::from(half(&target[..4]) | half(&target[len - 4..])) & HIGH,
-        _ => u64::from(target.iter().fold(0, |seen, &byte| seen | byte)) & HIGH,
-    };
-    target.first() == Some(&b'/') && high == 0
+    if let (Some(first), Some(last)) = (target.first_chunk::<8>(), target.last_chunk::<8>()) {
+        let ends = u64::from_ne_bytes(*first) | u64::from_ne_bytes(*last);
+        // The words after the first; the last covers what is left over after them.
+        let words = || target[8..].as_chunks::<8>().0.iter().fold(ends, |seen, eight| seen | u64::from_ne_bytes(*eight));
+        (if target.len() > 16 { words() } else { ends }) & HIGH == 0
+    } else if let (Some(first), Some(last)) = (target.first_chunk::<4>(), target.last_chunk::<4>()) {
+        u64::from(u32::from_ne_bytes(*first) | u32::from_ne_bytes(*last)) & HIGH == 0
+    } else {
+        target.iter().fold(0, |seen, &byte| seen | byte) < 0x80 && target.first() != Some(&b'*')
+    }
 }
 
 /// A target that is not [`ordinary`]: `*` with a method other than `OPTIONS`, or one with a byte
-/// outside ASCII, is malformed; `None` for any other, which is read as a plain one is. An
-/// absolute URL's path and query are held to the same here, from [`targeted`].
+/// outside ASCII, is malformed; `None` for any other (a short one beginning with `*`), which is
+/// read as a plain one is. An absolute URL's path and query are held to the same here, from
+/// [`targeted`].
 #[cold]
 #[inline(never)]
 fn unordinary(req: &Request) -> Option<Asked> {
@@ -3326,14 +3328,14 @@ mod tests {
     }
 
     /// The word-at-a-time look at a target finds a byte outside ASCII wherever it is, in a target
-    /// shorter than a word, a word long, or with a tail the last word overlaps.
+    /// shorter than a word, a word long, or with a tail the last word overlaps, and `*` alone.
     #[test]
     fn a_byte_outside_ascii_is_found_at_any_place_in_a_target() {
         for len in 1..=40 {
             let mut plain = vec![b'a'; len];
             plain[0] = b'/';
             assert!(ordinary(&plain), "{len} bytes of ASCII");
-            for at in 1..len {
+            for at in 0..len {
                 for byte in [0x80, 0xC3, 0xFF] {
                     let mut target = plain.clone();
                     target[at] = byte;
@@ -3341,11 +3343,13 @@ mod tests {
                 }
             }
         }
-        let mut del = [0x7F; 17];
-        del[0] = b'/';
-        assert!(ordinary(&del));
-        for target in [&b""[..], b"*", b"a/", b"\xC3\xA9/"] {
-            assert!(!ordinary(target), "{target:?} does not begin with /");
+        assert!(ordinary(&[0x7F; 17]));
+        for target in [&b"*"[..], b"*/", b"\xC3\xA9/"] {
+            assert!(!ordinary(target), "{target:?}");
+        }
+        // What is not `*` alone and is ASCII is read as a plain path is, whatever it begins with.
+        for target in [&b""[..], b"a/", b"*abc", b"*/a/b/c/d"] {
+            assert!(ordinary(target), "{target:?}");
         }
     }
 
