@@ -320,15 +320,38 @@ test("the Actions lookup gets a read-only token in the benchmark scope jobs and 
   assert.deepEqual(smoke.permissions, { contents: "read", actions: "read" });
   assert.deepEqual(release.permissions, ci.permissions);
   assert.deepEqual(release.jobs.checks.permissions, smoke.permissions);
-  assert.equal(ci.on.workflow_dispatch.inputs.base.required, true);
+  assert.equal(ci.on.workflow_dispatch.inputs.base.required, false);
   assert.equal(ci.on.workflow_dispatch.inputs.base.type, "string");
+  assert.equal(ci.on.workflow_dispatch.inputs.candidate.type, "string");
   const step = smoke.steps.find(step => step.name === "The bench size check's base");
   assert.deepEqual(step.env, { PUSH_BEFORE: "${{ github.event.before }}",
     DISPATCH_BASE: "${{ inputs.base }}",
     GITHUB_TOKEN: "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}" });
   assert.match(step.run, /base=\$\(git rev-parse 'HEAD\^1'\) ;;/);
   assert.match(step.run, /if \[ "\$GITHUB_REF" = refs\/heads\/main \]; then\s+base=\$\(node scripts\/benchmark-scope.mjs ci-base-cumulative-v1\) \|\| exit 1\s+else\s+base=\$PUSH_BEFORE/);
-  assert.match(step.run, /workflow_dispatch\)[^]*git merge-base --is-ancestor "\$DISPATCH_BASE" "\$GITHUB_SHA"[^]*base=\$DISPATCH_BASE ;;/);
+  assert.match(step.run, /workflow_dispatch\)[^]*git merge-base --is-ancestor "\$DISPATCH_BASE" "\$GITHUB_SHA"[^]*base=\$DISPATCH_BASE/);
+});
+
+test("patch preflight only reads and checks the candidate around the ordinary CI verdicts", () => {
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const admission = ci.jobs["main-tip"];
+  const verdict = ci.jobs["patch-preflight"];
+  assert.deepEqual(verdict.needs, ["main-tip", "rust", "msrv", "browser"]);
+  for (const check of ["rust", "msrv", "browser"]) {
+    assert.ok(verdict.steps[0].run.includes('test "${{ needs.' + check + '.result }}" = success'), check);
+  }
+  assert.deepEqual(ci.permissions, { contents: "read" });
+  for (const job of [admission, verdict]) {
+    assert.match(job.if, /github\.event_name == 'workflow_dispatch'/);
+    assert.match(job.if, /startsWith\(github\.ref, 'refs\/heads\/patch\/'\)/);
+    assert.match(job.if, /github\.workflow_ref == format\('\{0\}\/\.github\/workflows\/ci\.yml@\{1\}'/);
+    assert.equal(job.environment, undefined);
+    assert.equal(job.permissions, undefined);
+    const checkout = job.steps.find(step => step.uses?.startsWith("actions/checkout@"));
+    assert.deepEqual(checkout.with, { ref: "${{ github.sha }}", "persist-credentials": false });
+    const verify = job.steps.find(step => step.run === "bash scripts/ci-patch-tip.sh");
+    assert.deepEqual(verify.env, { PATCH_SHA: "${{ inputs.candidate }}" });
+  }
 });
 
 test("only direct PRs share a cancellable ref group; an older main run cannot cancel the tip", () => {
@@ -374,16 +397,19 @@ test("only direct PRs share a cancellable ref group; an older main run cannot ca
   }
 });
 
-test("only a first direct main push reads the tip, before any heavy work can begin", () => {
+test("only a first direct main push runs the main-tip check, before any heavy work can begin", () => {
   const initial = "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'";
   const read = (file) => parse(readFileSync(new URL(`.github/workflows/${file}`, root), "utf8")).jobs;
   const direct = (file) => ` && github.workflow_ref == format('{0}/.github/workflows/${file}@refs/heads/main', github.repository)`;
   const ci = read("ci.yml");
-  assert.equal(ci["main-tip"].if, initial + direct("ci.yml"));
-  assert.deepEqual(ci["main-tip"].steps.map(step => step.name), ["Stop a superseded main push"]);
+  assert.equal(ci["main-tip"].if,
+    "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)" +
+    ` && ((${initial}) || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')))`);
+  assert.equal(ci["main-tip"].steps[0].name, "Stop a superseded main push");
+  assert.equal(ci["main-tip"].steps[0].if, "github.event_name == 'push'");
   const admit = "(needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')";
   for (const [name, job] of Object.entries(ci)) {
-    if (name === "main-tip") continue;
+    if (name === "main-tip" || name === "patch-preflight") continue;
     assert.ok([job.needs].flat().includes("main-tip"), name);
     assert.equal(job.if, (name === "rust" || name === "browser" ? "always()" : "!cancelled()") + " && " + admit, name);
   }
@@ -496,7 +522,7 @@ test("the main-tip Bash step checks the newer push and stops the older push even
   }
 });
 
-test("CI dispatch validates its explicit ancestor and Release keeps the original tag base", {
+test("CI dispatch validates its explicit main ancestor and checks the whole patch, like a new release tag", {
   skip: process.platform === "win32" && "requires Linux Bash",
 }, t => {
   const { cwd, env, git, write, commit } = fixture(t);
@@ -518,7 +544,11 @@ test("CI dispatch validates its explicit ancestor and Release keeps the original
     ["workflow_dispatch", "refs/heads/main", head],
     ["workflow_dispatch", "refs/heads/main", tipTag],
     ["workflow_dispatch", "refs/heads/main", "not-a-sha"],
+    ["workflow_dispatch", "refs/heads/main", ""],
     ["workflow_dispatch", "refs/tags/main", ancestor],
+    ["workflow_dispatch", "refs/heads/other", ancestor],
+    ["workflow_dispatch", "refs/heads/patch/1.2.3", "", zero],
+    ["workflow_dispatch", "refs/heads/patch/1.2.3", ancestor],
     ["push", "refs/tags/v1.0.0", zero, zero],
   ]) {
     const output = join(cwd, "github-env");
@@ -531,6 +561,43 @@ test("CI dispatch validates its explicit ancestor and Release keeps the original
     assert.equal(result.status, expected ? 0 : 1, result.error ?? result.stderr);
     assert.equal(readFileSync(output, "utf8"), expected ? `CORTEN_BENCH_SIZE_BASE=${expected}\n` : "");
   }
+});
+
+test("patch preflight refuses a wrong checkout, stale event or patch ref that moves between checks", {
+  skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
+}, t => {
+  const { cwd, env, git, write, commit } = fixture(t);
+  const base = commit();
+  write("candidate");
+  const candidate = commit();
+  const ref = "refs/heads/patch/1.2.3";
+  git("branch", "patch/1.2.3", candidate);
+  const server = join(cwd, "server");
+  mkdirSync(join(server, "example"), { recursive: true });
+  const remote = join(server, "example", "repo.git");
+  git("clone", "--quiet", "--bare", cwd, remote);
+  const script = fileURLToPath(new URL("scripts/ci-patch-tip.sh", root));
+  const run = (/** @type {NodeJS.ProcessEnv} */ overrides = {}) => spawnSync("bash", [script], {
+    cwd,
+    env: { ...env, PATCH_SHA: candidate, GITHUB_SHA: candidate, GITHUB_REF: ref,
+      GITHUB_SERVER_URL: pathToFileURL(server).href, GITHUB_REPOSITORY: "example/repo", ...overrides },
+    encoding: "utf8", timeout: 25_000,
+  });
+  const check = (/** @type {NodeJS.ProcessEnv} */ overrides, /** @type {number} */ status, /** @type {RegExp} */ message) => {
+    const result = run(overrides);
+    assert.equal(result.status, status, result.error ?? result.stdout + result.stderr);
+    assert.match(result.stdout, message);
+  };
+  check({}, 0, new RegExp(`patch/1\\.2\\.3 at ${candidate}`));
+  check({ PATCH_SHA: "" }, 1, /full commit SHA/);
+  check({ GITHUB_REF: "refs/tags/patch/1.2.3" }, 1, /patch\/X\.Y\.Z branch/);
+  check({ GITHUB_SHA: base }, 1, /dispatch SHA/);
+  check({ GITHUB_REPOSITORY: "example/missing" }, 1, /read the live patch tip/);
+  git("switch", "--quiet", "--detach", base);
+  check({}, 1, /checkout does not match/);
+  git("switch", "--quiet", "--detach", candidate);
+  git("--git-dir", remote, "update-ref", ref, base, candidate);
+  check({}, 1, /patch branch moved/);
 });
 
 async function localImports(entries, cwd = fileURLToPath(root)) {
