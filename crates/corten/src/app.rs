@@ -1332,6 +1332,11 @@ impl<M: Middleware> App<M> {
         self.build_router(false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn socket_router_for_tests(self) -> Router {
+        self.build_router(true)
+    }
+
     fn build_router(mut self, for_socket: bool) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;

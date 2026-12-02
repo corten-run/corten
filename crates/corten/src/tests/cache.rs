@@ -1497,8 +1497,12 @@ async fn a_rebuilt_keyed_answer_is_private_on_the_socket_and_marked_for_outer_la
             .route("/plain", crate::route::get(move || async move { Public::new(lifetime, "plain") }).0);
         App::new(Routes::from(table)).dev(false).middleware((Policy, Rebuilds::Fresh))
     };
-    let keyed = Request::builder().uri("/keyed").header(header::HOST, "localhost").body(Body::empty()).unwrap();
-    assert!(app().router().oneshot(keyed).await.unwrap().extensions().get::<crate::cache::Unrepeatable>().is_some());
+    let keyed = || Request::builder().uri("/keyed").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    let exported = app().router().oneshot(keyed()).await.unwrap();
+    assert!(exported.extensions().get::<crate::cache::Unrepeatable>().is_some());
+    let socket = app().socket_router_for_tests().oneshot(keyed()).await.unwrap();
+    assert_eq!(socket.headers()[header::CACHE_CONTROL], "private, no-cache");
+    assert!(socket.extensions().get::<crate::cache::Unrepeatable>().is_none());
 
     for (own, layer) in [(false, false), (false, true), (true, false), (true, true)] {
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
