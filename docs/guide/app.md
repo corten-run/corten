@@ -3850,7 +3850,9 @@ when it is `GET`, `HEAD` (which every server implements, RFC 9110 9.1) or `OPTIO
 caller asks what a resource allows, which the 405's `Allow` tells it). A route that takes every
 method (`any = relay`) makes every method one the app implements, since the server behind it
 may. At a URL a route has, a method the app implements and the route does not is a 405 with the
-route's `Allow` (RFC 9110 15.5.6); any other (`PROPFIND`, `QUERY`, `PUT` in an app that routes
+route's `Allow` (RFC 9110 15.5.6). Only that router response supplies the header: a host refusal
+or a middleware's own answer does not inherit it, even if the middleware also answers 405.
+Any other method (`PROPFIND`, `QUERY`, `PUT` in an app that routes
 none, or `get`, since a method's name is case-sensitive) is a 501 with no `Allow` (9.1), since
 no resource here supports it and the route's `Allow` is not the answer. The path is matched first: an unknown URL is a 404 whatever its
 method, as it is for a method the app does implement. Only a request that reaches a route's
