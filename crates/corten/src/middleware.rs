@@ -268,7 +268,8 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
     // A whole document in an app with layout reads: the route's page is filled before the app's
     // middleware sees it. Looked for only in such an app, the one the stages start reads in
     // (`page::render_errors`): in any other app, the look it saves pays for the signal's below.
-    let here = if ends.signal.shared().is_some_and(|shared| !shared.layout_reads.is_empty()) {
+    let has_layout_reads = ends.signal.shared().is_some_and(|shared| !shared.layout_reads.is_empty());
+    let here = if has_layout_reads {
         req.extensions().get::<crate::layout::StartHere>().cloned()
     } else {
         None
@@ -278,8 +279,14 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
     // stages' own, which `Keyed` marks.
     let theirs = if req.extensions().get::<crate::Signal>().is_some_and(|signal| signal.is(ends.signal)) {
         None
-    } else {
+    } else if has_layout_reads
+        || !req.extensions().is_empty()
+        || !ends.route.as_ref().is_some_and(|route| route.discards_bare_request())
+    {
         Some(rebuilt(&mut req))
+    } else {
+        // No extractor can read this request's signal. Keyed still watches the answer.
+        None
     };
     let answer = match &ends.route {
         Some(route) => Either::Left(route.call(req)),

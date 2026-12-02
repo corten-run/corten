@@ -242,6 +242,9 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;
 
+    /// Calling this handler with no request extensions cannot expose the request to app code.
+    const DISCARDS_BARE_REQUEST: bool = false;
+
     /// The typed route's answer is one that is the same for everyone (`Public`), a page or a
     /// whole body (JSON, text, a file), which the app keeps and gives again
     /// in the handler's place ([`crate::kept`]).
@@ -267,6 +270,8 @@ where
     S: Send + Sync + 'static,
     Res: IntoResponse,
 {
+    const DISCARDS_BARE_REQUEST: bool = true;
+
     // Not an `async fn`: it would hold the request and the state in the future for nothing.
     #[allow(clippy::manual_async_fn)]
     #[inline]
