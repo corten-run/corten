@@ -8912,7 +8912,10 @@ rules something out.
     called on, so for a request that does not carry the stages' signal `handle` takes the one it
     carries, or makes one for a request with none, which each of its `Req`s shares
     (`signal::Detached`, beside the request's extensions, so what reads a `Signal` still finds
-    none), and marks the answer from it as it comes back, in a box of its own (the box a layout read's
+    none). It skips that work only with no layout reads, no extensions on the rebuilt request,
+    and a selected handler known to discard it without extraction. The handler watch and
+    `Keyed` still mark what comes back. Otherwise `handle` marks the answer from the signal
+    as it comes back, in a box of its own (the box a layout read's
     fill takes holds no signal): every staged request pays a look for its signal in its
     extensions, compared by pointer, and looks for a layout read's fill only in an app with layout
     reads, the one place the stages start it, and the route's future is the size it was (costs
