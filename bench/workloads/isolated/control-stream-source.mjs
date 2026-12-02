@@ -1,6 +1,6 @@
 // Included in measured guardian bytes, never a remote-selected import.
 import { streamLimits } from "./control-stream.mjs";
-export default function streamSource(paceAudit) { return String.raw`
+export default function streamSource(paceAudit, monitoredListener) { return String.raw`
 def stream_replace(path, value):
     stage = path.parent / ('.stage-' + secrets.token_hex(16))
     write(stage, encoded(value))
@@ -153,15 +153,16 @@ def stream_watchdog_loop(root, registration):
             return 0
 
 
-def stream_apparatus(root):
+def stream_apparatus(root${monitoredListener ? ', with_registration=False' : ''}):
     path = root / 'stream-registration.json'
     if not path.exists():
-        return set()
+        return ${monitoredListener ? '(set(), None) if with_registration else set()' : 'set()'}
     registration = load(root, path.name)
     stream_sample(registration)
     assert not (root / 'stream-invalid.json').exists(), 'control lease permanently invalidated'
     assert time.monotonic_ns() < int(stream_load(root, 'stream-lease.json')['expiresMonoNs']), 'control lease expired'
-    return {p['pid'] for p in registration['members']}
+${monitoredListener ? `    members = {p['pid'] for p in registration['members']}
+    return (members, registration) if with_registration else members` : "    return {p['pid'] for p in registration['members']}"}
 
 
 def stream_material(root, state):

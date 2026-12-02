@@ -9754,10 +9754,20 @@ rules something out.
     retrospective regroupings were not runs under that protocol and no gated block verdict
     was measured here. Aligned-code relinks verified layouts, not the cycle cost of a second
     pad. The catalog's base against itself read a +9.85% JSON bound in the motivating
-    observation); platform (rustc and LLD's section and alignment behavior, validated on the
-    recorded versions; the map checks layout rather than assuming every shift equals the
-    pad); reasoned (more pairs on one binary narrow the reading around that binary's own
-    offset; phase-balanced relinks and same-run A/A address different sources of variation);
+    observation); measured (main `c9f3d7c90` against itself on the switch-on `get` workload,
+    on an eight-CPU Xeon Platinum 8168, in four eligible blocks of K = 30 placements. With
+    three-second turns and R = 8, the placement-median SDs were 1.377% and 1.384%, at 85.43
+    and 86.37 host seconds per placement including block overhead. With one-second turns
+    and R = 4, they were 2.146% and 1.965%, at 40.17 and 36.27 seconds. At equal host time
+    including overhead, the estimated short-to-normal spread ratio was 0.99 (bootstrap
+    95% interval [0.77, 1.27], at fixed observed costs). This cost-normalized estimate did not
+    establish a host-time saving at comparable spread. On 2026-12-01 the maintainer kept
+    three-second turns and eight pairs per placement. This A/A did not size or decide a gated
+    run. The records are under `evidence/placement-noise-c9f3d7c90`); platform (rustc and LLD's
+    section and alignment behavior, validated on the recorded versions; the map checks
+    layout rather than assuming every shift equals the pad); reasoned (more pairs on one binary
+    narrow the reading around that binary's own offset; phase-balanced relinks and same-run A/A
+    address different sources of variation);
     bet (the pads represent relevant real builds even though they keep neighbours; pad costs
     cancel between sides, including when their second pad sizes differ; line phase is enough
     to vary the relevant data placement; one- and two-pad spreads and sizing transfer; the
@@ -9827,8 +9837,9 @@ rules something out.
     decided is read the other way across placements on the same commits and setup; a placement
     run with another kernel or toolchain on an
     otherwise matching setup records a spread wider than the one here, so they belong among what a
-    spread must match; a run's time across placements falls to a single-build
-    run's, so the protocol could be the rule rather than an option; a tool reads the image
+    spread must match; a run's time across placements falls to a single-build run's, so the
+    protocol could be the rule rather than an option (the turn-shape test compared two placement
+    protocols, not a placement run with a single-build run); a tool reads the image
     `count.mjs` starts across placements (its binary linked again with a pad, started and
     counted under the turn protocol;
     [#2120 Nothing reads the catalog's page or JSON across placements, so a cost only the catalog image shows inside the default band is seen by no reading](https://github.com/corten-run/corten/issues/2120)
@@ -9953,7 +9964,9 @@ rules something out.
     a server with `App::own_http1` on runs, and read against item 2 and 2.1 at `29060651c`:
     each single-build test and binding here is a pull request's comparison's, and the reading
     before that switch becomes the default is decided by its placement run alone. No run was
-    made for that reopening, and the measurements above keep their dates.
+    made for that reopening, and the measurements above keep their dates;
+    2026-12-01, the four turn-shape noise blocks on main `c9f3d7c90`, with plans, saved
+    readings and analysis at `115e9e7ca` (tag `evidence/placement-noise-c9f3d7c90`).
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -12151,8 +12164,13 @@ rules something out.
     entire own connection, also after an unused `Upgrade` or a kept HTTP/1.0 request. HTTP/1.0
     refuses transfer coding regardless of whether a length is present.
 
-    The app is given what hyper gives it (`body::Coming`, inside the `Body` a handler has
-    today): the same pieces, a piece being what one read brought of the body up to its end or
+    The app is given what hyper gives it, inside the `Body` a handler has today. A
+    fixed-length body that arrived whole with its head is handed over as one ready frame
+    (`Body::received`), with no feed behind it (`Conn::request`); every other body is given
+    through the feed (`body::Coming`): one whose client sent `Expect: 100-continue`, one of a
+    request with an `Upgrade` line or a `CONNECT`, a chunked body, and one not wholly read with
+    its head. Test: `a_body_that_came_whole_with_its_head_needs_no_feed`. Either way, the same
+    pieces, a piece being what one read brought of the body up to its end or
     its chunk's; the same answers to `size_hint` and `is_end_stream` before each piece, which
     are what `App::body_limit` and every extractor's limit read, so a length over a limit is a
     413 before a byte is read, a chunked body a 413 where it passes the limit and a body its

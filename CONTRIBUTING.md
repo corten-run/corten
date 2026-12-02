@@ -177,7 +177,9 @@ harness, parity or JSON jobs; the scope job still runs. The separate `bench/full
 locks still select their respective adapters.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
-also select everything. An `aspnet-aot` change runs the JSON jobs.
+also select everything. An `aspnet-aot` change or an ntex `Cargo.lock` change runs the JSON
+jobs without selecting unrelated Catalog adapters. The JSON harness does not build ntex;
+validate its app separately when changing that lock.
 Run `node --test scripts/benchmark-scope.test.mjs` to check both selectors, including
 the imports of the Catalog parity commands for each app. The test also works when a
 worktree links its root and benchmark installs to their counterparts in another checkout.
