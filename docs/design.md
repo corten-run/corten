@@ -12251,7 +12251,11 @@ rules something out.
     with a `0`). Measured with `bench/request-cost` against `main` at `da3d92c44` (callgrind,
     three runs each, the medians, at `c56d77206`): its chunked POST of 18 one-byte chunks on this
     connection 45,642 to 45,779 instructions a request (+137, 0.30%, where a `GET` on it is +5),
-    with no allocation more. Http11Probe's four chunk-line probes
+    with no allocation more. The grammar's reading costs more where a size line has an
+    extension: the same POST with each line `001;a=b`, which no kit case sends, counted 49,498
+    to 53,650 (+4,152, 8.4%, about 230 a line; callgrind, three runs, the medians, at
+    `842a1297c` with the kit's requests and this one added outside the repository), where
+    hyper's connection, unchanged, counted 85,340 and 85,350. Http11Probe's four chunk-line probes
     (`SMUG-CHUNK-BARE-SEMICOLON`, `SMUG-CHUNK-EXT-INVALID-TOKEN`, `SMUG-CHUNK-EXT-CTRL`,
     `SMUG-CHUNK-SIZE-TRAILING-OWS`) send four of these. Every extension the gate's grammar writes
     (`;e`, `;e=1`, `;e="a;b"`, ` ;e`, `;a;b=c`) is in the grammar; the wild body `5 ` then CRLF
