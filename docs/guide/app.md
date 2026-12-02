@@ -1182,6 +1182,11 @@ let app = App::new(Routes::new()).middleware((RequestId, RateLimit));
 # let _ = app.router();
 ```
 
+If middleware gives `next` a newly built request without extensions, the original request's
+extensions are not restored. When the selected handler takes no arguments and the app has no
+layout reads, Corten can skip preparing a replacement signal. It still watches the answer for
+a newly drawn submit key.
+
 Whatever a middleware answers (the 429 above) leaves through stages 7 and 8 like a handler's
 answer, so it gets the error page (with the headers it set, `Retry-After` included), the security
 headers and `Cache-Control`. One that turns a request away answers with a `Refused`
