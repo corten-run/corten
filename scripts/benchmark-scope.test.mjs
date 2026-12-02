@@ -599,6 +599,62 @@ exit "$STATUS"
   }
 });
 
+const layoutStepName = "Report staged request future sizes";
+
+test("the layout report reuses the required release library harness", () => {
+  const steps = rustWorkflow()["rust-release"].steps;
+  const index = steps.findIndex(step => step.name === layoutStepName);
+  assert.ok(index > steps.findIndex(step => step.name === longGateName) && index > 0);
+  const step = steps[index];
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.equal(step.env.PR_HEAD, '${{ github.event.pull_request.head.sha }}');
+  assert.match(step.run, /cargo test --locked --release --workspace --all-features --lib -- \\\n\s+router::tests::staged_page_future_sizes --exact --nocapture --format terse/);
+});
+
+test("the layout summary binds one passing size report to the checked tree", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { cwd, env, git, write, commit } = fixture(t);
+  write("checked");
+  const checked = commit();
+  const tree = git("rev-parse", "HEAD^{tree}").trim();
+  const pr = "ab".repeat(20);
+  assert.notEqual(pr, checked);
+  writeFileSync(join(cwd, "cargo"), '#!/bin/bash\nprintf "%s\\n" "$REPORT" "$RESULT" >&2\nexit "$STATUS"\n', { mode: 0o755 });
+  writeFileSync(join(cwd, "rustc"), '#!/bin/bash\nprintf "%s\\n" "rustc mocked" "host: x86_64-unknown-linux-gnu"\n', { mode: 0o755 });
+  const step = rustWorkflow()["rust-release"].steps.find(step => step.name === layoutStepName);
+  const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
+  const report = "stage future: 2280 bytes; handler future: 760 bytes; request: 240 bytes";
+  const summary = join(cwd, "summary.md");
+  for (const [RESULT, REPORT, STATUS, PR_HEAD, want] of /** @type {[string, string, string, string, number][]} */ ([
+    [pass, report, "0", pr, 0],
+    [pass, report, "0", "", 0],
+    ["test result: ok. 0 passed; 0 failed; 0 ignored;", report, "0", pr, 1],
+    [`${pass}\n${pass}`, report, "0", pr, 1],
+    [pass, `${report}\n${report}`, "0", pr, 1],
+    [pass, report.replace("2280", "unknown"), "0", pr, 1],
+    [pass, report, "101", pr, 101],
+  ])) {
+    writeFileSync(summary, "");
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+      cwd, env: { ...env, PATH: `${cwd}:${process.env.PATH}`, RUNNER_TEMP: cwd,
+        GITHUB_STEP_SUMMARY: summary, REPORT, RESULT, STATUS, PR_HEAD },
+      encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
+    const saved = readFileSync(summary, "utf8");
+    if (want !== 0) {
+      assert.equal(saved, "");
+      continue;
+    }
+    for (const value of [report, checked, tree, "rustc mocked", "x86_64-unknown-linux-gnu", "--all-features"]) {
+      assert.ok(saved.includes(value), value);
+    }
+    assert.equal(saved.includes(pr), PR_HEAD !== "");
+  }
+});
+
 test("the main-tip Bash step checks the newer push and stops the older push even if it arrives last", {
   skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
 }, t => {
