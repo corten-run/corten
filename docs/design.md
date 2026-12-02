@@ -12691,7 +12691,21 @@ rules something out.
     or widened, and no bound changed. With the bodies branch's later judge changes merged
     (`7b2d1fbc9`: the bare-LF answer read by its framing, a cut kept in the shared start of the
     two limit statuses, no body behind an answer that has none), the run at `d10bc730f` gave
-    the same figures.
+    the same figures. Those totals are exact for a build with `compress`, as `--all-features`
+    and the `rust-release` job build it, and the test pins a second set for a build without
+    it. Behind an unused `Upgrade` hyper drops the part of a parser refusal it has not flushed
+    when its connection ends, and how much that is depends on the bytes of the answers before
+    it, which `compress` changes (its `vary: accept-encoding` line). Measured on `c9c609f37`
+    with the stream trace the pin's change adds, a build with the default features, without
+    `compress`, lists 701: 229 for a head at the limit (one held by a replay), 8, 58, 290 for a
+    refusal behind an unused Upgrade and 116, with 254,473 alike and 41 refusals held by a
+    replay. Of the fourth class, 40 streams are cut with `compress` and whole without it, and
+    three the other way; the replays hold 32 refusals only with it and 39 only without it. No
+    stream of another class moves. Each set is the same on any machine: one binary gave the
+    same totals, and the same class, replay and cut stream by stream, held to 2, 3, 4 and 8
+    CPUs and on four CPUs it shared with other builds. The judge is unchanged. Counting a
+    refusal hyper sent whole behind an unused `Upgrade` in the fourth class too makes that
+    class 6,088 in both builds, but lists 6,499 streams, far over the bound of one in 200.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -13536,12 +13550,21 @@ rules something out.
     that day, above;
     2026-11-30, at `157b5a63a` (`main` at `c9f3d7c90` merged): both test defaults, the public
     `shutdown` test, and the standard and long release gates with the totals of `2a533ef91`
-    class by class (14 and 738 listed, none failed), in a container with eight CPUs. In one
-    held to four CPUs and 6 GiB the long release gate listed 701 at `6b161ae5e` and at
-    `675f71469` alike (229, 1 of them held by a replay, 8, 58, 290 and 116; none failed; 41
-    refusals replayed where the canonical run has 34): 37 fewer in the class of a refusal
-    behind an unused Upgrade, so that class's total depends on the machine the run is on
-    ([#2450 The long differential gate's pinned totals differ between machines: 37 refusals behind an unused Upgrade are listed on one and alike on another](https://github.com/corten-run/corten/issues/2450));
+    class by class (14 and 738 listed, none failed), in a container with eight CPUs. A long
+    release gate run in a container held to four CPUs and 6 GiB listed 701 at `6b161ae5e` and
+    at `675f71469` alike (229, 1 of them held by a replay, 8, 58, 290 and 116; none failed; 41
+    refusals replayed where the canonical run has 34). That was first taken for a total that
+    depends on the machine
+    ([#2450 The long differential gate's pinned totals differ between machines: 37 refusals behind an unused Upgrade are listed on one and alike on another](https://github.com/corten-run/corten/issues/2450)).
+    It is the total of a build without `compress` on any machine (the next entry), and which
+    features that run was built with was not recorded;
+    2026-12-01, on `c9c609f37` with the stream trace: the long release gate built with all
+    features and with the default ones, each in containers held to four and to eight CPUs
+    (with all features also to two and three, and to four CPUs shared with other builds),
+    738 and 701 listed and the same stream for stream on every machine, and the judge with
+    whole refusals counted in the fourth class (6,499 listed in both builds, not kept), and with
+    the pin per feature set, the long release gate built with all features, with the default
+    ones and with `compress` alone, each passing on four CPUs with 738, 701 and 738 listed;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
