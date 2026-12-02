@@ -1788,8 +1788,8 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                         None
                     };
                     let replay_outcome = replay.as_ref().map(|replay| &replay.outcome);
-                    replayed = replay_outcome == Some(&ours);
-                    found.replayed_refusals += usize::from(replayed);
+                    let held_whole = replay_outcome == Some(&ours);
+                    found.replayed_refusals += usize::from(held_whole);
                     let long_and_malformed = match &replay {
                         Some(replay) => {
                             limit_and_grammar((&replay.outcome, &replay.submitted), (&ours, own_sent), limit, &wide_hyper).await
@@ -1797,7 +1797,9 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                         None => false,
                     };
                     let listed = candidate.listed(&theirs, replay_outcome, &ours, long_and_malformed);
-                    found.replayed_limits += usize::from(listed == Some(LIMIT_OR_GRAMMAR));
+                    let held_limit = listed == Some(LIMIT_OR_GRAMMAR);
+                    found.replayed_limits += usize::from(held_limit);
+                    replayed = held_whole || held_limit;
                     listed.map_or(verdict, Verdict::Listed)
                 } else {
                     verdict
@@ -1806,14 +1808,21 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             _ => verdict,
         };
         // Each listed stream, to compare two runs stream by stream: its class by its number on
-        // the list, whether a replay held it, and how many bytes of own's last answer hyper sent.
+        // the list, whether a replay held it, and for a refusal behind an unused Upgrade how much
+        // of own's refusal hyper's cut matches, both with their Date masked as the judge reads them.
         if let (true, Verdict::Listed(class)) = (trace, &verdict) {
+            let cut = (*class == UNUSED_UPGRADE)
+                .then(|| {
+                    let (own_wire, hyper_wire) = (ours.wire(), theirs.wire());
+                    let (prior, last) = final_head(&own_wire)?;
+                    let cut = refusal_prefix(hyper_wire.strip_prefix(prior)?)?;
+                    Some(format!(" cut={} of={}", cut.len(), last.len()))
+                })
+                .flatten()
+                .unwrap_or_default();
             let classes = [LIMIT_OR_GRAMMAR, BARE_LF, BOTH_FRAMINGS, UNUSED_UPGRADE, CONNECT_REFUSED];
             let class = classes.iter().position(|listed| listed == class).map_or(0, |at| at + 1);
-            let (own_wire, hyper_wire) = (ours.wire(), theirs.wire());
-            let (sent, of) = final_head(&own_wire)
-                .map_or((0, 0), |(prior, last)| (hyper_wire.strip_prefix(prior).map_or(0, <[u8]>::len), last.len()));
-            found.trace.push(format!("H1 TRACE stream={index} class={class} replayed={replayed} hyper_sent={sent} of={of}"));
+            found.trace.push(format!("H1 TRACE stream={index} class={class} replayed={replayed}{cut}"));
         }
         let describe = |what: &str| {
             let sent = String::from_utf8_lossy(&stream.bytes()).into_owned();
@@ -2006,8 +2015,9 @@ fn a_head_with_a_length_and_chunks_differs_by_its_class_alone_wherever_it_is_cut
 /// streams; `H1_FUZZ_ONLY` (comma-separated stream numbers) replays just those streams. The exact
 /// canonical totals are checked only without overrides, and are pinned for a build with
 /// `compress` and for one without it. `H1_FUZZ_TRACE` prints a line for each listed stream (its
-/// number, its class by its number on the list, whether a replay held it, and how many bytes of
-/// own's last answer hyper sent), to compare two runs stream by stream, and changes nothing else.
+/// number, its class by its number on the list, whether a replay held it, and for a refusal
+/// behind an unused Upgrade the length of hyper's cut and of own's refusal, each with its Date
+/// masked), to compare two runs stream by stream, and changes nothing else.
 #[test]
 #[ignore]
 fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
@@ -2038,25 +2048,26 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         const EXPECTED_GENERATED: usize = 250_000;
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
-        // Exact for each feature set, and the same on any machine. Behind an unused Upgrade,
-        // hyper drops the part of a parser refusal it has not flushed when its connection ends,
-        // and how much that is depends on the bytes of the answers before it, which `compress`
-        // changes (`vary: accept-encoding`): so the fourth class's cuts, and the replays that hold
-        // some of them, differ with that feature alone. Alike, then listed: head at the limit,
-        // bare LF among trailers, length with chunks, a refusal behind an unused Upgrade and a
-        // refused CONNECT; then the refusals held by a replay. Account:
+        // Exact for each feature set, and measured the same in Linux containers held to 2 to 8
+        // CPUs (the account says which). Behind an unused Upgrade, hyper drops the part of a
+        // parser refusal it has not flushed when its connection ends, and how much that is
+        // depends on the bytes of the answers before it, which `compress` changes (`vary:
+        // accept-encoding`): so the fourth class's cuts, and the replays that hold some of them,
+        // differ with that feature alone. Alike, then listed: head at the limit, bare LF among
+        // trailers, length with chunks, a refusal behind an unused Upgrade and a refused
+        // CONNECT; then the refusals and the limit refusals held by a replay. Account:
         // docs/design.md#choice-own-http1.
         let (features, expected) = if cfg!(feature = "compress") {
-            ("with `compress` (as `--all-features` builds it, and CI)", (254_436, 738, [229, 8, 58, 327, 116], 34))
+            ("with `compress` (as `--all-features` builds it, and CI)", (254_436, 738, [229, 8, 58, 327, 116], 34, 1))
         } else {
-            ("without `compress` (as the default features build it)", (254_473, 701, [229, 8, 58, 290, 116], 41))
+            ("without `compress` (as the default features build it)", (254_473, 701, [229, 8, 58, 290, 116], 41, 1))
         };
         let limit_or_grammar = all.listed - all.bare_lfs - all.both_framings - all.unused_upgrades - all.connects;
         let classes = [limit_or_grammar, all.bare_lfs, all.both_framings, all.unused_upgrades, all.connects];
         assert_eq!(
-            (all.same, all.listed, classes, all.replayed_refusals),
+            (all.same, all.listed, classes, all.replayed_refusals, all.replayed_limits),
             expected,
-            "the canonical long run's totals for a build {features}: (alike, listed, each listed class, replayed refusals)"
+            "the canonical long run's totals for a build {features}: (alike, listed, each listed class, replayed refusals, replayed limit refusals)"
         );
     }
 }

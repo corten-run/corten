@@ -12674,9 +12674,11 @@ rules something out.
 
     The required `rust` check uses `rust-release` to run the ignored
     test with the fixed streams and 250,000 made at random. In that canonical run the test
-    checks the seed, generated stream count and listed-difference total against its recorded
-    expectations. The head-limit, cut-refusal and CONNECT classes together must be fewer than
-    one stream in 200, and each of the two stricter classes fewer than one in 2,000. A pull
+    checks the seed and generated stream count, and pins exactly, for the feature set it was
+    built with (below), the streams alike, the streams listed, each listed class, the refusals
+    a replay held whole and the limit refusals a replay held. The head-limit, cut-refusal and
+    CONNECT classes together must be fewer than one stream in 200, and each of the two
+    stricter classes fewer than one in 2,000. A pull
     request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. Before protocol
     switches, the bodies branch's run at `17b71e898`, seed 20261124, sent 255,174 streams:
@@ -12719,11 +12721,13 @@ rules something out.
     refusal behind an unused Upgrade and 116, with 254,473 alike and 41 refusals held by a
     replay. Of the fourth class, 40 streams are cut with `compress` and whole without it, and
     three the other way; the replays hold 32 refusals only with it and 39 only without it. No
-    stream of another class moves. Each set is the same on any machine: one binary gave the
-    same totals, and the same class, replay and cut stream by stream, held to 2, 3, 4 and 8
-    CPUs and on four CPUs it shared with other builds. The judge is unchanged. Counting a
-    refusal hyper sent whole behind an unused `Upgrade` in the fourth class too makes that
-    class 6,088 in both builds, but lists 6,499 streams, far over the bound of one in 200.
+    stream of another class moves. Neither set moved with the CPUs a run had: with all features
+    one binary gave the same totals, and the same class, replay and cut stream by stream, in
+    Linux containers held to 2, 3, 4 and 8 CPUs and on four CPUs it shared with other builds,
+    and without `compress` held to 4 and 8; no other system was run. The judge is unchanged.
+    Counting a refusal hyper sent whole behind an unused `Upgrade` in the fourth class too
+    makes that class 6,088 in both builds, but lists 6,499 streams, far over the bound of one
+    in 200.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -13574,8 +13578,8 @@ rules something out.
     refusals replayed where the canonical run has 34). That was first taken for a total that
     depends on the machine
     ([#2450 The long differential gate's pinned totals differ between machines: 37 refusals behind an unused Upgrade are listed on one and alike on another](https://github.com/corten-run/corten/issues/2450)).
-    It is the total of a build without `compress` on any machine (the next entry), and which
-    features that run was built with was not recorded;
+    It is the total of a build without `compress` in every container tested (the next
+    entry), and which features that run was built with was not recorded;
     2026-12-01, on `c9c609f37` with the stream trace: the long release gate built with all
     features and with the default ones, each in containers held to four and to eight CPUs
     (with all features also to two and three, and to four CPUs shared with other builds),
@@ -13583,6 +13587,10 @@ rules something out.
     whole refusals counted in the fourth class (6,499 listed in both builds, not kept), and with
     the pin per feature set, the long release gate built with all features, with the default
     ones and with `compress` alone, each passing on four CPUs with 738, 701 and 738 listed;
+    2026-12-02, at `4c3a51571` (`main` at `9ca049d0e` merged, with its new body reader for the
+    own connection): the long release gate with the default features, 701 listed as before
+    (229, 1 of them held by a replay, 8, 58, 290 and 116; 41 refusals replayed), the pin with
+    the replayed limit refusals passing on four CPUs;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
