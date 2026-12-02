@@ -506,8 +506,8 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
             headers.insert(header::CACHE_CONTROL, PRIVATE_NO_STORE);
         } else if drew_key {
             // Already a plain `private` with its `no-store`: a lifetime beside them goes, as on
-            // every answer that drew a form's new submit key ([`keyed_private`]).
-            keyed_private(headers);
+            // every answer that drew a form's new submit key. We already know it says no-store.
+            keyed_private(headers, true);
         } else if quoted || !text {
             headers.insert(header::CACHE_CONTROL, NO_STORE);
         } else if lines > 1 {
@@ -537,7 +537,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         // reused unasked would send the key that answer had, as the guide says it never does. So
         // a lifetime a middleware or the app gave it goes, as one a CDN reads does above.
         if drew_key {
-            keyed_private(headers);
+            keyed_private(headers, false);
         }
         return;
     }
@@ -635,14 +635,12 @@ pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
 /// `private`, the policy every such answer goes out with: `private, no-store` where any reader
 /// could find a `no-store` in it, `private, no-cache` otherwise, so a lifetime it was given (a
 /// middleware's `private, max-age=60`) does not let the browser show it again unasked.
+/// `no_store` says the caller already found the directive; otherwise look for even a mention.
 #[cold]
 #[inline(never)]
-fn keyed_private(headers: &mut HeaderMap) {
-    let policy = if headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes())) {
-        PRIVATE_NO_STORE
-    } else {
-        PRIVATE
-    };
+fn keyed_private(headers: &mut HeaderMap, no_store: bool) {
+    let no_store = no_store || headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
+    let policy = if no_store { PRIVATE_NO_STORE } else { PRIVATE };
     if headers.get(header::CACHE_CONTROL) != Some(&policy) {
         headers.insert(header::CACHE_CONTROL, policy);
     }
@@ -1283,6 +1281,16 @@ mod tests {
             );
         }
         assert_eq!(drawn(None, &["private, no-store"], seen()), "private, no-store", "already private");
+        assert_eq!(
+            drawn(None, &["private, NO-STORE, max-age=60"], seen()),
+            "private, no-store",
+            "an explicitly named directive still takes the lifetime off"
+        );
+        assert_eq!(
+            drawn(None, &["private, no-store", "max-age=60, must-understand"], seen()),
+            "private, no-store",
+            "a second line must not survive"
+        );
         // Every way a `no-store` goes out keeps the browser out and says `private` to a CDN.
         assert_eq!(drawn(Some(Cache::no_store()), &[], seen()), "private, no-store", "NoStore");
         assert_eq!(drawn(None, &["no-store"], seen()), "private, no-store", "written by hand");
