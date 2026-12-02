@@ -183,7 +183,7 @@ const WROTE_EARLY: usize = usize::MAX;
 /// [`Inner::drawn`]: the page rendered the request's notice ([`crate::Req::notice`]), so a
 /// navigation's answer does not send it to the runtime as well.
 const NOTICE_DRAWN: u8 = 1;
-/// [`Inner::drawn`]: the answer holds a form's new submit key, drawn for this request: no cache
+/// [`Inner::drawn`]: the answer may hold a form's new submit key, drawn for this request: no cache
 /// may give it to another visitor ([`Signal::mark_key_drawn`]).
 const KEY_DRAWN: u8 = 2;
 
@@ -553,17 +553,18 @@ impl Signal {
         self.0.drawn.load(Ordering::Relaxed) & NOTICE_DRAWN != 0
     }
 
-    /// The request's answer holds a form's new submit key ([`crate::cache::Unrepeatable`]): a
+    /// The request's answer may hold a form's new submit key ([`crate::cache::Unrepeatable`]): a
     /// page's render that drew one, or the route's answer with that mark (a render's or the watch
-    /// around a handler's, `answer::Made`) as it comes back to the stages' own signal, from
-    /// whatever thread polled it (`middleware::Keyed`). Held by the request, not the response, so
+    /// around a handler's, `answer::Made`, or an opaque extractor's, `router::Unproven`) as it comes
+    /// back to the stages' own signal, from whatever thread polled it (`middleware::Keyed`).
+    /// Held by the request, not the response, so
     /// the stages still see it after a middleware made a new response of the one it was given, to
     /// a request it may have rebuilt, and send it to no shared cache.
     pub(crate) fn mark_key_drawn(&self) {
         self.0.drawn.fetch_or(KEY_DRAWN, Ordering::Relaxed);
     }
 
-    /// Whether the request's answer drew a form's new submit key ([`Signal::mark_key_drawn`]).
+    /// Whether the request's answer may hold a form's new submit key ([`Signal::mark_key_drawn`]).
     pub(crate) fn key_drawn(&self) -> bool {
         self.0.drawn.load(Ordering::Relaxed) & KEY_DRAWN != 0
     }
@@ -710,6 +711,7 @@ impl std::fmt::Debug for Signal {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Signal {
+    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {

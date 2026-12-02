@@ -496,6 +496,7 @@ pub trait __FileInputs {
 pub struct Form<T>(pub T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Form<T> {
+    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
     type Rejection = FormRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, FormRejection> {

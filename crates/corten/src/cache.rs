@@ -469,9 +469,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     } else if cookie {
         Some("it sets a cookie")
     } else if drew_key {
-        // The mark that keeps its tag off and the app from keeping it: each visitor needs a key
-        // of their own, and the browser one it has not sent.
-        Some("it draws a form's new submit key (SubmitKey::field), and each visitor needs a key of their own")
+        Some("its answer may hold a form's new submit key (SubmitKey::field), which is this request's alone")
     } else {
         None
     };
@@ -803,7 +801,7 @@ pub(crate) fn accepts_a_coding(headers: &HeaderMap) -> bool {
 /// make two bodies share a tag.
 static TAG_KEY: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
 
-/// Marks `res` as an answer that drew a form's new submit key ([`Unrepeatable`]), where the mark
+/// Marks `res` as an answer that may hold a form's new submit key ([`Unrepeatable`]), where the mark
 /// is not on it already: a second insert into a full map would grow it. The stages call it too
 /// where the request says its answer drew one and a middleware made a new response of that
 /// answer, with its body and without its extensions.
@@ -815,13 +813,15 @@ pub(crate) fn unrepeatable(res: &mut Response) {
     }
 }
 
-/// Marks an answer whose body holds a value drawn for this request alone (a [`crate::SubmitKey`]'s
-/// new key): its tag would never match, so it is not made; no cache may give it to another
+/// Marks an answer that holds, or cannot be proven not to hold, a [`crate::SubmitKey`]'s new
+/// key: no tag is made; no cache may give it to another
 /// visitor or reuse it unasked ([`settle`]), and the app does not keep it ([`crate::kept`]).
 /// The render that draws the key sets it on a page, a patch or the layout's reads, and the watch
 /// around the handler of a route whose answer may be `Public` sets it on any answer whose handler
 /// drew one, rendered to a string included (`answer::Made`; an unstaged route's `route::Watched`,
 /// whose mark another Corten app that relays the answer inline reads, as it reads [`Personal`]).
+/// Staged routes with an opaque extractor set it without attempting to prove which request any
+/// nested extraction used (`router::Unproven`).
 /// A render also marks the request's signal ([`crate::Signal::mark_key_drawn`]); the watch marks
 /// the answer alone. The route's answer, with the mark, marks the signal the stages hold as it
 /// comes back past the app's middleware (`middleware::Keyed`, on whatever thread polled it), which

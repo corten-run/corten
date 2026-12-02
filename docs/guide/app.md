@@ -1844,6 +1844,7 @@ but an unstaged one):
 | a request with a `Cookie` or `Authorization`, or one whose handler or middleware read a caller | `private, no-cache` |
 | a client navigation, a form answer or a data client's JSON from a page route | `private`, same lifetime: only the document is shared |
 | a response that sets a cookie, HTML with the request's nonce, a page that draws a form's new submit key (`SubmitKey::field`), or a `Public` answer (or an answer type of the app's own) whose handler drew one, however it rendered it | `private, no-cache`, logged under `corten dev` |
+| a staged route with an extractor of the app's own | `private, no-cache` (or `private, no-store` when it says `no-store`), with no `ETag` |
 
 An answer Corten knows is personal goes out without the caching headers a CDN or proxy reads
 before `Cache-Control` that a middleware wrote, whatever its own `Cache-Control` says (none, a
@@ -1910,6 +1911,19 @@ draws its forms itself, an answer whose body may draw a key later is not `Public
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.
 
+On a staged route that takes an extractor of the app's own, Corten cannot prove that nested
+extraction used the same request. It treats the answer as if it might hold a new submit key
+even when it saw no draw: it does not keep it, removes the CDN headers named above and its
+`ETag`, and sends `private, no-cache` (or `private, no-store` when it says `no-store`).
+That holds for text and `Json<T>` too, and for a custom extractor inside `Option` or `Result`.
+`Anonymous` still lets an extractor be used with a `Public` return type, but cannot prove
+request identity. Use Corten's own extractors on staged routes that need shared caching.
+Extractor signatures, request cancellation, and caching on routes that say `unstaged` do not change.
+
+On upgrade, purge existing entries for affected URLs (including variants) from shared caches you
+operate after all origins serve the new policy. New response headers do not recall a still-fresh
+copy at a CDN or in a browser that has not contacted the origin.
+
 A `Public` answer cannot set a cookie the way a private one does: the page inside
 `Public<HtmlResult>` is made for everyone (`HtmlResponse<ForAll>`), and `with_cookie` on it does
 not compile. `req.page`, `req.redirect` and the other `Req` methods take who the page is for from
@@ -1921,10 +1935,10 @@ which `Public::new` refuses: "is not an answer made for everyone, so it cannot b
 wraps a page in `Public` takes `corten::Result<HtmlResponse<ForAll>>`. A `Set-Cookie` header
 written by hand is still caught when the answer is sent (the row above).
 
-A `Cache-Control` written by hand (by a middleware, or on an `HtmlResponse`) is kept as written,
-except that the last row applies to it, and a caller read makes it private. An extractor of the app's own is not `Anonymous` until the app says
-so, so a public answer cannot read a credential through one by accident. An `App::api` route has one form only, so its public responses
-stay public for clients without credentials. A cache in front of the app must key on `Vary`
+A `Cache-Control` written by hand (by a middleware, or on an `HtmlResponse`) is kept as written
+unless the answer must be made private as above. An extractor of the app's own is not `Anonymous` until the app says
+so, so a public answer cannot read a credential through one by accident. An `App::api` route has one form only, so its otherwise shareable
+responses stay public for clients without credentials. A cache in front of the app must key on `Vary`
 (`corten`, `accept`, `accept-encoding`, `cookie` on an answer to a request without one, and
 `accept-language` with `App::messages`, unless the handler took the page's locale from its URL, and on any other answer whose handler, error page or middleware read messages in the language the header asks for (`req.t()`) before the answer left the app: a page, built before or after the read, a screen's JSON, an `App::api` answer, a redirect, the error page of a refused cross-site write). Messages read while a streamed body is written come after its headers: negotiate before answering, or keep that answer out of shared caches. A middleware may change the request's `Accept-Language` only before any extractor that reads the request runs: a `Req` keeps the header as it was when extracted, with `App::messages` the locale first chosen holds for the whole request, and a kept page is keyed on the header the handler sees, so once any `Req` has been extracted, leave the header alone. An answer that depends on another header the middleware read needs that header in `Vary` from the middleware, or a private policy. The [deploy guide](deploy.md#caching) names the setting for nginx, Cloudflare and CloudFront.
 A `Public` page in an app with several locales is one copy per `Accept-Language` string in a cache that keys on it, and one language for everyone in one that ignores `Vary`: put its locale in its URL ([Views](views.md#a-locale-in-the-url)), so the cache keys on the URL alone.
@@ -2084,7 +2098,8 @@ only inputs that cannot tell who is asking. A page is kept when each of them is 
 own for a page (`Params`, `Form`, `State`, `Req`, `Signal`, `Method`, `Uri`), as Corten fills
 it, since all those read of a page's request is in the key below. An `Option` of one is not,
 nor a `Form` before the handler's last argument: Corten fills neither, so it would be the app's
-own. (`State` is not yet held to this: [#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031).) An extractor of the app's own that is `Anonymous`
+own. For `State<T>`, the handler is eligible only when Corten fills it from the router's state
+through `FromRef`, not when an extractor of the app's own fills it. An extractor of the app's own that is `Anonymous`
 may read another header (a device, a country) and still not tell who asks, so a page whose
 handler takes one is made for every request, and an extractor has no way to say otherwise. A
 value the URL alone gives (a page number, a filter) is read with `Params` instead, as a query

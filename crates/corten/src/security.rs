@@ -75,6 +75,7 @@ impl ReportTo for http::Uri {
 pub struct Nonce(pub Arc<str>);
 
 impl<S: Send + Sync> FromRequestParts<S> for Nonce {
+    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
     type Rejection = Infallible;
 
     /// Without a [`Policy`] nothing checks a nonce, so any fresh one is as good.

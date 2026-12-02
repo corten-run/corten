@@ -2052,6 +2052,7 @@ impl PartialEq for Notice {
 }
 
 impl<St: Send + Sync> FromRequestParts<St> for Req {
+    const __IDENTITY: crate::handler::RequestIdentity = crate::handler::RequestIdentity::PRESERVED;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &St) -> std::result::Result<Self, Self::Rejection> {
