@@ -617,9 +617,12 @@ macro_rules! float {
                 if (may_lose_digit || min != step && min.fract() != 0.0 && !min_uses_step_places())
                     && min <= self && self <= max && step > 0.0
                 {
-                    min.render(out);
+                    let zero_origin = min == 0.0;
+                    let min_places = if zero_origin { 0 } else {
+                        min.render(out);
+                        fraction_places(&out[step_end..])
+                    };
                     let min_end = out.len();
-                    let min_places = fraction_places(&out[step_end..min_end]);
                     let grid_places = places.max(min_places);
                     // Native decimal validators can truncate long fixed spellings and
                     // disagree on the equivalent exponent spelling. Do not synthesize
@@ -627,7 +630,8 @@ macro_rules! float {
                     if (places < min_places || may_lose_digit) && grid_places <= NATIVE_DECIMAL_PLACES {
                         if self == max { max.render(out); }
                         let point = (|| {
-                            let from = Decimal::from_display(&out[step_end..min_end])?;
+                            let from = if zero_origin { Decimal { digits: 0, exponent: 0 } }
+                            else { Decimal::from_display(&out[step_end..min_end])? };
                             let gap = Decimal::from_display(&out[start..step_end])?;
                             let exponent = -(grid_places as i32);
                             let from_digits = from.at(exponent)?;
@@ -1180,11 +1184,25 @@ mod tests {
     #[test]
     fn a_large_exact_f32_prefill_respects_the_drawn_maximum() {
         let max = 1_000_000.0_f32 + 0.0625;
-        let bounds = Bounds::new(0.0, max).step(0.0001);
-        let mut out = String::new();
-        bounds.input_value(&Entry::from(max)).write_attr(" value", &mut out);
-        assert_eq!(out, r#" value="1000000.0600""#);
-        assert_eq!(bounds.read(&Entry::typed("1000000.0600")).unwrap().to_bits(), max.to_bits());
+        for min in [0.0, -0.0] {
+            let bounds = Bounds::new(min, max).step(0.0001);
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(max)).write_attr(" value", &mut out);
+            assert_eq!(out, r#" value="1000000.0600""#);
+            assert_eq!(bounds.read(&Entry::typed("1000000.0600")).unwrap().to_bits(), max.to_bits());
+        }
+    }
+
+    #[test]
+    fn negative_zero_origin_keeps_the_same_f32_prefills() {
+        let bounds = Bounds::new(-0.0f32, 1_000_000.0).step(0.05);
+        for (value, expected) in
+            [("335545.10".parse().unwrap(), r#" value="335545.10""#), (335_545.0f32.next_up(), r#" value="335545.03""#)]
+        {
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, expected);
+        }
     }
 
     #[test]
