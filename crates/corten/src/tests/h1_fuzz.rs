@@ -668,8 +668,8 @@ const CHUNK_LINE: &str = "a body with a size line the grammar does not have: ref
 /// hyper's takes up to its limit on a head.
 const EMPTY_LINES: &str = "a head behind more than 32 bytes of empty lines: refused by own, read by hyper";
 
-/// The sixth: Corten's connection refused a head whose method reached the limit on a head with a
-/// 501, which hyper's refuses with a 431 as any head that reaches it.
+/// The sixth: Corten's connection refused a head whose method reached the limit on a head, with
+/// no empty line before it, with a 501, which hyper's refuses with a 431 as any head that reaches it.
 const LONG_METHOD: &str = "a head whose method reaches the limit: 501 from own, 431 from hyper";
 
 /// How many bytes of a method begin `bytes`: the bytes a token holds (RFC 9110 5.6.2).
@@ -798,8 +798,8 @@ type Refused = (&'static str, usize, bool);
 /// the connection under test counted. Both framings: it is the request answered last, with a 400
 /// of the connection's own, and its head has a line of each name. Empty lines: the same, and more
 /// than 32 bytes of them are before its request line. A long method: it is the request answered
-/// last, with a 501 of the connection's own, and behind the empty lines before it a method as long
-/// as the rest of the `limit` on a head begins it. A bare LF or a size line: it is the request
+/// last, with a 501 of the connection's own, and a method as long as the `limit` on a head begins
+/// it, with no empty line before it. A bare LF or a size line: it is the request
 /// answered last, or the one behind it where the connection sent no answer to it, and its head is
 /// chunked, with no length, and its body has one ([`refused_body`]).
 /// The result includes the refused request's index, which is the number of answers before it,
@@ -812,10 +812,8 @@ fn class_by_bytes(sent: &[u8], own: &Outcome, limit: usize) -> Option<Refused> {
             return Some((EMPTY_LINES, last, false));
         }
         if ours[last] == (Answer { status: 501, apps: false })
-            && unanswered_from(sent, last).is_some_and(|from| {
-                let lines = empty_lines(&sent[from..]);
-                method_length(&sent[from + lines..]) >= limit.saturating_sub(lines)
-            })
+            && unanswered_from(sent, last)
+                .is_some_and(|from| empty_lines(&sent[from..]) == 0 && method_length(&sent[from..]) >= limit)
         {
             return Some((LONG_METHOD, last, false));
         }
@@ -2976,10 +2974,12 @@ fn a_stricter_class_is_read_from_the_bytes_of_the_refused_request() {
         (after(get, &after(&"\n".repeat(33), get)), own(&after(app, refusal)), Some((EMPTY_LINES, 1, false))),
         (after(&"\r\n".repeat(16), get), own(refusal), None),
         (after(&"\r\n".repeat(17), get), own(app), None),
-        // A method as long as the limit (700 here), the empty lines before it counted in it,
-        // refused by the connection's own 501; not one that ends before it, nor another answer.
+        // A method as long as the limit (700 here), with no empty line before it, refused by the
+        // connection's own 501; not one that ends before it, one behind empty lines (a 431, as
+        // hyper's: the lines leave it less than the limit), nor another answer.
         (format!("{}{get}", "A".repeat(700)), own(long), Some((LONG_METHOD, 0, false))),
-        (after(get, &format!("\r\n{}", "-".repeat(698))), own(&after(app, long)), Some((LONG_METHOD, 1, false))),
+        (after(get, &"-".repeat(700)), own(&after(app, long)), Some((LONG_METHOD, 1, false))),
+        (after(get, &format!("\r\n{}", "-".repeat(698))), own(&after(app, long)), None),
         (format!("{} {get}", "A".repeat(699)), own(long), None),
         (format!("{}{get}", "A".repeat(700)), own(refusal), None),
         (

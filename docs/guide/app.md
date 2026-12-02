@@ -454,9 +454,11 @@ answers any other ([below](#host-names)). What differs:
     refuses the request with 400 and closes the connection; hyper reads them up to
     `max_request_head`. Up to the cap they are dropped as they come, so a client that sends them
     a byte at a time does not make the connection read them again with each byte, as hyper does.
-18. A method as long as `max_request_head`. Corten's connection answers 501, as HTTP asks of a
-    method longer than any the server implements; hyper answers 431, as it does any head too
-    large. A head too large for any other reason is 431 on both.
+    They count against `max_request_head` on both, and lines that reach it are 431 on both.
+18. A method as long as `max_request_head`, from the head's first byte. Corten's connection
+    answers 501, as HTTP asks of a method longer than any the server implements; hyper answers
+    431, as it does any head too large. A head too large for any other reason, a long method
+    behind empty lines included, is 431 on both.
 
 In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
 the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`
@@ -594,10 +596,13 @@ first two are what HTTP requires, and the last two are Corten's choice where HTT
 
 `OPTIONS *` asks what the server supports, and is answered `204 No Content` with an `Allow`
 that lists the methods some route has a handler for, and `GET`, `HEAD` and `OPTIONS`, which
-every app has; no handler runs, and the app's middleware sees it as it sees a `404`. A `CONNECT`
-to a host and port (`CONNECT shop.example:443`), which asks for a tunnel, is answered
-`501 Not Implemented` before either host is checked: Corten makes no tunnels, and no route can
-take such a target. A `CONNECT` to a path is routed as any request is. Of what else the parse
+every app has; no handler runs, and the app's middleware sees it as it sees a `404`. The `Allow`
+is on that `204` alone: a refusal of the same request (the `421`, the `400`, a middleware's
+`429`) has none. A `CONNECT`
+to a host and port (`CONNECT shop.example:443`), which asks for a tunnel, is held to the rules
+above for `Host` and a target's host (a missing or invalid `Host`, or a target that is no host
+and port, is the `400`) and then answered `501 Not Implemented`, whatever host it names: Corten makes no tunnels, and no
+route can take such a target. A `CONNECT` to a path is routed as any request is. Of what else the parse
 lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone with a
 method other than `CONNECT`, nothing is refused.
 
@@ -3060,7 +3065,8 @@ on hyper's connection (RFC 9110, 10.1.1). Replacement responses are private and 
 
 A `CONNECT` to a host and port (an authority-form target, as a client asks for a tunnel) is
 answered `501 Not Implemented` by the host check on either connection, before routing and
-whatever host it names ([Host names](#host-names)), and the connection goes on. A `CONNECT` to a
+whatever host it names, once its `Host` is valid (a `400` before that, [Host
+names](#host-names)), and the connection goes on. A `CONNECT` to a
 path reaches its route. On the own connection it never opens a tunnel: if the app would send a
 `2xx` (or 101, whatever it carries), Corten sends an empty, non-cacheable `501 Not Implemented`
 and closes. The access log, when

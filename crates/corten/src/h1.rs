@@ -630,12 +630,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             // hyper looks (`is_complete_fast`), so one sent a few bytes at a time is not parsed
             // for each piece. hyper's look takes in the empty lines it holds before the head,
             // where a pair of them is an end ([`head::lines_end`]).
-            0 => head::scan(bytes, self.limit, &mut self.indices)?,
+            0 => head::scan(bytes, self.limit, &mut self.indices),
             had if ended
                 || (self.dropped != 0 && head::lines_end(self.tail, usize::from(self.dropped), &[], had))
                 || head::may_be_whole(bytes, had.saturating_sub(usize::from(self.dropped))) =>
             {
-                head::scan(bytes, self.limit, &mut self.indices)?
+                head::scan(bytes, self.limit, &mut self.indices)
             }
             // And once more without its end where hyper would have had these bytes in the read
             // that brought the ones before them: its first read is of `READ` bytes and this
@@ -647,14 +647,18 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             // that is right is parsed once more than its end alone would have it parsed only if
             // it is longer than two reads.
             had if self.together && had < READ => {
-                head::scan(&bytes[..bytes.len().min(READ - usize::from(self.dropped))], self.limit, &mut self.indices)?
+                head::scan(&bytes[..bytes.len().min(READ - usize::from(self.dropped))], self.limit, &mut self.indices)
             }
-            _ => None,
+            _ => Ok(None),
+        };
+        let found = match found {
+            Ok(found) => found,
+            Err(refused) => return Err(head::behind_lines(refused, self.dropped)),
         };
         let Some(scanned) = found else {
             // A head that reaches the limit unfinished is refused without waiting for the rest.
             if bytes.len() >= self.limit {
-                return Err(head::too_large(bytes, self.limit));
+                return Err(head::behind_lines(head::too_large(bytes, self.limit), self.dropped));
             }
             self.partial = usize::from(self.dropped) + bytes.len();
             self.together = self.inbox.filled;
@@ -682,11 +686,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// a server ignore, so a client that sends them a byte at a time does not have them parsed
     /// again with each byte; a CR that is the last byte read waits for what follows it. More
     /// than [`EMPTY_LINES`] bytes of them before one head are refused (400) and end the
-    /// connection, where hyper takes them up to the limit on a head. They are still hyper's
+    /// connection, where hyper takes them up to the limit on a head; as many as the limit is a
+    /// head too large (431), as in hyper, and comes first. Neither is read past: the walk stops at
+    /// the first line beyond either. They are still hyper's
     /// unread bytes, and its unfinished head's ([`Conn::nothing_unread`], `partial`). `true` where
     /// hyper, looking again for the end of a head it found unfinished, finds one among them.
-    /// While they are held, `limit` is without them, as they count against it in hyper; a head
-    /// found behind them gives them back ([`Conn::parse`]). Nothing is done where the first byte
+    /// While they are held, `limit` is without them, as they count against it in hyper, and a
+    /// method behind them is not the 501 ([`head::behind_lines`]); a head found behind them gives
+    /// them back ([`Conn::parse`]). Nothing is done where the first byte
     /// unread, below a CR, is neither a CR nor an LF.
     #[cold]
     #[inline(never)]
@@ -695,15 +702,22 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if !matches!(bytes[0], b'\r' | b'\n') {
             return Ok(false);
         }
+        let before = usize::from(self.dropped);
+        // Read no further than the first line past the cap, or than what is left of the limit.
+        let most = (EMPTY_LINES + 1 - before).min(self.limit);
         let mut at = 0;
-        loop {
+        while at < most {
             match bytes[at..] {
                 [b'\n', ..] => at += 1,
                 [b'\r', b'\n', ..] => at += 2,
                 _ => break,
             }
         }
-        let before = usize::from(self.dropped);
+        // Lines that fill the limit are what hyper holds of a head too large, which it refuses
+        // when what it holds reaches the limit, whether more of them follow or not.
+        if at >= self.limit {
+            return Err(Refusal::TooLarge);
+        }
         let dropped = before + at;
         if dropped > EMPTY_LINES {
             #[cfg(test)]
@@ -717,9 +731,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             None => 0,
         });
         self.dropped = dropped as u8;
-        // Where the lines are longer than the limit, it is none: any byte after them is refused,
-        // so no head is found behind them to give back more than was taken.
-        self.limit = self.limit.saturating_sub(at);
+        // Less than the limit (above): some of it is left for the head behind them.
+        self.limit -= at;
         self.inbox.skip(at);
         Ok(ended)
     }

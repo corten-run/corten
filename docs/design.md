@@ -2973,8 +2973,10 @@ rules something out.
     25,153), with no allocation more in any case. The bound below moves by as many, to about 145
     over 6,932 (estimated from those counts: the harness the bound was counted on was not run). A `*` with any other method is the same `400`, and `OPTIONS *` is the router's
     `204` with an `Allow` of the methods the app's routes have (`Dispatch::unrouted`; not a
-    `405`, whose `Allow` at `*` would be empty and say `OPTIONS` is not allowed either).
-    `tests::security` holds each over a connection, and the guide's host names list them.
+    `405`, whose `Allow` at `*` would be empty and say `OPTIONS` is not allowed either). The
+    `Allow` is written by that answer (`router::ServerWide`) and not added on the way out, so a
+    refusal of the same request, the check's `421` or `400` or a middleware's `429`, has none.
+    `tests::security` holds each over both connections, and the guide's host names list them.
     The host and port of a target that names its own are, besides those two, the one part of a
     target the check reads and refuses, though an invalid one is the same "should answer a `400`
     or a redirect" as an invalid path, and less than 3.2 says of `Host`. The reason is what the
@@ -12261,7 +12263,12 @@ rules something out.
     once; up to sixteen CRLFs are taken, and they count against the limit on a head as they do in
     hyper's, which parses them with the head behind them (the limit is lowered by them while they
     are held and given back when a head behind them is found, so a head with none before it costs
-    a look at its first byte). Beyond the cap the head is refused.
+    a look at its first byte). Beyond the cap the head is refused. Lines that reach the limit
+    themselves are a head too large (431) at the read that brings them there, as in hyper, which
+    refuses what it holds when it reaches the limit, and that comes before the cap (a limit of 32
+    and sixteen CRLFs: 431 on both, where an earlier form of this rule waited for a head). The
+    walk over them stops at the first line past either, so a client that sends many at once does
+    not have all of them read before the refusal.
     Dropped, they are still what hyper holds unread: a client that closes its side behind them
     while an answer waits is answered as with hyper (`Conn::nothing_unread`), and hyper's look for
     the end of an unfinished head, which begins three bytes before where it stopped and so takes
@@ -12276,14 +12283,17 @@ rules something out.
     The fifth: **a method that alone reaches the limit on a head is a 501** (`head::too_large`),
     where hyper answers 431 as for any head too large. RFC 9112 3 has a server that receives a
     method longer than any it implements answer 501; a head that reaches the limit with no byte
-    but a token's in it, empty lines aside, is that, and is told from any other head too large by
+    but a token's in it from its first byte is that, and is told from any other head too large by
     looking at its bytes once it is refused. A method that ends before the limit leaves the 431 as
-    it was. Http11Probe's `MAL-LONG-METHOD` (100,000 bytes of method) asks for a 400 or a 501.
+    it was, and so does one behind empty lines (`head::behind_lines`): they count against the
+    limit, so it has filled less than the limit, which does not show it longer than any (behind
+    30 bytes of them in a limit of 32, `GET` would fill the rest, and an earlier form of this
+    rule answered it 501). Http11Probe's `MAL-LONG-METHOD` (100,000 bytes of method) asks for a 400 or a 501.
     The same test sends it to both connections. The gate writes such heads where a stream's
     bytes are a run of letters and digits as long as the limit, so it is the gate's eighth class:
     a 501 of the connection's own where hyper sends its own 431, the bytes before both alike, the
-    refused request's method (behind its empty lines) as long as the rest of the limit, read from
-    the stream's bytes, and the connection's own count of these refusals (`LONG_METHOD`).
+    refused request's method as long as the limit with no empty line before it, read from the
+    stream's bytes, and the connection's own count of these refusals (`LONG_METHOD`).
 
     The app is given what hyper gives it, inside the `Body` a handler has today. A
     fixed-length body that arrived whole with its head is handed over as one ready frame
@@ -12676,11 +12686,14 @@ rules something out.
 
     **CONNECT.** No tunnel helper is added. A `CONNECT` to a host and port (its target in
     authority form, as a tunnel asks) never reaches a route on either connection: the host check
-    answers it `501 Not Implemented` before it reads either host (`security::targeted`), since
-    no route can take a target with no path, and the same request was a 404, a 421 or a 400 by
-    whose host it named before. The method is decided before the host, as a probe for tunnels
-    (Http11Probe's `COMP-METHOD-CONNECT`, with `Host: example.com:443`) asks, and the connection
-    is kept, as after the check's other answers. What follows is of a `CONNECT` to a path that a
+    answers it `501 Not Implemented` (`security::targeted`), since no route can take a target with
+    no path, where the same request was a 404, a 421 or a 400 by whose host it named before.
+    What RFC 9112 3.2 requires of every request comes first: a `CONNECT` with no `Host` (in
+    HTTP/1.1), two of them, or one that is no host and maybe a port is the `400`, and so is one
+    whose target is no host and port. The app's names are not, as a probe for tunnels
+    (Http11Probe's `COMP-METHOD-CONNECT`, with `Host: example.com:443`) asks: a tunnel to
+    another host is the `501` and not the `421`. The connection is kept, as after the check's
+    other answers. What follows is of a `CONNECT` to a path that a
     route takes. A route's non-switching refusal remains an ordinary
     answer. A final `2xx` (or 101) becomes an empty `501 Not Implemented` and closes the connection.
     The method decides before anything the answer carries: a 101 with a helper's marker to a
