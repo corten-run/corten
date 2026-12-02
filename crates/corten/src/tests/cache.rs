@@ -1471,6 +1471,30 @@ impl crate::Middleware for RebuiltAnswer {
 }
 
 #[tokio::test]
+async fn a_header_light_rebuilt_keyed_answer_keeps_the_mark_for_socket_settlement() {
+    struct KeepsOnlyBody;
+
+    impl crate::Middleware for KeepsOnlyBody {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let (_, body) = next.run(req).await.into_parts();
+            crate::response::Response::new(body)
+        }
+    }
+
+    let table = Table::new().route(
+        "/keyed",
+        crate::route::get(|| async { crate::SubmitKey::field(KeyedWrite::FIELDS.submit).to_html() }).0,
+    );
+    let socket = App::new(Routes::from(table)).dev(false).middleware((KeepsOnlyBody, Rebuilds::Fresh)).socket_router_for_tests();
+    let req = Request::builder().uri("/keyed").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    let res = socket.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.extensions().get::<crate::cache::Unrepeatable>().is_some());
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache");
+    assert!(!res.headers().contains_key(header::ETAG));
+}
+
+#[tokio::test]
 async fn a_rebuilt_keyed_answer_is_private_on_the_socket_and_marked_for_outer_layers() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
