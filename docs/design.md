@@ -11708,10 +11708,10 @@ rules something out.
     **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
     request's head, calls the connection's service with it, writes the answer into one buffer and
     goes on to the next request. A head is read by `httparse`, the parser hyper reads requests
-    with, given the settings hyper's server gives it and made into the same `http` types by the
-    same constructors, so what it refuses is what hyper refuses at the same byte. Three things
-    are taken without the general entry point, each as the value it makes: the names a browser
-    usually sends (below); the methods `GET` and `POST`, written exactly so, as `http`'s
+    with, given the settings hyper's server gives it and made into the same `http` values, so
+    what it refuses is what hyper refuses at the same byte. Three things are taken without the
+    general entry point, each as the value it makes: the field names a browser usually sends and
+    those that frame and type a body (below); the methods `GET` and `POST`, written exactly so, as `http`'s
     constants; and a target in origin form longer than `/`, by `http::uri::PathAndQuery`, the
     parser `http::Uri` itself gives such a target to (`build` in `crates/corten/src/h1/head.rs`;
     a test compares each form of target with `Uri::from_maybe_shared`). For an unfinished head, the connection searches for line feeds in the new bytes
