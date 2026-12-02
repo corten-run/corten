@@ -606,20 +606,15 @@ macro_rules! float {
                 };
                 let may_lose_digit = scaled.abs() >= 8_388_608.0;
                 if may_lose_digit && min == 0.0 && self < max
-                    // For up to twelve places, the 24-bit significand times 5^p
-                    // is exact in f64. An integer scaled value needs no rounding.
                     && places <= 12 && (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&scaled)
-                    && scaled.fract() == 0.0
-                    && Decimal::from_display(&out[start..step_end]).is_some_and(|gap| {
-                        // With a spare digit, the drawn step is also the handler's step.
-                        (1..100_000).contains(&gap.digits) && (scaled as i64) % (gap.digits as i64) == 0
-                    })
                 {
-                    // The exact integer is also the coefficient fixed-precision formatting
-                    // would produce. Write it with the step's places, including trailing zeros.
-                    out.truncate(start);
-                    Decimal { digits: i128::from(scaled as i64), exponent: -(places as i32) }.write_fixed(out).unwrap();
-                    return;
+                    if let Some(digits) = Decimal::from_display(&out[start..step_end])
+                        .and_then(|gap| zero_grid_coefficient(self as f32, scaled, places, gap.digits))
+                    {
+                        out.truncate(start);
+                        Decimal { digits: i128::from(digits), exponent: -(places as i32) }.write_fixed(out).unwrap();
+                        return;
+                    }
                 }
                 if (may_lose_digit || min != step && min.fract() != 0.0 && !min_uses_step_places())
                     && min <= self && self <= max && step > 0.0
@@ -737,6 +732,39 @@ const NATIVE_DECIMAL_LIMIT: i128 = 1_000_000_000_000_000_000;
 
 fn fraction_places(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
+}
+
+// A positive f32 below the maximum, scaled by at most 10^12 on a zero-based grid.
+fn zero_grid_coefficient(value: f32, scaled: f64, places: usize, step: i128) -> Option<i64> {
+    // With a spare digit, the drawn step is also the handler's step.
+    if !(1..100_000).contains(&step) {
+        return None;
+    }
+    let step = step as i64;
+    // Scaling a 24-bit significand by 5^12 is exact in f64. Prefer the ordinary
+    // fixed spelling when on grid; otherwise use the same index as estimate_step_index.
+    let ordinary = scaled.round_ties_even() as i64;
+    let digits = if ordinary % step == 0 {
+        if ordinary as f64 == scaled {
+            return Some(ordinary);
+        }
+        ordinary
+    } else {
+        (scaled / step as f64).round() as i64 * step
+    };
+    // The caller bounds scaled below 10^18 and step below 10^5, so the
+    // estimated product fits i64. Compare only exactly representable coefficients.
+    if digits > 1 << 53 {
+        return None;
+    }
+    let digits_f64 = digits as f64;
+    // Each midpoint has at most 25 significant bits; 25 bits times 5^12
+    // still fits the 53-bit significand. Equality belongs to the even f32.
+    let half_scale = 0.5 * 10_u64.pow(places as u32) as f64;
+    let midpoint = |neighbor| (f64::from(value) + f64::from(neighbor)) * half_scale;
+    let (lo, hi) = (midpoint(value.next_down()), midpoint(value.next_up()));
+    let inside = if value.to_bits() & 1 == 0 { (lo..=hi).contains(&digits_f64) } else { lo < digits_f64 && digits_f64 < hi };
+    inside.then_some(digits)
 }
 
 /// Only proposes an index; the caller checks the exact point, range and float bits.
@@ -1205,6 +1233,52 @@ mod tests {
                 assert_eq!(bounds.read(&Entry::typed(&out)).unwrap().to_bits(), value.to_bits());
             }
         }
+    }
+
+    #[test]
+    fn a_zero_grid_witness_takes_both_midpoints_only_for_the_even_float() {
+        let even = 33_554_432.0_f32; // The spacing below this power of two is half that above it.
+        let odd = even.next_up();
+        for (value, step, midpoint, accepted) in [
+            (even, 31, 33_554_431, true),
+            (even, 97, 33_554_434, true),
+            (odd, 97, 33_554_434, false),
+            (odd, 1549, 33_554_438, false),
+        ] {
+            assert_eq!(midpoint.to_string().parse::<f32>().unwrap().to_bits() == value.to_bits(), accepted);
+            assert_eq!(zero_grid_coefficient(value, f64::from(value), 0, step), accepted.then_some(midpoint));
+        }
+    }
+
+    #[test]
+    fn zero_grid_witnesses_match_fixed_spelling_and_decimal_parse() {
+        for places in 0..=12 {
+            let scale = 10_u64.pow(places as u32) as f64;
+            for power in -20..=54 {
+                let center = 2.0_f32.powi(power);
+                for value in [center.next_down(), center, center.next_up()] {
+                    let scaled = f64::from(value) * scale;
+                    if !(8_388_608.0..(1_u64 << 52) as f64).contains(&scaled) {
+                        continue;
+                    }
+                    let ordinary = Decimal::from_display(&format!("{value:.places$}")).unwrap().digits;
+                    for step in [1, 3, 5, 97, 99_999] {
+                        let digits = if ordinary % step == 0 {
+                            ordinary
+                        } else {
+                            estimate_step_index(f64::from(value), places, 0, step as i64).unwrap() * step
+                        };
+                        let mut text = String::new();
+                        Decimal { digits, exponent: -(places as i32) }.write_fixed(&mut text).unwrap();
+                        let expected = (text.parse::<f32>().unwrap().to_bits() == value.to_bits()).then_some(digits as i64);
+                        assert_eq!(zero_grid_coefficient(value, scaled, places, step), expected, "{value} {places} {step}");
+                    }
+                }
+            }
+        }
+        let wide = 2.0_f32.powi(54);
+        assert_eq!(zero_grid_coefficient(wide, f64::from(wide), 0, 3), None);
+        assert_eq!(zero_grid_coefficient(wide, f64::from(wide), 0, 100_000), None);
     }
 
     #[test]
