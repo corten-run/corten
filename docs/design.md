@@ -2957,15 +2957,21 @@ rules something out.
     byte outside ASCII is the one a probe of HTTP servers sends, and a client that types `/café`
     is sent a `400` it can read, where a browser percent-encodes it and is answered as before.
     The cost is what was measured against it before (41 instructions in one profile of a 19-byte
-    target, with `<[u8]>::is_ascii`), held lower: `security::ordinary` reads a target eight bytes
-    at a time with the last eight read once more, overlapping, and a request whose target is not
-    `/`-led or not ASCII goes to a function held out of line (`security::unordinary`). Measured
-    with `bench/request-cost` against `main` at `c610af4f6` (callgrind, three runs each, the
-    medians): 23 to 43 instructions a request more in each case whose target is a path, 0.01% to
-    0.45% of its request (the unstaged route 12,162 to 12,204, a page 32,655 to 32,678), and 63
-    for an absolute target (25,084 to 25,147), with no allocation more in any case. The bound
-    below moves by as many, to about 150 over 6,932 (estimated from those counts: the harness the
-    bound was counted on was not run). A `*` with any other method is the same `400`, and `OPTIONS *` is the router's
+    target, with `<[u8]>::is_ascii`), held lower: `security::ordinary` reads a target's first and
+    last eight bytes, overlapping in a shorter one, and the words between only past 16 bytes, and
+    a request whose target is not ASCII, or is shorter than four bytes and begins with `*`, goes
+    to a function held out of line (`security::unordinary`). A look for a leading `/` as well, a
+    fold over every word whatever the length, and a `limit` less the empty lines worked out for
+    every head on this connection each counted more, and were taken out: the first is the cold
+    path's to make, and the last is lowered while the lines are held (`Conn::drop_empty_lines`).
+    Measured with `bench/request-cost` against `main` at `da3d92c44` (callgrind, three runs each,
+    the medians): 8 to 36 instructions a request more in each case whose target is a path, the
+    chunked one below aside, 0.01% to 0.41% of its request (`pipeline-own` 9,440 to 9,448, and
+    7,011 to 7,040 sixteen at a time, the unstaged route 12,167 to 12,202, a page 32,660 to
+    32,681), 27 fewer for a head that comes in pieces on this connection
+    (`unstaged-any-long-split-own`, 32,399 to 32,372), and 63 for an absolute target (25,090 to
+    25,153), with no allocation more in any case. The bound below moves by as many, to about 145
+    over 6,932 (estimated from those counts: the harness the bound was counted on was not run). A `*` with any other method is the same `400`, and `OPTIONS *` is the router's
     `204` with an `Allow` of the methods the app's routes have (`Dispatch::unrouted`; not a
     `405`, whose `Allow` at `*` would be empty and say `OPTIONS` is not allowed either).
     `tests::security` holds each over a connection, and the guide's host names list them.
@@ -12232,9 +12238,9 @@ rules something out.
     first byte the grammar has no place for, the app's read fails with hyper's words, and the
     connection is closed behind its answer (`body::extension`, run only behind a `;`; the size
     and its CRLF are read as before, and the padding below is counted only on a line that begins
-    with a `0`). Measured with `bench/request-cost` against `main` at `c610af4f6` (callgrind,
+    with a `0`). Measured with `bench/request-cost` against `main` at `da3d92c44` (callgrind,
     three runs each, the medians): its chunked POST of 18 one-byte chunks on this connection
-    46,452 to 46,615 instructions a request (+163, 0.35%, with the host check's 37 or so), with no
+    45,641 to 45,790 instructions a request (+149, 0.33%, with the host check's 20 or so), with no
     allocation more. Http11Probe's four chunk-line probes
     (`SMUG-CHUNK-BARE-SEMICOLON`, `SMUG-CHUNK-EXT-INVALID-TOKEN`, `SMUG-CHUNK-EXT-CTRL`,
     `SMUG-CHUNK-SIZE-TRAILING-OWS`) send four of these. Every extension the gate's grammar writes
@@ -12253,7 +12259,9 @@ rules something out.
     before this change and 14 s on hyper's, in a build without optimizations). Here
     they are dropped from what was read as they come, a lone CR waiting for its LF, and so read
     once; up to sixteen CRLFs are taken, and they count against the limit on a head as they do in
-    hyper's, which parses them with the head behind them. Beyond the cap the head is refused.
+    hyper's, which parses them with the head behind them (the limit is lowered by them while they
+    are held and given back when a head behind them is found, so a head with none before it costs
+    a look at its first byte). Beyond the cap the head is refused.
     Dropped, they are still what hyper holds unread: a client that closes its side behind them
     while an answer waits is answered as with hyper (`Conn::nothing_unread`), and hyper's look for
     the end of an unfinished head, which begins three bytes before where it stopped and so takes
