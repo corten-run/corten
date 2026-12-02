@@ -10291,8 +10291,9 @@ rules something out.
     [design Choice 71](#choice-layout-floor) and
     [design Choice 72](#choice-placement-runs) give, unchanged in how it is made, and its list
     names the kinds of change that can cost cycles on the same instructions, with a count over
-    the budget and any win claimed in cycles, time or requests a second. Code that runs only
-    with `App::own_http1` on has a temporary rule, below. The trend, `main` across
+    the budget and any win claimed in cycles, time or requests a second. Code that ran only
+    with `App::own_http1` on had a temporary rule while the switch was off unless set; it
+    ended when the switch became the default and is kept below as history. The trend, `main` across
     placements against the last release, is the run
     [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)
     asks for: [`bench/placement`](../bench/placement/README.md#the-trend) has its plan, its
@@ -10417,11 +10418,13 @@ rules something out.
     cases did not run its code or it was of another listed kind, such as a change to when the
     connection writes to its socket.
 
-    The maintainer replaced that ruling for code only a server with the switch on runs, in the
+    History, until the switch became the default. The maintainer replaced that ruling for code
+    only a server with the switch on ran, in the
     [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
-    While the switch is off unless set, the `-own` cases count those changes under
-    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests). No app runs that code unless it
-    opts in. The request-body run's three workloads took 13 hours 33 minutes of a dedicated
+    While the switch was off unless set, the `-own` cases counted those changes under
+    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests), even a change of another listed
+    kind, such as one to when the connection made a system call. Its premise was that no app ran
+    that code unless it opted in. The request-body run's three workloads took 13 hours 33 minutes of a dedicated
     host. In its three base-against-base pilots (K = 100, R = 8, under
     `evidence/own-http1-bodies-2277`), the standard deviation of placement medians was 1.27%,
     1.23% and 1.73% (`GET`, `POST`, sixteen pipelined requests), and a pair's change about its
@@ -10438,12 +10441,18 @@ rules something out.
     stated here and nothing rests on one. So, as
     estimated, for the first two most of the spread is noise from turn to turn, which
     [a correction to the decision record](https://github.com/corten-run/corten/issues/2361#issuecomment-7279563639)
-    states in place of its first reading. The trade-off is that a
-    regression the counts do not show can go unnoticed until the tree that makes the connection
+    states in place of its first reading. The trade-off was that a
+    regression the counts do not show could go unnoticed until the tree that makes the connection
     the default is read across placements against the switch off ([Choice 78](#choice-own-http1)).
-    The counts from each pull request help narrow down where the regression came from. The
-    rule ends when the switch becomes the default. A count does not show a win in cycles, so
-    a saving from a count is claimed in instructions.
+    The counts from each pull request help narrow down where such a regression came from. The
+    rule ended when the switch became the default, which took its premise away: every app that
+    leaves the switch alone now runs that code. Since then
+    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests) holds a change to either
+    connection to its whole list, as it holds any other change: one of a listed kind, a change
+    to when a task is woken, a timer is set or a system call is made among them, is measured on
+    whichever connection it is on, and code no case of the kit runs for its connection is of the
+    fifth kind. A count does not show a win in cycles, so a saving from a count is claimed in
+    instructions.
 
     Earlier placement runs in [Choice 78](#choice-own-http1) read a browser's request in cycles
     both with the switch on against off and across the header-name change with the switch on in
@@ -10698,9 +10707,10 @@ rules something out.
     the path to it; the former resident-memory rule allowed four pages because a small RSS
     rise might reflect allocator placement, though no run established the cause. The
     live-byte rule keeps four pages as an initial tolerance, not as evidence that a live
-    allocation is only placement); bet (the counts of individual changes to code that runs
-    only with `App::own_http1` on help find the cause of a regression that first shows up in
-    cycles before the default changes; the counts do not bound that cost); measured (the
+    allocation is only placement); bet, historical (the counts of individual changes to code
+    that ran only with `App::own_http1` on, under the exception that ended with the default,
+    help find the cause of a regression that first shows up in cycles in the reading before
+    the default; the counts do not bound that cost); measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
     standard deviation of 1.23% to 1.73%, and the fit above, a model of those pilots whose
@@ -10767,9 +10777,10 @@ rules something out.
     twice the four pages, so the floor still sees a field a connection keeps, which is
     arithmetic no run has read, resident memory moving by the allocator's size classes and
     not by a field's bytes; and a count attributes a cost to one pull request where a reading of `main` against
-    a release cannot, so the count gates and the trend reports); reasoned (a server never runs
-    the code behind `App::own_http1` unless the app opts in while the switch is off by default);
-    bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
+    a release cannot, so the count gates and the trend reports); reasoned, historical (a server
+    never ran the code behind `App::own_http1` unless the app opted in, while the switch was off
+    by default: the premise of the exception for that code, which no longer holds and no longer
+    decides a change now that the switch is the default); bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
     request whose only decided miss is an idle reading by resident growth, and whose live-byte
     medians are unchanged, would not miss the margin of a placement run); value (Fast, and proven
     fast: a claim has the number that can see it behind it, instructions where a count sees
@@ -10947,7 +10958,11 @@ rules something out.
     three pilots of its base, `ace12e5c2`, against itself (`own-http1-bodies-2277/own-http1-bodies/run/get-pilot`,
     `post-pilot` and `pipeline-pilot` under `evidence/own-http1-bodies-2277`) read again for the
     spread and the fit above, and its runner's `log/status` there for the duration, from
-    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run).
+    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run); 2026-12-02, reopened by the
+    change that makes `App::own_http1` the default, which takes away the premise of the
+    exception for code only the switch ran: that exception and its premise marked historical,
+    and Pull requests, item 2.1, read at `461484726` and as this change leaves it, for holding a
+    change to either connection to its whole list (no new run).
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -11840,7 +11855,7 @@ rules something out.
     handler that changes something has changed it. HTTP promises a client that pipelines
     nothing about a request whose answer it did not get, so the app is not wrong either way,
     but an app that counted on hyper's order here would be, and so would one whose handlers
-    are costly, for requests with a body or without: it leaves the switch off, or bounds that
+    are costly, for requests with a body or without: it sets `App::own_http1(false)`, or bounds that
     work itself, for each client or by how much runs at once. Matching hyper's one-answer bound
     would require a write and flush before each next handler rather than sharing a write.
     Tracking each answer's last byte instead would let partial writes grant credit; keeping
@@ -13208,8 +13223,9 @@ rules something out.
     +1% (in the placement kit, `reads: ["margin", "reduction"]`), and at least one for
     requests with a body, held to +1%, as are any others it reads (`reads: ["margin"]`, with
     `reduction: null`). It says which
-    request kinds the `-own` cases of the request-cost kit count under the rule in
-    [Choice 76](#choice-counted-or-measured) each workload stands for (for example a bodyless
+    request kinds the `-own` cases of the request-cost kit counted under the exception
+    [Choice 76](#choice-counted-or-measured) kept until the default (now history there) each
+    workload stands for (for example a bodyless
     `GET`, a fixed-length or chunked `POST`, pipelined requests, a browser's header lines), and
     names each such kind no workload stands for and says why it is left unread; the review of
     the plan accepts the choice. The placement kit cannot time a protocol switch today, so this
@@ -13277,9 +13293,19 @@ rules something out.
     mixed heads are answered before the next write; its fairness check allows at most 16
     dispatches before another task runs, without pinning the exact yield); more than one change
     to a stream, more than two limits on a head, and a target over 65,534 bytes or a header name
-    of 64 KiB (fixed tests compose edits to ordinary fields, but composed edits that change
-    framing or refusal stay uncovered; fixed tests bracket four more head limits and send the
-    longest accepted target and name and one byte more in pieces); a
+    of 64 KiB (fixed tests compose two edits to ordinary fields, and
+    `two_edits_that_each_change_framing_or_refusal` in `h1_compare.rs` composes two that each
+    change framing or refusal, behind an answered request and before another: two
+    `Content-Length`s with a `Transfer-Encoding`, in three orders and with one length twice; a
+    folded framing line with a bare LF, four ways; a chunk extension that fails its body (a bare
+    LF, a bare CR, 16 KiB of extensions) with a trailer behind it; a trailer with a bare LF
+    behind an extension both pass over; and a head one byte over the limit and one at it, each
+    with a second `Host` line of another host or the same. Both connections answer each alike,
+    but for the orders in which hyper reaches the coding without first refusing two lengths that
+    differ (the third listed class) and for the bare LF among trailers (the second), each of
+    which the test asserts by the gate's own judge. Other pairs of such edits, three or more, and such edits cut across writes
+    or sent over a pipe that holds little stay uncovered; fixed tests bracket four more head
+    limits and send the longest accepted target and name and one byte more in pieces); a
     client's end that comes with its request, but where a handler's wait or a body's ends as
     its client closes, and a client's end while a write waits for it (a fixed test sends
     each); an answer of megabytes that nothing waits in, to a client that leaves partway (a
@@ -13785,7 +13811,11 @@ rules something out.
     status, against `crates/corten/src/h1/head.rs` and `h1.rs` with the HTTP/1.0 framing,
     exact-length, `204` and upload-cancelling changes of
     [#2380 Keep HTTP/1.0 keep-alive on Corten's own connection](https://github.com/corten-run/corten/pull/2380),
-    and `tests::h1_outcomes` on both connections there.
+    and `tests::h1_outcomes` on both connections there;
+    2026-12-02, two edits that each change framing or refusal, composed in one request, on both
+    connections with the default made Corten's (the tree of `461484726` with the fixed test
+    added, a debug build): every pair alike but for the second and third listed classes, each
+    judged by the gate's judge, and no difference off the list.
 
 ## Rules
 
@@ -14192,7 +14222,7 @@ by design; where it is known, a limit says what would lift it or why it is so.
     otherwise a `corten::h1` warning gives both statuses. A refused `CONNECT` stays an ordinary
     response. On hyper's connection a `2xx` still opens a tunnel with no body, `Content-Length`
     or `Transfer-Encoding` (RFC 9110 9.3.6); apps that use `hyper::upgrade::on` directly for it
-    must keep the opt-in off. The authority form a client sends (`CONNECT host:443`) names no path
+    must set `App::own_http1(false)`. The authority form a client sends (`CONNECT host:443`) names no path
     a route can match, so it is a `404` ([Choice 25](#choice-axum-router), migration step 1).
 14. <a id="limit-http1"></a>Connections are HTTP/1.1. An app with live streams needs an HTTP/2
     proxy or CDN even when it ends TLS itself. The connection bounds, measured tradeoff and

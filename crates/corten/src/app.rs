@@ -1320,8 +1320,9 @@ impl<M: Middleware> App<M> {
     /// The 16 KiB buffer threshold can require a flush sooner. A flush says the transport took
     /// the bytes, not that the client read them. A handler can still run for a request whose
     /// answer is never sent, which hyper would not have begun. An app whose handlers are costly,
-    /// or change something, should leave this off or bound that work itself (for each client, or
-    /// by how much runs at once), unless its clients reach it through a proxy that does not pipeline.
+    /// or change something, should set `App::own_http1(false)` or bound that work itself (for each
+    /// client, or by how much runs at once), unless its clients reach it through a proxy that does
+    /// not pipeline.
     pub fn own_http1(mut self, enabled: bool) -> Self {
         self.connections.own = enabled;
         self

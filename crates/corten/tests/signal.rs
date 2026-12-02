@@ -68,22 +68,31 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<Abort>) -> Abort {
     tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("the signal never aborted").unwrap()
 }
 
+/// On hyper's connection and on Corten's own, each selected explicitly, since the app default is
+/// Corten's.
 #[tokio::test]
 async fn a_client_that_closes_the_connection_aborts_the_request() {
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(corten::serve_on(vec![listener], App::new(url::router(tx)).deadline(Duration::from_secs(60))));
-    let started = std::time::Instant::now();
-    tokio::task::spawn_blocking(move || {
-        let mut socket = std::net::TcpStream::connect(addr).unwrap();
-        socket.write_all(b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-    })
-    .await
-    .unwrap();
-    assert_eq!(next(&mut rx).await, Abort::Disconnected);
-    println!("HTTP/1.1 disconnect seen {:?} after connecting (100 ms of that before closing)", started.elapsed());
+    for own in [false, true] {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = App::new(url::router(tx)).deadline(Duration::from_secs(60)).own_http1(own);
+        let server = tokio::spawn(corten::serve_on(vec![listener], app));
+        let started = std::time::Instant::now();
+        tokio::task::spawn_blocking(move || {
+            let mut socket = std::net::TcpStream::connect(addr).unwrap();
+            socket.write_all(b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        })
+        .await
+        .unwrap();
+        assert_eq!(next(&mut rx).await, Abort::Disconnected, "own_http1({own})");
+        println!(
+            "own_http1({own}): HTTP/1.1 disconnect seen {:?} after connecting (100 ms of that before closing)",
+            started.elapsed()
+        );
+        server.abort();
+    }
 }
 
 /// The same, with the router served another way: hyper's own connection loop around

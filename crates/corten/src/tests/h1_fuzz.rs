@@ -451,7 +451,7 @@ pub(super) fn answers(sent: &[u8]) -> Vec<Answer> {
 
 /// How the two connections' outcomes for one stream compare.
 #[derive(Debug, PartialEq, Eq)]
-enum Verdict {
+pub(super) enum Verdict {
     Same,
     /// Corten's own connection is laxer than hyper's.
     Laxer(&'static str),
@@ -654,11 +654,11 @@ async fn limit_and_grammar(
 
 /// The second: Corten's connection refused a body for an LF with no CR before it among its
 /// trailers, which hyper's takes for a byte of a trailer and reads on behind.
-const BARE_LF: &str = "a body with a bare LF among its trailers: refused by own, read on by hyper";
+pub(super) const BARE_LF: &str = "a body with a bare LF among its trailers: refused by own, read on by hyper";
 
 /// The third: Corten's connection refused a head for a `Content-Length` and a
 /// `Transfer-Encoding` together, whose body hyper's reads by its chunks.
-const BOTH_FRAMINGS: &str = "a head with a length and chunks: refused by own, read by its chunks by hyper";
+pub(super) const BOTH_FRAMINGS: &str = "a head with a length and chunks: refused by own, read by its chunks by hyper";
 
 /// Whether a chunked body at the start of `body` has an LF with no CR before it among its
 /// trailers, read as [`chunked`] reads the chunks before them.
@@ -706,7 +706,7 @@ fn framings_of(sent: &[u8], answered: usize) -> Option<(bool, bool, bool)> {
 }
 
 /// A stricter class, the index of the request refused by it, and whether that request is a `HEAD`.
-type Refused = (&'static str, usize, bool);
+pub(super) type Refused = (&'static str, usize, bool);
 
 /// The stricter class, [`BARE_LF`] or [`BOTH_FRAMINGS`], that the bytes of the request Corten's
 /// connection refused describe, where they describe one: that request is found behind the ones
@@ -717,7 +717,7 @@ type Refused = (&'static str, usize, bool);
 /// sent no answer to it, and its head is chunked, with no length, and its trailers have one.
 /// The result includes the refused request's index, which is the number of answers before it,
 /// and whether it is a `HEAD`, whose answer has no body whatever its head says.
-fn class_by_bytes(sent: &[u8], own: &Outcome) -> Option<Refused> {
+pub(super) fn class_by_bytes(sent: &[u8], own: &Outcome) -> Option<Refused> {
     let ours = all(own);
     if let Some(last) = ours.len().checked_sub(1) {
         if let Some((both, bare_lf, head)) = framings_of(sent, last) {
@@ -822,7 +822,7 @@ fn bare_lf_reply(wire: &[u8], head: bool) -> Option<usize> {
 /// `stricter`: the class and index of the refused request, where the stream's bytes describe
 /// it ([`class_by_bytes`]) and Corten's own count of the rule's refusals says it refused by it:
 /// either alone lists nothing.
-fn judge(hyper: &Outcome, own: &Outcome, long_and_malformed: bool, stricter: Option<Refused>) -> Verdict {
+pub(super) fn judge(hyper: &Outcome, own: &Outcome, long_and_malformed: bool, stricter: Option<Refused>) -> Verdict {
     match (differs(hyper, own, long_and_malformed), stricter) {
         (verdict @ Verdict::Unlisted(_), Some((class, index, head))) => {
             let (theirs, ours) = (hyper.wire(), own.wire());

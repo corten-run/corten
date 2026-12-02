@@ -703,31 +703,19 @@ establish a general ranking.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
       5. A change whose changed code no case of the kit runs as the requests it is for do.
-         While `App::own_http1` is off unless set, a change to code that runs only with the
-         switch on is counted, even if it is of another kind on this list, where a case of
-         the kit with the switch on (its name ends in `-own`) runs the changed code inside
-         the window it counts and on a thread it counts (a turnover case, which opens a
-         connection a request, counts that connection's setup and teardown too); code run only
-         when the probe starts, in uncounted warm-up requests, or on a thread the case reports
-         but does not count does not qualify. Code that a server with the
-         switch off also runs, shared code and the code that picks the connection included,
-         is held to all of item 2.1 as before. A pull request that changes both is measured
-         when either part is: it says `Request path: measured`, gives every count the kit
-         takes, names any case the kit leaves out or refuses, and measures each part that
-         needs it; a count that misses in a case that runs both parts sends that request,
-         with the switch as that case sets it, to the measured way, whichever part may have
-         caused it. Switch-on-only code that no `-own` case runs, a count over budget, a rise in allocations or idle memory, or a case the kit
-         cannot count still sends the change to the measured way, and a pull request that
-         has already declared a placement plan stays measured.
-
-         The description names the changed functions or modules, says why a server with the
-         switch off does not run them, and names the `-own` cases that run them; switch-off
-         counts that do not move support that but do not show it. The review checks it. The
-         rule ends when the switch becomes the default. As a condition for making it the
-         default, the own connection's cycles are read once across placements, with the
-         switch on against off; no single-build reading decides or binds that reading, on the tree that makes that change
-         ([design Choice 78](docs/design.md#choice-own-http1)). See the
-         [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
+         Hold a change to either HTTP/1.1 connection to this whole list as any other change:
+         hyper's, which an app selects with `App::own_http1(false)` and the kit's cases count
+         unless their names end in `-own`, and Corten's own, the default, which the `-own`
+         cases count. A change of any kind above is measured whichever connection it is on,
+         one that changes when a task is woken, a timer is set or a system call is made
+         included, even where a case of the kit runs its code; and code that no case of the
+         kit runs for the connection it changes is of this fifth kind. The exception that
+         counted changes to code only the opt-in switch ran ended when the switch became the
+         default ([design Choice 76](docs/design.md#choice-counted-or-measured) keeps it as
+         history). Making the switch the default is itself read once across placements, with
+         the switch on against off, on the tree that makes that change; no single-build
+         reading decides or binds that reading
+         ([design Choice 78](docs/design.md#choice-own-http1)).
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.
