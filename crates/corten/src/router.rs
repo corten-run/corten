@@ -1491,7 +1491,7 @@ mod tests {
         let Inner::Routes(dispatch) = &router.inner else { panic!("expected a router with no outer layer") };
         let matched = dispatch.paths.at("/small/one").unwrap();
         let entry = &dispatch.routes[*matched.value];
-        let (route, _) = entry.pick(&Method::GET, dispatch);
+        let route = entry.pick(&Method::GET, dispatch);
         let request = || http::Request::builder().uri("/small/one").body(Body::empty()).unwrap();
         let stage = entry.stages.as_ref().unwrap().clone().run(request(), route);
         let handler = route.call(request());
