@@ -915,7 +915,9 @@ rules something out.
    one host refuses real visitors on a larger one or does not protect a smaller one. The guide gives
    what each connection may hold and the peak repeated floods reach, so an app exposed directly sets
    it from its container's memory; a proxy in front bounds connections and heads before they reach
-   the app.
+   the app. The process's file-descriptor limit is not a memory budget and includes the app's own
+   files and outbound sockets. The starter does not choose a cap without a deployment budget
+   ([#2603 Decide whether serve caps connections by default: slow readers and undeadlined bodies are bounded only by max_connections](https://github.com/corten-run/corten/issues/2603)).
 
    Stands on: bet (an app's requests fit in 32 KiB: Corten's own headers and cookie are a few
    hundred bytes); measured, runs not recorded (under hyper's own ceiling, 4,000 unfinished heads
@@ -7788,8 +7790,18 @@ rules something out.
     Any-step bounds and programmatic prefills share one formatter, using exponent notation
     past 18 digits written out. The digit budget governs notation, not logical ranges.
     Plain inputs use `Bounds::input_value`, which `NumberField` also uses; it preserves
-    submitted text on redisplay. Existing stepped fields and standalone `Entry` attributes
-    keep their formatting.
+    submitted text on redisplay. A stepped prefill can use a finer minimum's decimal places
+    when a point on the drawn grid still reads as the same stored float. Synthesize only fixed
+    decimals: retain at most 18 fractional places and require the aligned minimum, step, point,
+    and distance from the minimum to fit 18 digits. Chromium and WebKit truncate long fixed
+    hints and can block a longer equivalent exponent spelling: with `min=1e-19`, `step=1e-18`,
+    they accept `0.009007199254740991` but block `90071992547409911e-19`, which reads as the
+    same `f64`. Firefox refuses both for this grid. The limit bounds what Corten synthesizes,
+    not what every browser will submit. Within it, with `min=1.0000000000000002` and `step=1`,
+    Firefox refuses both `2` and the exact grid point `2.0000000000000002`; Chromium and WebKit
+    accept both. When the drawn bounds or a point need more precision, keep the ordinary step
+    formatting, which may round the display or leave it off the grid. Standalone `Entry`
+    attributes keep their formatting.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
@@ -7802,12 +7814,14 @@ rules something out.
     and HTML that works without JavaScript).
 
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
-    native range hints at full double precision.
+    native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-11-18, gallery POSTs with JavaScript disabled in Chromium, Firefox and
-    WebKit (Playwright 1.64.1), with 422 for ordinary endpoints and 200 for inward values, and
-    a separate no-JavaScript probe confirming the precise-end counterexample in Chromium and
-    WebKit.
+    Last checked: 2026-12-01, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
+    the corrected stepped prefill without JavaScript and blocked the old spelling. The handler
+    reads the corrected text as the same stored float; 2026-11-18, gallery POSTs without
+    JavaScript returned 422 at ordinary endpoints and 200 for inward values in all three engines
+    (Playwright 1.64.1). A separate probe confirmed the precise-end counterexample in Chromium
+    and WebKit.
 
 65. <a id="choice-locked-check"></a>**Checking and shipping use the lock; local builds update it.**
     `corten check` uses `--locked` on the full Cargo metadata it already reads, before formatting
@@ -8912,7 +8926,10 @@ rules something out.
     called on, so for a request that does not carry the stages' signal `handle` takes the one it
     carries, or makes one for a request with none, which each of its `Req`s shares
     (`signal::Detached`, beside the request's extensions, so what reads a `Signal` still finds
-    none), and marks the answer from it as it comes back, in a box of its own (the box a layout read's
+    none). It skips that work only with no layout reads, no extensions on the rebuilt request,
+    and a selected handler known to discard it without extraction. The handler watch and
+    `Keyed` still mark what comes back. Otherwise `handle` marks the answer from the signal
+    as it comes back, in a box of its own (the box a layout read's
     fill takes holds no signal): every staged request pays a look for its signal in its
     extensions, compared by pointer, and looks for a layout read's fill only in an app with layout
     reads, the one place the stages start it, and the route's future is the size it was (costs
@@ -9313,7 +9330,14 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
+    Last checked: 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
+    before counting, then two opposite-order rounds of 1,000 requests per case and build. A
+    rebuilt request to a handler with no arguments saved five allocations and about 958
+    instructions for plain JSON, and five allocations and about 936 instructions for keyed JSON.
+    The ordinary plain, keyed and unstaged keyed controls each moved by less than one
+    instruction per request with allocations unchanged. These counts do not measure cycles;
+    2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
     `an_absolute_form_write_drops_the_page_named_by_a_matching_location` checks which `Location`
     invalidates the kept page; 2026-11-23 for the buffer past the table read across placements, `8d02090bf`
     against `14126d2a8` on the Xeon Platinum 8280 with jemalloc 5.3.0, rustc 1.100.0 and Linux
