@@ -1474,6 +1474,9 @@ the request with `req.into_parts()` and pass `Request::from_parts(parts, body)` 
 as [the auction's bid limit](../../examples/auction-room/src/app.rs) does. The original parts
 carry the request's extensions, including its cancellation signal and any caller lookup already
 made. Copying just the method, URI and headers into a new request does not carry those across.
+When that new request has no extensions and the selected handler takes no arguments, Corten
+can skip preparing its replacement signal if the app has no layout reads. This saves work on a
+rebuilt request; it does not restore the original extensions.
 
 Middleware that belongs to part of the app is given to that part, an area or an API, and runs for
 every request at its prefix, never by a path the middleware compares. A request anywhere else
