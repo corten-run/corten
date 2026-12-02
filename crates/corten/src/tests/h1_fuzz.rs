@@ -2083,7 +2083,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         let (features, expected) = if cfg!(feature = "compress") {
             ("with `compress` (as `--all-features` builds it, and CI)", (257_077, 741, [230, 8, 59, 324, 120], 33, 1))
         } else {
-            ("without `compress` (as the default features build it)", (254_473, 701, [229, 8, 58, 290, 116], 41, 1))
+            ("without `compress` (as the default features build it)", (257_113, 705, [230, 8, 59, 288, 120], 40, 1))
         };
         let limit_or_grammar = all.listed - all.bare_lfs - all.both_framings - all.unused_upgrades - all.connects;
         let classes = [limit_or_grammar, all.bare_lfs, all.both_framings, all.unused_upgrades, all.connects];

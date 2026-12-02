@@ -12843,6 +12843,15 @@ rules something out.
     refusals, and 120 refused tunnels. All 973 separate switches committed alike, and 33 refusals
     were held by replay. No class total moved from the previous HTTP/1.0 run.
 
+    With `main`'s pin per feature set merged (`7baa15002`), the canonical long release gate
+    built with all features gave the same figures, and they are the pinned set with `compress`:
+    257,818 streams, 257,077 alike, 741 listed (230, one held by a replay, 8, 59, 324 and 120),
+    33 refusals held by a replay, none failed. Built with the default features, without
+    `compress`, it lists 705: 230 (one held by a replay), 8, 59, 288 and 120, with 257,113 alike
+    and 40 refusals held by a replay, the pinned set without it. As on `main`, only the class of
+    a refusal behind an unused Upgrade and the replays move with `compress`: 36 fewer streams in
+    that class here, where `main` has 37 fewer.
+
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
     tested `main` tips. An older `rust` result does not cover the long run. If the base advances
@@ -13717,6 +13726,10 @@ rules something out.
     as before (229, 1 of them held by a replay, 8, 58, 290 and 116; 41 refusals replayed), from
     a tree that counted the limit refusals a replay held without pinning them: `712c1dda1` pins
     the 1 it counted;
+    2026-12-02, at `7baa15002` (HTTP/1.0 keep-alive with `main`'s pin per feature set merged):
+    the long release gate with all features, 741 listed and passing its pin, and with the
+    default features, 705 listed (230, 1 of them held by a replay, 8, 59, 288 and 120; 40
+    refusals replayed), the set now pinned without `compress`, none failed in either;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
