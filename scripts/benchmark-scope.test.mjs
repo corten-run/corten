@@ -73,6 +73,12 @@ test("Proa changes select the real hosted check-only runner, not unrelated Catal
   for (const step of [marketplace, steps.find(({ run }) => run === "node bench/marketplace/fixtures.mjs")]) {
     assert.equal(step?.if, "matrix.app != 'proa'", "only the Catalog-only row skips Marketplace");
   }
+  for (const app of ["proa", "gin"]) {
+    const entries = parityEntries(app);
+    assert.ok(entries.includes("bench/catalog/run.mjs"));
+    assert.equal(entries.includes("bench/marketplace/run.mjs"), app === "gin");
+    assert.equal(entries.includes("bench/marketplace/fixtures.mjs"), app === "gin");
+  }
   for (const file of ["Cargo.toml", "Cargo.lock", "Dockerfile", "src/main.rs"]) {
     const path = folder + file;
     assert.deepEqual(selectScope(allApps, [path]), { apps: ["proa"], json: false });
@@ -613,8 +619,8 @@ function parityEntries(app) {
     if (!entries.length || !condition) return entries;
     // A diagnostic that also runs after an earlier step failed: its app selection is the same.
     const selection = /^always\(\) && (matrix\.app == '[^']+') && \((?:steps\.[\w-]+\.outcome == '(?:success|failure)'(?: \|\| )?)+\)$/.exec(condition)?.[1] ?? condition;
-    const single = /^matrix\.app == '([^']+)'$/.exec(selection);
-    if (single) return single[1] === app ? entries : [];
+    const single = /^matrix\.app (==|!=) '([^']+)'$/.exec(selection);
+    if (single) return (single[1] === "==") === (single[2] === app) ? entries : [];
     const multiple = /^contains\(fromJSON\('([^']+)'\), matrix\.app\)$/.exec(selection);
     assert.ok(multiple, "trace new parity condition: " + condition);
     return JSON.parse(multiple[1]).includes(app) ? entries : [];
