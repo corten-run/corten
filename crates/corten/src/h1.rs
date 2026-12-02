@@ -449,6 +449,37 @@ impl From<Refusal> for Instead {
     }
 }
 
+std::thread_local! {
+    static SPARE_OUT: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// A connection borrows the thread's spare only when it first needs room for an answer.
+#[derive(Default)]
+struct Out(Vec<u8>);
+
+impl std::ops::Deref for Out {
+    type Target = Vec<u8>;
+
+    fn deref(&self) -> &Vec<u8> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Out {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0
+    }
+}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        if self.capacity() == OUT_FIRST {
+            self.clear();
+            let _ = SPARE_OUT.try_with(|spare| spare.set(std::mem::take(&mut self.0)));
+        }
+    }
+}
+
 /// One connection's buffers and IO.
 struct Conn<I> {
     io: I,
@@ -465,7 +496,7 @@ struct Conn<I> {
     limit: usize,
     /// Answers written and not yet sent; the first `sent` bytes have gone to the IO. Kept from
     /// one answer to the next with the room they made it take, up to [`OUT_KEPT`] (`Conn::rest`).
-    out: Vec<u8>,
+    out: Out,
     sent: usize,
     /// A body piece too large to copy, sent after `out` and followed by `after` (a chunk's end).
     large: Option<Bytes>,
@@ -547,7 +578,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             indices: Vec::new(),
             cached: None,
             limit,
-            out: Vec::new(),
+            out: Out::default(),
             sent: 0,
             large: None,
             after: b"",
@@ -737,7 +768,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         }
         let sent = self.out.is_empty() && self.large.is_none();
         if sent && self.out.capacity() > OUT_KEPT {
-            self.out = Vec::new();
+            self.out.0 = Vec::new();
         }
         #[cfg(test)]
         if self.inbox.is_empty() && sent {
@@ -750,6 +781,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     #[inline]
     fn lend(&mut self) {
         if self.out.capacity() == 0 {
+            self.out.0 = SPARE_OUT.take();
             self.out.reserve(OUT_FIRST);
         }
     }
@@ -1689,6 +1721,29 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connections_reuse_only_the_starting_answer_buffer() {
+        let connection = || Conn::new(tokio::io::duplex(64).0, 64 * 1024);
+        let mut first = connection();
+        first.lend();
+        first.out.extend_from_slice(b"unsent");
+        let allocation = first.out.as_ptr();
+        drop(first);
+        let spare = SPARE_OUT.take();
+        assert_eq!(spare.as_ptr(), allocation);
+        assert!(spare.is_empty());
+        SPARE_OUT.set(spare);
+
+        let mut next = connection();
+        assert_eq!(next.out.capacity(), 0, "no answer yet");
+        next.lend();
+        assert_eq!(next.out.as_ptr(), allocation);
+        assert_eq!(SPARE_OUT.take().capacity(), 0);
+        next.out.resize(OUT_FIRST + 1, 0);
+        drop(next);
+        assert_eq!(SPARE_OUT.take().capacity(), 0, "a grown buffer is freed");
+    }
 
     /// Whether [`Conn::request`] gave the body of `sent`, a whole head and what came with it,
     /// through a feed, and the first frame the app is given of it.
