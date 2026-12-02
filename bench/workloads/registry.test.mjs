@@ -89,6 +89,7 @@ test("every auxiliary family remains backed by its original entry point", () => 
     "distributed-reliability",
     "render-allocation-and-json-cost",
     "tcp-nodelay",
+    "watchlist-save-to-reload",
   ];
   const expected = {
     "browser-readiness-actions": "bench/fullstack/browser.mjs",
@@ -107,6 +108,7 @@ test("every auxiliary family remains backed by its original entry point", () => 
     "save-to-reload": undefined,
     "tcp-nodelay": "bench/nodelay/README.md",
     "test-build-disk-core-scaling": "bench/fullstack/build.mjs",
+    "watchlist-save-to-reload": "bench/fullstack/watchlist-reload.mjs",
   };
   assert.deepEqual(retainedFamilies.map((f) => f.id).sort(), Object.keys(expected).sort());
   assert.deepEqual(retainedFamilies.filter((f) => f.scope === "corten-only").map((f) => f.id).sort(), cortenOnly);
