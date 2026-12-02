@@ -198,6 +198,33 @@ fn extension_step(state: State, byte: u8) -> Option<State> {
     }
 }
 
+/// Reads an extension from `bytes`, which begin with one of its bytes, to the CR or LF that ends
+/// its line or to their end, counting each with the body's extensions: where the reader is then,
+/// and how many bytes it read. `None` when the extensions come to their limit or the grammar has
+/// no place for a byte. One call for a line's extensions, out of the loop that reads the rest of
+/// a body, which an extension's bytes are read in no turn of.
+#[inline(never)]
+fn extensions_in(mut state: State, bytes: &[u8], extensions: &mut u32) -> Option<(State, usize)> {
+    let mut read = 0;
+    for &byte in bytes {
+        if byte == b'\r' || byte == b'\n' {
+            break;
+        }
+        *extensions += 1;
+        if *extensions >= EXTENSIONS {
+            return None;
+        }
+        let Some(next) = extension_step(state, byte) else {
+            #[cfg(test)]
+            SIZE_LINES.set(SIZE_LINES.get() + 1);
+            return None;
+        };
+        state = next;
+        read += 1;
+    }
+    Some((state, read))
+}
+
 /// The bytes a token may hold (RFC 9110 5.6.2), a bit each: all are ASCII.
 const TCHARS: u128 = {
     let mut tchars = 0;
@@ -351,31 +378,23 @@ impl Decoder {
                             }
                             State::SizeLws
                         }
-                        (State::Size | State::SizeLws, b';') => State::ExtStart,
+                        // The extensions behind the `;`, to the line's end or the end of what is
+                        // read, in one call rather than a turn of this loop a byte.
+                        (State::Size | State::SizeLws, b';') => {
+                            let Some((inside, read)) = extensions_in(State::ExtStart, &inbox.data()[at..], extensions) else {
+                                return Step::Wrong;
+                            };
+                            at += read;
+                            inside
+                        }
                         (State::Size | State::ExtName | State::ExtToken | State::ExtValueEnd, b'\r') => State::SizeLf,
+                        // The rest of an extension a read ended in.
                         (inside, _) if inside.in_extension() && byte != b'\r' && byte != b'\n' => {
-                            // The extension's bytes to its line's end, or to the end of what is
-                            // read, here rather than a turn of this loop each.
-                            let (mut inside, mut byte) = (inside, byte);
-                            loop {
-                                *extensions += 1;
-                                if *extensions >= EXTENSIONS {
-                                    return Step::Wrong;
-                                }
-                                let Some(next) = extension_step(inside, byte) else {
-                                    #[cfg(test)]
-                                    SIZE_LINES.set(SIZE_LINES.get() + 1);
-                                    return Step::Wrong;
-                                };
-                                inside = next;
-                                match inbox.data().get(at) {
-                                    Some(&more) if more != b'\r' && more != b'\n' => {
-                                        byte = more;
-                                        at += 1;
-                                    }
-                                    _ => break inside,
-                                }
-                            }
+                            let Some((inside, read)) = extensions_in(inside, &inbox.data()[at - 1..], extensions) else {
+                                return Step::Wrong;
+                            };
+                            at += read - 1;
+                            inside
                         }
                         // A size line's end where the grammar has none: hyper takes it.
                         (State::SizeLws | State::ExtStart | State::ExtNameWs, b'\r')
