@@ -552,6 +552,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
 
     /// Dispatches a complete head in place. Only the handler's future and the facts needed to
     /// write its answer leave here, not another copy of the request's parts.
+    #[inline(never)]
     fn parse<S: tower_service::Service<http::Request<Body>>>(
         &mut self,
         service: &mut S,

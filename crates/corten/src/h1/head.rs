@@ -182,7 +182,11 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
     if target.len() > MAX_URI {
         return Err(Refusal::UriTooLong);
     }
-    let method = Method::from_bytes(method.as_bytes()).map_err(|_| Refusal::Bad)?;
+    let method = match method {
+        "GET" => Method::GET,
+        "POST" => Method::POST,
+        other => Method::from_bytes(other.as_bytes()).map_err(|_| Refusal::Bad)?,
+    };
     // Where `part`, a piece of `bytes` that `httparse` handed back, is in it.
     let base = bytes.as_ptr() as usize;
     let place = |part: &[u8]| {
@@ -255,12 +259,22 @@ pub(crate) fn build(
     switch: &mut Option<super::SwitchRequest>,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
-    let uri = http::Uri::from_maybe_shared(bytes.slice(target.0..target.1)).map_err(|_| Refusal::Bad)?;
+    let target = bytes.slice(target.0..target.1);
+    // The length is already checked. For origin-form, use the same parser as Uri without
+    // moving a whole Uri through its general constructor. Leave its one-byte cases to it.
+    let uri = if target.len() > 1 && target[0] == b'/' {
+        http::uri::PathAndQuery::from_maybe_shared(target).map(http::Uri::from)
+    } else {
+        http::Uri::from_maybe_shared(target)
+    }
+    .map_err(|_| Refusal::Bad)?;
     let mut headers = cached.take().unwrap_or_default();
-    headers.reserve(indices.len());
+    if headers.capacity() < indices.len() {
+        headers.reserve(indices.len());
+    }
     let mut keep_alive = http11;
     let mut closes = false;
-    let mut upgrade = false;
+    let mut may_switch = method == Method::CONNECT;
     // The body's framing, as hyper's `Server::parse` finds it, in its order and with its names:
     // the length the lines so far give, whether any line was a `Transfer-Encoding`, and whether
     // the last of those ended in `chunked`.
@@ -311,7 +325,7 @@ pub(crate) fn build(
                     keep_alive = has_token(&value, "keep-alive");
                 }
             }
-            header::UPGRADE => upgrade = true,
+            header::UPGRADE => may_switch = true,
             header::EXPECT => expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue"),
             _ => {}
         }
@@ -325,10 +339,9 @@ pub(crate) fn build(
         Some(length) if length > 0 => Framing::Length(length),
         _ => Framing::None,
     };
-    let switches = upgrade || method == Method::CONNECT;
     // A client that expects to be told, with no body to send, is told nothing.
     if framing != Framing::None {
-        *body = Some(Said { framing, expects, switches });
+        *body = Some(Said { framing, expects, switches: may_switch });
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
     parts.method = method;
@@ -340,22 +353,23 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    if switches {
-        *switch = switch_request(&mut parts, expects && framing != Framing::None);
+    if may_switch {
+        switch_request(switch, &mut parts, expects && framing != Framing::None);
     }
     Ok(Head { parts, keep_alive })
 }
 
 #[cold]
-fn switch_request(parts: &mut http::request::Parts, expects: bool) -> Option<super::SwitchRequest> {
-    if parts.method == Method::CONNECT {
+#[inline(never)]
+fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::request::Parts, expects: bool) {
+    *switch = if parts.method == Method::CONNECT {
         parts.extensions.insert(crate::access::NativeConnect);
         Some(super::SwitchRequest::Connect)
     } else if parts.method == Method::GET && parts.version == Version::HTTP_11 {
         crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Upgrade)
     } else {
         None
-    }
+    };
 }
 
 #[cfg(test)]
@@ -818,6 +832,35 @@ fn date(out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_targets_agree_with_the_general_uri_parser() {
+        for (method, target) in [
+            ("GET", "/"),
+            ("POST", "/a?x=%2F"),
+            ("get", "//host/a"),
+            ("X-extra", "/a#part"),
+            ("GET", "/a?"),
+            ("GET", "http://localhost/a?x=1"),
+            ("OPTIONS", "*"),
+            ("CONNECT", "localhost:80"),
+            ("GET", "http://[invalid"),
+            // `httparse` passes these to `build`; `http` refuses the first and keeps a bare key in
+            // the second, on either path.
+            ("GET", "/a?<"),
+            ("GET", "/a?flag"),
+        ] {
+            let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
+            let result = build(&bytes, scanned, &indices, &mut None, &mut None, &mut None);
+            let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
+            let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
+            let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
+            let made = result.map(|head| (head.parts.method, text(&head.parts.uri), head.parts.uri));
+            assert_eq!(made, expected, "{method} {target}");
+        }
+    }
 
     #[test]
     fn a_date_is_written_as_rfc_9110_gives_it() {
