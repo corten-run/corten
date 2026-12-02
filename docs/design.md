@@ -12167,8 +12167,13 @@ rules something out.
     Corten's. Once an HTTP/1.0 keep-alive request has been handed to hyper, every request behind
     it is read by hyper's rules, as on a connection of an app that has not asked for the switch.
 
-    The app is given what hyper gives it (`body::Coming`, inside the `Body` a handler has
-    today): the same pieces, a piece being what one read brought of the body up to its end or
+    The app is given what hyper gives it, inside the `Body` a handler has today. A
+    fixed-length body that arrived whole with its head is handed over as one ready frame
+    (`Body::received`), with no feed behind it (`Conn::request`); every other body is given
+    through the feed (`body::Coming`): one whose client sent `Expect: 100-continue`, one of a
+    request with an `Upgrade` line or a `CONNECT`, a chunked body, and one not wholly read with
+    its head. Test: `a_body_that_came_whole_with_its_head_needs_no_feed`. Either way, the same
+    pieces, a piece being what one read brought of the body up to its end or
     its chunk's; the same answers to `size_hint` and `is_end_stream` before each piece, which
     are what `App::body_limit` and every extractor's limit read, so a length over a limit is a
     413 before a byte is read, a chunked body a 413 where it passes the limit and a body its
