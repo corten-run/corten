@@ -13107,7 +13107,7 @@ rules something out.
     counted alone at 125 fewer on a browser's `GET`, and is not taken either: it is a second list,
     of values, to keep beside the names, for a tenth of what they save.
 
-    **What is not done, and the limit that keeps it off.** Corten's connection sends no trailers
+    **What is not done, and a known limit.** Corten's connection sends no trailers
     (an answer's are dropped, and no `Trailer` line is written) and no reason phrase but the
     status's own. And a client that pipelines requests and reads no answer holds more of the
     server's memory than on hyper's connection: under the public HttpArena harness's
@@ -13197,7 +13197,9 @@ rules something out.
     direction on an attack, so it is recorded here as a known limit of this connection: about
     4 KB more of the kernel's memory a connection, at the median of that flood, for clients
     that read nothing, under the kernel's limits on a socket, which are the same for both
-    connections. An app behind a proxy that does not pipeline to its origin does not meet it.
+    connections. It applies to every app this connection serves, which is every app by default:
+    only one that sets `App::own_http1(false)`, and so is served by hyper's connection, or one
+    behind a proxy that does not pipeline to its origin, does not meet it.
     At `568aa8d1a`, a connection handed to hyper held 10,082 idle bytes against 8,470 for
     hyper alone and 7,423 for a native one. That reading was taken when requests with a body,
     a switch or `CONNECT` were also handed over, not with the later HTTP/1.0-only handoff.
@@ -13654,8 +13656,8 @@ rules something out.
     a request: at an earlier head the entries compared were in a hash map keyed by type ids,
     which was read from the instructions that differed and not from the ids, and the functions
     that differ are the same source inlined otherwise; neither was proven for each instruction);
-    bet (an app that turns this on and cannot give the kernel about 4 KB more for each
-    connection that reads nothing sits behind a proxy that
+    bet (an app on this connection, by default or by setting it, that cannot give the kernel
+    about 4 KB more for each connection that reads nothing sits behind a proxy that
     does not pipeline, or bounds connections with `App::max_connections`; its handlers, for
     requests with a body or without, are cheap enough, or bounded by the app itself, that a
     batch can run ahead of a flush, and further batches can run while the transport takes their bytes;

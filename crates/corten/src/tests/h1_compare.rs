@@ -3,7 +3,7 @@
 
 use super::h1::{find, undated, Dice};
 use super::h1_fuzz::{
-    app, class_by_bytes, exchange, judge, last_request, mutate, serve_app, Outcome, Piped, Sent, Stream, Verdict, BARE_LF,
+    app, class_by_bytes, exchange, judge, last_request, mix, mutate, serve_app, Outcome, Piped, Sent, Stream, Verdict, BARE_LF,
     BOTH_FRAMINGS, WIDE,
 };
 use super::{header, http, Duration, OuterFn, Request, ServiceExt, StatusCode};
@@ -186,8 +186,9 @@ enum Reply {
     NoContent,
     NotModified,
     Seen,
-    /// The route that says what it was given, for a body of five bytes it read.
-    ReadFive,
+    /// The route that says what it was given, for a body of five bytes it read: the fingerprint
+    /// its answer must carry ([`fingerprint`]), which holds those bytes and the head's parts.
+    ReadFive(u64),
     /// The same route, for a body that failed where it read it.
     Failed,
     /// The app's refusal of a head whose `Host` it does not take.
@@ -215,11 +216,27 @@ impl Reply {
     fn seen(self) -> Option<&'static [u8]> {
         match self {
             Seen => Some(b" body 0"),
-            ReadFive => Some(b" body 5"),
+            ReadFive(_) => Some(b" body 5"),
             Failed => Some(b" body failed"),
             _ => None,
         }
     }
+}
+
+/// What the route that says what it was given (`h1_fuzz::seen`) answers for an HTTP/1.1 request
+/// with this method and target, these header lines in the order the request's map gives them
+/// (each name's values together, the names in the order each first came), and this body.
+fn fingerprint(method: &str, target: &str, fields: &[(&str, &str)], body: &[u8]) -> u64 {
+    let mut state = 0xcbf2_9ce4_8422_2325;
+    for part in [method, target, "HTTP/1.1"] {
+        mix(&mut state, part.as_bytes());
+    }
+    for (name, value) in fields {
+        mix(&mut state, name.as_bytes());
+        mix(&mut state, value.as_bytes());
+    }
+    mix(&mut state, body);
+    state
 }
 
 /// Prove each answer is complete, not just that the two connections send the same bytes. These
@@ -232,7 +249,7 @@ fn check_answers(label: &str, mut wire: &[u8], expected: &[(&str, Reply)]) {
             Json => (200, Some(b"11".as_slice()), br#"{"ok":true}"#.as_slice()),
             NoContent => (204, None, b"".as_slice()),
             NotModified => (304, None, b"".as_slice()),
-            Seen | ReadFive => (200, Some(b"28".as_slice()), b"".as_slice()),
+            Seen | ReadFive(_) => (200, Some(b"28".as_slice()), b"".as_slice()),
             Failed => (200, Some(b"33".as_slice()), b"".as_slice()),
             BadHost => (400, Some(b"12".as_slice()), b"Bad request.".as_slice()),
             UriTooLong => (414, Some(b"0".as_slice()), b"".as_slice()),
@@ -260,7 +277,10 @@ fn check_answers(label: &str, mut wire: &[u8], expected: &[(&str, Reply)]) {
         let size =
             if reply.seen().is_some() { std::str::from_utf8(length.unwrap()).unwrap().parse().unwrap() } else { body.len() };
         let (got, rest) = wire[end..].split_at_checked(size).unwrap_or_else(|| panic!("{label}, {tag}: incomplete body"));
-        if let Some(ending) = reply.seen() {
+        if let ReadFive(expected) = reply {
+            let got = String::from_utf8_lossy(got);
+            assert_eq!(got, format!("seen {expected:016x} body 5"), "{label}, {tag}: the head and the five bytes the app read");
+        } else if let Some(ending) = reply.seen() {
             assert!(got.starts_with(b"seen ") && got.ends_with(ending), "{label}, {tag}: bad fingerprint");
             assert!(got[5..21].iter().all(u8::is_ascii_hexdigit), "{label}, {tag}: bad fingerprint");
         } else {
@@ -633,13 +653,19 @@ async fn two_edits_that_each_change_framing_or_refusal() {
 
     // A length and chunks: Corten's connection refuses the head, and hyper's reads the chunks and
     // closes behind its answer (the third class).
+    // hyper's app is given the chunks' five bytes, `hello`, and the head's lines without a
+    // length: hyper drops the lengths before `chunked` from its map and skips those after it.
+    let read = |tag: &str| {
+        let fields = [("host", "localhost"), (TAG, tag), ("transfer-encoding", "chunked")];
+        ReadFive(fingerprint("POST", "/seen", &fields, b"hello"))
+    };
     let both = [
         ("a length, chunked, then another length", format!("content-length: 5\r\n{te}content-length: 7\r\n"), "a2"),
         ("chunked, then two lengths that differ", format!("{te}content-length: 5\r\ncontent-length: 7\r\n"), "a3"),
         ("the same length twice, then chunked", format!("content-length: 5\r\ncontent-length: 5\r\n{te}"), "a4"),
     ];
     for (label, fields, tag) in both {
-        let hyper = [("prior", Json), (tag, ReadFive)];
+        let hyper = [("prior", Json), (tag, read(tag))];
         compare_listed(&servers, label, &post(tag, &fields, chunked), BOTH_FRAMINGS, (&hyper, true), refused).await;
     }
     // A bare LF among the trailers, behind an extension both pass over: Corten's connection fails
@@ -649,7 +675,7 @@ async fn two_edits_that_each_change_framing_or_refusal() {
         "an extension of a control byte, then a trailer with a bare LF",
         &post("c4", te, "5;\x01\r\nhello\r\n0\r\nx-t: 1\n\r\n"),
         BARE_LF,
-        (&[("prior", Json), ("c4", ReadFive)], false),
+        (&[("prior", Json), ("c4", read("c4"))], false),
         &[("prior", Json), ("c4", Failed)],
     )
     .await;
