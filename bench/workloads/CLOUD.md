@@ -1913,9 +1913,9 @@ still prevents admission, even when the associated command exited successfully.
 If drained sessions record different SSH listener identities, the monitored
 admission scan accounts for its own live listener across those receipts. Only
 the listener bound to both the current monitor registration and a drained
-receipt by PID, kernel start time, cgroup and executable identity is exempt. The
-guard still refuses unrelated processes in the listener's cgroup and does not
-make an exception to the root user or login-session checks.
+receipt by PID, kernel start time, cgroup and executable identity is exempt.
+Every other listener named by those receipts must be gone before the scan uses
+this exception. The root user and login-session checks are unchanged.
 During timing, the pinned watchdog signals the campaign directly on failure;
 the campaign aborts before optional logging. Look for `control fault:` in the
 archived `run.log`. A watchdog's `helperLine` points into the archived

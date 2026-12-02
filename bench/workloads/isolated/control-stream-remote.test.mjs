@@ -124,7 +124,7 @@ assert member['threads'] == [{'pid': row['pid'], 'startTicks': row['startTicks']
     assert.ifError(result.error); assert.equal(result.status, 0, result.stderr);
   });
 
-for (const mode of ["registered-listener", "foreign-listener", "different-start", "different-executable", "different-cgroup", "unwitnessed-listener", "no-stream"]) {
+for (const mode of ["registered-listener", "foreign-listener", "foreign-listener-ancestor", "different-start", "different-executable", "different-cgroup", "unwitnessed-listener", "no-stream"]) {
   test(`bootstrap admission accounts for the exact monitored listener: ${mode}`, () => {
     const program = `import sys, types
 ns = {'__name__':'fixture'}
@@ -134,7 +134,8 @@ host = {'bootId': 'test-boot'}
 cg = '0::/system.slice/ssh.service\\n'
 def row(pid, start, ppid, cgroup=cg, inode='101'):
     return {'pid':pid, 'startTicks':start, 'ppid':ppid, 'cgroup':cgroup, 'executable':{'device':'1','inode':inode}, 'commandSha256':'cmd'}
-old, active = row(10, '100', 1), row(20, '200', 1)
+active_cgroup = cg.rstrip() + '/monitor\\n' if mode == 'foreign-listener-ancestor' else cg
+old, active = row(10, '100', 1), row(20, '200', 1, active_cgroup)
 monitor = row(30, '300', 20, '0::/user.slice/session-1.scope\\n')
 listener = {k:v for k,v in active.items() if k != 'commandSha256'}
 registration = {'host':host,'listener':listener,'members':[monitor],'binding':{'token':'fixture'}}
@@ -143,7 +144,7 @@ if mode == 'different-start': current['startTicks'] = '999'
 if mode == 'different-executable': current['executable'] = {'device':'1','inode':'999'}
 if mode == 'different-cgroup': current['cgroup'] = cg.rstrip() + '/other\\n'
 rows = {20:current,30:monitor}
-if mode == 'foreign-listener': rows[10] = old
+if mode in ('foreign-listener','foreign-listener-ancestor'): rows[10] = old
 invocations = [{'id':'a'*32}, {'id':'b'*32}]
 refs = [{'id':v['id'],'sha256':ns['sha'](ns['encoded'](v)[:-1])} for v in invocations]
 data = {'seal-bootstrap.json':{'ledger':refs,'final':refs[-1]['id']}}

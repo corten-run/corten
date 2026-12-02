@@ -487,13 +487,15 @@ ${monitoredListener ? `    apparatus, registration = stream_apparatus(root, with
     def own_listener(row):
         return stream_listener is not None and all(row[k] == stream_listener[k]
             for k in ('pid', 'startTicks', 'cgroup', 'executable'))
-    listener_witnessed = any(own_listener(r['listener']) for r in receipts)` : "    apparatus = stream_apparatus(root)"}
+    old_listeners = {key(r['listener']) for r in receipts if not own_listener(r['listener'])}
+    allow_monitor_listener = (any(own_listener(r['listener']) for r in receipts)
+                              and not any(key(p) in old_listeners for p in rows.values()))` : "    apparatus = stream_apparatus(root)"}
     blocked = False
     for receipt in receipts:
         listener = receipt["listener"]
         blocked |= any(key(p) != key(listener) and (p["cgroup"] == listener["cgroup"]
                        or p["cgroup"].startswith(listener["cgroup"].rstrip("\n") + "/") or parent(p) == listener["pid"])
-                       for p in rows.values() if p['pid'] not in apparatus${monitoredListener ? " and not (listener_witnessed and own_listener(p))" : ""})
+                       for p in rows.values() if p['pid'] not in apparatus${monitoredListener ? " and not (allow_monitor_listener and own_listener(p))" : ""})
     blocked |= any(p["cgroup"].startswith("0::/user.slice/") or re.search(r"/session-[^/\n]+\.scope(?:/|\n)", p["cgroup"])
                    for p in rows.values() if p['pid'] not in apparatus)
     if blocked:
