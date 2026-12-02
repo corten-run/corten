@@ -13214,9 +13214,11 @@ rules something out.
     content-length-prealloc 172 against 368, large-upload 926 against 1,561,
     expect-100-continue 108 against 377 and trailer-flood 386 against 587, with every liveness
     probe answered in every run. The ninth, tiny-chunk-flood (32,768 connections each sending
-    a body of 500,000 chunks of a byte, again and again), peaked at 2,166 against 1,841, as it
-    did at earlier heads (2,245 against 1,899 at `3bf27fe3c`, three runs each), and is the one
-    attack that sends a body and reads higher. Why is not determined. It is not what a
+    a body of 500,000 chunks of a byte, again and again), peaked at 2,166 against 1,841 there,
+    as it did at earlier heads (2,245 against 1,899 at `3bf27fe3c`, three runs each), and was at
+    those heads the one attack that sent a body and read higher, an earlier reading: the re-read
+    of the default candidate below reads it about 870 MiB lower with the switch on. Why it read
+    higher then was not determined. It is not what a
     connection holds for such a body: read in the middle of bodies of one-byte chunks once
     every connection's body had come (three runs each way at `a5496b2f8`, each run a process
     of the kit's probe on one CPU with the allocator's own figures read, 25 seconds in; every
@@ -13228,8 +13230,9 @@ rules something out.
     at the reading was not shown, the process's count of bytes read being blind to the reads
     the server makes. A flood of the attack's bodies from 2,000 connections for 15 seconds, two
     runs each way, peaked lower with the switch on, 103 to 104 MiB against 160 to 161. What the
-    harness's run holds more of was not read; it is under the condition for the default that
-    no attack reads beyond what its runs vary by (below), and no condition is added for it.
+    harness's run held more of at those heads was not read; it was under the condition for the
+    default that no attack reads beyond what its runs vary by (below), and no condition was
+    added for it.
     The ten attacks that send no body and are not the flood all peaked lower with the
     switch on, one run each at `f02d8511f` and not run again (slow-headers 252 against 642, redos-headers 720 against 1,466,
     range-bomb 472 against 942), and header-bomb varied too much to tell the two apart (1,015 to
@@ -13245,11 +13248,12 @@ rules something out.
     the decision linked above: it used to ask that the flood's peak with the switch on be no
     higher than with it off, which the answer count does not meet and which, by the kernel's
     rule as it was read, a rule on the size of this connection's writes would not. The three
-    parts as restated are met for the build and the kernel that were read, `11c2397fa`, a
-    build from before this connection read request bodies; the flood has not been read again
-    with bodies read here, where the serving loop and the head's reader have changed, or at
-    any later head: the process held 30 to 41 MiB less, measured, and the difference at the
-    peak, about 5%, is recorded above. The middle part is met by a second decision, not by a
+    parts as restated were met for the build and the kernel that were read, `11c2397fa`, a
+    build from before this connection read request bodies: the process held 30 to 41 MiB less,
+    measured, and the difference at the peak, about 5%, is recorded above. The first and last
+    parts are met again on the default candidate, `4614847263`, with bodies read here (the
+    re-read below); the middle part was not read again there. The middle part is met by a
+    second decision, not by a
     measured bound. The first was put with one 32,768-byte segment as the bound on both, which
     the lists do not bear out for either (the correction is beside the decision on the issue).
     What is known is that the kernel's rule and its limits on a socket are the same for both
@@ -13269,6 +13273,45 @@ rules something out.
     who wrote neither, with nothing it found left open; the gate, or a fixed test where the
     gate cannot, covers what it does not send today; and the tree that makes the connection the
     default passes the long run as described below, with no new class.
+
+    **The attacks read again on the default candidate.** On 2026-12-02 the HttpArena
+    resilience profile (`MDA2AV/HttpArena@42feb9fe37`, the entry from the
+    `bench/httparena-entry` branch) was run against
+    `4614847263`, the switch on (the default) against off, the server in a container held to
+    two CPUs and 4 GiB with jemalloc, on a fresh dedicated host of 16 CPUs running Debian 13
+    (kernel 6.12.117). Before every pass each image's connection was checked from the wire:
+    hyper's writes an answer's `Trailer` line and Corten's drops it. Every figure here is
+    measured, but its peaks are not comparable to the earlier hosts' above: hyper's
+    tiny-chunk-flood peak was about 3,156 MiB here against 1,841 at `a5496b2f8`, and why was
+    not determined. Tiny-chunk-flood, seven runs each way, interleaved, peaked at 3,075 to
+    3,260 MiB with the switch off (median 3,156) and at 2,182 to 2,349 with it on (median
+    2,283): every run with it on is below every run with it off, so the attack that read higher
+    at earlier heads reads about 870 MiB lower at the median here. At the peak the process's
+    anonymous memory was about 1,526 to 1,544 MiB off against 729 to 767 on, and the kernel's
+    socket memory 1,282 to 1,558 off against 1,379 to 1,429 on; the server had read 1,273 to
+    1,342 MB with the switch on against 772 to 777 off, and nearly every connection ended at
+    the body deadline of 30 seconds. Inferred, not measured: hyper's read buffer grows as its
+    reads fill (8 KB, then 24 KB) where Corten's stays at one read of 8 KB. The pipelining
+    flood, seven runs each way, peaked higher with the switch on, 2,606 to 2,840 MiB (median
+    2,706) against 2,501 to 2,700 (median 2,564), 142 MiB or 5.5% more at the median, and that
+    difference is the kernel's socket memory (the highest sample 1,935 to 2,077 MiB on against
+    1,760 to 1,903 off); the process held less with it on (the highest sampled anonymous memory
+    495 to 511 MiB on against 610 to 618 off, three runs each way read in that detail). That
+    meets the flood's first and last parts as restated: the process holds no more, and the
+    difference at the peak is recorded here. The kernel's bound for one socket was not read
+    again; that part stands on the decision of 2026-11-29 above. Every other attack of the
+    profile's HTTP/1.1 list read within what its runs vary by, or lower with the switch on:
+    header-count-flood and duplicate-header-merge were run seven times each way and the five
+    header floods that are bound by CPU four times each, and every run with the switch on
+    peaked at or below the range with it off. Six attacks need a `/parse` route the entry does
+    not have and were not read: decompression-bomb, decomp-codec-bypass, hashdos,
+    json-nesting-bomb, multipart-flood and json-bignum. How soon a new client is answered is
+    not a condition of this Choice, and is recorded and not made one: under tiny-chunk-flood a
+    probe that waits up to 10 seconds was answered in 2.2 to 2.8 seconds with the switch on
+    against 1.3 to 1.8 off, every probe answered; against the harness's own cutoff of 2
+    seconds, the switch on missed in seven runs of seven and off in one of seven; in the header
+    floods bound by CPU both were near the cutoff
+    ([#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)).
 
     The placement run reads the tree that makes the connection the default, with bodies read
     here, the switch on against off, under a plan declared before the run
@@ -13598,6 +13641,10 @@ rules something out.
     each way, and three more each way under `bpftrace`, one of them tracing every send call on
     about 16 sockets; the peaks, the process's memory, which queue holds the difference and
     the calls traced are what this measured, on that host's kernel alone);
+    measured (the attacks read again on the default candidate `4614847263`, above:
+    `MDA2AV/HttpArena@42feb9fe37`, on one dedicated 16-CPU host, peaks and the process's and
+    the kernel's shares by sampling, bytes read, and how soon a probe was answered; the larger
+    read buffer of hyper's under tiny-chunk-flood is inferred, not measured);
     reasoned (from those traces and the kernel's source, not from a run: a write is taken past
     the send buffer into the unsent segment at the end of the queue whatever its size, so no
     rule on the size of this connection's writes would close the difference; no cap on a
@@ -13686,8 +13733,10 @@ rules something out.
     HTTP/2 changes which transport supplies switched streams; reading a body ahead of the app
     is proposed, which reopens what a connection holds for a body no handler reads; a count
     with the switch off moves away from `main` by more than
-    the 48 instructions it was at an earlier head; what tiny-chunk-flood holds more of with the
-    switch on is found, or its peak comes within what its runs vary by; the extra copy of a
+    the 48 instructions it was at an earlier head; tiny-chunk-flood, or another attack, peaks
+    higher with the switch on than its runs with it off vary by, as tiny-chunk-flood did at
+    heads before the default candidate; a new client under tiny-chunk-flood is answered later
+    still with the switch on than the re-read above found; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; the look for a client's end is found to be more
     than hyper's own, or a way is found to know the client's end without it; the separate change
@@ -13896,7 +13945,14 @@ rules something out.
     and the pipe, release builds with LTO off in a container held to four CPUs: the long gate
     with all features (733 listed) and with the default ones (698), each passing its pin, the
     changed streams under both generators with the trace in both builds, and the gate at the
-    nine more seeds with all features and with the default ones, none failing.
+    nine more seeds with all features and with the default ones, none failing;
+    2026-12-02, the HttpArena resilience profile (`MDA2AV/HttpArena@42feb9fe37`)
+    on `4614847263` with the switch on and off, a two-CPU, 4 GiB server container with
+    jemalloc on a dedicated 16-CPU Debian 13 host (kernel 6.12.117), each image's connection
+    checked from the wire before every pass: tiny-chunk-flood and the pipelining flood seven
+    runs each way, header-count-flood and duplicate-header-merge seven, the five header floods
+    bound by CPU four, the rest of the HTTP/1.1 list, and six attacks that need a `/parse`
+    route not read (the re-read above).
 
 ## Rules
 
