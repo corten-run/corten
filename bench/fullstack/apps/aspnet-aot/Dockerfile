@@ -15,11 +15,12 @@ WORKDIR /src
 COPY ItemJson.csproj ./
 RUN dotnet restore -r linux-x64
 COPY . .
-RUN dotnet publish -c Release -r linux-x64 -o /out --no-restore
+RUN dotnet publish -c Release -r linux-x64 -o /out --no-restore \
+    && dotnet --version > /out/dotnet-sdk-version.txt
 
 FROM mcr.microsoft.com/dotnet/runtime-deps:11.0.0
 WORKDIR /app
-COPY --from=build /out/ItemJson ./
+COPY --from=build /out/ItemJson /out/dotnet-sdk-version.txt ./
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
 ENTRYPOINT ["/app/ItemJson"]
