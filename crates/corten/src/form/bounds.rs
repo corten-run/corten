@@ -604,16 +604,23 @@ macro_rules! float {
                 } else {
                     0.0
                 };
-                let may_lose_digit = scaled.abs() >= 8_388_608.0
-                    && !(min == 0.0 && self < max
-                        // For up to twelve places, the 24-bit significand times 5^p
-                        // is exact in f64. An integer scaled value needs no rounding.
-                        && places <= 12 && (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&scaled)
-                        && scaled.fract() == 0.0
-                        && Decimal::from_display(&out[start..step_end]).is_some_and(|gap| {
-                            // With a spare digit, the drawn step is also the handler's step.
-                            (1..100_000).contains(&gap.digits) && (scaled as i64) % (gap.digits as i64) == 0
-                        }));
+                let may_lose_digit = scaled.abs() >= 8_388_608.0;
+                if may_lose_digit && min == 0.0 && self < max
+                    // For up to twelve places, the 24-bit significand times 5^p
+                    // is exact in f64. An integer scaled value needs no rounding.
+                    && places <= 12 && (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&scaled)
+                    && scaled.fract() == 0.0
+                    && Decimal::from_display(&out[start..step_end]).is_some_and(|gap| {
+                        // With a spare digit, the drawn step is also the handler's step.
+                        (1..100_000).contains(&gap.digits) && (scaled as i64) % (gap.digits as i64) == 0
+                    })
+                {
+                    // The exact integer is also the coefficient fixed-precision formatting
+                    // would produce. Write it with the step's places, including trailing zeros.
+                    out.truncate(start);
+                    Decimal { digits: i128::from(scaled as i64), exponent: -(places as i32) }.write_fixed(out).unwrap();
+                    return;
+                }
                 if (may_lose_digit || min != step && min.fract() != 0.0 && !min_uses_step_places())
                     && min <= self && self <= max && step > 0.0
                 {
@@ -1178,6 +1185,25 @@ mod tests {
             bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
             assert_eq!(out, format!(r#" value="{expected}""#));
             assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
+        }
+    }
+
+    #[test]
+    fn exact_scaled_f32_grid_coefficients_match_fixed_precision_formatting() {
+        for (step, places, value) in [
+            (1.0, 0, 8_388_608.0_f32),
+            (0.05, 2, 335_545.25),
+            (1e-12, 12, 1.0 / 4096.0),
+            (1.0, 0, 1e18_f32.next_down()),
+            (0.05, 2, -0.0),
+        ] {
+            for min in [0.0, -0.0] {
+                let bounds = Bounds::new(min, f32::MAX).step(step);
+                let mut out = String::new();
+                value.write_stepped_value(&bounds, &mut out);
+                assert_eq!(out, format!("{value:.places$}"));
+                assert_eq!(bounds.read(&Entry::typed(&out)).unwrap().to_bits(), value.to_bits());
+            }
         }
     }
 
