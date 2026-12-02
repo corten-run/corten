@@ -7,7 +7,11 @@ Corten is pre-1.0, so any minor version may change the API.
 
 Pending entries are in [changelog.d/](changelog.d/).
 
-## 0.3.1 (2026-11-27)
+## 0.3.1 (2026-12-02)
+
+- Corten's server avoids restoring a submit-key response extension that nothing will read after
+  cache settlement. Rebuilt answers stay private and outer layers still see the mark
+  ([#2291 Rebuilding a request and response in middleware adds five allocations even for unkeyed JSON on the 0.3.1 candidate](https://github.com/corten-run/corten/issues/2291)).
 
 - A refused write's error page also loses its ETag when the request observed a submit key
   outside the page's own poll

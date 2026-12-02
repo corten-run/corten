@@ -1481,10 +1481,8 @@ async fn a_header_light_rebuilt_keyed_answer_keeps_the_mark_for_socket_settlemen
         }
     }
 
-    let table = Table::new().route(
-        "/keyed",
-        crate::route::get(|| async { crate::SubmitKey::field(KeyedWrite::FIELDS.submit).to_html() }).0,
-    );
+    let table = Table::new()
+        .route("/keyed", crate::route::get(|| async { crate::SubmitKey::field(KeyedWrite::FIELDS.submit).to_html() }).0);
     let socket = App::new(Routes::from(table)).dev(false).middleware((KeepsOnlyBody, Rebuilds::Fresh)).socket_router_for_tests();
     let req = Request::builder().uri("/keyed").header(header::HOST, "localhost").body(Body::empty()).unwrap();
     let res = socket.oneshot(req).await.unwrap();
