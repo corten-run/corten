@@ -21,5 +21,7 @@ ENV ERL_FLAGS="+S 2:2 +SDcpu 1 +SDio 1" LANG=C.UTF-8 MIX_ENV=prod PHX_SERVER=tru
 WORKDIR /app
 COPY --from=build --chown=app:app /app/_build/prod/rel/native_live ./
 USER app
+RUN --mount=type=bind,from=build,source=/app/_build/prod/rel/native_live/releases/OTP_VERSION,target=/tmp/builder-otp \
+    test -s /tmp/builder-otp && cmp -s /tmp/builder-otp /app/releases/OTP_VERSION
 EXPOSE 8080
 CMD ["/app/bin/native_live", "start"]

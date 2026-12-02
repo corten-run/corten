@@ -138,7 +138,22 @@ jobs:
       # structural, styling, escaping, navigation, schema, or upstream-read error.
       # This workflow does not measure/publish performance or touch nightly state.
       - name: Build and verify both catalog sources
-        run: node bench/catalog/run.mjs c1 --apps ${{ matrix.app }} --build --check-only
+        run: >-
+          node bench/catalog/run.mjs c1 --apps ${{ matrix.app }} --build --check-only
+          ${{ matrix.app == 'phoenix' && '--runtime-versions' || '' }}
+      - name: Verify the built Phoenix image reports its OTP build version
+        if: matrix.app == 'phoenix'
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            const app = JSON.parse(readFileSync("bench/catalog/results/c1/summary.json", "utf8")).apps.phoenix;
+            const probe = app.runtimeObservation;
+            assert.ok(probe?.status === "observed" && probe.engine === "elixir" && probe.imageId === app.imageId &&
+              typeof probe.otpBuild === "string" && probe.otpBuild.startsWith(probe.otpMajor + "."),
+              "the checked Phoenix image must report the OTP patch from its build stage");
+            console.log("Checked Phoenix release: OTP", probe.otpBuild);
+          '
       - name: Verify Nuxt catalog header navigation and prefetch
         if: matrix.app == 'nuxt'
         run: |

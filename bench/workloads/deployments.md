@@ -268,6 +268,10 @@ builder's OTP patch version; the running release can independently report
 Elixir, OTP major and ERTS. Neither ERTS alone nor an unrelated image with
 the same BEAM executable establishes the OTP patch.
 
+The image builds compare the shipped file against the builder's file. The hosted Phoenix
+Catalog parity check also runs the standalone image-bound probe and requires the build
+patch in its report.
+
 For a local check, use the full image ID from the exact build
 (`docker build --iidfile`), not its tag. Read the appropriate file without
 starting the app or pulling an image:

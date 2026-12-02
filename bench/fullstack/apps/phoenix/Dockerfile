@@ -22,5 +22,7 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libstdc
 ENV LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 MIX_ENV=prod PHX_SERVER=true PORT=8080
 WORKDIR /app
 COPY --from=build /app/_build/prod/rel/item_page ./
+RUN --mount=type=bind,from=build,source=/app/_build/prod/rel/item_page/releases/OTP_VERSION,target=/tmp/builder-otp \
+    test -s /tmp/builder-otp && cmp -s /tmp/builder-otp /app/releases/OTP_VERSION
 EXPOSE 8080
 CMD ["/app/bin/item_page", "start"]

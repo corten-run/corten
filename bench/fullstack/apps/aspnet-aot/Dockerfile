@@ -21,6 +21,8 @@ RUN dotnet publish -c Release -r linux-x64 -o /out --no-restore \
 FROM mcr.microsoft.com/dotnet/runtime-deps:11.0.0
 WORKDIR /app
 COPY --from=build /out/ItemJson /out/dotnet-sdk-version.txt ./
+RUN --mount=type=bind,from=build,source=/out/dotnet-sdk-version.txt,target=/tmp/builder-sdk \
+    test -s /tmp/builder-sdk && cmp -s /tmp/builder-sdk /app/dotnet-sdk-version.txt
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
 ENTRYPOINT ["/app/ItemJson"]
