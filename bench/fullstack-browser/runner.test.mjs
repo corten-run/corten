@@ -160,6 +160,42 @@ test("the lifecycle keeps completed Fetch bodies across a replacement document",
   }
 });
 
+test("the pinned Chromium bounds durable reads by the aggregate, not the per-response setting", { timeout: 30000 }, async () => {
+  const { chromium } = await import("@playwright/test"), MiB = 1024 ** 2;
+  const sizes = new Map([["/within", 31 * MiB], ["/over", 33 * MiB]]);
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+    res.end(sizes.has(req.url) ? Buffer.alloc(sizes.get(req.url), 65) : "document");
+  });
+  await listening(server, async (base) => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage(), cdp = await page.context().newCDPSession(page);
+      await new PlatformLifecycle(cdp).enableDomains();
+      const requests = new Map();
+      cdp.on("Network.requestWillBeSent", (event) => {
+        if (event.type === "Fetch" && event.request.url.startsWith(base + "/"))
+          requests.set(new URL(event.request.url).pathname, event.requestId);
+      });
+      await page.goto(base + "/initial");
+      for (const [path, size] of sizes) {
+        assert.equal(await page.evaluate(async (url) => (await (await fetch(url)).blob()).size, path), size);
+        await page.goto(base + "/replacement");
+        const requestId = requests.get(path);
+        assert.ok(requestId);
+        const read = cdp.send("Network.getResponseBody", { requestId });
+        if (path === "/within") {
+          const result = await read;
+          assert.equal(result.base64Encoded, false);
+          assert.equal(result.body.length, size);
+        } else {
+          await assert.rejects(read, /(?:No resource with given identifier found|No data found for resource with given identifier|evicted from inspector cache)$/);
+        }
+      }
+    } finally { await browser.close(); }
+  });
+});
+
 test("native host tool identities require complete canonical lock proof", () => {
   const tools = { node: "a".repeat(64), browser: "b".repeat(64), lockSha256: "c".repeat(64), benchLockSha256: "e".repeat(64) };
   const { benchLockSha256, ...handoff } = tools;

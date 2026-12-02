@@ -631,11 +631,14 @@ actual successful native command receipt (not synthesized from a coverage flag):
 ```
 
 Discovery must precede initial getTargets; Runtime/Page/Network enables precede
-initial inventory. On the already-running page, `Network.enable` requests
-Chromium's durable body buffer: 32 MiB total and 16 MiB per response. A document
-replacement can otherwise discard an already completed Fetch before the browser
-ledger and native observer read its body. This changes capture only; the ordinary
-body receipt, its exact request identity, and the existing replay checks still apply.
+initial inventory. On the already-running page, `Network.enable` requests a
+32 MiB aggregate durable body buffer and a 16 MiB per-response setting. The pinned
+Chromium can return a durable body larger than 16 MiB, so that setting is not a
+per-response transfer limit. The native observer still refuses to retain a body
+receipt above 16 MiB, and request identity and replay checks are unchanged.
+A document replacement could otherwise discard a completed Fetch before both
+observers read it. Buffering changes future instrumentation during the recorded
+browser window; its effect on browser memory and elapsed time was not measured.
 Initial inventory precedes application work; continuous target
 events reconcile exactly to final inventory, with no observer loss. Relevant
 worker of any kind, unknown worker context, extra own page/frame or unobserved
