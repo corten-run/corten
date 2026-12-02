@@ -1,6 +1,6 @@
 //! A number field's allowed values, written once for the input and the handler.
 
-use crate::view::{quoted, AttrValue, Attrs, Render};
+use crate::view::{AttrValue, Attrs, Render, quoted};
 
 /// The values a number field allows: from `min` to `max`, in steps of `step` counted from
 /// `min` (1 unless set, as in HTML). One constant gives the input its `min`, `max` and `step`
@@ -258,9 +258,9 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
     }
 
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
-    /// stays as typed. A programmatic value uses the step's decimals unless a finer minimum
-    /// needs a more precise fixed spelling of the same value on the grid within native decimal
-    /// precision. With any step, it uses exponent notation if writing it out would take more
+    /// stays as typed. A programmatic float can use a finer minimum's decimals or a different
+    /// `f32` spelling to put the same value on the grid within native decimal precision.
+    /// With any step, it uses exponent notation if writing it out would take more
     /// than 18 digits. This avoids native validation problems with long fixed spellings.
     /// Like [`super::Entry`], this leaves out an unset value.
     #[inline]
@@ -596,20 +596,30 @@ macro_rules! float {
                     // this magnitude. A miss still checks the drawn minimum.
                     digits.abs() < 1e6 && (digits as Self / scale as Self).to_bits() == min.to_bits()
                 };
-                if min != step && min.fract() != 0.0 && min <= self && self <= max && step > 0.0 && !min_uses_step_places() {
+                // Below this magnitude the binary32 spacing is smaller than the drawn decimal
+                // unit, so rounding an on-grid value to that unit recovers its grid point.
+                let may_lose_digit = <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS
+                    && places <= NATIVE_DECIMAL_PLACES
+                    && (self as f64).abs() * (10_u64.pow(places as u32) as f64) >= 8_388_608.0;
+                if (may_lose_digit || min != step && min.fract() != 0.0 && !min_uses_step_places())
+                    && min <= self && self <= max && step > 0.0
+                {
                     min.render(out);
                     let min_end = out.len();
                     let min_places = fraction_places(&out[step_end..min_end]);
+                    let grid_places = places.max(min_places);
                     // Native decimal validators can truncate long fixed spellings and
                     // disagree on the equivalent exponent spelling. Do not synthesize
                     // a point if the drawn minimum cannot be used at full precision.
-                    if places < min_places && min_places <= NATIVE_DECIMAL_PLACES {
+                    if (places < min_places || may_lose_digit) && grid_places <= NATIVE_DECIMAL_PLACES {
                         if self == max { max.render(out); }
                         let point = (|| {
                             let from = Decimal::from_display(&out[step_end..min_end])?;
                             let gap = Decimal::from_display(&out[start..step_end])?;
-                            let step_digits = gap.at(from.exponent)?;
-                            if from.digits.unsigned_abs() >= NATIVE_DECIMAL_LIMIT as u128 || step_digits >= NATIVE_DECIMAL_LIMIT {
+                            let exponent = -(grid_places as i32);
+                            let from_digits = from.at(exponent)?;
+                            let step_digits = gap.at(exponent)?;
+                            if from_digits.unsigned_abs() >= NATIVE_DECIMAL_LIMIT as u128 || step_digits >= NATIVE_DECIMAL_LIMIT {
                                 return None;
                             }
                             let cap = if self == max { Some(Decimal::from_display(&out[min_end..])?) } else { None };
@@ -620,13 +630,13 @@ macro_rules! float {
                             let witness = |k| {
                                 if k < 0 { return None; }
                                 let distance = step_digits.checked_mul(k)?;
-                                let digits = from.digits.checked_add(distance)?;
+                                let digits = from_digits.checked_add(distance)?;
                                 // The browser subtracts min before checking the step. Both
                                 // the point and this distance must fit its decimal arithmetic.
                                 if distance >= NATIVE_DECIMAL_LIMIT || digits.unsigned_abs() >= NATIVE_DECIMAL_LIMIT as u128 {
                                     return None;
                                 }
-                                let point = Decimal { digits, exponent: from.exponent };
+                                let point = Decimal { digits, exponent };
                                 if cap.is_some_and(|cap| !point.at_most(cap)) { return None; }
                                 let mut text = Buf { bytes: [0; 64], len: 0 };
                                 point.write_fixed(&mut text).ok()?;
@@ -634,7 +644,7 @@ macro_rules! float {
                                 shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits()).then_some(text)
                             };
                             if !check_handler {
-                                if let Some(text) = estimate_step_index(self as f64, min_places, from.digits as i64, step_digits as i64).and_then(witness) {
+                                if let Some(text) = estimate_step_index(self as f64, grid_places, from_digits as i64, step_digits as i64).and_then(witness) {
                                     return Some(text);
                                 }
                             }
@@ -674,9 +684,9 @@ fn fraction_places(text: &str) -> usize {
 }
 
 /// Only proposes an index; the caller checks the exact point, range and float bits.
-/// The finer minimum's nonzero last digit bounds every witness away from zero by
-/// one grid unit. A shortest float spelling of those bits can need at most 17
-/// more places than the grid, so the 18-digit operands still align in i128.
+/// A nonzero witness is at least one grid unit away from zero. A shortest float spelling of
+/// those bits can need at most 17 more places than the grid, so the 18-digit operands still
+/// align in i128. A zero witness is already exact.
 /// With matching drawn and handler operands, a step nearest that spelling must
 /// read to the same bits if a checked witness does.
 fn estimate_step_index(value: f64, places: usize, from: i64, step: i64) -> Option<i128> {
@@ -1080,6 +1090,36 @@ mod tests {
         bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
         assert_eq!(out, r#" value="1000000.105""#);
         assert_eq!(bounds.read(&Entry::typed("1000000.105")).unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn a_zero_minimum_prefills_an_f32_at_the_step_decimal() {
+        let bounds = Bounds::new(0.0f32, 1_000_000.0).step(0.05);
+        let value = "335545.10".parse::<f32>().unwrap();
+        assert!(bounds.holds(value));
+        assert_eq!(bounds.read(&Entry::typed("335545.10")).unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="335545.10""#);
+        out.clear();
+        bounds.input_value(&Entry::typed("335545.1000")).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="335545.1000""#);
+        out.clear();
+        let off_grid = 335_545.0f32.next_up();
+        assert!(!bounds.holds(off_grid));
+        bounds.input_value(&Entry::from(off_grid)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="335545.03""#);
+    }
+
+    #[test]
+    fn a_finer_minimum_prefills_an_f32_on_a_sparse_step_grid() {
+        let bounds = Bounds::new(0.35f32, 2_000_000.0).step(1.0);
+        let value = "1234567.35".parse::<f32>().unwrap();
+        assert!(bounds.holds(value));
+        assert_eq!(bounds.read(&Entry::typed("1234567.35")).unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1234567.35""#);
     }
 
     #[test]

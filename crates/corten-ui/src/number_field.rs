@@ -23,8 +23,8 @@ pub struct Number<'a, I, T, S = T> {
     /// The input's value: a number, the text a refused form sent, or nothing (`Entry::default()`).
     pub value: Entry<T>,
     /// Its `min`, `max` and `step`: a button adds one step; Page Up and Page Down add ten.
-    /// A stored float normally shows the step's decimals, but can use a finer minimum's
-    /// decimals to stay on the native grid. Native arrow keys use the input's own hints.
+    /// A stored float can use a finer minimum's decimals or a different `f32` spelling to stay
+    /// on the native grid without changing its value. Native arrow keys use the input's own hints.
     /// `Bounds::<f64>::any_step` has no step for a button to add: a number is shown
     /// as it is, both buttons are drawn disabled, so the field keeps its layout, and the arrow
     /// keys are the browser's, which add 1 and never step past the ends the input says.
