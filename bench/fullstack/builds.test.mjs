@@ -1059,19 +1059,28 @@ function assertRecipeRuns(name, r, dockerfile = readFileSync(join(repo, dockerfi
   // benchmark has no use for; every other command of the deps and build stages is the recipe's.
   const packaging = [/^mkdir -p \/out$/, /^cp (-r )?\S+ \/out\/\S+$/, /^chmod 644 /, /^find \. -name target -prune -o -type f -exec touch \{\} \+$/];
   const mine = [...parts(r.deps), ...(r.build ? parts(r.build) : [])];
-  const phoenixCommands = [];
-  for (const stage of stages.filter((s) => s.run.some((c) => mine.some((m) => recipeCommandOf(name, c).includes(m))))) {
-    const commands = stage.run.flatMap((c) => c.split(" && ").map((x) => x.trim()));
+  const buildStages = stages.filter((s) => s.run.some((c) => mine.some((m) => recipeCommandOf(name, c).includes(m))));
+  const splitRun = (/** @type {string} */ command) => command.split(" && ").map((x) => x.trim());
+  if (name === "phoenix") {
+    assert.equal(buildStages.length, 1, "Phoenix must build in one stage");
+    const [{ from, run }] = buildStages;
+    assert.equal(from, "tools", "Phoenix must build from its tools stage");
+    // The dependency RUNs precede the final compile/assets/release RUN.
+    assert.deepEqual(run.slice(0, -1).flatMap(splitRun), parts(r.deps), "Phoenix dependency commands differ");
+    const build = splitRun(run.at(-1) ?? "");
+    assert.equal(build.pop(), phoenixOtpStamp, "Phoenix needs its exact trailing OTP stamp");
+    assert.equal(build.at(-1), "mix release", "Phoenix must stamp the built release");
+    assert.deepEqual(build, parts(r.build ?? ""), "Phoenix build commands differ");
+    return;
+  }
+  for (const stage of buildStages) {
+    const commands = stage.run.flatMap(splitRun);
     for (const [index, command] of commands.entries()) {
       const recipeCommand = recipeCommandOf(name, command);
-      const otpStamp = name === "phoenix" && index === commands.length - 1
-        && commands[index - 1] === "mix release" && command === phoenixOtpStamp;
-      assert.ok(mine.includes(recipeCommand) || packaging.some((p) => p.test(command)) || otpStamp || postBuildPrune(commands, index, r.build), `${name}: its Dockerfile runs ${command}, which its recipe does not`);
-      if (name === "phoenix" && !otpStamp) phoenixCommands.push(recipeCommand);
+      assert.ok(mine.includes(recipeCommand) || packaging.some((p) => p.test(command)) || postBuildPrune(commands, index, r.build), `${name}: its Dockerfile runs ${command}, which its recipe does not`);
     }
     if (r.stage) assert.equal(stage.from, "tools", `${name}: its build stage starts from its tools stage`);
   }
-  if (name === "phoenix") assert.deepEqual(phoenixCommands, mine, "Phoenix Dockerfile and recipe command order or count differs");
   const run = stages.flatMap((s) => s.run).map((c) => recipeCommandOf(name, c)).join(" && ");
   for (const part of mine) assert.ok(run.includes(part), `${name}: its Dockerfile does not run ${part}`);
 }
@@ -1089,7 +1098,7 @@ test("the Phoenix image's exact post-release OTP stamp is not a timed build comm
     text.replace(phoenixOtpStamp, phoenixOtpStamp + " && mix release"),
   ]) {
     assert.notEqual(changed, text);
-    assert.throws(() => assertRecipeRuns("phoenix", recipes.phoenix, changed), /its Dockerfile runs .*which its recipe does not/);
+    assert.throws(() => assertRecipeRuns("phoenix", recipes.phoenix, changed), /exact trailing OTP stamp/);
   }
   for (const change of [
     (/** @type {string} */ commands) => commands.replace("mix compile &&", "mix compile && mix compile &&"),
@@ -1098,9 +1107,14 @@ test("the Phoenix image's exact post-release OTP stamp is not a timed build comm
     const build = recipes.phoenix.build;
     assert.notEqual(change(build), build);
     assert.notEqual(change(text), text);
-    assert.throws(() => assertRecipeRuns("phoenix", { ...recipes.phoenix, build: change(build) }, text), /command order or count differs/);
-    assert.throws(() => assertRecipeRuns("phoenix", recipes.phoenix, change(text)), /command order or count differs/);
+    assert.throws(() => assertRecipeRuns("phoenix", { ...recipes.phoenix, build: change(build) }, text), /Phoenix build commands differ/);
+    assert.throws(() => assertRecipeRuns("phoenix", recipes.phoenix, change(text)), /Phoenix build commands differ/);
   }
+  assert.throws(() => assertRecipeRuns("phoenix", {
+    ...recipes.phoenix, deps: "mix deps.get --only prod", build: "mix deps.compile && " + recipes.phoenix.build,
+  }, text), /Phoenix dependency commands differ/);
+  const moved = text.replace(/^RUN mix deps.compile\r?\n/m, "").replace("RUN mix compile", "RUN mix deps.compile && mix compile");
+  assert.throws(() => assertRecipeRuns("phoenix", recipes.phoenix, moved), /Phoenix dependency commands differ/);
 });
 
 test("Spring's image runs its recipe's Maven goals and arguments, past only the bound and -q", () => {
