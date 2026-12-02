@@ -190,13 +190,14 @@ async fn a_long_response_is_cut_at_its_declared_length_and_the_connection_is_reu
 
 #[tokio::test(start_paused = true)]
 async fn a_short_final_frame_does_not_dispatch_the_request_behind_it() {
-    struct Final(Option<Bytes>);
+    struct Final(Option<Bytes>, Arc<AtomicUsize>);
 
     impl http_body::Body for Final {
         type Data = Bytes;
         type Error = io::Error;
 
         fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<io::Result<http_body::Frame<Bytes>>>> {
+            self.1.fetch_add(1, Relaxed);
             Poll::Ready(self.0.take().map(|bytes| Ok(http_body::Frame::data(bytes))))
         }
 
@@ -207,7 +208,11 @@ async fn a_short_final_frame_does_not_dispatch_the_request_behind_it() {
 
     for own in BOTH {
         let ran = Ledger::default();
-        let app = app(&ran, || sized(Body::new(Final(Some(Bytes::from_static(b"short")))), "8"));
+        let polled = Arc::new(AtomicUsize::new(0));
+        let app = app(&ran, {
+            let polled = polled.clone();
+            move || sized(Body::new(Final(Some(Bytes::from_static(b"short")), polled.clone())), "8")
+        });
         let mut client = connect(app, own, PIPE);
         client.write_all([CASE, AFTER].concat().as_bytes()).await.unwrap();
         let wire = eof(&mut client).await;
@@ -216,6 +221,7 @@ async fn a_short_final_frame_does_not_dispatch_the_request_behind_it() {
         } else {
             assert!(wire.is_empty(), "hyper refuses before flushing the answer");
         }
+        assert_eq!(polled.load(Relaxed), 1, "own: {own}; reached the short final frame");
         assert_eq!(*ran.lock().unwrap(), ["case"], "own: {own}");
     }
 }

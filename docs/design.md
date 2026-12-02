@@ -12850,13 +12850,17 @@ rules something out.
     were held by replay. No class total moved from the previous HTTP/1.0 run.
 
     With `main`'s pin per feature set merged (`7baa15002`), the canonical long release gate
-    built with all features gave the same figures, and they are the pinned set with `compress`:
+    built with all features gave the same historical hyper 1.12 figures with `compress`:
     257,818 streams, 257,077 alike, 741 listed (230, one held by a replay, 8, 59, 324 and 120),
     33 refusals held by a replay, none failed. Built with the default features, without
     `compress`, it lists 705: 230 (one held by a replay), 8, 59, 288 and 120, with 257,113 alike
-    and 40 refusals held by a replay, the pinned set without it at that version. Only the class
+    and 40 refusals held by a replay, the historical set without it at that version. Only the class
     of a refusal behind an unused Upgrade and the replays moved with `compress`: 36 fewer
     streams in that class, versus 37 on the earlier corpus.
+
+    For hyper 1.13, the gate asserts 733 listed differences and 257,085 alike with `compress`,
+    and 697 listed differences and 257,121 alike without it. These are test assertions for the
+    new reference, not results from those historical release runs.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
