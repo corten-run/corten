@@ -66,6 +66,11 @@ node bench/fullstack-browser/run.mjs w3 --build --out bench/fullstack-browser/wo
 Apparatus cleanup fixtures await their real cleanup response body before retiring the root;
 retirement is not a network-idle promise. The observer takes a fresh resource snapshot after
 observing detachment, and still rejects an unowned in-flight request at that boundary.
+A replacement document can commit before its HTML root exists. Cleanup reattempts that
+resource snapshot only for the expected landing document and within the original deadline.
+If the first snapshot of a script-disabled replacement has no scope, cleanup samples the
+same landing document once at load, still within that deadline. An unavailable root or scope,
+a changed document or another evaluation fault is not a zero count.
 The ledger apparatus test retains full failed cleanup snapshots in `work/diagnostics/`.
 
 The explicit development round is `wN`; official/nightly rounds are not accepted. Every
@@ -367,12 +372,16 @@ tags without interpreting saved paths as code. Recorded external paths are never
 
 Replay checks all ten candidates, all 24 current profiles and all ten native capture files,
 canonical producer JSON, fixture/plan/settings/options, dirty and image/build provenance,
-raw-case/capture hashes and manifest correspondence. It re-derives native DOM/request,
-resource retirement, no-JS/platform lifecycle and final browser/upstream conservation using
-the current proof functions and unchanged strict oracle. Stored derived summaries must
+raw-case/capture hashes and manifest correspondence. Native replay reuses the validated
+canonical summary and keeps each sealed cell record bound to its exact manifest root.
+It re-derives native DOM/request, resource retirement, no-JS/platform lifecycle and final
+browser/upstream conservation using the current proof functions and unchanged strict oracle. Stored derived summaries must
 match exactly. Independent SSR parser status, response hash and public path/query must
-agree with an unambiguous native browser document response. Missing receipts or ambiguous
-document identities remain blocked; malformed fields and conflicting receipts are invalid.
+agree with an unambiguous native browser document response. Replay decodes the typed DOM
+transcripts retained for each step and checks them against the saved row even when it cannot
+link them to a native document.
+Missing receipts or ambiguous document identities remain blocked; malformed fields,
+conflicting receipts and unread evidence blobs are invalid.
 Supplied action/readiness durations must be finite, nonnegative and chronologically
 consistent. The final browser ledger boundary must follow the retained action, resource,
 readiness, lifecycle, cleanup and upstream terminal observations. Action durations use the
@@ -501,6 +510,14 @@ linkage or incomplete/privacy-filtered extraction remains proof-missing, not an 
 failure. Native v2 never falls back to body/error text or original secret-bearing HTML. The strict
 page, form, request, status and retirement checks are unchanged. A command-prerequisite control
 is not production qualification.
+The typed DOM scan recognizes one canonical same-origin production script from the Laravel app's
+locked Livewire revision. The public version query must match the pinned
+[Livewire 4.4.10 asset manifest](https://github.com/livewire/livewire/blob/33bd7d18b52d787b107bb7da9911be3c392b88c3/dist/manifest.json),
+and the script, module and update URLs must use the same installation prefix. The typed transcript
+does not record these attributes; the script's credential field is checked for reflection, never
+retained. Other URLs still go through the existing guard. This is not script or endpoint
+attestation, and does not change navigation, network accounting or measurement inputs.
+Replay older captures with their measured checkout and its exact accepted marker.
 Derived host subjects carry Node/browser identities and the actual replayed lock SHA, matched to
 the immutable canonical source. Missing or altered lock evidence cannot supply an OS handoff.
 The v2 CLI returns the replayed qualification's expected exit, exactly 0 or 1. Load readiness stays false.
@@ -564,12 +581,28 @@ the ledger. `normalizeReactRouterCase` provides a clone-only oracle hook and ref
 or unfinished requests. A 404 status is captured independently from the visible error page;
 an empty native 404 body still fails the visible-error check.
 
-Next's mounted React handler is read independently before submission. Nuxt's mounted Vue
-invoker and TanStack's mounted React handler are followed through bounded CDP lexical-scope
-reads, not called. The supported native URL expressions or public native server-function
-URL must bind the destination before the observed POST. Only source hashes, selected route
-fields and endpoint receipts are saved; raw scopes, handler source and tokens are not.
-Unsupported bindings fail closed instead of guessing from the subsequent POST.
+Next's mounted React handler is read independently before submission. For Nuxt, Chromium
+must report exactly one native submit listener on the mounted alert form. The reader
+recognizes the resource observer's exact wrapper, then follows the application's callback
+only if its captured form is that same element. It checks that the form and registration
+are still current before accepting the endpoint. Nuxt checks the locked production
+build's callback, submit helper and request chain before resolving its item URL. Both
+capture and replay require the bounded hash trace and a completed POST fetch with the same URL digest;
+a document POST or an endpoint claim alone does not pass a JavaScript write. TanStack's
+mounted React handler still uses its public native server-function URL. Discovery follows
+bounded CDP lexical-scope reads without calling either handler. Receipts retain hashes
+and the supported endpoint, not raw scopes, handler source or tokens. The HTML action
+still applies with JavaScript disabled. Older source-bound group evidence uses its
+measured checkout's validator.
+
+To recheck the compiled Nuxt listener locally, use the locked dependencies and the
+standard local Playwright Chromium install. The control starts only a loopback server:
+
+```sh
+npm --prefix bench/fullstack/apps/nuxt ci
+npm --prefix bench/fullstack/apps/nuxt run build
+BROWSER_NUXT_PRODUCTION=1 node --test --test-name-pattern="pinned Nuxt" bench/fullstack-browser/browser.test.mjs
+```
 
 Actions wait for actual observed request completion and, with JS enabled, a real animation
 frame within the original action deadline. An interim cleared status message is not a settled
@@ -586,6 +619,12 @@ stale outcomes, body-capture errors, unexplained failures and late requests bloc
 export, including when an earlier functional flag was positive. Network-observer and browser
 errors are retained through that final boundary. `harnessClosedRequestLedger` is separate;
 closing the context cannot supply native completion evidence.
+
+An exactly observed Corten Home cancellation remains a failed request, even when the
+replacement document loaded normally. The cell can report a complete failure only when its
+current native capture also shows unchanged request ledgers, no new browser or network errors
+through context close, and destruction of that exact browser target. Older captures without
+the close observation remain incomplete. This does not prove why the canceled body was abandoned.
 
 `upstreamLedger` retains actual numeric-source snapshots before/after the initial store read,
 every action, mutation probes and cleanup, plus a final snapshot after the terminal observation
@@ -607,6 +646,15 @@ are retained separately with their observed `InjectedScript` call stacks, not ch
 DOM-observer subscriptions are counted per observed target, including multiple marketplace
 roots, repeat observation, native `unobserve` and `disconnect`. Callback-created work inherits
 ownership only when the delivered targets identify one scope; mixed-scope work stays unattributed.
+
+In newly captured JS evidence, the initial document's listeners on its own Window, Document,
+Navigation or connected document-tree elements outside the Marketplace root, and observers on
+its exact document element, can follow that document's native destruction proof. Replay requires
+matching target and registration identities from the initial observations, an unchanged Marketplace
+scope in the observations before a later journey action replaces the document, and the usual
+native context, loader, network and terminal proof. Counts
+stay recorded. Missing identities, later documents, same-document retirement and all other unknown
+work still block qualification. Older evidence does not gain this proof.
 
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches

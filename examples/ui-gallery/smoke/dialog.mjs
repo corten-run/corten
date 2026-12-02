@@ -1,5 +1,17 @@
 import { base, renameAt, swapped, engine, skip, check, lanBase } from "./helpers.mjs";
 
+/** @param {import("@playwright/test").Page} page @param {string} notice */
+async function dismissToast(page, notice) {
+  let step = "click Dismiss";
+  try {
+    await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 5000 });
+    step = "wait for #ui-toast to be hidden";
+    await page.locator("#ui-toast").waitFor({ state: "hidden", timeout: 5000 });
+  } catch (cause) {
+    throw new Error(`${notice}: ${step}`, { cause });
+  }
+}
+
 export async function closedTopLayer(page) {
   // A look that sets display (the card's flex) on a closed popover or dialog: components.css keeps
   // it hidden until it opens, as the browser's own rule would without the look. Before any control is
@@ -547,7 +559,7 @@ export async function modalDialogs(browser, errors, page) {
       const stale = await said.evaluate((p) => !(/** @type {HTMLElement} */ (p).hidden));
       check("a dialog closed before its submit failed shows nothing, and the toaster says it", !prevented && toastShown && !stale, JSON.stringify({ prevented, toastShown, stale }));
       await page.unroute(renameAt, held);
-      await page.getByRole("button", { name: "Dismiss" }).click().catch(() => {});
+      await dismissToast(page, "failed dialog submit");
     }
     await page.locator("#rename-name").evaluate((i) => (/** @type {HTMLInputElement} */ (i).value = ""));
     errors.splice(errorsAt, errors.length - errorsAt, ...errors.slice(errorsAt).filter((e) => !/ERR_CONNECTION_RESET/.test(e)));
@@ -590,7 +602,7 @@ export async function modalDialogs(browser, errors, page) {
     check(noticeChecks[1], await page.getByRole("button", { name: "Dismiss" }).isVisible());
     check(noticeChecks[8], (await page.getByRole("button", { name: "Dismiss" }).getAttribute("data-smoke")) === "kept");
     await page.getByRole("button", { name: "Dismiss" }).evaluate((b) => ((/** @type {any} */ (b)).__mine = 1));
-    await page.getByRole("button", { name: "Dismiss" }).click();
+    await dismissToast(page, "first rename");
     check(noticeChecks[2], !(await page.evaluate(async () => (await (await fetch("/")).text()).includes("Renamed to"))));
     // The layout draws the same toast as before, which the user dismissed: it is shown again.
     await page.getByRole("button", { name: "Rename draft" }).click();
@@ -614,11 +626,8 @@ export async function modalDialogs(browser, errors, page) {
     await page.getByRole("button", { name: "Rename", exact: true }).click();
     const summer = await page.waitForFunction(() => document.querySelector("#ui-toast")?.textContent === "Renamed to Summer draft.", null, { timeout: 5000 }).then(() => true, () => false);
     const whileShown = await dismissState();
-    await page.getByRole("button", { name: "Dismiss" }).click({ timeout: 3000 }).catch(() => {});
-    const closed = await page
-      .waitForFunction(() => !(/** @type {HTMLElement | null} */ (document.querySelector("#ui-toast"))?.checkVisibility()), null, { timeout: 3000 })
-      .then(() => true, () => false);
-    check(noticeChecks[7], summer && whileShown.mine && whileShown.visible && closed, `${summer} ${JSON.stringify(whileShown)} closed ${closed}`);
+    await dismissToast(page, "write while the toast shows");
+    check(noticeChecks[7], summer && whileShown.mine && whileShown.visible, `${summer} ${JSON.stringify(whileShown)}`);
     // The write's page comes with another frame (here an attribute on <html> changed on the way):
     // the runtime loads it in full, and the notice, whose cookie that answer removed, goes with it.
     await page.route("**/*", async (route) => {

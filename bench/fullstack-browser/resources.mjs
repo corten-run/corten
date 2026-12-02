@@ -3,12 +3,79 @@ import { performance } from "node:perf_hooks";
 import { readRetiredDOM } from "./retired.mjs";
 import { replacedRealm } from "./lifecycle.mjs";
 
+class DocumentRootNotReady extends Error {
+  constructor({ realm, url }) {
+    super("Current document root is not ready");
+    this.realm = realm; this.url = url;
+  }
+}
+
 // Installed before native scripts. It observes browser primitives, never removes
 // a native listener, clears a native timer, or supplies framework cleanup.
-export function installResourceObserver() {
+export function installResourceObserver(traceCortenLanding = false) {
   if (globalThis.__fullstackBrowserAudit) return;
   const entries = [], roots = new Map(), rootIds = new WeakMap(), callbacks = new WeakMap();
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
+  const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
+  const traceRegistration = traceCortenLanding && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
+    ? console.debug.bind(console) : null;
+  const navigationEntries = traceCortenLanding && typeof nav?.entries === "function" ? nav.entries.bind(nav) : null;
+  const includes = Array.prototype.includes;
+  const closest = Element.prototype.closest, getRoot = Node.prototype.getRootNode;
+  const documentElement = Object.getOwnPropertyDescriptor(Document.prototype, "documentElement").get;
+  const NativeElement = Element, NativeShadowRoot = globalThis.ShadowRoot;
+  const shadowHost = NativeShadowRoot && Object.getOwnPropertyDescriptor(NativeShadowRoot.prototype, "host")?.get;
+  const ownerDocument = Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get;
+  const isConnected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected").get;
+  const parentNode = Object.getOwnPropertyDescriptor(Node.prototype, "parentNode").get;
+  const localName = Object.getOwnPropertyDescriptor(NativeElement.prototype, "localName").get;
+  const namespaceURI = Object.getOwnPropertyDescriptor(NativeElement.prototype, "namespaceURI").get;
+  const contains = Node.prototype.contains, matches = Element.prototype.matches;
+  let targetSequence = 0;
+  const documentTarget = (target, kind, type) => {
+    if (kind === "listeners") {
+      if (target === doc) return "document";
+      if (target === win) return "window";
+      if (nav && target === nav) return "navigation";
+      // History listeners are still counted. A saved key or a prototype match
+      // cannot bind a disposed or lookalike entry to the live navigation list.
+      if (navigationEntries && type === "dispose" && includes.call(navigationEntries(), target)) return "history-entry";
+    }
+    if (!(target instanceof Element) || getRoot.call(target) !== doc || closest.call(target, "article.marketplace")) return null;
+    if (target === documentElement.call(doc)) return "document-element";
+    return kind === "listeners" ? "connected-element" : null;
+  };
+  const documentShadow = (target) => {
+    if (!shadowHost || !(target instanceof NativeElement)) return null;
+    try {
+      const root = getRoot.call(target);
+      if (!(root instanceof NativeShadowRoot)) return null;
+      const host = shadowHost.call(root);
+      const html = documentElement.call(doc);
+      // assignedSlot hides closed roots. Prove neither direct parent can slot its child:
+      // a ShadowRoot is not an Element, and the standard HTML <html> cannot host a shadow root.
+      if (!html || localName.call(html) !== "html" || namespaceURI.call(html) !== "http://www.w3.org/1999/xhtml"
+        || parentNode.call(target) !== root || parentNode.call(host) !== html) return null;
+      if (!(host instanceof NativeElement) || !isConnected.call(target) || !isConnected.call(host)
+        || ownerDocument.call(target) !== doc || ownerDocument.call(root) !== doc || ownerDocument.call(host) !== doc
+        || getRoot.call(target, { composed: true }) !== doc || getRoot.call(host) !== doc
+        || closest.call(host, "article.marketplace") || closest.call(target, "article.marketplace")) return null;
+      // A known Marketplace scope can still own the host after losing its class.
+      for (const ref of roots.values()) {
+        const scope = ref.deref();
+        if (scope && matches.call(scope, "article") && contains.call(scope, host)) return null;
+      }
+      return [root, host];
+    } catch { return null; } // A failed native brand/ownership read is not a binding.
+  };
+  const matchesDocumentTarget = (entry) => {
+    if (!entry.documentTarget) return false;
+    if (entry.documentTarget[2] === "one-shot-clock") return entry.active && entry.kind === "timers";
+    const target = entry.target.deref();
+    if (!entry.documentShadow) return documentTarget(target, entry.kind, entry.type) === entry.documentTarget[2];
+    const [root, host] = entry.documentShadow, current = documentShadow(target);
+    return current !== null && current[0] === root.deref() && current[1] === host.deref();
+  };
   let activeScope = null, sequence = 0;
   const capture = (options) => typeof options === "boolean" ? options : Boolean(options?.capture);
   const scopeOf = (target) => {
@@ -24,12 +91,28 @@ export function installResourceObserver() {
     return rootIds.get(root);
   };
   const realm = [...crypto.getRandomValues(new Uint32Array(4))].map((v) => v.toString(16).padStart(8, "0")).join("");
-  const entry = (kind, target = null) => {
+  const entry = (kind, target = null, eventType = null, oneShotClock = false) => {
     const source = new Error().stack.split("\n").slice(2, 6).map((line) => line.replace(/https?:\/\/[^\s)]+/g, (value) => {
       try { const u = new URL(value); return u.pathname; } catch { return "[URL]"; }
     }));
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
+    if (eventType !== null) value.type = eventType;
+    if (traceRegistration && oneShotClock && !tooling && !value.scope) {
+      value.documentTarget = [entries.length + 1, ++targetSequence, "one-shot-clock"];
+      traceRegistration("corten-resource-registration", ...value.documentTarget);
+    }
+    if (!tooling && !value.scope && (kind === "listeners" || kind === "subscriptions")) {
+      const type = documentTarget(target, kind, eventType);
+      const shadow = !type && kind === "listeners" ? documentShadow(target) : null;
+      if (type || shadow) {
+        if (!targetIds.has(target)) targetIds.set(target, ++targetSequence);
+        value.documentTarget = [entries.length + 1, targetIds.get(target), type ?? "connected-element"];
+        if (shadow) value.documentShadow = shadow.map((node) => new WeakRef(node));
+        if (traceRegistration && type && type !== "connected-element")
+          traceRegistration("corten-resource-registration", value.documentTarget[0], value.documentTarget[1], type);
+      }
+    }
     entries.push(value); return value;
   };
   const invoke = (owned, callback, receiver, args) => {
@@ -45,7 +128,7 @@ export function installResourceObserver() {
     // suppresses our event receipt. Do not reuse that removed registration.
     if (bindings.get(key)?.signal?.aborted) bindings.get(key).release();
     if (bindings.has(key)) return Reflect.apply(add, this, [type, bindings.get(key).wrapped, options]);
-    const owned = entry("listeners", this); owned.type = String(type);
+    const owned = entry("listeners", this, String(type));
     const signal = options?.signal, once = Boolean(options?.once);
     owned.signal = signal;
     const binding = { owned, signal, wrapped: null, release: null };
@@ -78,7 +161,7 @@ export function installResourceObserver() {
     if (!original) continue;
     const timers = timerFamilies[start.includes("Animation") ? "animation" : start.includes("Idle") ? "idle" : "clock"];
     globalThis[start] = function(callback, ...args) {
-      const owned = entry("timers"); let id;
+      const owned = entry("timers", null, null, start === "setTimeout" && args[0] === 65 && typeof callback === "function"); let id;
       const wrapped = typeof callback === "function" ? function(...values) {
         if (!repeat) { owned.active = false; timers.delete(id); }
         return invoke(owned, callback, this, values);
@@ -120,6 +203,7 @@ export function installResourceObserver() {
       if (state) {
         let owned = state.targets.get(target);
         if (!owned) { owned = entry("subscriptions", target); state.targets.set(target, owned); state.subscriptions.add(owned); }
+        else if (!owned.active) delete owned.documentTarget; // A new observation cannot reuse a released registration.
         owned.active = true;
       }
       return value;
@@ -166,11 +250,20 @@ export function installResourceObserver() {
     return result;
   };
   Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: {
-    checkpoint() {
+    checkpoint(allowRootNotReady = false) {
+      const html = documentElement.call(doc);
+      if (!html && allowRootNotReady) return { rootNotReady: { realm, url: location.href } };
       const root = document.querySelector("article.marketplace") ?? document.body; const scope = root ? register(root) : null;
-      return { realm, scope, document: { path: location.pathname, locale: document.documentElement.lang }, scopes: [...roots].map(([id, ref]) => ({ scope: id, connected: ref.deref()?.isConnected ?? false, owned: counts(id) })),
-        tooling: { basis: "Observed Playwright InjectedScript setup call stacks", owned: counts(null, true) },
-        unattributed: counts(null), unattributedDetails: entries.filter((e) => e.active && !e.scope && !e.tooling).map((e) => ({ kind: e.kind, source: e.source })),
+      const scopes = [...roots].map(([id, ref]) => ({ scope: id, connected: ref.deref()?.isConnected ?? false, owned: counts(id) }));
+      const tooling = { basis: "Observed Playwright InjectedScript setup call stacks", owned: counts(null, true) };
+      const unattributed = counts(null);
+      const unattributedDetails = entries.filter((e) => e.active && !e.scope && !e.tooling).map((e) => {
+        const detail = { kind: e.kind, source: e.source };
+        if (matchesDocumentTarget(e)) detail.documentTarget = [...e.documentTarget];
+        return detail;
+      });
+      return { realm, scope, document: { path: location.pathname, locale: html.lang }, scopes, tooling,
+        unattributed, unattributedDetails,
         unsupported: entries.filter((e) => e.active && e.unobservable).map((e) => e.unobservable) };
     },
     probe(scope) {
@@ -195,13 +288,14 @@ export class ResourceAudit {
     cdp.on("Runtime.executionContextDestroyed", (event) => this.events.push({ kind: "execution-context-destroyed", id: event.executionContextId }));
     cdp.on("Runtime.executionContextsCleared", () => this.events.push({ kind: "execution-contexts-cleared" }));
   }
-  async checkpoint() {
-    let observed = await this.page.evaluate(() => globalThis.__fullstackBrowserAudit?.checkpoint() ?? null);
+  async checkpoint(allowRootNotReady = false) {
+    let observed = await this.page.evaluate((allow) => globalThis.__fullstackBrowserAudit?.checkpoint(allow) ?? null, allowRootNotReady);
     if (!observed && !this.javaScriptEnabled) {
       await this.page.evaluate(installResourceObserver);
-      observed = await this.page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+      observed = await this.page.evaluate((allow) => globalThis.__fullstackBrowserAudit.checkpoint(allow), allowRootNotReady);
     }
     if (!observed) throw new Error("Document-start resource instrumentation absent");
+    if (observed.rootNotReady) throw new DocumentRootNotReady(observed.rootNotReady);
     if (this.lifecycle) await this.lifecycle.bindRealm(observed.realm);
     return { observer: randomUUID(), at: performance.now(), scriptExecutionEnabled: this.javaScriptEnabled, nativeContextEvents: [...this.events], ...observed };
   }
@@ -226,32 +320,49 @@ export class ResourceAudit {
       if (!handle) throw new Error("No native marketplace scope remains to retire");
       const anchor = this.page.locator('header a[href="/"]').first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
+      const from = this.page.url();
       evidence.navigation = { via: "native-header-link", path: "/", at: performance.now() };
       await anchor.click(this.javaScriptEnabled ? {} : { timeout: timeoutMs });
       const deadline = (this.javaScriptEnabled ? performance.now() : evidence.navigation.at) + timeoutMs;
-      let after;
-      while (performance.now() < deadline) {
+      const landingDeadline = evidence.navigation.at + timeoutMs;
+      let after, pendingRealm;
+      while (performance.now() < (pendingRealm ? landingDeadline : deadline)) {
         try {
-          after = await this.checkpoint();
+          const sample = await this.checkpoint(true);
+          if (pendingRealm) {
+            if (performance.now() >= landingDeadline) throw new Error("Cleanup landing document root unavailable before deadline");
+            if (sample.realm !== pendingRealm || sample.document.path !== evidence.navigation.path) throw new Error("Cleanup landing document changed before root readiness");
+          }
+          after = sample;
           if (after.realm !== evidence.before.realm) break;
           if (!await handle.evaluate((root) => root.isConnected)) {
             // The root can detach between the snapshot and the handle read.
-            if (after.scopes.find((s) => s.scope === evidence.before.scope)?.connected !== false) after = await this.checkpoint();
+            if (after.scopes.find((s) => s.scope === evidence.before.scope)?.connected !== false) after = await this.checkpoint(true);
             break;
           }
-        } catch (e) { if (!e.message.includes("Execution context was destroyed")) throw e; }
+        } catch (e) {
+          if (e instanceof DocumentRootNotReady) {
+            if (e.realm === evidence.before.realm || e.url !== URL.parse(evidence.navigation.path, from)?.href
+              || (pendingRealm && e.realm !== pendingRealm)) throw new Error("Cleanup landing document changed before root readiness");
+            pendingRealm = e.realm; after = undefined;
+          } else if (!e.message.includes("Execution context was destroyed")) throw e;
+        }
         await new Promise((r) => setTimeout(r, 25));
       }
+      if (pendingRealm && !after) throw new Error("Cleanup landing document root unavailable before deadline");
       evidence.after = after;
       evidence.retired = this.retired(evidence.before, after);
       if (!evidence.retired?.probeAvailable) {
         if (evidence.retired && evidence.before.realm !== after?.realm) {
           // Commit proves replacement, not completion of the landing document's parser work.
-          const landingDeadline = evidence.navigation.at + timeoutMs;
           await this.page.waitForLoadState("load", { timeout: Math.max(1, landingDeadline - performance.now()) });
-          if (this.javaScriptEnabled) {
+          const refreshNoJSScope = !this.javaScriptEnabled && !after.scope;
+          if (this.javaScriptEnabled || refreshNoJSScope) {
+            if (refreshNoJSScope && performance.now() >= landingDeadline) throw new Error("Cleanup landing exceeded the request deadline");
             const loaded = await this.checkpoint();
-            if (loaded.realm !== after.realm || !loaded.scope) throw new Error("Cleanup landing scope changed or is unavailable at load");
+            if (refreshNoJSScope && loaded.at > landingDeadline) throw new Error("Cleanup landing exceeded the request deadline");
+            if (loaded.realm !== after.realm || !loaded.scope || (refreshNoJSScope && loaded.document.path !== evidence.navigation.path))
+              throw new Error("Cleanup landing scope changed or is unavailable at load");
             evidence.after = loaded;
             evidence.retired = this.retired(evidence.before, loaded);
           }

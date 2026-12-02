@@ -53,16 +53,17 @@ function fixture(t, group, flags = {}) {
     ...(!fleetGroup ? { remainingPlacement: { region, intentSha256: "a".repeat(64) } } : {}) }), provider: child.provider, status: "running",
     ...(!flags.legacyKey ? { launchHostKeySha256: digest(establishedKey) } : {}),
     ...(exitOne ? { bootstrapReady: { observedAt: "2026-11-21T00:00:00.000Z", sha256: digest("started") } } : {}) };
-  const binding = { round: measuredRound, commit: measured, token, helperSha256: guardianSha256 };
+  const helperSha256 = flags.helperSha256 ?? guardianSha256;
+  const binding = { round: measuredRound, commit: measured, token, helperSha256 };
   const reg = { ...structuredClone(registration), binding,
     host: { ...registration.host, hostname: flags.foreignHostname ? "different-host" : saved.name } };
-  const boot = { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: ["bootstrap"] };
+  const boot = { schema: "benchmark-control-ledger/v1", helperSha256, ledger: [], sealed: ["bootstrap"] };
   saved.control = { ...boot, monitor: { schema: "benchmark-supervised-control/v1", phase, id: reg.id,
     registrationSha256: digest(JSON.stringify(reg)) } };
   const intent = controlRequest(saved, "ssh", [`root@${saved.ip}`, `systemctl start ${saved.unit}`], 60000, "bootstrap");
-  saved.control.ledger.push({ request: intent, localTerminal: true, code: 0 });
+  saved.control.ledger.push({ request: { ...intent, helperSha256 }, localTerminal: true, code: 0 });
   const sealControl = controlRequest(saved, "ssh", [`root@${saved.ip}`, ":"], 60000, "bootstrap", [intent.invocation]);
-  saved.control.ledger.push({ request: sealControl, localTerminal: true, code: 0 });
+  saved.control.ledger.push({ request: { ...sealControl, helperSha256 }, localTerminal: true, code: 0 });
   h.change((s) => Object.assign(s, saved));
   h.hosts([{ ...h.host(), name: saved.name, tags: [...tags, saved.tag], size_slug: saved.host.size, region: { slug: saved.host.region } }]);
   const put = (name, value) => writeFileSync(join(h.local, name), JSON.stringify(value));
@@ -848,6 +849,24 @@ test("exit-one custody retains the empty native directory digest", async (t) => 
   assert.equal(hashes.native, digest("d\0\0"));
   assert.equal(hashes.empty, true);
   assertCustody();
+});
+
+test("exit-one retired custody replays the prior guardian but cannot authorize new custody", async (t) => {
+  const helperSha256 = "bef1442e38eac8fa4b65d503a7d334ca2a005559a44e8cd49801cbf6a25e0924";
+  const f = singleFixture(t, { exitOne: true, helperSha256 }, "client-heavy");
+  await f.preserveWrapper();
+  const { h } = f, state = h.saved();
+  assert.throws(() => verifyFailedExitOneCustody(h.local, state), /original control source changed/);
+  const retired = { ...state, status: "retired", deletionIntentAt: "2026-11-21T00:01:00.000Z",
+    retirement: { kind: "native-failed", evidenceSha256: digest("synthetic retirement") } };
+  const proof = verifyFailedExitOneCustody(h.local, retired, { pin: true });
+  proof.assertCustody();
+  assert.equal(proof.hashes.empty, false);
+  const mixed = structuredClone(retired);
+  mixed.control.ledger[0].request.helperSha256 = guardianSha256;
+  assert.throws(() => verifyFailedExitOneCustody(h.local, mixed), /original bootstrap seal was not acknowledged/);
+  retired.control.helperSha256 = "f".repeat(64);
+  assert.throws(() => verifyFailedExitOneCustody(h.local, retired), /original control source changed/);
 });
 
 test("bound exit one needs new approval, and continuation waits for exact absence", async (t) => {

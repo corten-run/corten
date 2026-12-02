@@ -1694,6 +1694,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           provider: { accountId: options.accountId, context: options.context }, fullGroupQualified: false, benchPackage: true, gitSource: true, trixieUpstream: true,
           ...(fleet && canSkipHostChromium(options.group) ? { skipHostChromium: true } : {}),
           ...(fleet ? { quietBootstrap: "prelogin" } : {}),
+          ...(stagedFleet(fleet) ? { boundedBootstrapApt: true } : {}),
+          ...(stagedFleet(fleet) && !fleet.single?.offlineHandoff && fleet.host.image === "ubuntu-24-04-x64"
+            ? { nobleSecurityMirror: true } : {}),
           ...(fleet?.single?.group === "catalog-page" && !fleet.single.offlineHandoff ? { rootSessionDiagnostic: true } : {}),
           control: { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: [],
             ...(fleet?.single?.offlineHandoff ? {} :

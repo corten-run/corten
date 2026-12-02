@@ -108,6 +108,38 @@ class MarketplaceTest < ActionDispatch::IntegrationTest
     assert_response 422
   end
 
+  def test_missing_marketplace_item_renders_not_found_only_for_an_html_get
+    path = "/marketplace/en-US/item_missing"
+    get path
+    assert_response :not_found
+    assert_equal "text/html", response.media_type
+    assert_select "main h1", text: "Not found", count: 1
+    assert_select "article.marketplace", count: 0
+
+    get path, as: :json
+    assert_response :not_found
+    assert_empty response.body
+
+    post path
+    assert_response :not_found
+    assert_empty response.body
+
+    get "/api/marketplace/item_missing"
+    assert_response :not_found
+    assert_empty response.body
+  end
+
+  def test_invalid_locale_rejects_a_missing_item_before_lookup
+    MarketplaceSource.instance_variable_set(:@fixture, nil)
+    http = Object.new
+    http.define_singleton_method(:get) { |_| raise "Invalid locale must not fetch a marketplace record" }
+    Thread.current[:marketplace_api] = http
+
+    get "/marketplace/es-ES/item_missing"
+    assert_response :bad_request
+    assert_empty response.body
+  end
+
   def test_http_fetches_once_per_request_and_never_caches_records
     MarketplaceSource.instance_variable_set(:@fixture, nil)
     bodies = [RECORDS["item_1"], RECORDS["item_2"]].map { |record| JSON.generate(record) }

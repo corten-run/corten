@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|pages|public-page|screen|switch>
+// Usage: <bin> <port> <api|pages|public-page|answers|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -230,12 +230,13 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|pages|public-page|screen|check-mode|switch>";
+    let usage = "usage: <port> <api|pages|public-page|answers|screen|check-mode|switch>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let app = match args.get(2).map(String::as_str) {
         Some("api") => App::new(Routes::new()).api(url::api),
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
+        Some("answers") => App::new(answers::router()),
         Some("screen") => App::new(screens::router()),
         Some("check-mode") => App::new(mode_check::router()),
         Some("switch") => App::new(socket_switch::router()),
@@ -268,6 +269,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         serve.await?;
     }
     Ok(())
+}
+
+#[corten::routes]
+mod answers {
+    #[route("/media", get = crate::media)]
+    pub struct Buffered;
+    #[route("/media-stream", get = crate::media_stream)]
+    pub struct Streamed;
+    #[route("/json", get = crate::typed_json)]
+    pub struct JsonValue;
+}
+
+async fn media() -> corten::Media {
+    corten::Media::new("application/octet-stream", "ok")
+}
+
+async fn media_stream() -> corten::Media {
+    let chunk = Ok::<_, std::convert::Infallible>(corten::http::Bytes::from_static(b"st"));
+    corten::Media::stream_sized("application/octet-stream", 2, futures_util::stream::iter([chunk]))
+}
+
+async fn typed_json() -> Json<i64> {
+    Json(42)
 }
 
 #[corten::routes]

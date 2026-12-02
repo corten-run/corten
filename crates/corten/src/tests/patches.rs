@@ -1196,9 +1196,7 @@ async fn a_patch_the_parse_check_cannot_read_is_logged_in_debug_builds() {
         }),
     );
     let lines = Lines(Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = log_to(&lines);
     let (status, _, body) = call_with(app(routes, None), "POST", "/list", Some("action"), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
@@ -1231,9 +1229,7 @@ async fn a_patch_whose_script_text_carries_it_past_an_element_is_logged_in_debug
         }),
     );
     let lines = Lines(Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = log_to(&lines);
     let (status, _, body) = call_with(app(routes, None), "POST", "/blocks", Some("action"), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
@@ -1307,9 +1303,7 @@ async fn a_patch_with_tokens_the_parse_check_does_not_read_is_sent_and_logged_in
             }),
         );
     let lines = Lines(Arc::default());
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let _logging = log_to(&lines);
     let app = app(routes, None);
     for (path, stopped) in [
         ("/decorated", "the patch for /decorated read it only up to the end tag </div ignored>, which is not written </name>"),

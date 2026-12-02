@@ -245,8 +245,6 @@ fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
 /// is a header map to fill, emptied by the answer before.
 /// `feed`: given the body's reader only where the head frames a body ([`begin`]), with `limit` on
 /// a chunked body's trailers.
-/// Inlined into dispatch so the request's parts go straight to its service.
-#[inline(always)]
 pub(crate) fn build(
     bytes: &Bytes,
     scanned: Scanned,
@@ -444,8 +442,9 @@ pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
     status
 }
 
-/// A head that cannot be sent (a `Content-Length` that is not a number, a version HTTP/1.1 cannot
-/// say): nothing of it is written and the connection closes.
+/// A head with invalid framing (a `Content-Length` that is not a number, two that disagree, one
+/// beside a `Transfer-Encoding`, or in a kept HTTP/1.0 answer one that disagrees with an exactly
+/// sized body): nothing of it is written and the connection closes.
 #[derive(Debug)]
 pub(crate) struct Unsendable;
 
@@ -503,13 +502,11 @@ pub(crate) fn write(
     body: Known,
     asked: Asked,
 ) -> Result<(Coding, bool), Unsendable> {
-    // hyper writes HTTP/1.1 for an answer that says HTTP/2 and panics for any other.
-    if !matches!(version, Version::HTTP_10 | Version::HTTP_11 | Version::HTTP_2) {
-        return Err(Unsendable);
-    }
     let start = out.len();
     let sent = final_status(status, asked.http11);
     let mut keep_alive = asked.keep_alive;
+    // HTTP/1.0, HTTP/1.1 or HTTP/2, which is written as HTTP/1.1: an answer marked with another
+    // version is marked HTTP/1.1 before here (`crate::watch::Answer`).
     let mut version = version;
     if !asked.http11 {
         if sent == status {

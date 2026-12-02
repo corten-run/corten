@@ -27,6 +27,7 @@ const marketplace = marketplaceRecords();
 const temp = mkdtempSync(join(tmpdir(), 'corten-bench-parity-aot-'));
 const containers = new Set();
 const requests = [];
+let reuseSockets;
 const raw = new URL('./results/review-native-raw.ndjson', import.meta.url);
 mkdirSync(new URL('./results/', import.meta.url), { recursive: true });
 writeFileSync(raw, '');
@@ -50,7 +51,12 @@ const upstream = createServer(async (req, res) => {
     return;
   }
   requests.push(req.url);
+  reuseSockets?.add(req.socket);
   if (responseOverride) {
+    if (responseOverride.endBeforeHeaders) {
+      req.socket.end(); // Received the GET; no response headers have been sent.
+      return;
+    }
     if (responseOverride.stall) {
       stalled.add(res);
       res.once('close', () => stalled.delete(res));
@@ -149,6 +155,7 @@ try {
     }
     for (const [kind, data] of [['catalog', catalog], ['marketplace', marketplace]]) {
       const start = requests.length;
+      if (source === 'api') reuseSockets = new Set();
       for (const [id, record] of Object.entries(data)) {
         const response = await fetch(`${base}/api/${kind}/${id}`);
         assert.equal(response.status, 200, `${source} ${kind} ${id}`);
@@ -161,6 +168,11 @@ try {
         if (id === 'record_1' || id === 'item_17') {
           assert.ok(!text.includes('<script>'), 'HTML-sensitive content escaped');
           assert.ok(text.includes('\\u003C'), 'native JSON encoder escaping');
+        }
+        if (reuseSockets && requests.length >= start + 2) {
+          assert.equal(requests.length, start + 2, 'first two reads dispatched exactly once');
+          assert.equal(reuseSockets.size, 1, 'first two reads reuse one upstream socket');
+          reuseSockets = undefined;
         }
       }
       assert.equal(requests.length - start, source === 'api' ? 500 : 0);
@@ -202,6 +214,7 @@ try {
         const cases = [
           { status: 503, body: 'unavailable' },
           { status: 302, headers: { location: '/unexpected-redirect-target' }, body: '{}' },
+          { endBeforeHeaders: true },
           { body: 'null' }, { body: '{' }, { body: '{}' }, { body: JSON.stringify(invalid) },
           { body: JSON.stringify({ ...record, tags: [null] }) },
         ];
@@ -213,7 +226,7 @@ try {
           assert.equal(failure.status, 500, `${kind}: ${JSON.stringify(fault)}`);
           assert.match(failure.headers.get('content-type'), /^application\/problem\+json/);
           assert.equal((await failure.json()).status, 500);
-          assert.equal(requests.length, before + 1, 'exactly one upstream read, no redirect follow');
+          assert.equal(requests.length, before + 1, 'exactly one upstream read, no redirect or disconnect replay');
         }
         responseOverride = undefined;
         console.log(`PASS api ${kind}: uncached fresh data, UTF-8/escaping, encoded id, native reserialization, upstream/malformed/missing-field errors and unfollowed redirect`);

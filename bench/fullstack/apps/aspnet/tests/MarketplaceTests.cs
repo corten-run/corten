@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using AngleSharp.Html.Parser;
 using ItemPage;
@@ -164,6 +166,7 @@ public sealed class MarketplaceTests
             {
                 services.AddHttpClient(nameof(MarketplaceSource)).ConfigurePrimaryHttpMessageHandler(() => upstream);
                 services.AddHttpClient(nameof(CatalogSource)).ConfigurePrimaryHttpMessageHandler(() => upstream);
+                services.AddHttpClient(CatalogSource.JsonClient).ConfigurePrimaryHttpMessageHandler(() => upstream);
             });
     }
 
@@ -442,6 +445,97 @@ public sealed class MarketplaceTests
         Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
         Assert.Equal("application/problem+json", failed.Content.Headers.ContentType?.MediaType);
         Assert.Equal(500, JsonDocument.Parse(await failed.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.GetProperty("status").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("/api/catalog/record_1", "redirect")]
+    [InlineData("/api/catalog/record_1", "eof")]
+    [InlineData("/api/marketplace/item_1", "eof")]
+    [InlineData("/api/catalog/record_1", "reuse")]
+    [InlineData("/api/marketplace/item_1", "reuse")]
+    [InlineData("/api/catalog/record_1", "cancel")]
+    public async Task NativeJsonKeepsOneReadPerGet(string path, string mode)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(15));
+        var seen = new List<(string Line, int Socket)>();
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var body = path.StartsWith("/api/catalog/")
+            ? """{"id":"record_1","title":"Title","subtitle":"Subtitle","description":"Description","tags":[],"fields":[],"related":[]}"""
+            : JsonSerializer.Serialize(Sample(), MarketplaceSource.Json);
+        async Task Serve()
+        {
+            try
+            {
+                for (int socket = 1; !stop.IsCancellationRequested; socket++)
+                {
+                    using var connection = await listener.AcceptTcpClientAsync(stop.Token);
+                    using var stream = connection.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                    while (await reader.ReadLineAsync(stop.Token) is { } start)
+                    {
+                        while (!string.IsNullOrEmpty(await reader.ReadLineAsync(stop.Token))) { }
+                        seen.Add((start, socket));
+                        if (mode == "cancel")
+                        {
+                            received.TrySetResult();
+                            closed.TrySetResult(await reader.ReadLineAsync(stop.Token) is null);
+                            break;
+                        }
+                        if (seen.Count == 1 && mode == "eof") break; // Close after receiving the full GET.
+                        var reply = mode == "reuse"
+                            ? $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\n\r\n{body}"
+                            : seen.Count == 1
+                                ? "HTTP/1.1 302 Found\r\nLocation: /unexpected-retry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                : "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        await stream.WriteAsync(Encoding.UTF8.GetBytes(reply), stop.Token);
+                        if (mode != "reuse") break;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+        var server = Serve();
+        var previous = Environment.GetEnvironmentVariable("API_BASE");
+        try
+        {
+            Environment.SetEnvironmentVariable("API_BASE", $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}");
+            using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(
+                builder => builder.UseContentRoot(Directory.GetCurrentDirectory()));
+            using var client = app.CreateClient();
+            if (mode == "cancel")
+            {
+                using var caller = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                var pending = client.GetAsync(path, caller.Token);
+                await received.Task.WaitAsync(stop.Token);
+                await caller.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+                Assert.True(await closed.Task.WaitAsync(TimeSpan.FromSeconds(3), stop.Token),
+                    "caller cancellation must close the stalled upstream socket");
+            }
+            else
+            {
+                using var response = await client.GetAsync(path, stop.Token);
+                Assert.Equal(mode == "reuse" ? HttpStatusCode.OK : HttpStatusCode.InternalServerError, response.StatusCode);
+                if (mode == "reuse")
+                {
+                    using var next = await client.GetAsync(path, stop.Token);
+                    Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("API_BASE", previous);
+            await stop.CancelAsync();
+            await server;
+        }
+        var expected = path.Replace("/api/catalog/", "/catalog/records/").Replace("/api/marketplace/", "/marketplace/records/");
+        var first = ($"GET {expected} HTTP/1.1", 1);
+        Assert.Equal(mode == "reuse" ? new[] { first, first } : new[] { first }, seen);
     }
 
     [Theory]
