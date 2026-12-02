@@ -1,0 +1,1 @@
+- Corten's opt-in HTTP/1.1 connection reads `Content-Length`, `Content-Type` and `Transfer-Encoding` header names without lowering them byte by byte when a client writes them in lower case or with capitals, as browsers and most front ends do. [Retire hyper in stages](https://github.com/corten-run/corten/issues/2361)
