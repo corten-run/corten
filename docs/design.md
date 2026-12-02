@@ -2965,13 +2965,15 @@ rules something out.
     every head on this connection each counted more, and were taken out: the first is the cold
     path's to make, and the last is lowered while the lines are held (`Conn::drop_empty_lines`).
     Measured with `bench/request-cost` against `main` at `da3d92c44` (callgrind, three runs each,
-    the medians): 8 to 36 instructions a request more in each case whose target is a path, the
-    chunked one below aside, 0.01% to 0.41% of its request (`pipeline-own` 9,440 to 9,448, and
-    7,011 to 7,040 sixteen at a time, the unstaged route 12,167 to 12,202, a page 32,660 to
-    32,681), 27 fewer for a head that comes in pieces on this connection
-    (`unstaged-any-long-split-own`, 32,399 to 32,372), and 63 for an absolute target (25,090 to
-    25,153), with no allocation more in any case. The bound below moves by as many, to about 145
-    over 6,932 (estimated from those counts: the harness the bound was counted on was not run). A `*` with any other method is the same `400`, and `OPTIONS *` is the router's
+    the medians, at `a0b6fb939`): 5 fewer to 37 more instructions a request in each case whose
+    target is a path, the chunked one below and `close-own` aside, at most 0.32% of its request
+    (`pipeline-own` 9,441 to 9,436, and 7,010 to 7,029 sixteen at a time, the unstaged route
+    12,168 to 12,200, a page 32,661 to 32,678), 52 fewer for a head that comes in pieces on this
+    connection (`unstaged-any-long-split-own`, 32,400 to 32,348), and 63 for an absolute target
+    (25,091 to 25,154), with no allocation more in any case. `close-own` read 328 fewer, which
+    says nothing: its base read 25,255 in an earlier count against the same `main`. The bound
+    below moves by as many, to about 140 over 6,932 (estimated from those counts: the harness
+    the bound was counted on was not run). A `*` with any other method is the same `400`, and `OPTIONS *` is the router's
     `204` with an `Allow` of the methods the app's routes have (`Dispatch::unrouted`; not a
     `405`, whose `Allow` at `*` would be empty and say `OPTIONS` is not allowed either). The
     `Allow` is written by that answer (`router::ServerWide`) and not added on the way out, so a
@@ -12241,9 +12243,9 @@ rules something out.
     connection is closed behind its answer (`body::extension`, run only behind a `;`; the size
     and its CRLF are read as before, and the padding below is counted only on a line that begins
     with a `0`). Measured with `bench/request-cost` against `main` at `da3d92c44` (callgrind,
-    three runs each, the medians): its chunked POST of 18 one-byte chunks on this connection
-    45,641 to 45,790 instructions a request (+149, 0.33%, with the host check's 20 or so), with no
-    allocation more. Http11Probe's four chunk-line probes
+    three runs each, the medians, at `a0b6fb939`): its chunked POST of 18 one-byte chunks on this
+    connection 45,642 to 45,778 instructions a request (+136, 0.30%, where a `GET` on it is +2),
+    with no allocation more. Http11Probe's four chunk-line probes
     (`SMUG-CHUNK-BARE-SEMICOLON`, `SMUG-CHUNK-EXT-INVALID-TOKEN`, `SMUG-CHUNK-EXT-CTRL`,
     `SMUG-CHUNK-SIZE-TRAILING-OWS`) send four of these. Every extension the gate's grammar writes
     (`;e`, `;e=1`, `;e="a;b"`, ` ;e`, `;a;b=c`) is in the grammar; the wild body `5 ` then CRLF
