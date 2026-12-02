@@ -120,7 +120,7 @@ function prepare(t, name, path, { kind = "stubborn", start = "$BIN $PORT", life 
   mkdirSync(join(work, "plan"), { recursive: true });
   mkdirSync(join(work, "bin"));
   writeFileSync(join(work, "plan", "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}='${v}'\n`).join(""));
-  for (const [f, text] of [["headers.txt", headers], ["mask.sed", ""], ["mask.json", mask], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(work, "plan", f), text);
+  for (const [f, text] of [["headers.txt", headers], ["mask.json", mask], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(work, "plan", f), text);
   writeFileSync(join(work, "bin", "base"), fixture(kind, life, late), { mode: 0o755 });
   for (const pad of pads.split(" ").filter(Boolean)) writeFileSync(join(work, "bin", `base-p${pad}`), fixture(kind, life, late), { mode: 0o755 });
   if (own) {

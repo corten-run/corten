@@ -249,3 +249,16 @@ failed and retaken logs remain local review evidence. Independent fresh review,
 parent import and exact-source composed htmx/runtime qualification are still
 required before release. The older prepared htmx context using FastAPI 0.162.5
 cannot qualify this new source and must be recomposed explicitly.
+
+## Laravel PHP 8.6 refresh
+
+The Fullstack and Live Laravel recipes move from PHP 8.5.12 / FrankenPHP 1.13.5
+to PHP 8.6.0 ZTS / [FrankenPHP 1.14.0](https://github.com/php/frankenphp/releases/tag/v1.14.0)
+on the same Debian 13 line, with the same digest-pinned base in both recipes.
+The new base no longer provides `mbstring` or PECL by default. Both recipes use
+the base image's extension installer to add the required `mbstring` alongside
+the existing extensions, including `uv` for Reverb. Composer and npm locks,
+app launch commands, workers and workload definitions are unchanged.
+
+These are new measured inputs for future Laravel builds. The recipes do not
+qualify new rounds or change the runtime recorded by earlier rounds.

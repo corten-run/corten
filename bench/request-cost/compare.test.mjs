@@ -138,7 +138,7 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   const all = readings();
   assert.equal(all.length, CASES + DEEPS + CASES + READINGS * RUNS);
   assert.equal(RUNS, 3);
-  for (const name of ["screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "switch", "switch-own", "close", "close-own"]) {
+  for (const name of ["media", "media-stream", "json", "screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "switch", "switch-own", "close", "close-own"]) {
     assert.deepEqual(all.filter(({ expect }) => expect.case === name).map(({ file, expect }) => [file, expect.kind, expect.depth, expect.requests]), [
       [`count-${name}.json`, "instructions", 1, 1000],
       [`allocations-${name}.json`, "allocations", 1, 1000],

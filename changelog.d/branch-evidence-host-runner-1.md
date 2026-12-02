@@ -1,0 +1,1 @@
+- The CI main-tip check and portable Benchmark Evidence jobs move to Ubuntu 26.04; the native ingress check keeps its Ubuntu 24.04 host. Part of [#1820 CI and the release build run on Ubuntu 24.04 runners while Ubuntu 26.04 LTS runners are generally available](https://github.com/corten-run/corten/issues/1820).

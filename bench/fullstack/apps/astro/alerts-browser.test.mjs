@@ -5,6 +5,20 @@ import { chromium, expect } from "@playwright/test";
 
 const base = process.env.ALERTS_BASE_URL;
 assert.ok(base, "ALERTS_BASE_URL must identify the native server under test");
+
+test("missing marketplace item has a native not-found page without JavaScript", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ javaScriptEnabled: false });
+    assert.equal((await page.goto(base + "/marketplace/en-US/item_1"))?.status(), 200);
+    assert.equal(await page.locator("article.marketplace").count(), 1);
+    assert.equal((await page.goto(base + "/marketplace/en-US/item_missing"))?.status(), 404);
+    assert.ok(await page.getByRole("heading", { level: 1, name: "Not found", exact: true }).isVisible(),
+      "missing item must have a visible native not-found heading");
+    assert.equal(await page.locator("article.marketplace").count(), 0);
+  } finally { await browser.close(); }
+});
+
 test("native browser forms persist alerts with and without JavaScript using their own cookie jar", { timeout: 180000 }, async (t) => {
   const browser = await chromium.launch({ headless: true, args: ["--renderer-process-limit=2"] });
   try {

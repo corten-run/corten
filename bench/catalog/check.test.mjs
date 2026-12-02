@@ -7,7 +7,7 @@ import { steady } from "../../scripts/steady.mjs";
 import { records } from "./fixtures.mjs";
 import { expectedArticle, expectedPageChecks, verifyDocumentHeaderChecks, verifyDocumentHeaders } from "./contract.mjs";
 import { catalogServer } from "./upstream.mjs";
-import { assetSteps, checkApp, compareStyle, intentionalDisabledPreload, isScriptPreload, referenceHtml, snapshotArticle } from "./check.mjs";
+import { assetSteps, checkApp, compareStyle, intentionalDisabledPreload, isScriptPreload, referenceHtml, snapshotArticle, trackPageAssets } from "./check.mjs";
 
 const documentHeaders = {
   "Content-Security-Policy": "style-src 'unsafe-inline'; SCRIPT-SRC 'self'; frame-ancestors 'none'",
@@ -129,6 +129,74 @@ test("a script still loading when the checker navigates retains its earlier requ
       "/slow.js: no terminal event observed; document 1 (/first); requested during visit 1",
     ].includes(line)));
   } finally { await browser.close(); }
+});
+
+test("a dynamic import starting at load settles before the next visit", { timeout: 20000 }, async (t) => {
+  const opened = Promise.withResolvers();
+  const app = createServer((req, res) => {
+    if (req.url === "/module.js") { res.writeHead(302, { Location: "/module-final.js" }).end(); return; }
+    if (req.url === "/module-final.js") { opened.resolve(res); return; }
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(req.url === "/first" ? '<script>addEventListener("load", () => { import("/module.js"); });</script>' : "next");
+  });
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
+  t.after(() => { app.close(); app.closeAllConnections(); });
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const failures = [];
+    page.on("requestfailed", (request) => failures.push(request.failure()?.errorText));
+    const settle = trackPageAssets(page);
+    await Promise.all([page.waitForRequest(base + "/module-final.js", { timeout: 5000 }),
+      page.goto(base + "/first", { waitUntil: "load", timeout: 5000 })]);
+    const response = await opened.promise;
+    let leaving = false;
+    const next = settle().then(() => { leaving = true; return page.goto(base + "/second"); });
+    await Promise.resolve();
+    assert.equal(leaving, false, "load has fired but the module response is still held");
+    response.writeHead(200, { "Content-Type": "text/javascript" }).end("export const ready = true;");
+    const following = await next;
+    assert.equal(following?.status(), 200);
+    assert.deepEqual(failures, []);
+  } finally { await browser.close(); }
+});
+
+test("the page asset wait refuses a stalled script or stylesheet, not ongoing data reads", async () => {
+  const page = new EventEmitter();
+  const settle = trackPageAssets(page, 5);
+  const request = (type, from) => ({ resourceType: () => type, redirectedFrom: () => from });
+  page.emit("request", request("fetch"));
+  await settle();
+  const script = request("script");
+  const stylesheet = request("stylesheet");
+  page.emit("request", script);
+  page.emit("request", stylesheet);
+  const waiting = settle();
+  page.emit("requestfinished", request("stylesheet")); // A different request cannot settle the held stylesheet.
+  page.emit("requestfailed", script);
+  await assert.rejects(waiting, /did not settle within 5 ms \(1 pending\)/);
+  const retry = settle();
+  page.emit("requestfinished", stylesheet);
+  await retry;
+});
+
+test("a completed redirect does not release the asset wait before the successor arrives", async () => {
+  const page = new EventEmitter();
+  const settle = trackPageAssets(page);
+  const script = { resourceType: () => "script", redirectedFrom: () => null };
+  const successor = { resourceType: () => "script", redirectedFrom: () => script };
+  page.emit("request", script);
+  let settled = false;
+  const waiting = settle().then(() => { settled = true; });
+  page.emit("response", { request: () => script, status: () => 302, headers: () => ({ location: "/next.js" }) });
+  page.emit("requestfinished", script);
+  await new Promise(setImmediate);
+  assert.equal(settled, false);
+  page.emit("request", successor);
+  page.emit("requestfinished", successor);
+  await waiting;
 });
 
 test("two failures at the same address and checker step retain distinct Chromium documents", { timeout: 20000 }, async () => {
@@ -280,8 +348,47 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
     } };
     await assert.rejects(checkApp({ base, catalog, source, upstream: upstreamBase, browser: failingBrowser }), /fixture CDP setup refused/);
     assert.equal(browser.contexts().length, 0, "a failed network observer setup must close its context");
+    let checkedHeldAsset = false;
+    const browserWithHeldAsset = { async newContext(options) {
+      const context = await browser.newContext(options);
+      if (!options.javaScriptEnabled || checkedHeldAsset) return context;
+      const asset = `${base}/held.js`;
+      const opened = Promise.withResolvers();
+      await context.route(asset, opened.resolve);
+      const newPage = context.newPage.bind(context);
+      let isCheckedPage = true;
+      context.newPage = async () => {
+        const page = await newPage();
+        if (!isCheckedPage) return page;
+        isCheckedPage = false;
+        const goto = page.goto.bind(page), evaluate = page.evaluate.bind(page);
+        let visits = 0, finished = false;
+        page.on("requestfinished", (request) => { if (request.url() === asset) finished = true; });
+        page.goto = (...args) => {
+          if (++visits === 2) {
+            assert.ok(finished, "checker left the first document before its observed script finished");
+            checkedHeldAsset = true;
+          }
+          return goto(...args);
+        };
+        page.evaluate = async (fn, ...args) => {
+          const value = await evaluate(fn, ...args);
+          if (fn === snapshotArticle && visits === 1) {
+            const requested = page.waitForRequest(asset, { timeout: 5000 });
+            await evaluate((url) => { void import(url); }, asset);
+            await requested;
+            const route = await opened.promise;
+            // Give checkApp its next turn before releasing the held response.
+            setImmediate(() => { route.fulfill({ contentType: "text/javascript", body: "export {};" }).catch(() => {}); });
+          }
+          return value;
+        };
+        return page;
+      };
+      return context;
+    } };
     for (source of ["fixture", "api"]) {
-      const result = await checkApp({ base, catalog, source, upstream: upstreamBase, browser, app: "express" });
+      const result = await checkApp({ base, catalog, source, upstream: upstreamBase, browser: source === "fixture" ? browserWithHeldAsset : browser, app: "express" });
       assert.equal(result.jsonRecords, 500);
       assert.equal(result.profiles.length, 8);
       assert.equal(result.pages, expectedPageChecks(catalog));
@@ -292,6 +399,7 @@ test("complete check exercises both sources, no-JS/JS forms, independent styles,
       assert.ok(result.documentHeaders[0].headers.some(({ name, value }) => name === "content-security-policy" && value === documentHeaders["Content-Security-Policy"]));
       if (source === "api") assert.equal(result.upstream.readsPerRequest, 1);
     }
+    assert.equal(checkedHeldAsset, true);
     source = "fixture";
     omitPolicy = true;
     await assert.rejects(checkApp({ base, catalog, source, upstream: upstreamBase, browser, app: "express" }), /enforced Content-Security-Policy/);

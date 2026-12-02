@@ -95,7 +95,8 @@ own requirements allow it:
 `cargo update --manifest-path <app>/Cargo.toml -p <crate>@<locked version> --precise <version>`,
 then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmark manifest pins
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
-forced. The HTTP/2 probe's lock stays with its recorded results.
+forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
+[release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
 
 Fix Cargo's unused dependency warnings from the stable, all-feature, all-target check below.
 Cargo 1.100's `unused_dependencies` lint does not cover dev-dependencies. These Cargo lints
@@ -127,10 +128,14 @@ Evidence is not a publication gate; Release calls CI only.
 They need Node 24 or later, the installed pinned Playwright Chromium, current Git,
 the full repository history and the integrity-checked npm cache used by `npm ci` and
 `npm --prefix bench ci`.
-The portable jobs use the existing Git-capable Playwright image and serial test files;
+The scope and portable jobs run on hosted Ubuntu 26.04. The portable jobs use the
+existing Git-capable Noble Playwright image and serial test files;
 they do not mount a Docker socket or qualify native framework images. A separate
-required native Linux job runs disposable kernel fixtures on the runner host, not
-an official campaign or framework performance test.
+required native Linux job stays on Ubuntu 24.04 so it exercises the SSH ingress check
+specific to Noble's nftables 1.0.9. Its disposable kernel fixtures run on the host;
+they are not an official campaign or framework performance test. Editing the author-side Request Cost
+reader or its unit test runs portable evidence checks, but does not by itself select this
+native job. The benchmark producer and kernel fixtures still select it.
 
 The portable core selection excludes only `host-lifetime-linux.test.mjs` and
 `host-participant-linux.test.mjs` under `bench/workloads/isolated/`. The native job
@@ -153,15 +158,23 @@ their absence cannot establish framework or host qualification.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
-The Catalog guide (`bench/catalog/README.md`), the workload overview
+The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
+(`bench/fullstack/server-refresh.md`), the workload overview
 (`bench/workloads/README.md`), the listed fleet-controller files and
 the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
 app builds. This includes the listed cloud controller tests, which still run in
-`check:workloads`. The Fullstack guide and the paired-counter files listed in the
+`check:workloads`. Browser CI omits that one fixture suite on a pull request only when the
+verified merge diff changes one or more of the three exact test drivers in
+`scripts/ci-workload-scope.mjs` and no other files except optional changelog notes. It still runs
+the ordinary Rust and browser gates and the rest of the benchmark checks. Pushes, manual runs
+and unknown diffs run the suite. The Fullstack guide and the paired-counter files listed in the
 [Catalog guide](bench/catalog/README.md) have the same scope; the counter tests run in
 `npm run check`. Unlisted workload files can be shared parity inputs. Other files
 beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
+The [listed standalone Live app files](bench/catalog/README.md#running-it) do not select Catalog
+harness, parity or JSON jobs; the scope job still runs. The separate `bench/fullstack/apps`
+locks still select their respective adapters.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
 also select everything. An `aspnet-aot` change runs the JSON jobs.
@@ -214,6 +227,10 @@ For a new contributor-tool test that runs on any checkout without extra setup, p
 `*.test.mjs` file directly in `scripts/contributor/`. `npm run check` runs those files
 without a change to `package.json`. Keep tests that need a browser, Docker, a particular
 platform or a benchmark fixture in the suite that provides it.
+
+For portable smoke tests that use stand-ins rather than launching a browser, name the file
+`scripts/smoke/<name>.unit.test.mjs`. The same command picks it up without a manifest edit.
+Keep browser-backed smoke tests in their browser job.
 
 `npm run check` fails on a commit the Markdown cites that is not on the checkout's history or
 under `refs/tags/evidence/` (`scripts/design-refs.mjs`), so it needs the whole history and those
@@ -677,13 +694,32 @@ establish a general ranking.
          `cargo test --release -p corten-run --lib -- staged_page_future_sizes --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
-      5. A change whose changed code no case of the kit runs as the requests it is for do. A
-         change to Corten's own HTTP/1.1 connection (`App::own_http1`) is run by the kit's
-         cases with the switch on, the ones whose names end in `-own`, where they send the
-         requests it is for; it is of this kind where they do not, and of any other kind here
-         it is, as when it changes when the connection writes to its socket (the second). The
-         maintainer ruled so on 2026-11-27
-         ([design Choice 76](docs/design.md#choice-counted-or-measured)).
+      5. A change whose changed code no case of the kit runs as the requests it is for do.
+         While `App::own_http1` is off unless set, a change to code that runs only with the
+         switch on is counted, even if it is of another kind on this list, where a case of
+         the kit with the switch on (its name ends in `-own`) runs the changed code inside
+         the window it counts and on a thread it counts (a turnover case, which opens a
+         connection a request, counts that connection's setup and teardown too); code run only
+         when the probe starts, in uncounted warm-up requests, or on a thread the case reports
+         but does not count does not qualify. Code that a server with the
+         switch off also runs, shared code and the code that picks the connection included,
+         is held to all of item 2.1 as before. A pull request that changes both is measured
+         when either part is: it says `Request path: measured`, gives every count the kit
+         takes, names any case the kit leaves out or refuses, and measures each part that
+         needs it; a count that misses in a case that runs both parts sends that request,
+         with the switch as that case sets it, to the measured way, whichever part may have
+         caused it. Switch-on-only code that no `-own` case runs, a count over budget, a rise in allocations or idle memory, or a case the kit
+         cannot count still sends the change to the measured way, and a pull request that
+         has already declared a placement plan stays measured.
+
+         The description names the changed functions or modules, says why a server with the
+         switch off does not run them, and names the `-own` cases that run them; switch-off
+         counts that do not move support that but do not show it. The review checks it. The
+         rule ends when the switch becomes the default. As a condition for making it the
+         default, the own connection's cycles are read once across placements, with the
+         switch on against off; no single-build reading decides or binds that reading, on the tree that makes that change
+         ([design Choice 78](docs/design.md#choice-own-http1)). See the
+         [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.
@@ -731,12 +767,14 @@ establish a general ranking.
       hosted job decides each idle reading so, from each run's growth and page size, and at its
       fixed 5,000 connections a runner whose page has more bytes than that leaves the reading
       not decided, a case that cannot be counted. The description gives every figure of every run for both builds, each idle run's whole line as
-      `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why the change is none of the kinds above, which the review
-      accepts. To get the original hosted table for the description, run
+      `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
+      the counted way applies, which the review accepts. To get the original hosted table for the description, run
       `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
       It prints the table whether it passed or missed, without editing the PR, after checking
       its bytes against the runner's local summary file before GitHub processes it for
-      display. For older jobs without a checksum or
+      display. It reads the merge base from the parents of the PR merge that the job
+      actually checked out, not from the potentially older base on the run's PR link.
+      For older jobs without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
       If there are multiple runs or attempts, report them individually rather than picking one.
       No run is taken again for its result. A run the kit refuses gave no figure, so
@@ -865,7 +903,9 @@ establish a general ranking.
       it. This single-build reading and the CPU-win rule above do not decide a touched workload
       whose single-build bound's distance from its threshold is inside its recorded placement
       spread or, where none applies, the default band, or one read across placements (a
-      threshold one build read outside stays as that build read it); both are decided as
+      threshold one build read outside stays as that build read it, in a pull request's
+      comparison; the reading before `App::own_http1` becomes the default is decided by its
+      placement run alone); both are decided as
       described below.
 
       A negative control whose bound is at or above +1% but under the layout floor that applies
@@ -958,7 +998,9 @@ establish a general ranking.
       and 3 s turns) and the CPU model (each recorded spread names its own: a Xeon Platinum 8358
       for the first run's two, an 8280 for the second's one). A
       run that differs in any has no recorded spread for the workload
-      until a placement run on its setup records one, and is tested until then against the
+      until a placement run on its setup records one. The number of pads is not part of the
+      setup: recorded spreads apply to one- and two-pad runs, and an eligible one-pad A/A
+      can size a two-pad run. Where no recorded spread applies, use the
       **default band**: from the lowest low end to the highest high end among the spreads the
       Choice records, as the Choice prints the band on `main` when the plan is declared (-2.98%
       to +3.33% today), whatever a later run records and whatever reads the workload,
@@ -975,7 +1017,10 @@ establish a general ranking.
       the reading by the rules above, binding by policy, not because placement is shown unable to
       move it. Each threshold a plan declared for a workload, its margin and a reduction, is
       tested on its own distance: one outside stays as one build read it, whatever a placement
-      run then reads, and that run reads only those left inside, but for the case that follows.
+      run then reads, and that run reads only those left inside, but for the case that follows
+      and for the reading before `App::own_http1` becomes the default, which is not a pull
+      request's: its plan's thresholds are read across placements whatever one build reads
+      ([design Choice 78](docs/design.md#choice-own-http1)).
       One case is read otherwise, the catalog's `page` and `json`, since no tool reads the image
       `count.mjs` starts across placements
       ([design Choice 72](docs/design.md#choice-placement-runs)). Where a plan reads one or more
@@ -1012,10 +1057,11 @@ establish a general ranking.
       its A/A's, so that either has no bound)
       returns to the maintainer and does not pass until the maintainer decides; the author runs
       nothing again. A plan declared before this case was on
-      `main` is read by the rule as it then stood (the Choice names four exceptions), and one
+      `main` is read by the rule as it then stood (the four pull requests named in the Choice's
+      linked catalog decision follow that decision as posted), and one
       declared before the count had its own A/A by the rule as it stood then, without one.
-      A workload with no single-build bound (a run that failed, too few pairs)
-      does not pass, as before, and a control the plan declared keeps
+      In a pull request's comparison, a workload with no single-build bound (a run that failed,
+      too few pairs) does not pass, as before, and a control the plan declared keeps
       [design Choice 71](docs/design.md#choice-layout-floor)'s rule. Item 2's other requirements
       apply to a run read across placements as to any other: every counter at 100%; the user and
       kernel split and, when the change adds or moves code, user L1 instruction-cache misses per
@@ -1069,26 +1115,28 @@ establish a general ranking.
          before the run that it records one. If either bound is at or
          above +1%, the workload is **not resolved**, and not resolved does not pass, whatever the
          change's own bound. Only a complete, resolved A/A records or replaces a spread, through a
-         pull request that changes the Choice; a run reads the spread recorded in the Choice on
-         `main` when its plan is declared, whatever a later run records.
+         pull request that changes the Choice. A pull request that records or replaces a spread
+         restates the default band in the Choice and in this item. A run reads the spread
+         recorded in the Choice on `main` when its plan is declared, whatever a later run records.
       5. Nothing about code aligned beyond 16 bytes, which the run records and checks. C code a
          dependency compiles can align input sections of `.text` to 32 or 64 bytes, and a pad can
          then move some functions, and the data after `.text`, by other than its size
-         ([design Choice 72](docs/design.md#choice-placement-runs), which has the condition for a
-         pull request with such code whose placement runs predate this point). In every placement
-         run the unpadded link the first point compares with the build's own binary is made with
-         LLD's map (`-Wl,-Map`). Before anything is measured, the run records from that map, and the
-         pull request reports, each input section of `.text` aligned beyond 16 bytes, in order with
+         (see the transition below for pull requests whose placement runs predate this point).
+         In every placement run the unpadded link the first point compares with the build's own
+         binary is made with LLD's map (`-Wl,-Map`). Before anything is measured, the run records
+         from that map, and the pull request reports, each input section of `.text` aligned beyond 16 bytes, in order with
          its alignment, and every symbol the map lists in `.text` from the first of them on (the
          side's list of functions: the map gives a symbol no type), by symbol, archive and archive
          member, or object file where it is in no archive, as the map names them, less directories;
          each side's map is kept with the run's results. A run whose plan was declared before this
          point was on `main` is read by the rule as it then stood, and any other without that record
          has no reading across placements. A plan may not build the C code with flags chosen for
-         the measurement that leave no such section, to be read under the first point alone. Where
-         either side has such a section, the rest of this point holds for both, in the change
-         comparison and the A/A; a pilot, an A/A with a plan of its own, is held to it by what its
-         own sides show.
+         the measurement that leave no such section, to be read under the first point alone. A
+         probe built without the feature that links it is another program: it cannot stand in
+         for a request that needs the feature or whose affected path changes when it is compiled
+         in. Where either side has such a section, the rest of this point holds for both, in the
+         change comparison and the A/A; a pilot, an A/A with a plan of its own, is held to it by
+         what its own sides show.
 
          Every placement then has a second pad, whose size no plan lists: a function nothing calls,
          aligned to 16 bytes, that the ordering file does not name and the link line gives last, so
@@ -1121,17 +1169,38 @@ establish a general ranking.
          limit of the reading and refuses none: what one such place costs a request no reading says,
          and each side's list in the pull request shows which functions the limit covers.
 
+         **Transition for previously measured aligned code.** A pull request with such code on
+         either side got no bound from padded turns under the old check. Its first plan after
+         this point reached `main` is read only if it changes from the prior plan only what
+         this point or a rule merged since requires, and is declared before any further padded
+         cycle turn, including a pilot's and on any head. The condition is tested once per
+         pull request; if missed, the pull request has no reading across placements. It does
+         not apply if the earlier plan had counted no such turn. If the intervening sizing rule
+         requires a new K, declare both parts before the first pilot turn: an A/A pilot at 100,
+         followed by the gated comparison at each workload's smallest passing K from that
+         pilot, using the lists from `pads.mjs` at `evidence/placement-sizing-1999`. Publish each
+         K and its lists before any gated turn. A workload this pilot does not size has no
+         reading across placements for that pull request; there is no second pilot under this
+         transition. A binding single-build miss is not cleared.
+
       **Balanced-phase blocks.** A workload's new plan may declare `"balancedPhase": true` before
       its pilot's first turn, with a link to the earlier ordinary pilot and its diagnostic and the
-      pilot record's SHA-256 in `phaseFrom`. With `--phase-from`, the kit verifies the same setup,
-      workload and R, eligibility, no K through 254 and a positive descriptive line-phase screen
-      ([design Choice 72](docs/design.md#choice-placement-runs)). Replay re-verifies admission only
+      pilot record's SHA-256 in `phaseFrom`. Supply `--phase-from <ordinary pilot results dir>`
+      when resolving every non-dry balanced part, pilot or gated. The kit verifies the same setup,
+      workload and R, eligibility, no K through 254 and a positive descriptive line-phase screen.
+      The screen holds out one placement at a time and predicts its median with the arithmetic
+      mean of the other medians in its ordered pad-phase cell. Each of the 16 cells needs at
+      least three placements. The predictor must remove at least half the squared error of
+      predicting from the mean of all other medians regardless of phase. Replay re-verifies admission only
       if given the ordinary pilot results with `report.mjs --phase-from`; otherwise it labels the
       admission as recorded at resolution. The author cites the maintainer's approval; reviewers
-      check approval, publication before the first turn and no earlier binding
-      miss. A changed plan cannot turn a decided miss into a pass. K is 5 to 254 **blocks** per
-      comparison, each four placement pairs. The base uses list p, and the head and the A/A's
-      second side use list q. Each side visits phases 0, 16, 32 and 48 once per block; the offset
+      check approval, publication before the first turn and no earlier binding miss.
+      Never run the candidate to choose the protocol. A prior gated reading or binding
+      single-build miss stands. K is 5 to 254 **blocks** per
+      comparison, each four placement pairs. The change and its same-run A/A use the same pad
+      pairs in the same seeded order; run both comparisons at each placement before moving on.
+      The base uses list p, and the head and the A/A's second side use list q.
+      Each side visits phases 0, 16, 32 and 48 once per block; the offset
       difference visits each page quarter once. In pad-list order, each four-block rotation covers
       all 16 ordered combinations and each 64-block cycle uses all 256 aligned differences once.
       These cycles are not prefixes of seeded execution order; pad sizes never repeat in either order.
@@ -1141,14 +1210,18 @@ establish a general ranking.
       only from a balanced-phase A/A checked by the kit; report the four phases separately as
       diagnostics, not as bounds or alternate readings. If a block verdict passes, identify any
       same-phase cycle median at or above +1% beside that verdict without changing the verdict.
-      An incomplete block gives its comparison no bound. Do not declare a block A/A as recording
-      a single-placement spread.
+      An incomplete block gives its comparison no bound; continue in the declared order without
+      rerunning or replacing placements. Do not declare a block A/A as recording a single-placement
+      spread. Budget host time before the pilot; decline a sized run that will not fit instead
+      of lowering K.
 
       The margin stays +1% with no floor: the workload meets it when the change's bound across
       placements is under +1% and its A/A resolves. A placement that fails a check above, or has
       fewer than R valid pairs, leaves its comparison with no bound, which does not pass; no
       placement is rerun, replaced or dropped for its result. A layout floor never applies to a
-      workload read across placements. A single-build run stays valid, and binding for each
+      workload read across placements. In a pull request's comparison (not the reading before
+      `App::own_http1` becomes the default, which its placement run alone decides), a
+      single-build run stays valid, and binding for each
       workload its plan read that way whose distance from its threshold is outside the spread or
       the default band, by the test above, or that had no spread that applied under a plan
       declared before the Choice on `main` gave a default band, which the band does not test
@@ -1172,18 +1245,39 @@ establish a general ranking.
       readings more often than not at the first figure and about one time in five at the first
       run's own. More placements generally narrow the bound wherever the spread comes from, though not
       at every step of K (the bound is an order statistic), and the plan
-      sizes each workload's K before the run as the Choice says: from an A/A already read on its
-      setup, workload and R that the Choice's checks find eligible, or, where there is none, from
-      a pilot A/A at a K its own plan declares, read only for the spread of its placement
-      medians, never with a change's comparison, whose turns are no part of the gated run. The
-      kit's sizing gives the chance that an A/A fails at each K under two models, the normal
-      model and a smoothed resample of the eligible A/A's medians: both are used when normality
-      is not rejected, the smoothed resample alone when it is. The K the plan declares must
-      itself meet 5% under each model used, for each workload it covers, and admit the pad lists
-      above; when no K the pads allow does, the plan declares none and does not read that
-      workload across placements. An ordinary pilot's sizing refusal can support a new
-      balanced-phase plan only under the conditions above. No plan takes a smaller K than the models ask. The size is
-      that setup, workload and R's, not a constant (the Choice's fourth run took 100 placements on
+      sizes each workload's K before the run from an eligible A/A on the same setup (the spread
+      matching criteria above), workload and R. An A/A is eligible only if all declared
+      placements have all R pairs, the execution order uses a declared seed saved with the
+      results, and the kit's diagnostics do not reject independence or stability over time
+      (lag-1 autocorrelation and Spearman correlation with run order, each a permutation test
+      at p < 0.05). Its two-sided interval from rank K + 1 - j to j must contain zero.
+      Whether it resolved +1% does not decide eligibility.
+
+      Without an eligible A/A, first declare a separate pilot with the same setup, workload
+      and R and a declared, saved execution-order seed. Use 100 for its K unless the plan
+      justifies another K of at least 30 that the pads allow. It reads only the spread of
+      its medians; it never runs beside a change comparison, and its turns do not count in
+      the gated run. An ineligible pilot sizes nothing; except under the aligned-code transition
+      above, a new plan can run another pilot at larger K or with the cause of ineligibility
+      changed.
+
+      The kit estimates the chance that an A/A fails either reading, using normal medians
+      centred on zero at the eligible A/A's standard deviation and a smoothed resample of
+      its medians centred on their median in each reading. Keep both models unless
+      Shapiro-Wilk or Anderson-Darling rejects normality at 5%; then keep only the resample.
+      Check the exact declared K, not a rounded-up minimum, for every workload and each
+      retained model. For ordinary placements use the kit's sizing calculation
+      `sizePilot(readPilot(dir), { K: [K], draws: 200000, seed: 1983 })` in `size.mjs`:
+      compare each model's failing draw count in `rows` (`Math.round(rate * draws)`) with
+      10,000, not the printed rounded rates or minimum K. Use the corresponding kit sizing
+      for blocks. The declared K must meet 5% under each model used and admit the required
+      pad lists; ordinary lists need 2K distinct sizes in multiples of 16, with at most 256
+      distinct aligned page differences (the kit supplies lists through K = 254).
+      If no allowed K meets the test, declare none; only a new eligible A/A at another R
+      or on another setup can then size an ordinary run. An ordinary pilot's sizing refusal
+      can support a balanced-phase plan only under the conditions above. No plan takes a
+      smaller K than the models ask. The size is that setup, workload and R's, not a constant
+      (the Choice's fourth run took 100 placements on
       `old`, and its medians, at a standard deviation of 2.05%, give an estimated 69 by the
       smoothed resample, where the normal model, which they reject, gives 91); K = 30 is not to be
       used by default; and the run's own A/A still decides.

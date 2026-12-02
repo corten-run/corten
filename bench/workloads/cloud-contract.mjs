@@ -323,6 +323,13 @@ export function validateState(s, round, options) {
   if (s.quietBootstrap !== undefined)
     assert.ok([true, "after-start", "prelogin"].includes(s.quietBootstrap) && dedicated
       && (s.control?.monitor || s.fleet.single?.offlineHandoff), "quiet bootstrap requires a registered group");
+  if (Object.hasOwn(s, "boundedBootstrapApt"))
+    assert.ok(s.boundedBootstrapApt === true && dedicated && stagedFleet(s.fleet)
+      && s.quietBootstrap === "prelogin" && s.control, "bounded bootstrap APT requires a controlled prelogin v5 reservation");
+  if (Object.hasOwn(s, "nobleSecurityMirror"))
+    assert.ok(s.nobleSecurityMirror === true && Object.hasOwn(s, "boundedBootstrapApt")
+      && s.host.image === "ubuntu-24-04-x64" && s.control?.monitor,
+    "Noble security mirror requires a monitored Noble reservation with bounded bootstrap APT");
   if (Object.hasOwn(s, "rootSessionDiagnostic"))
     assert.ok(s.rootSessionDiagnostic === true && dedicated && s.group === "catalog-page"
       && s.fleet.single?.group === s.group && !s.fleet.single.offlineHandoff && s.control?.monitor
@@ -889,6 +896,123 @@ CORTEN_GIT_CHECK
 )
 `;
 
+const nobleSecuritySource = String.raw`configure_noble_security_source() {
+  local targets
+  python3 -I - /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null <<'CORTEN_NOBLE_SECURITY' || return 1
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import os, re, sys
+
+path = Path(sys.argv[1])
+if path.is_symlink() or not path.is_file():
+    sys.exit(1)
+parts = re.split(rb"(\n(?:[ \t]*\n)+)", path.read_bytes())
+
+def fields(stanza, name):
+    return list(re.finditer(rb"(?im)^" + name + rb":[ \t]*([^\n]*(?:\n[ \t]+[^\n]+)*)", stanza))
+
+security = [i for i in range(0, len(parts), 2)
+            if [m[1].strip() for m in fields(parts[i], b"Suites")] == [b"noble-security"]]
+if len(security) != 1:
+    sys.exit(1)
+i, = security
+stanza = parts[i]
+uris = fields(stanza, b"URIs")
+types = fields(stanza, b"Types")
+signing = [m[1].strip() for m in fields(stanza, b"Signed-By")]
+keys = re.findall(rb"(?im)^([a-z][a-z0-9-]*):", stanza)
+if (len(uris) != 1 or len(types) != 1 or b"deb" not in types[0][1].split()
+    or signing != [b"/usr/share/keyrings/ubuntu-archive-keyring.gpg"]
+    or any(key.lower() not in {b"types", b"uris", b"suites", b"components", b"signed-by"} for key in keys)):
+    sys.exit(1)
+uri = uris[0]
+mirror = b"https://azure.archive.ubuntu.com/ubuntu/"
+if uri[1].rstrip(b" \t") in (b"http://security.ubuntu.com/ubuntu", b"http://security.ubuntu.com/ubuntu/"):
+    parts[i] = stanza[:uri.start(1)] + mirror + stanza[uri.end(1):]
+    # Keep the original source file intact if staging the replacement fails.
+    stage = NamedTemporaryFile(dir=path.parent, prefix=".ubuntu.sources-", delete=False)
+    try:
+        with stage:
+            stage.write(b"".join(parts))
+            os.fchmod(stage.fileno(), path.stat().st_mode & 0o777)
+        os.replace(stage.name, path)
+    finally:
+        Path(stage.name).unlink(missing_ok=True)
+elif uri[1].strip() != mirror:
+    sys.exit(1)
+CORTEN_NOBLE_SECURITY
+  targets=$(LC_ALL=C timeout -k 1 5 apt-get --print-uris update 2>/dev/null) || return 1
+  awk -F"'" -v prefix='https://azure.archive.ubuntu.com/ubuntu/dists/noble-security/' '
+    $2 ~ /\/noble-security\// {
+      if (index($2, prefix) != 1) mismatch = 1
+      if ($2 == prefix "InRelease") inrelease++
+    }
+    END { exit (mismatch || inrelease != 1) }
+  ' <<<"$targets"
+}
+if ! configure_noble_security_source; then
+  echo 'bootstrap: step=apt-security-source outcome=failed' >&2
+  exit 1
+fi
+echo 'bootstrap: step=apt-security-source outcome=ok'`;
+
+const boundedIndexUpdate = String.raw`run_index_update_attempt() {
+  local result session status extra snapshot sid state pending check
+  result=$(mktemp) || return 125
+  # Keep the timeout and any APT helpers in a new group. The leader records
+  # the status and kills its own group even if apt-get has already exited.
+  { setsid --fork --wait /bin/bash -c '
+    exec 2>&3 3>&-
+    if timeout --foreground -k 5 60 apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0 update -qq --error-on=any; then
+      status=0
+    else
+      status=$?
+    fi
+    printf "%s %s\n" "$$" "$status" >"$1" || :
+    kill -KILL 0
+  ' apt-index-update "$result"; } 3>&2 2>/dev/null || :
+  read -r session status extra <"$result" || status=
+  rm -f -- "$result" || return 125
+  [[ "$session" =~ ^[1-9][0-9]*$ && "$status" =~ ^[0-9]{1,3}$ && -z "$extra" ]] || return 125
+  # Waiting for the leader alone does not prove its helpers released resources.
+  # Observe every thread in the session: a zombie leader can have live threads.
+  for check in 1 2 3 4 5; do
+    snapshot=$(LC_ALL=C /usr/bin/timeout -k 0.1 0.25 ps -eL -o sid=,stat=) || return 125
+    pending=
+    while read -r sid state; do
+      if [[ "$sid" == "$session" && "$state" != [ZX]* ]]; then
+        pending=1
+        break
+      fi
+    done <<<"$snapshot"
+    [[ -n "$pending" ]] || return "$status"
+    sleep 0.05 || return 125
+  done
+  return 125
+}
+update_package_indexes() {
+  local attempt status outcome
+  for attempt in 1 2; do
+    printf 'bootstrap: step=apt-index-update attempt=%s outcome=started\n' "$attempt"
+    if run_index_update_attempt; then
+      printf 'bootstrap: step=apt-index-update attempt=%s outcome=ok\n' "$attempt"
+      return 0
+    else
+      status=$?
+    fi
+    case "$status" in
+      124) outcome=timeout ;;
+      125) outcome=unconfirmed ;;
+      137) outcome=killed ;;
+      *) outcome=failed ;;
+    esac
+    printf 'bootstrap: step=apt-index-update attempt=%s outcome=%s\n' "$attempt" "$outcome"
+    if (( status == 125 )); then return "$status"; fi
+  done
+  return "$status"
+}
+update_package_indexes`;
+
 export function remoteFiles(s) {
   validateRemoteFileState(s);
   const loadLayout = savedLoadLayout(s);
@@ -1000,7 +1124,7 @@ ${sshIngress ? "timeout -k 5 30 " : ""}systemctl disable --now apt-daily.timer a
 timeout 900 systemd-run --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service --wait /bin/true
 export DEBIAN_FRONTEND=noninteractive
 bootstrap_stage=package-prerequisites
-timeout 900 apt-get update -qq
+${Object.hasOwn(s, "nobleSecurityMirror") ? nobleSecuritySource + "\n" : ""}${Object.hasOwn(s, "boundedBootstrapApt") ? boundedIndexUpdate : "timeout 900 apt-get update -qq"}
 timeout 900 apt-get install -y -qq gnupg curl ca-certificates build-essential
 ${sshIngress ? `bootstrap_stage=ssh-ingress-install
 ${installSshIngress}

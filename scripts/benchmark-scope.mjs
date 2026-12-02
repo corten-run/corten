@@ -9,12 +9,23 @@ const rustInputs = ["Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain", "rus
 // Exact paths only. Other workloads files can supply shared parity inputs.
 const workloadFilesForCortenOnly = new Set(["README.md", "CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet.mjs", "fleet.test.mjs", "fleet-production.test.mjs",
   "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
-  "cloud-account-diagnostics.test.mjs", "cloud-control-controller.test.mjs", "cloud-controller.test.mjs",
+  "ci.test.mjs", "cloud-account-diagnostics.test.mjs", "cloud-bootstrap.test.mjs", "cloud-bootstrap-execution.test.mjs",
+  "cloud-control-controller.test.mjs", "cloud-controller.test.mjs",
   "cloud-failed-native.test.mjs", "cloud-fleet.test.mjs", "cloud-grouped-failure.test.mjs", "cloud-preplan-archive.test.mjs",
   "cloud-production.test.mjs", "cloud-provider-worker.test.mjs", "cloud-public-errors.test.mjs", "cloud-recovery.test.mjs",
   "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
 const fullstackCounterFiles = new Set(["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
   .map(name => "bench/fullstack/" + name));
+const browserDOMVerifier = "bench/fullstack-browser/native-browser-dom.mjs";
+const browserDOMFiles = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
+  "bench/fullstack-browser/README.md"]);
+// These exact files belong to separate Live build contexts, not Catalog.
+// Other Live paths may be shared; Evidence and kernel still see all of them.
+const liveOnlyFiles = new Set([
+  "bench/live/apps/leptos/Cargo.lock", "bench/live/apps/topcoat/Cargo.lock",
+  "bench/live/apps/rails/Gemfile.lock", "bench/live/apps/rails/README.md",
+  "bench/live/apps/laravel/composer.lock",
+]);
 const catalogShared = [...tooling, ".github/workflows/catalog.yml", "bench/load-tool.mjs",
   // The classic TypeScript compiler native replay's binding parser loads, and its package.
   "bench/typescript.mjs", "bench/package.json", "bench/package-lock.json",
@@ -46,13 +57,19 @@ export function selectScope(allApps, paths) {
   const selected = new Set();
   let json = false;
   for (const path of paths) {
+    if (liveOnlyFiles.has(path)) continue;
     if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
-    } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || path === "bench/catalog/README.md"
+    } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || browserDOMFiles.has(path)
+      || path === "bench/catalog/README.md"
+      || path === "bench/catalog/cleanup.test.mjs"
+      || path === "bench/fullstack/server-refresh.md"
       || path === "bench/live/apps/corten/Cargo.lock" || path === "bench/marketplace/corten/Cargo.lock") {
       // Only Corten builds from the root context. Keep the harness and both JSON jobs.
-      // Neighbors of the guide or locks can be shared parity drivers.
+      // The harness runs the cleanup test; neighboring Catalog files can be shared parity drivers.
       selected.add("corten");
+      // The built Next.js parity test imports the Browser DOM verifier.
+      if (path === browserDOMVerifier) selected.add("nextjs");
       json = true;
     } else if (matches(path, catalogShared)) {
       return { apps: allApps, json: true };
@@ -79,8 +96,9 @@ export function selectEvidence(paths) {
 }
 
 export function selectKernel(paths) {
-  // The watchlist's browser smoke helpers are portable evidence inputs, not native fixtures.
-  return paths === undefined || paths.some(path => matches(path, kernelInputs) && !path.startsWith("scripts/smoke/"));
+  // The watchlist smoke helpers and the author-side Request Cost reader are portable inputs.
+  return paths === undefined || paths.some(path => matches(path, kernelInputs) && !path.startsWith("scripts/smoke/")
+    && path !== "scripts/request-cost-record.mjs" && path !== "scripts/contributor/request-cost-record.test.mjs");
 }
 
 export function selectRequestCost(paths) {

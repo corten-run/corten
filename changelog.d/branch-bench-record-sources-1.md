@@ -1,0 +1,1 @@
+- The benchmark guide now explains why its fixture and HTTP results cannot rank database-backed workloads. See [#1850 No workload group reads or writes a database: every server benchmark takes its records from memory or one HTTP upstream](https://github.com/corten-run/corten/issues/1850).

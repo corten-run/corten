@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
+import { encodedSha256 } from "./json-records.mjs";
 
 const hash = /^[a-f0-9]{64}$/;
 const text = (v) => typeof v === "string" && v.length > 0;
@@ -10,13 +11,78 @@ const integer = (v) => Number.isSafeInteger(v) && v >= 0;
 const need = (ok, message) => assert.ok(ok, message);
 const same = (a, b, message) => need(isDeepStrictEqual(a, b), message);
 const exactKeys = (v, names, message) => same(Object.keys(v).sort(), [...names].sort(), message);
+const reconciledRoutes = new WeakMap();
+
+export function readbackEntries(e) {
+  const m = e.mutationProbes;
+  return [[e.storeBefore, "initial-store", "application"], ...e.steps.filter((r) => r.action.input).map((r) => [r.readback, r.action.id, "application"]),
+    [m?.before, "mutation-baseline", "application"], [m?.otherContext?.before, "other-initial", "mutation-other"],
+    [m?.otherContext?.after, "other-final", "mutation-other"], ...(m?.attempts ?? []).map((r) => [r.readback, `rejection-${r.kind}`, "application"])];
+}
+
+// Only the exact in-process result of successful reconciliation can name an
+// original Document for a changed parser URL. Do not serialize this binding.
+export function reconciledRouteOrigins(network, journal, journalSha256) {
+  const proof = reconciledRoutes.get(network);
+  return proof && proof.journal === journal && proof.journalSha256 === journalSha256 ? new Map(proof.origins) : null;
+}
 
 export function semanticRequestKey(r) {
   return [r.scheme, r.path, r.urlSha256, r.method, r.resource, r.status, r.completed, r.failure ?? null, r.bodySha256 ?? null, r.bytes?.decodedBody ?? null];
 }
 
+function sameDocumentQuery(action) {
+  const q = action?.query;
+  if (!q || action.input) return null;
+  if (action.kind === "navigate") return isDeepStrictEqual(q, {}) ? {} : null;
+  if (!text(q.seller)) return null;
+  if (action.kind === "filter" && isDeepStrictEqual(q, { seller: q.seller })) return { seller: q.seller, sort: "asc" };
+  if (!["asc", "desc"].includes(q.sort)) return null;
+  const filter = { seller: q.seller, sort: q.sort };
+  if (action.kind === "sort" && isDeepStrictEqual(q, filter)) return filter;
+  if (action.kind === "show-all" && isDeepStrictEqual(q, { ...filter, all: true })) return { ...filter, offers: "all" };
+  return null;
+}
+
+function bindSameDocumentReads(evidence, network) {
+  if (!network.routeReads.length) return;
+  const { steps, requestLedger: ledger } = evidence;
+  need(evidence.architecture === "corten" && Array.isArray(steps), "Same-document parser URL requires the Corten action ledger");
+  const ordered = (...times) => times.every((t, i) => finite(t) && (!i || times[i - 1] <= t));
+  const used = new Set();
+  for (const { before, doc, document, request } of network.routeReads) {
+    const matches = steps.filter((row) => row.dom?.observer === doc.observer);
+    need(matches.length === 1, "Same-document parser URL lacks a unique action");
+    const row = matches[0], prior = steps[steps.indexOf(row) - 1], query = sameDocumentQuery(row.action);
+    const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
+    need(query && row.action.path === doc.path && origin && prior?.dom?.observer === before.observer
+      && prior.dom.scope === before.scope && prior.dom.url?.path === before.path
+      && row.dom.action === row.action.id && row.dom.extractionComplete === true && row.dom.scope === doc.scope
+      && row.dom.url?.path === doc.path && isDeepStrictEqual(row.dom.url.query, query)
+      && isDeepStrictEqual(row.dom.originatingResponse, origin) && isDeepStrictEqual(prior.dom.originatingResponse, origin)
+      && [row.resourcesAtDOM, row.resources].every((s) => s?.realm === doc.realm && s.scope === doc.scope && s.scriptExecutionEnabled === true)
+      && prior.resources?.realm === before.realm && prior.resources.scope === before.scope
+      && ordered(prior.resources.at, before.observedAt, before.identityObservation.finishedAt, row.dispatchStartedAt,
+        request.dispatch.receivedAt, request.terminal.receivedAt, request.body?.receivedAt, row.resourcesAtDOM.at, row.resources.at, doc.observedAt),
+    "Same-document parser URL does not bind to the action, original Document or observation window");
+    const html = (r) => r?.method === "GET" && r.resource === "fetch" && typeof r.type === "string" && /^text\/html(?:\s*;|$)/i.test(r.type);
+    const rows = Array.isArray(row.requests) ? row.requests.filter(html) : [];
+    const assigned = rows[0];
+    const final = rows.length === 1 && ledger.find((r) => r.id === assigned.id);
+    need(final && !used.has(assigned.id) && final.transport === "fetch" && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
+      && isDeepStrictEqual(final.query, query) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
+      && steps.filter((s) => Array.isArray(s.requests) && s.requests.some((r) => r.id === final.id)).length === 1,
+    "Same-document parser URL lacks one matching action and final HTML response");
+    // Like reconcileRequests, compare the receipt, not a phase-local diagnostic.
+    const { intentionallyDisabledPreload: phaseClassification, ...phase } = assigned;
+    const { intentionallyDisabledPreload: finalClassification, ...terminal } = final;
+    same(phase, terminal, "Same-document action response differs from its final ledger row");
+    used.add(assigned.id);
+  }
+}
+
 // Recompute from raw rows, never from an earlier positive qualification flag.
-export function reconcileRequests(evidence, navigation = null, jsNavigation = null) {
+export function reconcileRequests(evidence, navigation = null, jsNavigation = null, lateHome = [], failedCleanupRequest = null) {
   const result = { outcome: "unknown", reasons: [], assignments: [] };
   try {
     const alternate = navigation?.outcome === "proved";
@@ -27,6 +93,8 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
       assert.ok(typeof row?.id === "string" && row.id && !final.has(row.id), "Missing/duplicate final request ID");
       assert.ok(!row.captureError && (disabled.has(row.id)
         ? row.completed === false && row.status === null && Boolean(row.failure)
+        : row.id === failedCleanupRequest
+          ? row.completed === false && row.status === 200 && row.failure === "net::ERR_ABORTED"
         : row.completed === true && !row.failure && Number.isInteger(row.status) && row.status >= 100 && row.status <= 599), `Failed/unfinished final request ${row.id}`);
       final.set(row.id, row);
     }
@@ -35,6 +103,7 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
       assert.ok(Array.isArray(rows), `Native request ledger unavailable for ${phase}`);
       for (const row of rows) {
         assert.ok(row?.id && final.has(row.id) && !assigned.has(row.id), `Unmatched/duplicate assigned request ${row?.id}`);
+        if (row.id === failedCleanupRequest) need(phase === "cleanup-navigation", "Observed cancellation is outside cleanup");
         // This classification is local to the step snapshot, not an outcome waiver.
         const { intentionallyDisabledPreload, ...native } = row;
         const { intentionallyDisabledPreload: finalClassification, ...terminal } = final.get(row.id);
@@ -52,6 +121,8 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
     include(evidence.nativeCleanup?.requests, "cleanup-navigation");
     if (!alternate && !(jsNavigation?.outcome === "proved" && jsNavigation.cleanup))
       include(evidence.nativeCleanup?.probe?.requests, "retired-event-probe");
+    include(lateHome, "late-home");
+    if (failedCleanupRequest !== null) need(assigned.has(failedCleanupRequest), "Observed cleanup cancellation is missing");
     for (const id of final.keys()) assert.ok(assigned.has(id), `Unassigned final native request ${id}`);
     assert.deepEqual(evidence.networkFailures, [], "Final network observer errors remain or were not retained");
     assert.deepEqual(evidence.runtimeErrors, [], "Final browser errors remain or were not retained");
@@ -131,6 +202,11 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       // Optional dates can contradict a group; they never distinguish its IDs.
       if (dates.every(text) && browser.get(key).every(text)) same([...dates].sort(), [...browser.get(key)].sort(), "Native/semantic response date consistency differs");
     }
+    bindSameDocumentReads(evidence, network);
+    if (network.routeReads.length) reconciledRoutes.set(result, {
+      journal: j, journalSha256: encodedSha256(j),
+      origins: network.routeReads.map(({ doc, document }) => [doc, document.dispatch]),
+    });
     result.namespace = ns; result.requests = network.requests; result.outcome = "reconciled";
   } catch (error) { result.reasons.push(error.message); }
   return result;

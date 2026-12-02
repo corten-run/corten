@@ -36,7 +36,8 @@ public sealed class CatalogSource
     public async Task<CatalogRecord?> Get(string id, CancellationToken cancel)
     {
         if (fixture is not null) return fixture.GetValueOrDefault(id);
-        using var response = await http.GetAsync($"/catalog/records/{Uri.EscapeDataString(id)}", cancel);
+        using var request = RecordRequest.Get($"/catalog/records/{Uri.EscapeDataString(id)}");
+        using var response = await http.SendAsync(request, cancel);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         return Validate(await response.Content.ReadFromJsonAsync(RecordJson.Default.CatalogRecord, cancel)

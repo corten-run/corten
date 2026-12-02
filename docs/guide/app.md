@@ -242,6 +242,16 @@ becomes an empty `500`. A parser refusal uses the last accepted request's versio
 if there has been none. A `CONNECT` answered with `2xx` or `101` is replaced by an HTTP/1.0
 `501`, not a tunnel.
 
+An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the version it is
+marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
+`Version::HTTP_3`) is marked HTTP/1.1 before it is encoded, with the switch on or off, as hyper
+treats one marked HTTP/2, and is then written exactly as one marked HTTP/1.1: as HTTP/1.0 to an
+HTTP/1.0 request, and with an informational status other than `101` replaced by an empty
+HTTP/1.1 `500`, even to an HTTP/1.0 request. A `101` or a `2xx` to a `CONNECT` so marked is
+then treated as one marked HTTP/1.1: a switch that passes the checks in
+[WebSockets and relays](#websockets-and-relays) starts, and Corten's own connection still answers
+a tunnel with its `501`.
+
 A request's body is read as hyper reads one. A `Content-Length` is that many bytes, and a
 `Transfer-Encoding` that ends in `chunked` is chunks, with their extensions passed over and
 their trailers given to the handler as a frame of their own. A head is refused with 400 for
@@ -2684,6 +2694,97 @@ handler reads itself any content, a `Form` or an `Upload` an object of fields, a
 a failure of its own adds it to its `default` response: JSON for a `JsonResponse` or a
 `JsonResult` (its `JsonError::Own`), any content for a `Relay`. Two handlers with one name are named by route and method instead
 (`item_price_get`). A route added by hand (`Api::route`, an MCP endpoint) is not in it.
+
+For a custom media type, use `Operation::request_body` from the extractor's `Argument` impl
+and `Operation::response_body` from the answer's `Answers` impl. Give each an inline JSON
+Schema for its body and the concrete media type without parameters. The document keeps the
+supplied schema, including its local references, and writes the type and subtype in
+lowercase. The sample compares them without regard to case and rejects parameters rather
+than silently ignoring them. These calls only describe the operation: the adapter still
+reads and writes the bytes.
+
+A response body description needs a status that can carry a body and is not for a `HEAD`
+handler. For an explicit 4xx or 5xx, the document includes the answer's format and every format
+in the operation's `default` response, including the framework's failure format and any
+handler failure it already describes. If they can use the same media type, its schema allows
+either. The `default` still describes failures at unlisted statuses. To keep an error body
+sent with `Media::new` as written, send a nonempty body and a `Content-Type` whose value does
+not start with the exact lowercase prefix `text/plain`. The API renders those empty or
+prefix-matching errors in its own format.
+
+```rust
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# #[cfg(feature = "types")]
+# {
+use corten::{
+    answer::{AnyInputs, Format, NotAFeed},
+    extract::FromRequest,
+    http::{header::CONTENT_TYPE, Bytes, IntoResponse, Request, Response, StatusCode},
+    openapi::{Answers, Argument, Operation},
+    Answer, AnyAnswer, Media,
+};
+use serde_json::json;
+
+const PACKET: &str = "application/vnd.example.packet";
+const RECEIVED: StatusCode = StatusCode::ACCEPTED;
+struct Packet(Bytes);
+
+impl FromRequest<()> for Packet {
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &()) -> Result<Self, Response> {
+        let media = req.headers().get(CONTENT_TYPE).and_then(|value| value.to_str().ok());
+        if !media.is_some_and(|value| value.eq_ignore_ascii_case(PACKET)) {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+        }
+        // Forward the reader's rejection as an HTTP response, not as a new Error (500).
+        Bytes::from_request(req, state).await.map(Self).map_err(IntoResponse::into_response)
+    }
+}
+
+impl Argument for Packet {
+    fn describe(operation: &mut Operation<'_>) {
+        operation.request_body(PACKET, json!({})); // Opaque bytes in this example.
+    }
+}
+
+impl IntoResponse for Packet {
+    fn into_response(self) -> Response {
+        (RECEIVED, Media::new(PACKET, self.0)).into_response()
+    }
+}
+
+impl Answer for Packet {
+    const FORMAT: Format = Format::Json; // The route's failures are still JSON.
+    type Inputs = AnyInputs;
+    type Rows = NotAFeed;
+    type Kind = AnyAnswer;
+}
+
+impl Answers for Packet {
+    fn describe(operation: &mut Operation<'_>) {
+        operation.response_body(RECEIVED, "Packet accepted", PACKET, json!({}));
+    }
+}
+# #[corten::routes(api = Root, openapi = Doc)]
+# mod api {
+#     #[route("/api")]
+#     pub struct Root;
+#     #[route("/api/openapi.json")]
+#     pub struct Doc;
+#     #[route("/api/packets", post = receive)]
+#     pub struct Packets;
+# }
+# async fn receive(packet: Packet) -> Packet { packet }
+# let client = corten::App::new(corten::Routes::new()).api(|api| api::api(api).body_limit(4)).test();
+# let response = client.call(corten::http::Method::POST, &api::Packets).body("Application/Vnd.Example.Packet", "bytes").await;
+# assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+# assert_eq!(response.headers()[CONTENT_TYPE], "application/problem+json");
+# assert!(response.text().contains("length limit exceeded"));
+# }
+# }
+```
 
 The document is built once, when the router is, so a type in it with no JSON Schema fails then,
 naming the type, and serving it costs a clone of its bytes. Distinct Rust types with the same

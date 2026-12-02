@@ -190,3 +190,112 @@ With the lock at `d49e439b5`, the production Dockerfile built. On that image
 all 13 catalog, marketplace and alert unit checks passed, as did the marketplace
 HTTP suite (three checks, including both fixture and HTTP sources). These are
 local build and behavior checks, not a new timed result.
+
+## Phoenix locale library refresh
+
+The standalone Phoenix item-page app moves from `ex_cldr` 2.47.5 to
+[2.47.6](https://hex.pm/api/packages/ex_cldr/releases/2.47.6). The
+[upstream patch](https://github.com/elixir-cldr/cldr/blob/v2.47.6/CHANGELOG.md)
+fixes parsing Maltese rule-based number formats with a grouping separator.
+Phoenix's Jason setting, other lock entries and the separate Live Phoenix app
+stay unchanged. This changes an input for new builds, not saved results; it does
+not imply a speedup.
+
+## Python adapter refresh (2026-11-30)
+
+This slice of [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
+changes future build inputs only. It does not change existing result or reservation bytes, or
+establish a speedup. The Python 3.15.2 image, app sources, launch commands and profiles stay fixed.
+
+| Pin | Where | First PyPI upload (UTC) | Upstream changes |
+| --- | --- | --- | --- |
+| FastAPI 0.162.7 -> [0.165.0](https://pypi.org/pypi/fastapi/0.165.0/json) | FastAPI | Nov 18 | [Body limits in 0.164.0](https://fastapi.tiangolo.com/release-notes/#01640-2026-11-18), [form limits in 0.165.0](https://fastapi.tiangolo.com/release-notes/#01650-2026-11-18) and a Starlette 1.6 minimum. The app does not opt into new limits. |
+| python-multipart 0.0.33 -> [0.0.34](https://pypi.org/pypi/python-multipart/0.0.34/json) | FastAPI | Nov 16 | [Parser changes](https://github.com/Kludex/python-multipart/releases/tag/0.0.34) affect boundaries and headers. |
+| Babel 2.18.0 -> [2.19.0](https://pypi.org/pypi/Babel/2.19.0/json) | Both | Nov 24 | [CLDR 49 and formatting fixes](https://github.com/python-babel/babel/releases/tag/v2.19.0) affect localized output. |
+| Granian 2.8.8 -> [2.8.9](https://pypi.org/pypi/granian/2.8.9/json) | Django matched WSGI and ASGI | Nov 20 | [WSGI mid-stream errors and early ASGI connection close](https://github.com/emmett-framework/granian/releases/tag/v2.8.9). |
+| HTTPX 0.28.1 -> [0.29.0](https://pypi.org/pypi/httpx/0.29.0/json) | FastAPI and Django matched ASGI | Nov 26 | [Python 3.10 floor and public `FunctionAuth`](https://github.com/encode/httpx/releases/tag/0.29.0); neither needs an app change. Django's WSGI path still uses Requests. |
+
+Django 6.1.3 and Gunicorn 27.0.1 already match PyPI's stable versions at the check date.
+Both apps keep Uvicorn 0.54.0. The non-yanked [0.55.0](https://pypi.org/pypi/uvicorn/0.55.0/json)
+first shipped at 13:03 UTC on Nov 28 and was less than three days old at the check. This
+refresh uses the same waiting window as Cargo as a precaution, not a pip requirement.
+[0.55.0](https://github.com/Kludex/uvicorn/releases/tag/0.55.0) supports Python 3.15 but changes
+HTTP header handling and logs the raw request target; rerun the native gates when taking it.
+
+Local Docker Desktop amd64 builds used the actual production Dockerfiles (FastAPI and Django
+defaults, matched and matched-ASGI). `pip check` passed in all four images. The build log and
+`pip freeze` give the resolved dependencies, including Starlette 1.10.0 in FastAPI; these
+requirements pin direct dependencies, not an entire transitive lock.
+
+FastAPI's 29-test suite passed in each profile, its native HTTP driver passed all 86 checks,
+and its serialization trace passed in both profiles. Django ran 50 tests in each of defaults
+and matched (seven and one expected skips respectively); six real socket tests, including the
+shipped matched-ASGI entry point, passed. Check-only Catalog and Marketplace parity passed
+for both default images in both fixture and API modes: 500 JSON records per app/source,
+plus 120 page checks and eight browser profiles for Catalog and 264 page checks and 12
+profiles for Marketplace. Django's matched WSGI image also passed its bounded Marketplace
+qualification and browser gate in both source modes. These are local correctness checks,
+not grouped qualification or evidence about resistance to a connection flood.
+
+## Uvicorn 0.55.0 refresh (2026-12-01)
+
+FastAPI and all rebuilt Django images move from 0.54.0 to the non-yanked
+[Uvicorn 0.55.0 wheel](https://pypi.org/project/uvicorn/0.55.0/), first uploaded at
+13:03 UTC on Nov 28. It has cleared the three-day waiting window. The
+[upstream release](https://github.com/Kludex/uvicorn/releases/tag/0.55.0) adds Python 3.15
+support, logs the raw request target and changes HTTP and WebSocket handling. The Python
+base image and launch commands do not change. Django installs Uvicorn in the shared
+image layer, but only its Live ASGI entry point runs it. Default and matched Django
+still use Gunicorn and Granian respectively.
+
+This changes the dependency input for new builds, not the saved versions or results.
+Run the existing FastAPI native HTTP and Django Live ASGI checks before measuring those
+new builds. Do not infer a speedup for either adapter from the upstream release.
+
+## Laravel package refresh (2026-12-01)
+
+Both Laravel benchmark locks move to [Laravel 13.45.0](https://github.com/laravel/framework/releases/tag/v13.45.0),
+[Octane 2.26.0](https://github.com/laravel/octane/releases/tag/v2.26.0),
+[Reverb 1.14.0](https://github.com/laravel/reverb/releases/tag/v1.14.0),
+[Tinker 3.2.0](https://github.com/laravel/tinker/releases/tag/v3.2.0) and
+[Livewire 4.4.10](https://github.com/livewire/livewire/releases/tag/v4.4.10).
+Composer also updates HttpFoundation, HttpKernel, Mailer and Routing and adds
+the Symfony DeepClone polyfill. Neither recipe's base image, app code or
+JavaScript lock changes in this refresh.
+
+Reverb changes connection and channel accounting, and the Live app bundles
+the installed Livewire client. Verify the native socket limits and browser
+recovery as well as the HTTP parity checks before measuring these builds.
+Saved results remain on their original dependency inputs; these updates do
+not establish a speedup or full workload qualification.
+
+## Rust pin-projection refresh
+
+The workspace and the two Leptos apps take `pin-project` and
+`pin-project-internal` 1.2.0; the macro uses the Syn 3 version already in each
+lock. The workspace and nine standalone app locks move `pin-project-lite`
+from 0.2.17 to 0.2.18. The HTTP/2 probe keeps the lock that goes with its
+recorded results. The locks that already used the new versions are unchanged.
+
+New builds from these locks have different dependency inputs. This refresh
+does not change workload definitions, update old results, or imply a speedup.
+
+## React Router and TanStack bot detection
+
+Both benchmark apps now lock [`isbot` 5.2.5](https://registry.npmjs.org/isbot/5.2.5).
+React Router's direct pin was 5.1.40; TanStack Start's transitive dependency
+resolved to 5.2.3. The framework versions, Node image, and launch commands stay
+the same. Keep saved results on the versions they recorded and verify adapter
+parity before measuring an image built with these locks. No speedup is implied.
+
+## Rails Puma refresh (2026-12-01)
+
+Fullstack Rails and Live Rails move from Puma 8.0.3 to
+[8.1.4](https://rubygems.org/gems/puma/versions/8.1.4). The [upstream release](https://github.com/puma/puma/releases/tag/v8.1.4)
+changes HTTP/1 request framing and connection handling. Bundler regenerated both locks with
+only the Puma version changed; the Ruby image, app sources, launch commands and workload
+definitions stay fixed.
+
+Compare later builds using their recorded lock and image. Saved results and reservations
+retain their original dependencies. Run the existing Rails conformance and parity checks
+before measuring the new builds. This refresh makes no performance claim.

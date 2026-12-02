@@ -10,7 +10,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { readMap, record } from "./map.mjs";
-import { finalBlock, problems as maskProblems, sed, starts, stated, values } from "./mask.mjs";
+import { finalBlock, problems as maskProblems, starts, stated, values } from "./mask.mjs";
 import { gauss, rng } from "./model.mjs";
 import { pads } from "./pads.mjs";
 import { LIMIT } from "./pilot.mjs";
@@ -127,7 +127,6 @@ test("a part's numbers come from the plan: K, the rank, the pad lists, the order
 test("the mask: only named headers, each differing between two starts, one with a range held to it as well", () => {
   const one = "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\nETag: W/\"abc\"\r\nage: 3\r\n\r\n", two = one.replace("abc", "def");
   assert.deepEqual(values(one, "etag"), ['W/"abc"']);
-  assert.equal(sed([{ header: "ETag" }]), "s/^[Ee][Tt][Aa][Gg]:.*$/etag: <masked>/\n");
   assert.deepEqual(starts([{ header: "etag" }], one, two), []);
   has(starts([{ header: "etag" }], one, one), "only a value that differs between starts is masked");
   has(starts([{ header: "x-key" }], one, two), "sent it 0 and 0 times");
@@ -263,6 +262,10 @@ test("pass: the change's bound under +1% and the A/A resolved in both readings",
 test("an undeclared workload keeps the fixture's resolution, schedule and reports byte for byte", () => {
   const res = results({ change: (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : 0.002 + i / 1000) });
   const r = report(res), sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const legacy = join(res, "plan", "mask.sed");
+  assert.equal(existsSync(legacy), false, "a new plan writes only the JSON mask");
+  writeFileSync(legacy, "s/^.*$/not an answer/\n");
+  assert.deepEqual(report(res), r, "a saved plan's unused sed file does not change its report");
   const pilot = resolve(EXAMPLE, "pilot", "plain");
   assert.deepEqual([
     sha(declaration(pilot).join("\n")), sha(readFileSync(join(res, "plan", "resolved.json"))), sha(readFileSync(join(res, "schedule.txt"))),
