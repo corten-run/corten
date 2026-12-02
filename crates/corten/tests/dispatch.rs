@@ -436,9 +436,9 @@ async fn a_method_no_route_in_the_app_has_is_a_501_with_no_allow() {
     // The path is matched before the method: an unknown URL is a 404, whatever the method.
     assert_eq!(send("PROPFIND", "/nowhere", &[]).await.status, 404);
     assert_eq!(send("PROPFIND", "/v1/nowhere", &[]).await.status, 404);
-    // `CONNECT` as a client sends it, to a host and port (RFC 9110 9.3.6), names no path a
-    // route has: a 404, as any unknown URL.
-    assert_eq!(send("CONNECT", "localhost:443", &[]).await.status, 404);
+    // `CONNECT` as a client sends it, to a host and port (RFC 9110 9.3.6), asks for a tunnel,
+    // which Corten does not make: the host check's 501, before any route is looked for.
+    assert_eq!(send("CONNECT", "localhost:443", &[]).await.status, 501);
 }
 
 #[tokio::test]

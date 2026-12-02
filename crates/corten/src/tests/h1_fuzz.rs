@@ -738,7 +738,7 @@ fn in_the_grammar(rest: &[u8], blank: impl Fn(usize) -> usize) -> bool {
                 (matches!(escaped, b'\t' | b' ') || (escaped >= 0x21 && escaped != 0x7f)).then_some(())?;
                 at += 2;
             }
-            byte if matches!(byte, b'\t' | b' ' | 0x21 | 0x23..=0x5b | 0x5d..=0x7e | 0x80..=0xff) => at += 1,
+            b'\t' | b' ' | 0x21 | 0x23..=0x5b | 0x5d..=0x7e | 0x80..=0xff => at += 1,
             _ => return None,
         }
     };
