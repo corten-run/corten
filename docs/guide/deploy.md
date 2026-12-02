@@ -20,6 +20,20 @@ header-timeout guarantee. The idle h2 case and a connection-level body-stall det
 untried. [Choice 25](../design.md#choice-axum-router) and the
 [partial weighing](../../bench/http2/README.md) record the evidence and reopening tests.
 
+## Connection budget
+
+`corten::serve` and the starter from `corten new` leave `App::max_connections` unset. For a
+directly exposed app, set it before serving public traffic. Size it for the memory your app
+has under representative peak load, including in-flight request bodies and responses. A
+send timeout limits how long a write can make no progress, not the total time to deliver
+the response, and the head timeout does not cover body reads. A file-descriptor limit is a
+separate constraint: leave descriptors for listeners, files and outbound connections. Behind a
+proxy, coordinate its upstream connection limit with the app's budget.
+
+Count long-lived WebSockets, tunnels and live streams within that same cap. Leave capacity
+for ordinary requests and health probes alongside them; a full cap makes those connections
+wait too. See [the app guide's sizing notes](app.md#connection-budget).
+
 ## Client certificates
 
 An app that ends TLS itself can pass a verified client certificate from the handshake to
