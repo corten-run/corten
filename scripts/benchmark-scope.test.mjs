@@ -47,6 +47,20 @@ for (const [name, paths, apps, json] of [
   test(name, () => assert.deepEqual(selectScope(allApps, paths), { apps, json }));
 }
 
+test("the ntex lock runs JSON checks without unrelated Catalog adapters", () => {
+  const lock = "bench/fullstack/apps/ntex/Cargo.lock";
+  const paths = [lock, "changelog.d/branch-i2554-ntex-ahash-1.md"];
+  assert.deepEqual(selectScope(allApps, paths), { apps: [], json: true });
+  assert.equal(selectEvidence(paths), true);
+  assert.equal(selectKernel(paths), true);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/Gemfile.lock"]),
+    { apps: ["rails"], json: true });
+  assert.deepEqual(selectScope([...allApps, "ntex"], paths), { apps: ["ntex"], json: true });
+  for (const shared of [lock + ".bak", "bench/fullstack/apps/proa/Cargo.lock", "bench/catalog/upstream.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
+});
+
 // Every Catalog and Evidence job sets up Node from this file, so a pin bump alone has to run them
 // all on the new Node, not pass their scope jobs and skip the rest.
 test("a Node pin bump alone runs every Catalog app, both JSON jobs and both Evidence selections", () => {
