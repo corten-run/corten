@@ -9,6 +9,32 @@ import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { observeNetwork } from "./observe.mjs";
 
+test("unattributed details omit a collected listener target and keep a live one", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
+    const page = await context.newPage();
+    await page.goto("data:text/html,<article class=marketplace></article>");
+    const listeners = () => page.evaluate(() => {
+      const sample = globalThis.__fullstackBrowserAudit.checkpoint();
+      return [sample.unattributed.listeners, sample.unattributedDetails.filter((r) => r.kind === "listeners").length];
+    });
+    await page.evaluate(() => {
+      const orphan = new EventTarget(), live = new EventTarget();
+      orphan.addEventListener("orphan", () => {});
+      live.addEventListener("live", () => {});
+      window.listenerTargets = { orphan, live, witness: new WeakRef(orphan) };
+    });
+    assert.deepEqual(await listeners(), [2, 2]);
+    await page.evaluate(() => { delete window.listenerTargets.orphan; });
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("HeapProfiler.collectGarbage");
+    await cdp.send("HeapProfiler.collectGarbage");
+    assert.equal(await page.evaluate(() => window.listenerTargets.witness.deref() === undefined), true);
+    assert.deepEqual(await listeners(), [1, 1]);
+  } finally { await browser.close(); }
+});
+
 test("Corten history listeners bind only to the exact live native entry", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
   try {
