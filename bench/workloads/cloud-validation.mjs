@@ -5,7 +5,7 @@ import { validationFailure as failure, validationTask } from "./cloud-validation
 // Bound the whole read-only replay separately from cancellation and shutdown.
 export const validationLimit = 15 * 60_000, validationStopLimit = 1000;
 const absentReplayLimit = 25 * 60_000;
-const sealedReplayLimit = 45 * 60_000;
+const sealedReplayLimit = 90 * 60_000;
 export const collectRefusal = (stage) => Object.assign(failure(), { controllerStage: stage });
 
 export function inspectCampaign(input, { inspect, start = validationTask, interrupted = () => false,
