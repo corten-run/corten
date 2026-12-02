@@ -7790,8 +7790,18 @@ rules something out.
     Any-step bounds and programmatic prefills share one formatter, using exponent notation
     past 18 digits written out. The digit budget governs notation, not logical ranges.
     Plain inputs use `Bounds::input_value`, which `NumberField` also uses; it preserves
-    submitted text on redisplay. Existing stepped fields and standalone `Entry` attributes
-    keep their formatting.
+    submitted text on redisplay. A stepped prefill can use a finer minimum's decimal places
+    when a point on the drawn grid still reads as the same stored float. Synthesize only fixed
+    decimals: retain at most 18 fractional places and require the aligned minimum, step, point,
+    and distance from the minimum to fit 18 digits. Chromium and WebKit truncate long fixed
+    hints and can block a longer equivalent exponent spelling: with `min=1e-19`, `step=1e-18`,
+    they accept `0.009007199254740991` but block `90071992547409911e-19`, which reads as the
+    same `f64`. Firefox refuses both for this grid. The limit bounds what Corten synthesizes,
+    not what every browser will submit. Within it, with `min=1.0000000000000002` and `step=1`,
+    Firefox refuses both `2` and the exact grid point `2.0000000000000002`; Chromium and WebKit
+    accept both. When the drawn bounds or a point need more precision, keep the ordinary step
+    formatting, which may round the display or leave it off the grid. Standalone `Entry`
+    attributes keep their formatting.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
@@ -7804,12 +7814,14 @@ rules something out.
     and HTML that works without JavaScript).
 
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
-    native range hints at full double precision.
+    native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-11-18, gallery POSTs with JavaScript disabled in Chromium, Firefox and
-    WebKit (Playwright 1.64.1), with 422 for ordinary endpoints and 200 for inward values, and
-    a separate no-JavaScript probe confirming the precise-end counterexample in Chromium and
-    WebKit.
+    Last checked: 2026-12-01, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
+    the corrected stepped prefill without JavaScript and blocked the old spelling. The handler
+    reads the corrected text as the same stored float; 2026-11-18, gallery POSTs without
+    JavaScript returned 422 at ordinary endpoints and 200 for inward values in all three engines
+    (Playwright 1.64.1). A separate probe confirmed the precise-end counterexample in Chromium
+    and WebKit.
 
 65. <a id="choice-locked-check"></a>**Checking and shipping use the lock; local builds update it.**
     `corten check` uses `--locked` on the full Cargo metadata it already reads, before formatting

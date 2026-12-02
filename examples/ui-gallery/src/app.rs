@@ -97,6 +97,9 @@ pub mod url {
 
     #[route("/integer-steps", get = crate::integer_steps::page, post = crate::integer_steps::submit)]
     pub struct IntegerSteps;
+
+    #[route("/number-prefills", get = crate::number_prefills::page, post = crate::number_prefills::submit)]
+    pub struct NumberPrefills;
 }
 
 /// The app's components: the kit's (`ui::COMPONENTS`) are listed before them, corten-ui's after.

@@ -43,6 +43,11 @@ away digits. For example, from a minimum of 0.5 with a step of 1, the increase
 button keeps the browser's 1.5 instead of rounding it to 2.
 Home keeps the exact minimum too: it goes to 0.5, not 1.
 
+The first render can use the minimum's extra decimal places when it finds a point
+within the drawn bounds that reads as the stored value. A field with minimum 0.5
+and step 1 can start at 1.5 and be submitted unchanged without JavaScript. Text
+from a rejected submission is still shown as sent.
+
 For an integer field, End goes to the last whole step from the minimum. On an integer
 grid whose step or either endpoint falls outside JavaScript's safe integer range,
 Home, End and the widget's step controls keep a whole value on its exact grid rather than rounding it through a JavaScript
