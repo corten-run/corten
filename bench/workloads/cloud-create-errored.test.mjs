@@ -107,10 +107,12 @@ test("new v5 launch saves the APT policy before create intent and uploads its sa
       const saved = h.saved();
       assert.equal(saved.status, "reserved");
       assert.equal(saved.boundedBootstrapApt, true);
+      assert.equal(saved.nobleSecurityMirror, true);
     }
     if (binary === "scp" && args.at(-1).endsWith(":/bench/job.sh")) {
       job = readFileSync(join(h.local, "job.sh"), "utf8");
       assert.match(job, /^update_package_indexes$/m);
+      assert.match(job, /^configure_noble_security_source\(\) \{/m);
       assert.equal(digest(job), digest(remoteFiles(h.saved())["job.sh"]));
     }
     return h.run(binary, args, ...rest);
@@ -120,6 +122,7 @@ test("new v5 launch saves the APT policy before create intent and uploads its sa
   const saved = h.saved();
   assert.equal(h.creates, 1);
   assert.equal(saved.boundedBootstrapApt, true);
+  assert.equal(saved.nobleSecurityMirror, true);
   assert.ok(job, "the synthetic launch uploaded job.sh");
   assert.equal(digest(remoteFiles(saved)["job.sh"]), digest(job));
 });
@@ -154,6 +157,7 @@ test("provider-errored create with verified account and exact absence is a termi
   const state = h.saved();
   assert.equal(state.status, "creating"); assert.equal(state.id, undefined); assert.equal(state.deletionIntentAt, undefined);
   assert.equal(Object.hasOwn(state, "boundedBootstrapApt"), false, "legacy all-group launch keeps its original bootstrap");
+  assert.equal(Object.hasOwn(state, "nobleSecurityMirror"), false);
   const path = join(h.local, "provider-create-errored.json"), bytes = readFileSync(path);
   assert.deepEqual(state.createErrored, { dropletId: "123", actionId: "456", evidenceSha256: digest(bytes) });
   const record = JSON.parse(bytes);

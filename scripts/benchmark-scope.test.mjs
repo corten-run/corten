@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -47,6 +47,58 @@ for (const [name, paths, apps, json] of [
   test(name, () => assert.deepEqual(selectScope(allApps, paths), { apps, json }));
 }
 
+test("the ntex lock runs JSON checks without unrelated Catalog adapters", () => {
+  const lock = "bench/fullstack/apps/ntex/Cargo.lock";
+  const paths = [lock, "changelog.d/branch-i2554-ntex-ahash-1.md"];
+  assert.deepEqual(selectScope(allApps, paths), { apps: [], json: true });
+  assert.equal(selectEvidence(paths), true);
+  assert.equal(selectKernel(paths), true);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/Gemfile.lock"]),
+    { apps: ["rails"], json: true });
+  assert.deepEqual(selectScope([...allApps, "ntex"], paths), { apps: ["ntex"], json: true });
+  for (const shared of [lock + ".bak", "bench/fullstack/apps/newapp/Cargo.lock", "bench/catalog/upstream.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
+});
+
+test("Proa changes select the real hosted check-only runner, not unrelated Catalog or JSON jobs", () => {
+  const folder = "bench/fullstack/apps/proa/";
+  const gin = "bench/fullstack/apps/gin/go.sum";
+  const steps = workflow.jobs.parity.steps;
+  // Recognize the shared invocation with or without the one supported Phoenix option.
+  const checkOnly = 'node bench/catalog/run.mjs c1 --apps ${{ matrix.app }} --build --check-only';
+  const withVersions = `${checkOnly} ` + "${{ matrix.app == 'phoenix' && '--runtime-versions' || '' }}";
+  const isCheckOnly = (run) => run === checkOnly || run === withVersions;
+  const catalog = steps.find(({ run }) => isCheckOnly(run));
+  assert.ok(catalog);
+  assert.ok(!isCheckOnly(`${catalog.run} || true`));
+  assert.ok(!isCheckOnly(catalog.run.replace("--check-only", "--check-only-other")));
+  assert.ok(!isCheckOnly(catalog.run.replace("--check-only", "")));
+  assert.ok(!isCheckOnly(catalog.run.replace("${{ matrix.app }}", "proa")));
+  assert.equal(catalog.if, undefined, "both Proa and existing adapters run Catalog");
+  const marketplace = steps.find(({ id }) => id === "marketplace");
+  assert.match(marketplace?.run, /bench\/marketplace\/run\.mjs/);
+  for (const step of [marketplace, steps.find(({ run }) => run === "node bench/marketplace/fixtures.mjs")]) {
+    assert.equal(step?.if, "matrix.app != 'proa'", "only the Catalog-only row skips Marketplace");
+  }
+  for (const app of ["proa", "gin"]) {
+    const entries = parityEntries(app);
+    assert.ok(entries.includes("bench/catalog/run.mjs"));
+    assert.equal(entries.includes("bench/marketplace/run.mjs"), app === "gin");
+    assert.equal(entries.includes("bench/marketplace/fixtures.mjs"), app === "gin");
+  }
+  for (const file of ["Cargo.toml", "Cargo.lock", "Dockerfile", "src/main.rs"]) {
+    const path = folder + file;
+    assert.deepEqual(selectScope(allApps, [path]), { apps: ["proa"], json: false });
+    assert.deepEqual(selectScope(allApps, [path, gin]), { apps: ["gin", "proa"], json: false });
+    assert.equal(selectEvidence([path]), true);
+    assert.equal(selectKernel([path]), true);
+  }
+  for (const path of ["bench/catalog/upstream.mjs", "bench/fullstack/apps/unknown/Cargo.lock"]) {
+    assert.deepEqual(selectScope(allApps, [folder + "Cargo.lock", path]), { apps: allApps, json: true });
+  }
+});
+
 // Every Catalog and Evidence job sets up Node from this file, so a pin bump alone has to run them
 // all on the new Node, not pass their scope jobs and skip the rest.
 test("a Node pin bump alone runs every Catalog app, both JSON jobs and both Evidence selections", () => {
@@ -58,6 +110,21 @@ test("a Node pin bump alone runs every Catalog app, both JSON jobs and both Evid
     assert.deepEqual(selectScope(allApps, [path]), { apps: allApps, json: true }, path);
     assert.equal(selectEvidence([path]), true, path);
     assert.equal(selectKernel([path]), true, path);
+  }
+});
+
+test("the Live Laravel Composer lock does not select unrelated Catalog builds", () => {
+  const live = "bench/live/apps/laravel/composer.lock";
+  const catalog = "bench/fullstack/apps/laravel/composer.lock";
+  const refresh = [live, catalog, "bench/fullstack/server-refresh.md", "changelog.d/branch-bench-laravel-packages-1.md"];
+  assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "laravel"], json: true });
+  assert.deepEqual(selectScope(allApps, [live]), { apps: [], json: false });
+  assert.deepEqual(selectScope(allApps, [live, catalog]), { apps: ["laravel"], json: false });
+  assert.equal(selectEvidence([live]), true);
+  assert.equal(selectKernel([live]), true);
+  for (const path of [`${live}.bak`, "bench/live/apps/laravel/composer.json",
+    "bench/live/apps/laravel/Dockerfile", "bench/live/apps/newapp/composer.lock", "bench/workloads/deployments.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [live, path]), { apps: allApps, json: true }, path);
   }
 });
 
@@ -94,6 +161,26 @@ test("the Catalog guide keeps its evidence checks and cannot hide a shared check
   }
   assert.deepEqual(selectScope(allApps, [guide, "bench/fullstack/apps/gin/Dockerfile"]),
     { apps: allApps.filter(app => app === "corten" || app === "gin"), json: true });
+});
+
+test("the Catalog Docker cleanup test stays in the harness without unrelated adapter builds", () => {
+  const fixture = "bench/catalog/cleanup.test.mjs";
+  const paths = [fixture, "bench/catalog/README.md", "changelog.d/branch-catalog-fixture-failure-1.md"];
+  assert.deepEqual(selectScope(allApps, [fixture]), { apps: ["corten"], json: true });
+  assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence([fixture]), true);
+  assert.equal(selectKernel([fixture]), true);
+  assert.ok(workflow.jobs.harness.steps.some(step => step.env?.CATALOG_DOCKER_TESTS === "1"
+    && step.run?.endsWith("node --test bench/catalog/*.test.mjs")));
+  assert.ok(globSync("bench/catalog/*.test.mjs", { cwd: fileURLToPath(root) })
+    .some(path => path.replaceAll("\\", "/") === fixture));
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]),
+    { apps: ["corten", "rails"], json: true });
+  for (const shared of ["bench/catalog/run.mjs", fixture + ".bak", "bench/catalog/new.test.mjs"]) {
+    for (const order of [[...paths, shared], [shared, ...paths]]) {
+      assert.deepEqual(selectScope(allApps, order), { apps: allApps, json: true }, shared);
+    }
+  }
 });
 
 test("the workload overview keeps Corten and JSON checks without hiding shared input changes", () => {
@@ -185,6 +272,24 @@ test("only the Catalog locks for Leptos and Topcoat select their Catalog adapter
     "changelog.d/branch-pin-project-lock-refresh-1.md"];
   assert.deepEqual(selectScope(allApps, refresh),
     { apps: ["corten", "leptos", "topcoat", "axum-maud"], json: true });
+});
+
+test("the Live Rails lock and guide do not select Catalog builds", () => {
+  const live = ["bench/live/apps/rails/Gemfile.lock", "bench/live/apps/rails/README.md"];
+  const catalogLock = "bench/fullstack/apps/rails/Gemfile.lock";
+  for (const path of live) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: [], json: false }, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.deepEqual(selectScope(allApps, [...live, catalogLock]), { apps: ["rails"], json: false });
+  for (const path of ["bench/live/parity.mjs", "bench/live/apps/rails/Gemfile",
+    "bench/live/apps/rails/README.md.bak", "bench/live/apps/newapp/Gemfile.lock"]) {
+    assert.deepEqual(selectScope(allApps, [...live, path]), { apps: allApps, json: true }, path);
+  }
+  // The complete Catalog selection for the Puma refresh.
+  const refresh = [...live, catalogLock, "bench/fullstack/server-refresh.md", "changelog.d/branch-bench-puma-refresh-1.md"];
+  assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "rails"], json: true });
 });
 
 test("Catalog always starts its scope job and gates parity and JSON on the selected inputs", () => {
@@ -459,6 +564,31 @@ test("linked installs leave the bench lock and repository inputs in scope", asyn
   assert.deepEqual((await localImports(["entry.mjs"], cwd)).sort(), ["bench/package-lock.json", "entry.mjs", "node_modules-helper.mjs"]);
 });
 
+test("Browser DOM verifier changes retain their Next.js parity consumer without rebuilding other peers", () => {
+  const verifier = "bench/fullstack-browser/native-browser-dom.mjs";
+  const browserOnly = ["bench/fullstack-browser/native-responses.test.mjs", "bench/fullstack-browser/README.md"];
+  assert.deepEqual(selectScope(allApps, [verifier]), { apps: ["corten", "nextjs"], json: true });
+  for (const path of browserOnly) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: ["corten"], json: true }, path);
+  }
+  for (const path of [verifier, ...browserOnly]) {
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  const laravel = [
+    "bench/fullstack/apps/laravel/composer.lock", "bench/live/apps/laravel/composer.lock",
+    "bench/fullstack/README.md", "bench/fullstack/server-refresh.md", verifier, ...browserOnly,
+  ];
+  assert.equal(allApps.filter(app => ["corten", "nextjs", "laravel"].includes(app)).length, 3);
+  const expected = { apps: allApps.filter(app => ["corten", "nextjs", "laravel"].includes(app)), json: true };
+  for (const paths of [laravel, laravel.toReversed()]) {
+    assert.deepEqual(selectScope(allApps, paths), expected);
+    for (const shared of [`${verifier}.bak`, "bench/fullstack-browser/native-responses.mjs", "bench/fullstack-browser/run.mjs"]) {
+      assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+    }
+  }
+});
+
 test("every local module used by the Catalog harness starts the harness", async () => {
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {
     // Playwright's image takes its tag from package.json, which is shared tooling.
@@ -486,15 +616,19 @@ test("Catalog jobs whose replay parses bindings install the bench package's clas
 });
 
 function parityEntries(app) {
-  return [...new Set(workflow.jobs.parity.steps.flatMap(({ if: condition, run }) => {
+  return [...new Set(workflow.jobs.parity.steps.flatMap(({ if: condition, run, "working-directory": directory }) => {
     if (!run) return [];
     const command = run.replaceAll("${{ matrix.app }}", app);
-    const entries = [...command.matchAll(/(?:^|\s)(bench\/[^\s]+\.mjs)(?=\s|$)/g)].map(([, path]) => path);
+    const entries = directory
+      ? [...command.matchAll(/^[ \t]*node[ \t]+([^\r\n]*)/gm)].flatMap(([, args]) =>
+        [...args.matchAll(/(?:^|\s)([\w./-]+\.mjs)(?=\s|$)/g)]
+          .map(([, path]) => posix.join(directory.replaceAll("${{ matrix.app }}", app), path)))
+      : [...command.matchAll(/(?:^|\s)(bench\/[^\s]+\.mjs)(?=\s|$)/g)].map(([, path]) => path);
     if (!entries.length || !condition) return entries;
     // A diagnostic that also runs after an earlier step failed: its app selection is the same.
     const selection = /^always\(\) && (matrix\.app == '[^']+') && \((?:steps\.[\w-]+\.outcome == '(?:success|failure)'(?: \|\| )?)+\)$/.exec(condition)?.[1] ?? condition;
-    const single = /^matrix\.app == '([^']+)'$/.exec(selection);
-    if (single) return single[1] === app ? entries : [];
+    const single = /^matrix\.app (==|!=) '([^']+)'$/.exec(selection);
+    if (single) return (single[1] === "==") === (single[2] === app) ? entries : [];
     const multiple = /^contains\(fromJSON\('([^']+)'\), matrix\.app\)$/.exec(selection);
     assert.ok(multiple, "trace new parity condition: " + condition);
     return JSON.parse(multiple[1]).includes(app) ? entries : [];
@@ -502,6 +636,8 @@ function parityEntries(app) {
 }
 
 test("every local module used by Catalog parity selects each consuming matrix app", async () => {
+  assert.ok(parityEntries("nextjs").includes("bench/fullstack/apps/nextjs/production.test.mjs"),
+    "trace the app-relative test that imports the Browser DOM verifier");
   const missing = [];
   for (const app of allApps) {
     const entries = parityEntries(app);

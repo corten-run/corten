@@ -191,6 +191,16 @@ all 13 catalog, marketplace and alert unit checks passed, as did the marketplace
 HTTP suite (three checks, including both fixture and HTTP sources). These are
 local build and behavior checks, not a new timed result.
 
+## Phoenix locale library refresh
+
+The standalone Phoenix item-page app moves from `ex_cldr` 2.47.5 to
+[2.47.6](https://hex.pm/api/packages/ex_cldr/releases/2.47.6). The
+[upstream patch](https://github.com/elixir-cldr/cldr/blob/v2.47.6/CHANGELOG.md)
+fixes parsing Maltese rule-based number formats with a grouping separator.
+Phoenix's Jason setting, other lock entries and the separate Live Phoenix app
+stay unchanged. This changes an input for new builds, not saved results; it does
+not imply a speedup.
+
 ## Python adapter refresh (2026-11-30)
 
 This slice of [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
@@ -227,6 +237,38 @@ profiles for Marketplace. Django's matched WSGI image also passed its bounded Ma
 qualification and browser gate in both source modes. These are local correctness checks,
 not grouped qualification or evidence about resistance to a connection flood.
 
+## Uvicorn 0.55.0 refresh (2026-12-01)
+
+FastAPI and all rebuilt Django images move from 0.54.0 to the non-yanked
+[Uvicorn 0.55.0 wheel](https://pypi.org/project/uvicorn/0.55.0/), first uploaded at
+13:03 UTC on Nov 28. It has cleared the three-day waiting window. The
+[upstream release](https://github.com/Kludex/uvicorn/releases/tag/0.55.0) adds Python 3.15
+support, logs the raw request target and changes HTTP and WebSocket handling. The Python
+base image and launch commands do not change. Django installs Uvicorn in the shared
+image layer, but only its Live ASGI entry point runs it. Default and matched Django
+still use Gunicorn and Granian respectively.
+
+This changes the dependency input for new builds, not the saved versions or results.
+Run the existing FastAPI native HTTP and Django Live ASGI checks before measuring those
+new builds. Do not infer a speedup for either adapter from the upstream release.
+
+## Laravel package refresh (2026-12-01)
+
+Both Laravel benchmark locks move to [Laravel 13.45.0](https://github.com/laravel/framework/releases/tag/v13.45.0),
+[Octane 2.26.0](https://github.com/laravel/octane/releases/tag/v2.26.0),
+[Reverb 1.14.0](https://github.com/laravel/reverb/releases/tag/v1.14.0),
+[Tinker 3.2.0](https://github.com/laravel/tinker/releases/tag/v3.2.0) and
+[Livewire 4.4.10](https://github.com/livewire/livewire/releases/tag/v4.4.10).
+Composer also updates HttpFoundation, HttpKernel, Mailer and Routing and adds
+the Symfony DeepClone polyfill. Neither recipe's base image, app code or
+JavaScript lock changes in this refresh.
+
+Reverb changes connection and channel accounting, and the Live app bundles
+the installed Livewire client. Verify the native socket limits and browser
+recovery as well as the HTTP parity checks before measuring these builds.
+Saved results remain on their original dependency inputs; these updates do
+not establish a speedup or full workload qualification.
+
 ## Rust pin-projection refresh
 
 The workspace and the two Leptos apps take `pin-project` and
@@ -237,3 +279,52 @@ recorded results. The locks that already used the new versions are unchanged.
 
 New builds from these locks have different dependency inputs. This refresh
 does not change workload definitions, update old results, or imply a speedup.
+
+## React Router and TanStack bot detection
+
+Both benchmark apps now lock [`isbot` 5.2.5](https://registry.npmjs.org/isbot/5.2.5).
+React Router's direct pin was 5.1.40; TanStack Start's transitive dependency
+resolved to 5.2.3. The framework versions, Node image, and launch commands stay
+the same. Keep saved results on the versions they recorded and verify adapter
+parity before measuring an image built with these locks. No speedup is implied.
+
+## Rails Puma refresh (2026-12-01)
+
+Fullstack Rails and Live Rails move from Puma 8.0.3 to
+[8.1.4](https://rubygems.org/gems/puma/versions/8.1.4). The [upstream release](https://github.com/puma/puma/releases/tag/v8.1.4)
+changes HTTP/1 request framing and connection handling. Bundler regenerated both locks with
+only the Puma version changed; the Ruby image, app sources, launch commands and workload
+definitions stay fixed.
+
+Compare later builds using their recorded lock and image. Saved results and reservations
+retain their original dependencies. Run the existing Rails conformance and parity checks
+before measuring the new builds. This refresh makes no performance claim.
+
+## Rails WebSocket dependencies
+
+The Fullstack Rails and Live Rails locks take [websocket-driver 0.9.2](https://rubygems.org/gems/websocket-driver/versions/0.9.2)
+and [websocket-extensions 0.3.0](https://rubygems.org/gems/websocket-extensions/versions/0.3.0),
+up from 0.8.2 and 0.1.5. Bundler regenerated each lock with its own pinned
+version; no unrelated gem, app source, base image, or workload definition changed.
+The production builds passed their existing Rails tests, and Live Rails passed
+the six bounded Action Cable browser scenarios with these locks.
+
+These locks are inputs to future builds. Saved results and reservations retain
+their original dependencies. The checks establish compatibility in those cases,
+not a performance improvement.
+
+## Catalog Proa 0.4.3
+
+The standalone Proa Catalog adapter pins both [`proa`](https://crates.io/crates/proa/0.4.3)
+and [`proa_framework_axum`](https://crates.io/crates/proa_framework_axum/0.4.3)
+at 0.4.3, up from 0.4.1. Their required lock changes include the Proa and
+RSJS companion crates. The adapter, feature flags, image recipe, and Catalog
+workload are unchanged.
+
+The default hosted Catalog matrix does not include Proa. Check its production
+image with the [explicit Catalog group's fixture and API checks](../catalog/README.md#explicit-catalog-page-group)
+before measuring it.
+
+These dependencies are inputs to future builds. Saved results and reservations
+keep the inputs they recorded; the Proa 0.4.1 admission pilot is still a 0.4.1
+result. Do not infer a speedup from this refresh.

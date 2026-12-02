@@ -74,7 +74,7 @@ export function inspectCatalog(summary, expectedCommit) {
   const workers = summary.savedEvidence?.schema === "catalog-saved-evidence/v4";
   const timed = workers || summary.savedEvidence?.schema === "catalog-saved-evidence/v3";
   assert.ok(!timed || group?.descriptor.group === "catalog-page", "timed catalog reporting requires --group catalog-page");
-  const expectedApps = group?.descriptor.apps ?? inventory;
+  const expectedApps = group?.descriptor.apps ?? [...inventory, ...recordedLeanApps(summary).filter((app) => !inventory.includes(app))];
   const reportKeys = group?.keys ?? keys;
   const headerScope = documentHeaderScope(summary, group, expectedApps.filter((app) => Object.hasOwn(summary.apps, app)));
   const mixed = headerScope !== null && headerScope.checked.length > 0 && headerScope.unchecked.length > 0;

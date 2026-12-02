@@ -95,7 +95,8 @@ own requirements allow it:
 `cargo update --manifest-path <app>/Cargo.toml -p <crate>@<locked version> --precise <version>`,
 then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmark manifest pins
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
-forced. The HTTP/2 probe's lock stays with its recorded results.
+forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
+[release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
 
 Fix Cargo's unused dependency warnings from the stable, all-feature, all-target check below.
 Cargo 1.100's `unused_dependencies` lint does not cover dev-dependencies. These Cargo lints
@@ -171,12 +172,14 @@ and unknown diffs run the suite. The Fullstack guide and the paired-counter file
 [Catalog guide](bench/catalog/README.md) have the same scope; the counter tests run in
 `npm run check`. Unlisted workload files can be shared parity inputs. Other files
 beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
-The standalone Leptos and Topcoat Live `Cargo.lock` files do not select Catalog harness,
-parity or JSON jobs; the scope job still runs. Their separate `bench/fullstack/apps` locks
-still select the respective adapters.
+The [listed standalone Live app files](bench/catalog/README.md#running-it) do not select Catalog
+harness, parity or JSON jobs; the scope job still runs. The separate `bench/fullstack/apps`
+locks still select their respective adapters.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
-also select everything. An `aspnet-aot` change runs the JSON jobs.
+also select everything. An `aspnet-aot` change or an ntex `Cargo.lock` change runs the JSON
+jobs without selecting unrelated Catalog adapters. The JSON harness does not build ntex;
+validate its app separately when changing that lock.
 Run `node --test scripts/benchmark-scope.test.mjs` to check both selectors, including
 the imports of the Catalog parity commands for each app. The test also works when a
 worktree links its root and benchmark installs to their counterparts in another checkout.

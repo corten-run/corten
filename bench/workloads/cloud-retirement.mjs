@@ -9,7 +9,7 @@ import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 import { bootstrapWorkspaceScript, portableEvidenceSegment, preloginUserData, savedLoadLayout, savedPlacement, stagedFleet } from "./cloud-contract.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
 import { quote } from "./cloud-transport.mjs";
-import { acknowledgedBootstrapSeal, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
+import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
 import { verifyControlSetupQuery } from "./cloud-control-session.mjs";
 import { verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
@@ -464,11 +464,19 @@ function exitOneCampaign(state, grouped, { extracted, folder, subtrees }, campai
     wrapper: { runLog: fileHash(join(extracted, "run.log")), host: fileHash(join(extracted, "host.txt")) } };
 }
 
+// An existing intent permits receipt replay for absence reconciliation only.
+// A new retirement proof still requires the controller's current guardian.
+function retirementGuardian(state, kind) {
+  const helper = state.control?.helperSha256;
+  return helper === guardianSha256
+    || state.status === "retired" && state.retirement?.kind === kind && knownGuardianSource(helper);
+}
+
 export function verifyFailedExitOneCustody(local, state, { pin = false } = {}) {
   assert.ok(failedExitOneScope(state), "only the source-bound monitored Client Heavy attempt can use exit-one retirement");
-  assert.equal(state.control.helperSha256, guardianSha256, "original control source changed");
+  assert.ok(retirementGuardian(state, "native-failed"), "original control source changed");
   assert.deepEqual(state.control.sealed, ["bootstrap"], "collection epoch is foreclosed");
-  assert.ok(acknowledgedBootstrapSeal(state.control.ledger.filter(({ request }) => request.epoch === "bootstrap")),
+  assert.ok(acknowledgedBootstrapSeal(state.control.ledger.filter(({ request }) => request.epoch === "bootstrap"), state.control.helperSha256),
     "original bootstrap seal was not acknowledged");
   assert.ok(state.bootstrapReady && state.id && state.ip && state.createIntentAt && state.fullGroupQualified === false
     && ["collectedAt", "validation", "evidenceOutcome", "exitCode", "preBootstrapTerminal", "mixedCancellation",
@@ -565,7 +573,7 @@ function handoffPublications(local) {
 export function handoffCapture(local, state) {
   assert.ok(stagedFleet(state.fleet) && state.fleet.single?.group === state.group
     && state.control?.monitor?.phase === "closed", "closed single-group handoff required");
-  assert.equal(state.control.helperSha256, guardianSha256, "original handoff control source changed");
+  assert.ok(retirementGuardian(state, "native-failed"), "original handoff control source changed");
   assert.ok(!state.control.sealed.includes("collection"), "handoff collection is foreclosed");
   assert.ok(state.id && state.ip && state.createIntentAt && state.fullGroupQualified === false
     && ["collectedAt", "validation", "evidenceOutcome", "exitCode", "preBootstrapTerminal", "mixedCancellation"]
@@ -1320,7 +1328,7 @@ function unusedBootstrapState(state, interrupted = false) {
   // unmonitored no-op or settled prefix.
   const offline = interrupted && state.fleet?.single?.offlineHandoff === true
     && state.quietBootstrap === "prelogin" && c?.monitor === undefined;
-  return !!(state.id && state.ip && state.createIntentAt && c?.helperSha256 === guardianSha256
+  return !!(state.id && state.ip && state.createIntentAt && retirementGuardian(state, "unused")
     && (pending || offline || !interrupted && offlineNeverStarted(state)) && !c.sealed.length
     && (state.status === "preparing" ? !state.deletionIntentAt : state.status === "retired" && state.retirement?.kind === "unused")
     && ["bootstrapReady", "preBootstrapTerminal", "auditIntent", "auditIntents", "archiveSha256", "evidenceSha256", "extractionAttempts",
@@ -1580,7 +1588,7 @@ absent('/bench')
 ${interrupted ? refusedUploadProof : ""}${settledDrain(interrupted)}
 
 root = pathlib.Path('/run/corten-bench-control-${state.token}')
-binding = json.loads(${JSON.stringify(JSON.stringify({ round: state.round, commit: state.commit, token: state.token, helperSha256: guardianSha256 }))})
+binding = json.loads(${JSON.stringify(JSON.stringify({ round: state.round, commit: state.commit, token: state.token, helperSha256: state.control.helperSha256 }))})
 requests = json.loads(${JSON.stringify(JSON.stringify(state.control.ledger.map(({ request }) => request)))})
 with os.fdopen(os.open(root / 'helper.py', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as helper:
     source = helper.read(1048577)
@@ -1684,13 +1692,13 @@ export function setupWatcherFailures(state, local) {
 // The common tooling marker does not prove native entry. Retirement still
 // requires an absent or empty campaign, not a native benchmark result.
 function setupControlExpected(state, exitCode, sequence, failures = []) {
-  assert.equal(state.control.helperSha256, guardianSha256, "setup control source changed");
+  assert.ok(knownGuardianSource(state.control.helperSha256), "setup control source changed");
   assert.deepEqual(state.control.sealed, [], "sealed/native entry cannot use pre-entry retirement");
   assert.ok(Number.isSafeInteger(sequence) && sequence > 0 && sequence < 4096 && sequence <= state.control.ledger.length);
   const rows = state.control.ledger.slice(0, sequence);
   assert.ok(rows.every((row) => row.localTerminal && !row.request.seal), "unsettled control cannot retire");
   const files = Object.fromEntries(Object.entries(remoteFiles(state)).map(([name, content]) => [name, digest(content)]));
-  const expected = { binding: { round: state.round, commit: state.commit, token: state.token, helperSha256: guardianSha256 }, sequence,
+  const expected = { binding: { round: state.round, commit: state.commit, token: state.token, helperSha256: state.control.helperSha256 }, sequence,
     requests: rows.map((row) => row.request), queryArgv: ["/usr/bin/python3", "-", state.id, state.unit, JSON.stringify(files), String(exitCode)] };
   // Only an archived watcher failure adds this key, so every other query keeps its bytes.
   if (failures.length) expected.watcherFailures = failures.map(({ id, failureSha256 }) => {
@@ -1715,7 +1723,7 @@ export function terminalSetupScript(state, exitCode, sequence = state.control?.l
   // The drain proof is a separate fixed source, run after the guardian in its namespace.
   const drainHeader = drain ? `exec(compile(${JSON.stringify(setupDrainSource)}, '<fixed-setup-drain-source>', 'exec'), control_namespace)\n` : "";
   const controlHeader = expected ? `control_namespace = {'__name__': 'fixed_setup_control'}
-exec(compile(${JSON.stringify(guardianSource)}, '<fixed-control-source>', 'exec'), control_namespace)
+exec(compile(${JSON.stringify(savedGuardianSource(expected.binding.helperSha256))}, '<fixed-control-source>', 'exec'), control_namespace)
 ${drainHeader}control_expected = json.loads(${JSON.stringify(JSON.stringify(expected))})
 control_proof = control_namespace['${drain ? "setup_drain_query" : "setup_query"}'](control_namespace['root_for'](${quote(state.token)}), control_expected)
 ` : "";

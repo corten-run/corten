@@ -16,6 +16,16 @@ const workloadFilesForCortenOnly = new Set(["README.md", "CLOUD.md", "cloud-prod
   "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
 const fullstackCounterFiles = new Set(["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
   .map(name => "bench/fullstack/" + name));
+const browserDOMVerifier = "bench/fullstack-browser/native-browser-dom.mjs";
+const browserDOMFiles = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
+  "bench/fullstack-browser/README.md"]);
+// These exact files belong to separate Live build contexts, not Catalog.
+// Other Live paths may be shared; Evidence and kernel still see all of them.
+const liveOnlyFiles = new Set([
+  "bench/live/apps/leptos/Cargo.lock", "bench/live/apps/topcoat/Cargo.lock",
+  "bench/live/apps/rails/Gemfile.lock", "bench/live/apps/rails/README.md",
+  "bench/live/apps/laravel/composer.lock",
+]);
 const catalogShared = [...tooling, ".github/workflows/catalog.yml", "bench/load-tool.mjs",
   // The classic TypeScript compiler native replay's binding parser loads, and its package.
   "bench/typescript.mjs", "bench/package.json", "bench/package-lock.json",
@@ -47,20 +57,26 @@ export function selectScope(allApps, paths) {
   const selected = new Set();
   let json = false;
   for (const path of paths) {
-    // Catalog builds these adapters from separate Fullstack contexts. Evidence and kernel
-    // selection still see the Live locks; other files under bench/live may be shared inputs.
-    if (path === "bench/live/apps/leptos/Cargo.lock" || path === "bench/live/apps/topcoat/Cargo.lock") continue;
+    if (liveOnlyFiles.has(path)) continue;
     if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
-    } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || path === "bench/catalog/README.md"
+    } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || browserDOMFiles.has(path)
+      || path === "bench/catalog/README.md"
+      || path === "bench/catalog/cleanup.test.mjs"
       || path === "bench/fullstack/server-refresh.md"
       || path === "bench/live/apps/corten/Cargo.lock" || path === "bench/marketplace/corten/Cargo.lock") {
       // Only Corten builds from the root context. Keep the harness and both JSON jobs.
-      // Neighbors of the guide or locks can be shared parity drivers.
+      // The harness runs the cleanup test; neighboring Catalog files can be shared parity drivers.
       selected.add("corten");
+      // The built Next.js parity test imports the Browser DOM verifier.
+      if (path === browserDOMVerifier) selected.add("nextjs");
       json = true;
     } else if (matches(path, catalogShared)) {
       return { apps: allApps, json: true };
+    } else if (path === "bench/fullstack/apps/ntex/Cargo.lock") {
+      // ntex is a JSON API peer. Keep Catalog parity if it joins that matrix.
+      if (allApps.includes("ntex")) selected.add("ntex");
+      json = true;
     } else if (path.startsWith("bench/fullstack/apps/")) {
       const [, , , app, file] = path.split("/");
       if (!file || (app !== "aspnet-aot" && !allApps.includes(app))) return { apps: allApps, json: true };

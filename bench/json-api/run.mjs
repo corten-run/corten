@@ -137,7 +137,7 @@ export async function run(args) {
     const names = [name, ...(profile.source === "api" ? [up] : [])], roles = ["app", ...(profile.source === "api" ? ["upstream"] : [])];
     const statsPath = join(folder, path, `${stage}-stats.log`), context = c.runtimeContext(summary, profile);
     return phaseCapture.withPhaseCleanup(async () => {
-      await own(["create", "--network", network, ...cpus.load.args, "--memory", "2g", "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "--sysctl", "net.ipv4.tcp_tw_reuse=1", ...mount,
+      await own(["create", "--network", network, ...cpus.load.args, "--memory", "2g", ...c.clientSocketArgs, ...mount,
         "-e", `BASE=http://${name}:8080`, "-e", `PAYLOAD=${profile.payload}`, "-e", `DURATION=${config.seconds}s`, "-e", `MODE=${config.mode}`,
         "-e", `RATE=${config.rate}`, "-e", `VUS=${config.vus}`,
         ...(config.minIterationDuration === undefined ? [] : ["-e", `K6_MIN_ITERATION_DURATION=${config.minIterationDuration}`]),

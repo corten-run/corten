@@ -11,7 +11,7 @@ import { spread } from "../fullstack/passes.mjs";
 import { verifyK6Provenance } from "../load-tool.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { timedSummarySchema, timedCaseProjection } from "./timed-outcomes.mjs";
-import { legacyProducerSchema, producerSourceNames, verifyProducer } from "./production.mjs";
+import { legacyProducerSchema, verifyProducer, verifyProducerSources } from "./production.mjs";
 import { replayTimedRun } from "./evidence.mjs";
 import { describePlacement, recordedPlacement } from "./placement.mjs";
 
@@ -38,11 +38,11 @@ export function producerPolicyAtCommit(commit, repo = process.cwd()) {
 
 export function verifyProducerAtCommit(producer, commit, repo = process.cwd()) {
   requireMeasuredCommit(commit);
-  for (const name of producerSourceNames(producer?.schema)) {
+  verifyProducerSources(producer, (name) => {
     const result = gitAtMeasuredCheckout(repo, ["cat-file", "blob", `${commit}^{commit}:bench/json-api/${name}`], { maxBuffer: 1024 ** 2 });
     assert.ok(result.status === 0 && !result.error, `cannot read measured JSON producer file: ${name}`);
-    assert.ok(producer.sources?.[name] === sha256(result.stdout), `JSON producer differs from measured commit: ${name}`);
-  }
+    return sha256(result.stdout);
+  }, "measured");
 }
 
 export function inspectJson(summary, { load, commit } = {}) {

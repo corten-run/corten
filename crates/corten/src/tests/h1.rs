@@ -138,19 +138,22 @@ pub(super) fn undated(got: &[u8]) -> Vec<u8> {
     undated_at(got, got.len()).0
 }
 
+/// Whether a complete or cut value has the shape of the Date the servers emit.
+pub(super) fn date_value_matches(value: &[u8], complete: bool) -> bool {
+    const SHAPE: &[u8; 29] = b"Aaa, 00 Aaa 0000 00:00:00 GMT";
+    value.len() <= SHAPE.len()
+        && (!complete || value.len() == SHAPE.len())
+        && value.iter().zip(SHAPE).all(|(byte, shape)| match shape {
+            b'0' => byte.is_ascii_digit(),
+            b'A' => byte.is_ascii_uppercase(),
+            b'a' => byte.is_ascii_lowercase(),
+            _ => byte == shape,
+        })
+}
+
 /// [`undated`], also mapping a snapshot's end at `cut` into the normalized capture. The
 /// placeholder takes the place of the first value byte; the rest of the value takes no room.
 pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
-    const SHAPE: &[u8; 29] = b"Aaa, 00 Aaa 0000 00:00:00 GMT";
-    let dated = |value: &[u8]| {
-        value.len() == SHAPE.len()
-            && value.iter().zip(SHAPE).all(|(byte, shape)| match shape {
-                b'0' => byte.is_ascii_digit(),
-                b'A' => byte.is_ascii_uppercase(),
-                b'a' => byte.is_ascii_lowercase(),
-                _ => byte == shape,
-            })
-    };
     let (mut out, mut rest) = (Vec::with_capacity(got.len()), got);
     let mut split = cut;
     while let Some(head) = find(rest, b"HTTP/1.") {
@@ -162,7 +165,7 @@ pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
             let (this, behind) = rest.split_at(line);
             rest = behind;
             match this.strip_prefix(b"date: ").and_then(|value| value.strip_suffix(b"\r\n")) {
-                Some(value) if dated(value) => {
+                Some(value) if date_value_matches(value, true) => {
                     let value_end = got.len() - rest.len() - b"\r\n".len();
                     let removed_from = value_end - value.len() + 1;
                     split -= cut.min(value_end).saturating_sub(removed_from);
@@ -780,7 +783,7 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
                 }
                 Ok(Response::new(Body::from("h".repeat(long))))
             });
-            crate::watch::Answer { inner, watch: None, connect: false }
+            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
         }
     }
     /// How many handlers ran and the size of each write, by the time nothing can wake the
@@ -893,7 +896,7 @@ async fn a_pipeline_resumes_only_after_the_blocked_flush_completes() {
             }
             Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
         });
-        crate::watch::Answer { inner, watch: None, connect: false }
+        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
     });
     PARSED.set(0);
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
@@ -953,7 +956,7 @@ async fn a_flush_while_the_sixteenth_requests_body_waits_controls_the_next_batch
                 }
                 Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
             });
-            crate::watch::Answer { inner, watch: None, connect: false }
+            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
         });
         PARSED.set(0);
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
@@ -1198,41 +1201,20 @@ impl tower_service::Service<Request<Body>> for Hi {
     fn call(&mut self, _: Request<Body>) -> Self::Future {
         self.0.fetch_add(1, SeqCst);
         let inner = std::future::ready(Ok(Response::new(Body::from("hi"))));
-        crate::watch::Answer { inner, watch: None, connect: false }
+        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
     }
 }
 
-/// A request with a body that is hyper's on both connections: its `Upgrade` line makes it so,
-/// whatever its route does with it.
-const HANDED: &str = "POST /read HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\ncontent-length: 5\r\n\r\nhello";
+/// A request with a body that still hands the connection to hyper: HTTP/1.0 keep-alive.
+const HANDED: &str = "POST /read HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\nhello";
 
-/// The requests that are hyper's, by what makes each so: an `Upgrade` line, in any case and
-/// whatever it says, with whatever else its head has (a body, framed well or not, among it),
-/// `CONNECT`, and an HTTP/1.0 request that asks to keep its connection.
-fn hypers() -> Vec<String> {
-    let with = |method: &str, line: &str, body: &str| format!("{method} /read HTTP/1.1\r\n{HOST}{line}\r\n\r\n{body}");
-    vec![
-        with("GET", "connection: upgrade\r\nupgrade: echo", "behind"),
-        with("GET", "UPGRADE: websocket", ""),
-        with("GET", "Upgrade:", ""),
-        HANDED.to_owned(),
-        with("POST", "content-length: 5\r\nUpgrade: echo", "hello"),
-        with("POST", "upgrade: echo\r\nContent-Length: 0", ""),
-        with("POST", "upgrade: echo\r\ncontent-length: five", "hello"),
-        with("POST", "upgrade: echo\r\ncontent-length: 5\r\ncontent-length: 6", "hello"),
-        with("POST", "upgrade: echo\r\ntransfer-encoding: chunked", "5\r\nhello\r\n0\r\n\r\n"),
-        with("POST", "Transfer-Encoding: gzip\r\nupgrade: echo", "hello"),
-        // Not one with a length and chunks too: that is refused before it would be handed over
-        // (`a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper`).
-        with("POST", "upgrade: echo\r\ncontent-length: 5\r\nexpect: 100-continue", "hello"),
-        format!("CONNECT /tunnel HTTP/1.1\r\n{HOST}\r\nthrough"),
-        format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}\r\n"),
-        format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello"),
-        // An HTTP/1.0 client that asks to keep its connection, however it says so.
-        "GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n".to_owned(),
-        "GET / HTTP/1.0\r\nConnection: close, Keep-Alive\r\n\r\n".to_owned(),
-        "GET / HTTP/1.0\r\nconnection: close\r\nCONNECTION: x-keep-alive-y\r\n\r\n".to_owned(),
-        "POST /read HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\nhello".to_owned(),
+/// HTTP/1.0 requests that are hyper's, however they ask to keep their connection.
+fn hypers() -> [&'static str; 4] {
+    [
+        "GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n",
+        "GET / HTTP/1.0\r\nConnection: close, Keep-Alive\r\n\r\n",
+        "GET / HTTP/1.0\r\nconnection: close\r\nCONNECTION: x-keep-alive-y\r\n\r\n",
+        HANDED,
     ]
 }
 
@@ -1316,7 +1298,7 @@ async fn the_bytes_hyper_is_given_are_the_ones_the_client_sent() {
             }
         }
     }
-    assert!(handoffs > 2_000, "{handoffs} handoffs");
+    assert!(handoffs > 1_000, "{handoffs} HTTP/1.0 handoffs");
 }
 
 /// Relays what the client sends on the connection `req` switches back to it.
@@ -1336,23 +1318,22 @@ fn relay(req: &mut Request<Body>) {
     });
 }
 
-/// A request that is hyper's (one that asks to switch, a `CONNECT`) is not answered by Corten's
-/// own connection: the answers before it go out, and the connection is hyper's from that request
-/// on, with everything the client sent behind it, bodies among it. So a route switches with
-/// hyper's `upgrade::on` on both, and a client receives the same bytes from both: the answers
-/// before in their order, the `101` (or a tunnel's `200`), then the new protocol's bytes, those
-/// that came in one write with the request among them. A request with `Upgrade` its route does
-/// not take is answered, and so are the requests behind it. Shutdown closes a connection that
-/// was handed over and is idle, and lets one that was handed over at a request still being
-/// answered finish it.
+/// A relayed switch on either connection writes the preceding HTTP answers in order, then the
+/// 101, then only switched bytes. A route that does not take `Upgrade` keeps speaking HTTP.
 #[tokio::test]
-async fn a_request_that_is_hypers_takes_the_rest_of_its_connection() {
+async fn a_relayed_switch_takes_the_rest_of_its_connection() {
     let entered = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(tokio::sync::Notify::new());
     let app = || {
-        let upgrade = crate::router::any(|mut req: Request<Body>| async move {
-            relay(&mut req);
-            (StatusCode::SWITCHING_PROTOCOLS, [(header::CONNECTION, "upgrade"), (header::UPGRADE, "echo")])
+        let upgrade = get(|upgrade: crate::upgrade::Upgrade| async move {
+            upgrade.switch(http::HeaderMap::new(), |mut io, _| async move {
+                let mut buf = [0; 64];
+                while let Ok(n @ 1..) = io.read(&mut buf).await {
+                    if io.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            })
         });
         let tunnel = crate::router::any(|mut req: Request<Body>| async move {
             relay(&mut req);
@@ -1409,19 +1390,23 @@ async fn a_request_that_is_hypers_takes_the_rest_of_its_connection() {
         got.push(answer);
         drop(client);
 
-        // A tunnel, behind an answer, with its first bytes in the same write.
+        // A raw hyper tunnel, behind an answer, with its first bytes in the same write.
         let mut client = TcpStream::connect(addr).await.unwrap();
         client.write_all(format!("{GET}CONNECT /tunnel HTTP/1.1\r\n{HOST}\r\nthrough").as_bytes()).await.unwrap();
-        let answers = until(&mut client, "through").await;
-        assert_eq!(statuses(&answers), [200, 200], "own: {own}: {answers}");
-        assert!(!answers[answers.rfind("HTTP/1.1").unwrap()..].contains("content-length"), "own: {own}: {answers}");
-        client.write_all(b"the tunnel").await.unwrap();
-        assert_eq!(until(&mut client, "the tunnel").await, "the tunnel", "own: {own}");
-        got.push(answers);
+        if own {
+            let (answers, closed) = read(&mut client, SOON).await;
+            assert!(closed && statuses(&answers) == [200, 501] && !answers.contains("through"), "{answers}");
+        } else {
+            let answers = until(&mut client, "through").await;
+            assert_eq!(statuses(&answers), [200, 200], "{answers}");
+            assert!(!answers[answers.rfind("HTTP/1.1").unwrap()..].contains("content-length"), "{answers}");
+            client.write_all(b"the tunnel").await.unwrap();
+            assert_eq!(until(&mut client, "the tunnel").await, "the tunnel");
+        }
         drop(client);
 
         // An `Upgrade` the route does not take, and bodies: answered, and the connection goes on
-        // through requests of every kind, hyper's from the second on.
+        // through requests of every kind.
         let mut client = TcpStream::connect(addr).await.unwrap();
         let requests = [GET.to_owned(), ask("/"), GET.to_owned(), post("/read", "hello"), GET.to_owned(), post("/read", "")];
         for request in requests {
@@ -2074,7 +2059,7 @@ impl<F: FnMut(Request<Body>) -> Response> tower_service::Service<Request<Body>> 
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
         let inner = std::future::ready(Ok((self.0)(req)));
-        crate::watch::Answer { inner, watch: None, connect: false }
+        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
     }
 }
 
@@ -2836,19 +2821,19 @@ const USUAL_NAMES: &[(&str, &str)] = &[
 /// The request Corten's connection makes of `head`, a whole head, scanned as the connection
 /// scans one.
 fn built(head: &str) -> Result<crate::h1::head::Head, crate::h1::head::Refusal> {
-    built_with_feed(head, &mut None)
+    built_with_body(head, &mut None)
 }
 
-fn built_with_feed(
+fn built_with_body(
     head: &str,
-    feed: &mut Option<crate::h1::body::Feed>,
+    body: &mut Option<crate::h1::head::Said>,
 ) -> Result<crate::h1::head::Head, crate::h1::head::Refusal> {
     let limit = 64 * 1024;
     let bytes = Bytes::copy_from_slice(head.as_bytes());
     let mut indices = Vec::new();
     let scanned = crate::h1::head::scan(&bytes, limit, &mut indices)?.expect("a whole head");
     assert_eq!(scanned.len, bytes.len(), "{head:?} is one head");
-    crate::h1::head::build(&bytes, scanned, &indices, &mut None, feed, limit)
+    crate::h1::head::build(&bytes, scanned, &indices, &mut None, body, &mut None)
 }
 
 /// A head's lines as a request's map holds them: each name's text and each value, in the map's
@@ -2974,7 +2959,7 @@ fn a_header_name_http_refuses_is_refused() {
         let bytes = Bytes::from(format!("{request}{name}: v\r\n\r\n"));
         let (at, end) = (request.len(), request.len() + name.len());
         let scanned = Scanned { len: bytes.len(), method: ::http::Method::GET, target: (4, 5), http11: true, hypers: false };
-        let made = build(&bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None, 64 * 1024);
+        let made = build(&bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None, &mut None);
         assert!(matches!(made, Err(Refusal::Bad)), "{name:?}");
     }
 }
@@ -3088,33 +3073,37 @@ fn a_browsers_head_is_made_into_the_request_it_was_before() {
 }
 
 /// The names that decide what becomes of a request and its connection are read in any spelling:
-/// `Content-Length`, `Transfer-Encoding` and `Expect` configure the body reader, `Upgrade`
-/// hands off the connection, and `Connection` is read for keep-alive.
+/// `Content-Length`, `Transfer-Encoding` and `Expect` configure the body reader, `Upgrade` is
+/// read as an offer to switch (and hands nothing off), and `Connection` is read for keep-alive.
 #[test]
 fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
-    use crate::h1::body::Decoder;
+    use crate::h1::head::Framing;
 
     let spell = |name: &str| [name.to_owned(), name.to_ascii_uppercase(), name[..1].to_ascii_uppercase() + &name[1..]];
     for name in spell("content-length") {
-        let mut feed = None;
-        built_with_feed(&format!("POST / HTTP/1.1\r\n{HOST}{name}: 5\r\n\r\n"), &mut feed).expect(&name);
-        assert!(matches!(feed.expect(&name).reading().decoder, Decoder::Length(5)), "{name}");
+        let mut body = None;
+        built_with_body(&format!("POST / HTTP/1.1\r\n{HOST}{name}: 5\r\n\r\n"), &mut body).expect(&name);
+        assert_eq!(body.expect(&name).framing, Framing::Length(5), "{name}");
     }
     for name in spell("transfer-encoding") {
-        let mut feed = None;
-        built_with_feed(&format!("POST / HTTP/1.1\r\n{HOST}{name}: chunked\r\n\r\n"), &mut feed).expect(&name);
-        assert!(matches!(feed.expect(&name).reading().decoder, Decoder::Chunked { .. }), "{name}");
+        let mut body = None;
+        built_with_body(&format!("POST / HTTP/1.1\r\n{HOST}{name}: chunked\r\n\r\n"), &mut body).expect(&name);
+        assert_eq!(body.expect(&name).framing, Framing::Chunked, "{name}");
     }
     for name in spell("expect") {
-        let mut feed = None;
+        let mut body = None;
         let head = format!("POST / HTTP/1.1\r\n{HOST}content-length: 5\r\n{name}: 100-continue\r\n\r\n");
-        built_with_feed(&head, &mut feed).expect(&name);
-        assert!(feed.expect(&name).reading().expects, "{name}");
+        built_with_body(&head, &mut body).expect(&name);
+        assert!(body.expect(&name).expects, "{name}");
     }
     for name in spell("upgrade") {
-        let bytes = format!("GET / HTTP/1.1\r\n{HOST}{name}: 0\r\n\r\n");
-        let scanned = crate::h1::head::scan(bytes.as_bytes(), 64 * 1024, &mut Vec::new()).ok().flatten().expect(&name);
-        assert!(scanned.hypers, "{name}");
+        let bytes = Bytes::from(format!("GET / HTTP/1.1\r\n{HOST}{name}: echo\r\nconnection: upgrade\r\n\r\n"));
+        let mut indices = Vec::new();
+        let scanned = crate::h1::head::scan(&bytes, 64 * 1024, &mut indices).ok().flatten().expect(&name);
+        assert!(!scanned.hypers, "{name}");
+        let mut offered = None;
+        crate::h1::head::build(&bytes, scanned, &indices, &mut None, &mut None, &mut offered).expect(&name);
+        assert!(offered.is_some(), "{name}");
     }
     for name in ["connection", "Connection", "CONNECTION", "cOnNeCtIoN"] {
         let closes = built(&format!("GET / HTTP/1.1\r\n{HOST}{name}: close\r\n\r\n")).expect(name);

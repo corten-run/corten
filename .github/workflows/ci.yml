@@ -435,6 +435,7 @@ jobs:
       - name: listings-feed
         if: contains(env.PARTS, ' listings-feed ')
         run: |
+          node --test examples/listings-feed/bench/resources.test.mjs
           docker network create feeds
           docker run -d --name feeds-pg --network feeds -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=feeds postgres:19-alpine
           docker run -d --name feeds-nats --network feeds nats:2-alpine -js

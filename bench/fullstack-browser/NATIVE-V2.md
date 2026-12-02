@@ -35,6 +35,20 @@ candidate/profile; a selected native control is not a complete group attempt.
 `expectedNativeExitCode(true)` returns 0; false returns 1; non-booleans throw.
 Native source or host observations confer no review/admission/operator authority.
 
+For a JS case that fails final same-realm cleanup, v2 replay can record an
+`observed-target-failure` only when it binds the detached root and live replacement,
+replays the retired DOM and bounded event observation, and finds the same nonzero
+resource counts at release and through the probe. All native preflight, process,
+independent observations and request/upstream reconciliation must still pass.
+The cleanup link permits only same-origin native GETs that finish by release.
+The probe must have no saved or native traffic and cannot reuse another native observer.
+Earlier unattributed resources or a second detached root with nonzero counts in
+any earlier or cleanup inventory block this disposition even if the saved gap
+is missing.
+Late or unassigned work and missing or contradictory cleanup receipts also block.
+The original counts and failure remain; this never qualifies a case or changes
+the strict capture.
+
 ## Storage API
 
 `new EvidenceStore(folder)` exclusively creates `native-evidence/`. The folder is
@@ -628,6 +642,10 @@ without all matching dispatch hops. Retained HTTP frame commits and parsed
 document identities must reconcile with completed document Network receipts;
 deleting the entire main Network stream cannot turn those observations into an
 empty-set success. This reconciles existing observations, not new coverage flags.
+For a Corten JS same-document route, the peer check may reuse the live result of
+`reconcileNativeNetwork` for this exact journal to bind the parser read to its
+original completed Document. The action's HTML Fetch is not a Document receipt.
+A serialized result cannot supply that binding.
 Neither leaf proves retired DOM/event probes or relaxes strict browser capture.
 
 ## Core composition

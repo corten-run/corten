@@ -2484,9 +2484,11 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   prefetched.delete(key);
   const fresh = hit && performance.now() - hit.at < PREFETCH_FRESH_MS;
   // A redirected visit has its answer already, so a prefetch of the same page goes unused.
-  if (!fresh || redirected) discard(hit);
   // A visit left before its prefetched answer is used stops that request too.
-  else signal.addEventListener("abort", () => discard(hit), { once: true });
+  const stopPrefetch = fresh && !redirected ? () => discard(hit) : undefined;
+  if (stopPrefetch && !signal.aborted) signal.addEventListener("abort", stopPrefetch, { once: true });
+  else discard(hit);
+  signal.throwIfAborted();
   // Marked busy as this visit's (past a form control named setAttribute): a newer visit's mark
   // is not cleared when this one ends. A form's navigation marks the form and the button that
   // sent it, one outside it (`form=`) too.
@@ -2494,8 +2496,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   const form = source instanceof HTMLButtonElement || source instanceof HTMLInputElement ? source.form : null;
   const busy = again ? [] : [document.querySelector("main"), form ?? source, form && source];
   for (const el of busy) if (el) busyBy.set(el, mine), formCall(el, "setAttribute", "aria-busy", "true");
-  // Cleared when the visit ends, or at once when it is abandoned: a prefetched answer it awaits
-  // is not cancelled with it.
+  // Cleared when the visit ends, or at once when it is abandoned.
   const idle = () => {
     for (const el of busy) if (el && busyBy.get(el) === mine) formCall(el, "removeAttribute", "aria-busy");
   };
@@ -2589,6 +2590,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew);
     if (swappedIn && !again) announce(notice);
   } finally {
+    if (stopPrefetch) signal.removeEventListener("abort", stopPrefetch);
     signal.removeEventListener("abort", idle);
     idle();
     if (fetching === going) fetching = null;
@@ -2997,8 +2999,10 @@ function interceptVisit(event, run, after, options, early = true) {
   // The commit's handler runs once the address is the page's; an abandoned navigation never gets
   // there, so its abort lets the visit stop waiting.
   const ready = new Promise((resolve) => {
-    committed = () => resolve(undefined);
-    event.signal.addEventListener("abort", committed, { once: true });
+    committed = () => {
+      event.signal.removeEventListener("abort", committed);
+      resolve(undefined);
+    };
   });
   /** @type {Promise<void>} */
   let visiting = Promise.resolve();
@@ -3023,17 +3027,27 @@ function interceptVisit(event, run, after, options, early = true) {
           await ready;
           return took;
         };
-        visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        try {
+          visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        } catch (error) {
+          committed();
+          throw error;
+        }
         // A visit that ends before its answer (a full load) lets the navigation end too. One left
         // for another (back, or a second link) ends quietly: the browser does not handle a
         // precommit handler's failure once its navigation is aborted, and would log it.
-        visiting.then(answered, (error) => (event.signal.aborted ? answered(undefined) : failed(error)));
+        visiting.then(answered, (error) => {
+          committed();
+          return event.signal.aborted ? answered(undefined) : failed(error);
+        });
       }),
     handler: () => {
       committed();
       return visiting.then(after);
     },
   });
+  if (event.signal.aborted) committed();
+  else event.signal.addEventListener("abort", committed, { once: true });
 }
 
 /**

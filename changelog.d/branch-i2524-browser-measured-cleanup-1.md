@@ -1,0 +1,1 @@
+- Fullstack Browser v2 replay now distinguishes confirmed retained resources on a detached page from missing cleanup evidence. Neither qualifies the case. [#2524 Fullstack Browser r163 retains four invalid-event listeners after React Router and TanStack navigation](https://github.com/corten-run/corten/issues/2524)

@@ -347,6 +347,29 @@ node --test bench/catalog/check.test.mjs
 node bench/catalog/run.mjs c1 --build --check-only
 ```
 
+To check only Proa, run `node bench/catalog/run.mjs c2 --apps proa --build --check-only`.
+It uses the same fixture and API checks, including all JSON records and Chromium profiles.
+Proa source-only changes select this job rather than unrelated Catalog adapters or JSON-only jobs.
+Shared changes still select the full hosted matrix. The standalone twenty-app default and the
+official `--group catalog-page` membership are unchanged.
+
+For a standalone parity run, add `--runtime-versions` to `--check-only` to record app runtime
+observations in each app's `runtimeObservation` in `summary.json`. After fixture parity succeeds,
+the runner launches one version command in a new container, without networking, checkout mounts
+or image pulls. It disables image health checks and blanks Docker's standard proxy variables
+instead of inheriting the client's proxy configuration.
+It checks the acknowledged container ID, run label and image ID before recording the result.
+This checks what shipped in the image, not which executable the parity process loaded. Without
+`--build`, the observation describes the reused image, not the current recipe. A missing probe,
+failed parity, probe failure, or unknown output records a reason rather than substituting the host
+or a declared version. Output over 4 KiB is refused before parsing; no raw probe output is
+saved. Laravel reports PHP and FrankenPHP from the FrankenPHP binary, not PHP CLI. The .NET values
+are installed shared runtimes, not evidence of which version the host resolved. Phoenix reports
+Elixir, OTP major and ERTS from the release and, when the file is present, the OTP patch used to
+build the release as `otpBuild`. Older Phoenix images without that file report no OTP patch.
+See [build-toolchain evidence](../workloads/deployments.md#build-toolchain-evidence-in-native-images).
+The flag is not available on grouped or timed runs; these observations do not qualify a result.
+
 Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
 host for CI parity and diagnostics, not the host measured by a catalog round. Its job times
 are not benchmark results. Runner steps use the exact Node in `.node-version`. The harness's and
@@ -705,12 +728,22 @@ them in `npm run check` without selecting an app. A manual run or a push without
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 
-The Leptos and Topcoat `Cargo.lock` files under `bench/live/apps` belong to separate
-Live builds. They do not select the Catalog harness, parity or JSON jobs; the scope
-job still runs. The corresponding locks under `bench/fullstack/apps` still select
-their adapters. Benchmark Evidence and the kernel checks still see the Live locks.
-Other files under `bench/live` use the shared-input rule except the Corten lock
-listed above.
+Editing only the Catalog Docker cleanup test, `bench/catalog/cleanup.test.mjs`, keeps
+the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence without
+rebuilding other adapters. The harness runs that test against real Docker on Linux.
+Shared Catalog source and other Catalog test files still select every adapter.
+
+The Fullstack Browser guide and `native-responses.test.mjs` keep the Catalog harness,
+Corten parity and both JSON jobs. `native-browser-dom.mjs` additionally selects Next.js
+parity, which imports it. Benchmark Evidence and the kernel checks still run for all
+three paths. Other Fullstack Browser files use the shared-input rule.
+
+The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
+Laravel `composer.lock` under `bench/live/apps` belong to separate Live builds.
+They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
+The corresponding locks under `bench/fullstack/apps` still select their adapters.
+Benchmark Evidence and the kernel checks still see these files. Other files under
+`bench/live` use the shared-input rule except the Corten lock listed above.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute
@@ -724,7 +757,8 @@ that Linux cleanup regression locally, run `CATALOG_DOCKER_TESTS=1 node --test
 bench/catalog/cleanup.test.mjs` in a shell that supports this environment-variable syntax (or
 set the variable separately in PowerShell). The same variable runs the failure receipt's probes
 against a real container in `bench/catalog/output.test.mjs`. The ordinary harness tests do not
-require Docker.
+require Docker. If the cleanup regression fails before teardown and teardown also fails, the
+test reports the first failure as the cause and reports the cleanup failure separately.
 
 The opt-in native Gin permission regression builds the real Dockerfile from a Linux
 0700-directory/0600-file context and generates fixtures under umask 0077. It retains the
