@@ -60,7 +60,10 @@ async fn framing(req: Request<Body>) -> (StatusCode, String) {
     };
     let (read, failed) = frames(body, false).await;
     let status = if failed { StatusCode::BAD_REQUEST } else { StatusCode::OK };
-    (status, format!("cl={:?} te={:?} {read}", values("content-length"), values("transfer-encoding")))
+    (
+        status,
+        format!("cl={:?} te={:?} {read} ct={:?}", values("content-length"), values("transfer-encoding"), values("content-type")),
+    )
 }
 
 async fn hints(req: Request<Body>) -> String {
@@ -370,11 +373,17 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
     let cases: Vec<(&str, String, Does, &str)> = vec![
         ("a length", length("5"), Does::Answers, "cl=[\"5\"] te=[] body=5"),
         ("a length with zeros before it", length("005"), Does::Answers, "cl=[\"005\"] te=[] body=5"),
+        (
+            "body header names in mixed case",
+            coded("tRaNsFeR-EnCoDiNg: chunked\r\nCoNtEnT-TyPe: text/plain\r\n"),
+            Does::Answers,
+            "ct=[\"text/plain\"]",
+        ),
         // The same length twice is one length, and the app is given one line.
         ("a length twice", format!("{POST}content-length: 5\r\ncontent-length: 5\r\n\r\nhello"), Does::Answers, "cl=[\"5\"]"),
         (
             "a length twice, written two ways",
-            format!("{POST}content-length: 5\r\ncontent-length: 05\r\n\r\nhello"),
+            format!("{POST}Content-Length: 5\r\ncOnTeNt-LeNgTh: 05\r\n\r\nhello"),
             Does::Answers,
             "cl=[\"5\"]",
         ),
@@ -446,7 +455,7 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
     }
     wrong.none();
     // The bodies were read by Corten's connection, not handed to hyper with theirs.
-    assert_eq!(crate::h1::BODIES.get(), 13, "the bodies Corten's connection read: every one of a request that was answered");
+    assert_eq!(crate::h1::BODIES.get(), 14, "the bodies Corten's connection read: every one of a request that was answered");
 }
 
 /// **A head with both a `Content-Length` and a `Transfer-Encoding` is refused by Corten's
@@ -884,6 +893,54 @@ async fn a_body_says_of_its_length_and_its_end_what_hypers_says() {
         assert!(find(&theirs.before.0, says.as_bytes()).is_some(), "hyper's, {name}: {theirs:?}");
         assert_eq!(ours, theirs, "{name}");
     }
+}
+
+/// A received body returned as the answer still streams, but its known length is logged.
+#[cfg(feature = "log")]
+#[tokio::test(start_paused = true)]
+async fn a_complete_buffered_body_returned_as_the_answer_logs_its_bytes() {
+    use crate::router::any;
+
+    let lines = Lines(Arc::new(Mutex::new(Vec::new())));
+    let _logging = log_to(&lines);
+    let stream = Stream {
+        index: 0,
+        writes: vec![b"POST /copy HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\n\r\nhello".to_vec()],
+        closes: false,
+        pipe: WIDE,
+    };
+    // The access events logged since the log was `seen` bytes long, and its length now.
+    let events = |seen: usize| {
+        let log = lines.0.lock().unwrap();
+        let new = String::from_utf8_lossy(&log[seen..]).into_owned();
+        let events: Vec<String> = new
+            .lines()
+            .filter(|line| line.contains("corten::access:") && line.contains("path=\"/copy\""))
+            .map(str::to_owned)
+            .collect();
+        (events, new, log.len())
+    };
+    let mut seen = 0;
+    let mut results = Vec::new();
+    for own in [false, true] {
+        let copy = any(|req: Request<Body>| async move {
+            let body = req.into_body();
+            assert!(body.held().is_none(), "an incoming body is not an app-created whole answer");
+            body
+        });
+        let app = App::new(Routes::from(Table::new().route("/copy", copy))).access_log(true);
+        let connect = serve_app(app, own, HEAD);
+        let result = exchange(&connect, &stream).await;
+        assert_eq!(answers(&result.before.0)[0].status, 200);
+        assert!(result.before.0.ends_with(b"\r\n\r\nhello"), "{result:?}");
+        results.push(result);
+        let (logged, new, len) = events(seen);
+        seen = len;
+        assert_eq!(logged.len(), 1, "own={own}: one access event for the exchange\n{new}");
+        let fields: Vec<&str> = logged[0].split_whitespace().collect();
+        assert!(fields.contains(&"status=200") && fields.contains(&"bytes=5"), "own={own}: {}", logged[0]);
+    }
+    assert_eq!(results[0], results[1]);
 }
 
 /// An app's limit on a body holds as it does with hyper: a length over it is a 413 before the

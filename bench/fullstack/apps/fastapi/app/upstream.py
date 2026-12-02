@@ -11,3 +11,14 @@ UPSTREAM_IDLE = 4.0
 
 # No cap on connections to an upstream, as bench/fullstack/README.md's item API rule asks.
 LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=None, keepalive_expiry=UPSTREAM_IDLE)
+
+
+def record_client(base):
+    # The pinned HTTPX/HTTP Core transport defaults to no connect retries. Do not
+    # pass a custom transport: that would bypass HTTPX's environment proxy selection.
+    return httpx.AsyncClient(
+        base_url=base,
+        timeout=10,
+        follow_redirects=False,
+        limits=LIMITS,
+    )

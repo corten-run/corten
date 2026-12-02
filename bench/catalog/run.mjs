@@ -29,7 +29,6 @@ try {
   contract = await import("./contract.mjs");
   grouping = await import("./group.mjs");
   inventory = (await import("../fullstack/apps.mjs")).pageApps;
-  if (process.argv.includes("--group")) inventory = { ...inventory, ...catalogPeers };
   observations = await import("./raw.mjs");
 }
 finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
@@ -37,10 +36,10 @@ const { aggregate, cpuSettings, imageBuildTimeoutMs, probeCpu, leanApps, leanPro
   validateCatalog, verifyDocumentHeaderChecks, workload } = contract;
 const { groupDescriptor, groupResultSchema, qualificationIdentity, timingPlan } = grouping;
 const { containerEvidence, rawSchema, verifyFailedCheck, verifyCheckBoundary, checkBoundaryEvidence, imageCommandEvidence } = observations;
-const options = parseArgs(process.argv.slice(2), inventory);
+const options = parseArgs(process.argv.slice(2), inventory, catalogPeers);
 const observeRuntime = options.runtimeVersions ? (await import("./runtime-version.mjs")).observeRuntime : undefined;
 const group = options.group === undefined ? null : groupDescriptor(options.group);
-const effectiveLeanApps = contract.recordedLeanApps({ group });
+const effectiveLeanApps = contract.recordedLeanApps({ group, options });
 const plan = timingPlan(options, sources, targets);
 const loadLayout = process.env.CATALOG_LOAD_LAYOUT;
 if (loadLayout !== undefined) assert.equal(options.group, "catalog-page", "generator qualification requires the catalog-page group");
@@ -417,7 +416,7 @@ try {
   if (group) summary.targetFailures = [];
   writeFileSync(join(folder, "fixture.json"), fixture);
   for (const app of options.apps) {
-    const entry = summary.apps[app] = { label: inventory[app].label, image: `cb-catalog-${app}`, checks: {}, runs: {}, phases: {} };
+    const entry = summary.apps[app] = { label: (inventory[app] ?? catalogPeers[app]).label, image: `cb-catalog-${app}`, checks: {}, runs: {}, phases: {} };
     if (observeRuntime) entry.runtimeObservation = { status: "unavailable", reason: "fixture-parity-not-complete" };
     try {
       if (options.build) {

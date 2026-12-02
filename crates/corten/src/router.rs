@@ -52,6 +52,10 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         false
     }
 
+    fn discards_bare_request(&self) -> bool {
+        false
+    }
+
     /// Under `corten dev`, this route with each [`Keeping`] in it the copy that says what a
     /// release build does with its answer ([`Telling`]); `None` for one with none.
     fn telling(&self) -> Option<Route> {
@@ -77,6 +81,10 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
 
     fn action_patches(&self) -> bool {
         H::ACTION_PATCHES
+    }
+
+    fn discards_bare_request(&self) -> bool {
+        H::DISCARDS_BARE_REQUEST
     }
 }
 
