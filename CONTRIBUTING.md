@@ -799,25 +799,37 @@ establish a general ranking.
       description. A pull request that declares a plan once this paragraph is on `main` is
       measured and stays so: it does not go from measured to counted.
 
-      **Accepting a correctness cost.** A maintainer may accept the cost of fixing incorrect
-      behavior or a privacy failure confined to an exceptional request path without a dedicated
-      cycle study. Keep `Request path: measured`. Show a regression test that fails on base and
-      passes on head. On base and head, verify the replies and measure equivalent requests:
-      the affected case, its nearest unaffected counterpart, and ordinary requests through
-      the same machinery up to the branch. Say which ordinary paths those controls cover.
-      Report the tool, runs, costs, and what they do not measure. Keep the ordinary-path
-      instruction, allocation and idle-memory budgets above; a missing relevant measurement
-      is not a pass. Keep all readings, including any miss.
-      An independent reviewer checks the fix, its scope and the evidence. Before merge, record
-      the maintainer's decision on the PR for the exact head: what cost is accepted, on which
-      path, why it is necessary, and what remains unmeasured. Without that decision the usual
-      measured rules apply. This is not a pass against a cycle margin or evidence of a speedup.
+      <a id="accepting-a-correctness-cost"></a>**Accepting a correctness cost.** Correctness,
+      security, privacy and reliability come before performance. Under item 2, a necessary fix
+      can merge or ship when it misses a performance target or cannot establish a pass. This
+      applies to ordinary as well as exceptional paths. Use the smallest fix that preserves
+      the guarantee; this policy does not cover features, performance-only changes, or unrelated
+      regressions.
 
-      Do not use this exception for a shared hot-path change, a change to synchronization,
-      scheduling, I/O, data layout, allocator, toolchain or build profile, a material ordinary-path
-      regression, or a performance claim. Reading an existing request-local flag on the
-      exceptional path is not a change to synchronization if its writers, ordering and
-      coordination are unchanged. Required checks, release evidence and the trend are unchanged.
+      Show a regression test that fails on base and passes on head. Verify behavior on both
+      builds and compare equivalent workloads before and after: the affected case, its nearest
+      unaffected counterpart, and ordinary paths through any shared code. Name the paths those
+      controls cover. Report the tools, runs, costs, misses and what the evidence cannot show.
+      Keep `Request path: measured` for a request-path change using this policy. An instruction
+      count can show an instruction cost; it cannot pass a cycle margin or establish a speedup.
+
+      An independent reviewer checks the fix, its scope and the evidence. Before merge, the
+      maintainer authorized to make the merge decision may accept a bounded, non-material cost
+      without separate approval or a dedicated cycle study. Document the decision on the PR for
+      the exact reviewed head: what cost is accepted, on which paths, why the fix needs it, and
+      what remains unknown. If the available evidence cannot bound the likely user impact, or
+      the regression is material on any affected path, obtain explicit project maintainer
+      approval for that tradeoff before proceeding. How often users take the path informs the
+      decision but does not remove that approval. Record what further evidence is needed or
+      why the risk of waiting warrants shipping first. Missing or inconclusive evidence is not
+      a pass.
+
+      In the decision, link a follow-up for each accepted regression or unresolved performance
+      target. In the issue, name the affected workload, the measurements or uncertainty, and
+      what to measure to verify recovery without backing out the fix. Do not change the reported
+      benchmark verdict. Required checks, independent review, release safeguards and the trend
+      still apply. For an embargoed fix, record the decision, evidence and follow-up privately
+      as described in [Urgent patches](RELEASING.md#urgent-patches).
 
       **Trend.** `main` is to be read across placements against the last release, weekly and
       before each release, so that costs that each passed do not add up unseen
@@ -1357,8 +1369,9 @@ that starts from the diff and these documents rather than from the author's reas
 reviewer reads the change as an adversary and looks for the way it breaks a value; where values
 conflict, the order in the README decides. What to look for:
 
-- Correctness and reliability: an input, failure, cancellation, retry or concurrent request it
-   gets wrong; a behavior with no test, or a test that would still pass if the behavior broke.
+- Correctness, security, privacy and reliability: an input, failure, cancellation, retry or
+   concurrent request it gets wrong; a security boundary or private data it exposes; a behavior
+   with no test, or a test that would still pass if the behavior broke.
 - Performance at the user's end: a cost added to every request, render or page (instructions,
    allocation, bytes shipped, a round trip) with no before-and-after number, or a number taken
    with a measurement that cannot see the change. When performance is the reason for harder-to-read

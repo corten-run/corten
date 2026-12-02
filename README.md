@@ -390,7 +390,10 @@ that serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 
 When two values conflict, this order decides:
 
-1. Correctness and reliability. Following a standard where one fits is part of being correct:
+1. Correctness, security, privacy and reliability. We don't keep incorrect or unsafe behavior
+   to meet a performance target. We measure what the fix costs and track any remaining regression
+   under the [performance tradeoff policy](CONTRIBUTING.md#accepting-a-correctness-cost).
+   Following a standard where one fits is part of being correct:
    a header or format of Corten's own in its place needs a recorded reason
    ([design rule 10](docs/design.md#rule-standard-formats)), and typing wraps a standard rather than replacing it.
 2. Performance at the user's end.
