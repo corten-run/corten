@@ -782,11 +782,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     fn lend(&mut self) {
         if self.out.capacity() == 0 {
             let spare = SPARE_OUT.take();
-            self.out.0 = if spare.capacity() == 0 {
-                Vec::with_capacity(OUT_FIRST)
-            } else {
-                spare
-            };
+            self.out.0 = if spare.capacity() == 0 { Vec::with_capacity(OUT_FIRST) } else { spare };
         }
     }
 
