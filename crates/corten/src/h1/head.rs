@@ -230,7 +230,6 @@ fn keeps(name: &[u8], value: &[u8]) -> bool {
 /// front end writes all. That spares `http` lowering each byte and, for the names it has no
 /// constant for, an allocation of their own; every other name and spelling is `http`'s to read,
 /// and to refuse (`docs/design.md#choice-own-http1` names who sends each spelling).
-#[inline(never)]
 fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
     let taken = match name {
         b"host" | b"Host" => header::HOST,
