@@ -229,6 +229,34 @@ jobs:
             echo '::error::Expected exactly one passing HTTP/1.1 differential gate test and its stream report.'
             exit 1
           fi
+      # Reuse the optimized library harness above. Only this test's output is uncaptured.
+      - name: Report staged request future sizes
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          log="$RUNNER_TEMP/staged-future-sizes.log"
+          cargo test --locked --release --workspace --all-features --lib -- \
+            router::tests::staged_page_future_sizes --exact --nocapture --format terse --color never 2>&1 | tee "$log"
+          mapfile -t sizes < <(grep -Ex 'stage future: [1-9][0-9]* bytes; handler future: [1-9][0-9]* bytes; request: [1-9][0-9]* bytes' "$log")
+          if [ "$(grep -cE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log")" != 1 ] ||
+             [ "${#sizes[@]}" != 1 ]; then
+            echo '::error::Expected exactly one passing staged future layout test and its size report.'
+            exit 1
+          fi
+          commit=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          compiler=$(rustc --version --verbose)
+          {
+            printf '### Staged request future sizes\n\n'
+            printf '%s\n\n' "${sizes[0]}"
+            printf 'Checked commit: `%s` (tree `%s`)\n\n' "$commit" "$tree"
+            if [ -n "$PR_HEAD" ]; then
+              printf 'PR head: `%s` (the sizes are from the checked tree above)\n\n' "$PR_HEAD"
+            fi
+            printf 'Build: `--locked --release --workspace --all-features --lib`\n\n'
+            printf '```text\n%s\n```\n' "$compiler"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   msrv:
     needs: main-tip
