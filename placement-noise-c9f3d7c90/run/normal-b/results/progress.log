@@ -1,0 +1,36 @@
+== run 4ffbdcf0-a62f-4ab2-8cfb-b3ee5a4b6d50: pilot get, plan c52329222c1f374aef65f363bb4a58d4480515f63d87c67a1417cb94f220e12a; verify start 14:02:23
+verify: 60 placements answer as their unpadded binary
+== turns start 14:03:48; 30 placements to run
+1 pilot-get p002 ok 14:05:05
+2 pilot-get p010 ok 14:06:23
+3 pilot-get p022 ok 14:07:40
+4 pilot-get p013 ok 14:08:57
+5 pilot-get p018 ok 14:10:14
+6 pilot-get p005 ok 14:11:31
+7 pilot-get p014 ok 14:12:49
+8 pilot-get p024 ok 14:14:06
+9 pilot-get p019 ok 14:15:23
+10 pilot-get p026 ok 14:16:40
+11 pilot-get p006 ok 14:17:57
+12 pilot-get p009 ok 14:19:14
+13 pilot-get p007 ok 14:20:32
+14 pilot-get p030 ok 14:21:49
+15 pilot-get p016 ok 14:23:06
+16 pilot-get p001 ok 14:24:23
+17 pilot-get p023 ok 14:25:40
+18 pilot-get p003 ok 14:26:57
+19 pilot-get p029 ok 14:28:15
+20 pilot-get p004 ok 14:29:32
+21 pilot-get p027 ok 14:30:50
+22 pilot-get p012 ok 14:32:07
+23 pilot-get p028 ok 14:33:24
+24 pilot-get p025 ok 14:34:41
+25 pilot-get p011 ok 14:35:59
+26 pilot-get p020 ok 14:37:16
+27 pilot-get p015 ok 14:38:33
+28 pilot-get p008 ok 14:39:50
+29 pilot-get p021 ok 14:41:08
+30 pilot-get p017 ok 14:42:25
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

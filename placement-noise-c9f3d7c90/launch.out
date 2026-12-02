@@ -1,0 +1,15 @@
+NOISE-START 2026-12-01T06:15:42Z status /root/cycles-switches/noise/attempt.pSOg0E/status
+ORDER 2026113004 normal-a fast-a fast-b normal-b
+BUDGET normal-a elapsed=1 estimated-remaining=7120 limit=7200
+BLOCK-START normal-a 2026-12-01T06:15:43Z
+BUDGET normal-a elapsed=82 estimated-remaining=7035 limit=7200
+TURNS-START normal-a 2026-12-01T06:17:04Z
+BLOCK-END normal-a 2563 2026-12-01T06:58:26Z
+BUDGET fast-a elapsed=2564 estimated-remaining=4530 limit=7200
+BLOCK-START fast-a 2026-12-01T06:58:26Z
+BUDGET fast-a elapsed=2644 estimated-remaining=4445 limit=7200
+TURNS-START fast-a 2026-12-01T06:59:46Z
+BLOCK-END fast-a 1205 2026-12-01T07:18:31Z
+BUDGET fast-b elapsed=3769 estimated-remaining=3560 limit=7200
+NOISE-ENDED 1 2026-12-01T07:18:31Z budget: fast-b not started at this stage; no blocks retried
+ALL-ENDED

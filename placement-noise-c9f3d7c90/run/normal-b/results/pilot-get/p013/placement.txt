@@ -1,0 +1,8 @@
+comparison pilot-get placement 13 workload get
+A base-p26176 33ab64cef459c7fc1dace0297d31c00eb6dd36255c7a366bdd9328f949f34fb4
+B base-p38000 3d4e174f437640841faf4d5ecf4965ea4c884ba113076b5aeb86454d7d017b69
+run 4ffbdcf0-a62f-4ab2-8cfb-b3ee5a4b6d50
+plan c52329222c1f374aef65f363bb4a58d4480515f63d87c67a1417cb94f220e12a
+seq 4
+started 2026-12-01T14:07:40Z
+ended 2026-12-01T14:08:57Z

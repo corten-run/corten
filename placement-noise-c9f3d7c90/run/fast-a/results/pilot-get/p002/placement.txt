@@ -1,0 +1,8 @@
+comparison pilot-get placement 2 workload get
+A base-p15120 62b70074f2c7fc86e0f1af9f0b8683d440fed91bae1bd4bbff5ec73955349c6c
+B base-p12160 01d3fb23949c1ee45ac017d5a23b41cd68e32cea88ed435dd74c2e853f444e68
+run 72a95980-a8ad-4b2c-9104-76e3be1aeba8
+plan 504413c8ee1b6099b82cddb5294b92faffef02da40d325dec9b5a57d38676021
+seq 19
+started 2026-12-01T07:08:15Z
+ended 2026-12-01T07:08:38Z

@@ -1,0 +1,16 @@
+2026-12-01T08:22:49Z waiting for rerun launcher 1404972
+2026-12-01T13:42:50Z rerun launcher exited; rerun status: ALL-ENDED 2026-12-01T13:42:32Z
+NOISE-CONTINUE 2026-12-01T13:42:51Z fast-b normal-b; first launch stopped by its budget guard after fast-a
+BUDGET fast-b elapsed=0 estimated-remaining=3800 limit=4200
+BLOCK-START fast-b 2026-12-01T13:42:51Z
+BUDGET fast-b elapsed=80 estimated-remaining=3715 limit=4200
+TURNS-START fast-b 2026-12-01T13:44:11Z
+BLOCK-END fast-b 1088 2026-12-01T14:00:59Z
+BUDGET normal-b elapsed=1089 estimated-remaining=2590 limit=4200
+BLOCK-START normal-b 2026-12-01T14:01:00Z
+BUDGET normal-b elapsed=1171 estimated-remaining=2505 limit=4200
+TURNS-START normal-b 2026-12-01T14:02:22Z
+BLOCK-END normal-b 2591 2026-12-01T14:44:11Z
+NOISE-ENDED 0 2026-12-01T14:44:11Z complete
+ALL-ENDED
+2026-12-01T14:44:11Z continuation exited 0

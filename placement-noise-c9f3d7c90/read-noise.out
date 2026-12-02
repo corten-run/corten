@@ -1,0 +1,48 @@
+normal-a: K=30 observations, 30 pad pairs, R=8, turn seconds=3
+  measured median of medians -0.054%; SD 1.377%, estimated bootstrap 95% [1.030%, 1.654%]; within-placement pair spread 2.877%
+  measured mean cycles shares kernel/user: A 68.292%/31.708%, B 68.234%/31.766%; within-pair variance assigned user/kernel 60.770%/39.230% (cross term 39.833%, split equally)
+  measured placement-median SD user 2.988%; kernel 0.871%; user instructions 0.002%
+  measured mean host-seconds/placement: 77.13 placement records; 85.43 including block overhead
+  estimated spread per host-hour (turn-only SD/sqrt(placements/hour)): 0.201%, estimated bootstrap 95% [0.151%, 0.242%]
+  estimated spread per host-hour (overhead included): 0.212%, estimated bootstrap 95% [0.159%, 0.255%]
+  kit: - eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 -1.1e-1, p 0.660; Spearman's correlation with run order rho -1.6e-3, p 0.994; zero inside -0.65% to +0.55%, the 11th to the 20th sorted median: yes)
+fast-a: K=30 observations, 30 pad pairs, R=4, turn seconds=1
+  measured median of medians 0.314%; SD 2.146%, estimated bootstrap 95% [1.409%, 2.773%]; within-placement pair spread 4.717%
+  measured mean cycles shares kernel/user: A 68.059%/31.941%, B 67.970%/32.030%; within-pair variance assigned user/kernel 56.961%/43.039% (cross term 44.041%, split equally)
+  measured placement-median SD user 3.808%; kernel 1.554%; user instructions 0.004%
+  measured mean host-seconds/placement: 23.47 placement records; 40.17 including block overhead
+  estimated spread per host-hour (turn-only SD/sqrt(placements/hour)): 0.173%, estimated bootstrap 95% [0.114%, 0.224%]
+  estimated spread per host-hour (overhead included): 0.227%, estimated bootstrap 95% [0.149%, 0.293%]
+  kit: - eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 0.013, p 0.784; Spearman's correlation with run order rho -2.9e-1, p 0.130; zero inside -0.28% to +0.77%, the 11th to the 20th sorted median: yes)
+fast-b: K=30 observations, 30 pad pairs, R=4, turn seconds=1
+  measured median of medians -0.048%; SD 1.965%, estimated bootstrap 95% [1.335%, 2.531%]; within-placement pair spread 4.752%
+  measured mean cycles shares kernel/user: A 68.180%/31.820%, B 68.053%/31.947%; within-pair variance assigned user/kernel 61.653%/38.347% (cross term 41.755%, split equally)
+  measured placement-median SD user 3.607%; kernel 1.410%; user instructions 0.004%
+  measured mean host-seconds/placement: 23.40 placement records; 36.27 including block overhead
+  estimated spread per host-hour (turn-only SD/sqrt(placements/hour)): 0.158%, estimated bootstrap 95% [0.108%, 0.204%]
+  estimated spread per host-hour (overhead included): 0.197%, estimated bootstrap 95% [0.134%, 0.254%]
+  kit: - eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 0.009, p 0.800; Spearman's correlation with run order rho 0.055, p 0.768; zero inside -0.72% to +0.71%, the 11th to the 20th sorted median: yes)
+normal-b: K=30 observations, 30 pad pairs, R=8, turn seconds=3
+  measured median of medians 0.133%; SD 1.384%, estimated bootstrap 95% [1.020%, 1.664%]; within-placement pair spread 6.905%
+  measured mean cycles shares kernel/user: A 68.218%/31.782%, B 68.237%/31.763%; within-pair variance assigned user/kernel 62.035%/37.965% (cross term 45.757%, split equally)
+  measured placement-median SD user 2.665%; kernel 0.860%; user instructions 0.001%
+  measured mean host-seconds/placement: 77.23 placement records; 86.37 including block overhead
+  estimated spread per host-hour (turn-only SD/sqrt(placements/hour)): 0.203%, estimated bootstrap 95% [0.149%, 0.244%]
+  estimated spread per host-hour (overhead included): 0.214%, estimated bootstrap 95% [0.158%, 0.258%]
+  kit: - eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 -1.7e-1, p 0.428; Spearman's correlation with run order rho 0.067, p 0.728; zero inside -0.73% to +0.42%, the 11th to the 20th sorted median: yes)
+normal: K=60 observations, 30 pad pairs, R=8, turn seconds=3
+  measured median of medians 0.031%; SD 1.375%, estimated bootstrap 95% [1.093%, 1.584%]; within-placement pair spread 5.289%
+  measured mean cycles shares kernel/user: A 68.255%/31.745%, B 68.236%/31.764%; within-pair variance assigned user/kernel 61.833%/38.167% (cross term 44.809%, split equally)
+  measured placement-median SD user 2.809%; kernel 0.876%; user instructions 0.002%
+  measured mean host-seconds/placement: 77.18 placement records; 85.90 including block overhead
+  estimated spread per host-hour (turn-only SD/sqrt(placements/hour)): 0.201%, estimated bootstrap 95% [0.160%, 0.232%]
+  estimated spread per host-hour (overhead included): 0.212%, estimated bootstrap 95% [0.169%, 0.245%]
+fast: K=60 observations, 30 pad pairs, R=4, turn seconds=1
+  measured median of medians 0.143%; SD 2.041%, estimated bootstrap 95% [1.567%, 2.469%]; within-placement pair spread 4.734%
+  measured mean cycles shares kernel/user: A 68.119%/31.881%, B 68.011%/31.989%; within-pair variance assigned user/kernel 59.265%/40.735% (cross term 42.918%, split equally)
+  measured placement-median SD user 3.682%; kernel 1.471%; user instructions 0.004%
+  measured mean host-seconds/placement: 23.43 placement records; 38.22 including block overhead
+  estimated spread per host-hour (turn-only SD/sqrt(placements/hour)): 0.165%, estimated bootstrap 95% [0.126%, 0.199%]
+  estimated spread per host-hour (overhead included): 0.210%, estimated bootstrap 95% [0.161%, 0.254%]
+fast/normal: measured raw SD ratio 1.48, estimated bootstrap 95% [1.15, 1.91]; estimated equal-host-hour ratio 0.99, 95% [0.77, 1.27] (fixed observed costs)
+same-R diagnostic (fast vs first four of normal, not a separately timed shape): measured SD ratio 0.57, estimated bootstrap 95% [0.33, 1.29]

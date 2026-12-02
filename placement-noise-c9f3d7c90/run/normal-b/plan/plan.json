@@ -1,0 +1,27 @@
+{
+  "plan": 1,
+  "name": "noise-normal-b",
+  "base": "c9f3d7c90e9d97751eb13f56a6bc09785ce618c2",
+  "head": "c9f3d7c90e9d97751eb13f56a6bc09785ce618c2",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.0",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release --features own-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:524288 PROBE_ALLOCATOR=jemalloc PROBE_OWN_HTTP1=1 $BIN $PORT api"
+  },
+  "host": { "cpuModel": "Xeon(R) Platinum 8168", "cpus": { "server": 2, "load": [4, 5], "driver": 7 } },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 8,
+  "placementSeconds": 120,
+  "pilot": { "K": 30, "why": "Noise experiment only: two time-balanced blocks per shape, sharing 30 pad pairs, to distinguish large SD changes on a two-hour host budget. Does not size a gated run." },
+  "workloads": [{
+    "name": "get",
+    "declared": "Switch-on staged GET, ordinary turn shape, second block. Base against base only; no threshold reading.",
+    "request": { "path": "/baseline11?a=1&b=2", "batch": 1, "headers": [] },
+    "status": 200, "mask": [], "K": "pilot", "seed": 2026113005,
+    "reads": ["margin"], "reduction": null, "recordsSpread": false
+  }]
+}
