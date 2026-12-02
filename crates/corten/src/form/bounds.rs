@@ -601,7 +601,19 @@ macro_rules! float {
                 // unit, so rounding an on-grid value to that unit recovers its grid point.
                 let may_lose_digit = <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS
                     && places <= NATIVE_DECIMAL_PLACES
-                    && (self as f64).abs() * (10_u64.pow(places as u32) as f64) >= 8_388_608.0;
+                    && {
+                        let scaled = (self as f64) * (10_u64.pow(places as u32) as f64);
+                        scaled.abs() >= 8_388_608.0
+                            && !(min == 0.0 && self < max
+                                // For up to twelve places, the 24-bit significand times 5^p
+                                // is exact in f64. An integer scaled value needs no rounding.
+                                && places <= 12 && (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&scaled)
+                                && scaled.fract() == 0.0
+                                && Decimal::from_display(&out[start..step_end]).is_some_and(|gap| {
+                                    // With a spare digit, the drawn step is also the handler's step.
+                                    (1..100_000).contains(&gap.digits) && (scaled as i64) % (gap.digits as i64) == 0
+                                }))
+                    };
                 if (may_lose_digit || min != step && min.fract() != 0.0 && !min_uses_step_places())
                     && min <= self && self <= max && step > 0.0
                 {
@@ -1146,6 +1158,29 @@ mod tests {
         assert!(!bounds.holds(off_grid));
         bounds.input_value(&Entry::from(off_grid)).write_attr(" value", &mut out);
         assert_eq!(out, r#" value="335545.03""#);
+    }
+
+    #[test]
+    fn a_large_exact_f32_spelling_stays_only_if_it_is_on_grid() {
+        for (step, value, expected) in
+            [(0.05, 335_545.0_f32, "335545.00"), (0.05, 335_545.0_f32 + 0.25, "335545.25"), (0.03, 335_545.0_f32, "335544.99")]
+        {
+            let bounds = Bounds::new(0.0f32, 1_000_000.0).step(step);
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, format!(r#" value="{expected}""#));
+            assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
+        }
+    }
+
+    #[test]
+    fn a_large_exact_f32_prefill_respects_the_drawn_maximum() {
+        let max = 1_000_000.0_f32 + 0.0625;
+        let bounds = Bounds::new(0.0, max).step(0.0001);
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(max)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1000000.0600""#);
+        assert_eq!(bounds.read(&Entry::typed("1000000.0600")).unwrap().to_bits(), max.to_bits());
     }
 
     #[test]
