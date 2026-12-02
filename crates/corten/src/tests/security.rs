@@ -225,6 +225,11 @@ async fn http_does_not_allow(own: bool) {
         b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost/path\r\n\r\n",
         b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nHost: example.com:443\r\n\r\n",
         b"CONNECT localhost:abc HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        // And to a port, which a tunnel's target must have, of no more than 65535.
+        b"CONNECT localhost: HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"CONNECT localhost HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"CONNECT localhost:65536 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"CONNECT [::1] HTTP/1.1\r\nHost: localhost\r\n\r\n",
     ];
     let mut wire = Wire::to(addr).await;
     for request in refused {
@@ -300,6 +305,8 @@ async fn http_does_not_allow(own: bool) {
         // A tunnel is not made, whatever host it names, nor is its `Host` held to the app's names.
         (b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT 127.0.0.1:8080 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 501, "Not implemented."),
+        (b"CONNECT [::1]:65535 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
+        (b"CONNECT localhost:0 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
         // A `CONNECT` to a path is a request as any other: no route in the app takes the method,
         // so it is the router's `501`.
         (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, ""),

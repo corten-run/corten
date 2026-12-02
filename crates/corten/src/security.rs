@@ -2105,17 +2105,23 @@ enum Refused {
     Host,
     /// A target whose own host is not one.
     TargetHost,
+    /// A tunnel's target with no port, or one past 65535.
+    TunnelPort,
 }
 
 impl Refused {
     /// How many reasons there are, counted from the last. A reason added is named here, or this
     /// does not compile, so the one who adds it sees that the last is the one counted from.
     const COUNT: usize = {
-        let last = Refused::TargetHost;
+        let last = Refused::TunnelPort;
         match last {
-            Refused::Lines | Refused::Star | Refused::Unencoded | Refused::Unnamed | Refused::Host | Refused::TargetHost => {
-                last as usize + 1
-            }
+            Refused::Lines
+            | Refused::Star
+            | Refused::Unencoded
+            | Refused::Unnamed
+            | Refused::Host
+            | Refused::TargetHost
+            | Refused::TunnelPort => last as usize + 1,
         }
     };
 
@@ -2136,7 +2142,10 @@ impl Refused {
             _ if !target.is_ascii() => Refused::Unencoded,
             (None, _) if req.extensions().get::<Unnamed>().is_some() => Refused::Unnamed,
             (Some(host), _) if named(host.as_bytes(), None) == Asked::Malformed => Refused::Host,
-            _ => Refused::TargetHost,
+            _ => match req.uri().authority() {
+                Some(target) if named(target.as_str().as_bytes(), None) == Asked::Here => Refused::TunnelPort,
+                _ => Refused::TargetHost,
+            },
         }
     }
 
@@ -2175,6 +2184,10 @@ impl Refused {
             Refused::TargetHost => {
                 let host = req.uri().authority().map(|target| names(target.as_str().as_bytes())).unwrap_or_default();
                 format!("its request-target's host is not a host and maybe a port alone{host}")
+            }
+            Refused::TunnelPort => {
+                let host = req.uri().authority().map(|target| names(target.as_str().as_bytes())).unwrap_or_default();
+                format!("it asks for a tunnel with no port, or one past 65535{host}")
             }
         };
         // A method is a token, which needs no quotes: only one too long for a line is cut.
@@ -2257,8 +2270,9 @@ fn unnamed(req: &Request) -> Asked {
 /// 3.2 says of `Host`. The rest of the target is held to what an origin-form one is held to
 /// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel, which Corten does not
 /// make: once its `Host` and its target's host and port are each one (a `400` where either is
-/// not, as 3.2 has it of every request), it is answered so ([`Asked::Tunnel`]), whichever host it
-/// names, since no route can take it.
+/// not, as 3.2 has it of every request), and its target has a port ([`tunnel_port`]; a `400`
+/// where it has none, as 9110 9.3.6 has it), it is answered so ([`Asked::Tunnel`]), whichever
+/// host it names, since no route can take it.
 #[cold]
 #[inline(never)]
 fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
@@ -2274,12 +2288,22 @@ fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Opti
     };
     match line {
         Asked::Here if tunnel => match named(target.as_bytes(), None) {
-            Asked::Here => Asked::Tunnel,
+            Asked::Here if tunnel_port(target) => Asked::Tunnel,
+            Asked::Here => Asked::Malformed,
             refused => refused,
         },
         Asked::Here => named(target.as_bytes(), hosts),
         refused => refused,
     }
+}
+
+/// Whether a tunnel's target, a host and maybe a port by [`named`], has the port RFC 9110 9.3.6
+/// requires of one (`uri-host ":" port`, where a `Host` may leave it out): digits after its last
+/// colon, outside an IPv6 address's brackets, a number no larger than 65535.
+fn tunnel_port(target: &str) -> bool {
+    target.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty() && !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
+    })
 }
 
 /// What `host` names (a `Host` header, or a target's host: a name or an address, and maybe a
@@ -3403,6 +3427,13 @@ mod tests {
             assert_eq!(asked(policy, "CONNECT", "localhost:443", &["a, b"]), Asked::Malformed);
             assert_eq!(asked(policy, "CONNECT", "localhost:443", &["localhost/path"]), Asked::Malformed);
             assert_eq!(asked(policy, "CONNECT", "localhost:abc", &["localhost"]), Asked::Malformed);
+            // Its port is required, and a number no larger than 65535 (RFC 9110 9.3.6).
+            for target in ["localhost:", "localhost", "localhost:65536", "localhost:99999999999", "[::1]", "[::1]:"] {
+                assert_eq!(asked(policy, "CONNECT", target, &["localhost"]), Asked::Malformed, "{target}");
+            }
+            for target in ["localhost:0", "localhost:65535", "[::1]:443", "127.0.0.1:8080"] {
+                assert_eq!(asked(policy, "CONNECT", target, &["localhost"]), Asked::Tunnel, "{target}");
+            }
             assert_eq!(asked(policy, "CONNECT", "localhost:443", &["localhost", "localhost"]), Asked::Malformed);
             assert_eq!(asked(policy, "CONNECT", "/", &["localhost"]), Asked::Here);
             // The target's host is the one asked for; `Host` is only held to being one.
@@ -3512,6 +3543,11 @@ mod tests {
         let (reason, line) = why("GET", "http://user:hunter2@localhost:3000/items?token=secret", &["localhost"], false);
         assert!(reason == Refused::TargetHost && line.contains("\"/items\" (400)"), "{line}");
         assert!(line.ends_with("(it names \"localhost:3000\")"), "{line}");
+        let (reason, line) = why("CONNECT", "shop.example:", &["shop.example"], false);
+        assert!(
+            reason == Refused::TunnelPort && line.ends_with("no port, or one past 65535 (it names \"shop.example:\")"),
+            "{line}"
+        );
         // A target that names a host is still refused for its `Host` line first, as it is read.
         let (reason, _) = why("GET", "http://localhost/", &["a, b"], false);
         assert_eq!(reason, Refused::Host);

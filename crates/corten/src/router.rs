@@ -900,8 +900,6 @@ struct Dispatch {
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
-    /// `OPTIONS *`: `204`, with the methods some route has as its `Allow` ([`ServerWide`]).
-    server_wide: Route,
 }
 
 /// A path's handlers, ready to answer.
@@ -974,8 +972,7 @@ impl Router {
         let not_allowed: Route = Arc::new(Status(StatusCode::METHOD_NOT_ALLOWED));
         let not_implemented: Route = Arc::new(Unimplemented);
         let known = Known::of(routes.iter());
-        let server_wide: Route = Arc::new(ServerWide(known.allow()));
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_allowed, not_implemented, known, server_wide };
+        let dispatch = Dispatch { paths, routes, stages, not_found, not_allowed, not_implemented, known };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
 
@@ -1048,7 +1045,7 @@ impl Dispatch {
     fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let mut fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
-        let (route, allow, stages, matched) = match self.paths.at(path) {
+        let routed = match self.paths.at(path) {
             Ok(found) => {
                 let entry = &self.routes[*found.value];
                 let matched = MatchedPath::new(&entry.path, req.uri(), &found.params);
@@ -1058,14 +1055,15 @@ impl Dispatch {
                     Some(written) if !crate::route::routes_path(written, path) => (&self.not_found, None),
                     _ => entry.pick(req.method(), self),
                 };
-                (route, allow, entry.stages.as_ref(), Some(matched))
+                Some((route, allow, entry.stages.as_ref(), matched))
             }
-            Err(_) => (self.unrouted(&req), None, self.stages.as_ref(), None),
+            Err(_) => None,
+        };
+        let Some((route, allow, stages, matched)) = routed else {
+            return self.unrouted(req, fix);
         };
         fix.allow = allow.cloned();
-        if let Some(matched) = matched {
-            req.extensions_mut().insert(matched);
-        }
+        req.extensions_mut().insert(matched);
         let answering = match stages {
             Some(stages) => stages.clone().run(req, route),
             None => route.call(req),
@@ -1077,14 +1075,23 @@ impl Dispatch {
     /// server itself supports (RFC 9110 9.3.7) and is answered `204` with the methods some route
     /// has a handler for as its `Allow` ([`Known`], [`ServerWide`]). Not a `405`: no method is
     /// allowed at `*`, so its `Allow` would be empty and say that `OPTIONS` is not allowed either.
-    /// The host check has refused `*` with any other method (`crate::security`).
+    /// The host check has refused `*` with any other method (`crate::security`). The `204` is made
+    /// here, for the request that asks, so the router holds nothing more for it.
     #[cold]
-    fn unrouted(&self, req: &Request) -> &Route {
-        if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
-            &self.server_wide
+    #[inline(never)]
+    fn unrouted(&self, req: Request, fix: Fix) -> RouterFuture {
+        let star;
+        let route = if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
+            star = Arc::new(ServerWide(self.known.allow())) as Route;
+            &star
         } else {
             &self.not_found
-        }
+        };
+        let answering = match &self.stages {
+            Some(stages) => stages.clone().run(req, route),
+            None => route.call(req),
+        };
+        RouterFuture { answering, fix: Some(fix) }
     }
 
     /// The answer to a method the route has no handler for: its `405`, with its `Allow`, when some
