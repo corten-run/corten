@@ -4,18 +4,17 @@ import { createHash, randomBytes } from "node:crypto";
 import { quote } from "./cloud-transport.mjs";
 import controlSessionSource from "./isolated/control-session-source.mjs";
 
-export const guardianSource = controlSessionSource(true);
+export const guardianSource = controlSessionSource(true, true);
 export const guardianBootstrap = "import sys;length=int(sys.argv[1]);assert 0<length<=8388608;source=sys.stdin.buffer.read(length);assert len(source)==length;sys.argv=['corten-control','guard-stdin',sys.argv[2],source.hex()];exec(compile(source,'<corten-control>','exec'))";
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 export const guardianSha256 = hash(guardianSource);
 // Historical proof replay selects only these fixed, shipped sources, never bytes from a receipt.
-const previousGuardianSource = controlSessionSource(false);
-const previousGuardianSha256 = hash(previousGuardianSource);
-export const knownGuardianSource = (sha256) => sha256 === previousGuardianSha256 || sha256 === guardianSha256;
+const guardianSources = new Map([controlSessionSource(false), controlSessionSource(true), guardianSource]
+  .map((source) => [hash(source), source]));
+export const knownGuardianSource = (sha256) => guardianSources.has(sha256);
 export function savedGuardianSource(sha256) {
   assert.ok(knownGuardianSource(sha256), "unknown saved control source");
-  if (sha256 === previousGuardianSha256) return previousGuardianSource;
-  return guardianSource;
+  return guardianSources.get(sha256);
 }
 // A successful bootstrap seal acknowledges this complete, ordered invocation list,
 // including the final SSH no-op. A successful unrelated SSH command is not a seal.

@@ -347,6 +347,12 @@ node --test bench/catalog/check.test.mjs
 node bench/catalog/run.mjs c1 --build --check-only
 ```
 
+To check only Proa, run `node bench/catalog/run.mjs c2 --apps proa --build --check-only`.
+It uses the same fixture and API checks, including all JSON records and Chromium profiles.
+Proa source-only changes select this job rather than unrelated Catalog adapters or JSON-only jobs.
+Shared changes still select the full hosted matrix. The standalone twenty-app default and the
+official `--group catalog-page` membership are unchanged.
+
 For a standalone parity run, add `--runtime-versions` to `--check-only` to record app runtime
 observations in each app's `runtimeObservation` in `summary.json`. After fixture parity succeeds,
 the runner launches one version command in a new container, without networking, checkout mounts
@@ -359,9 +365,10 @@ failed parity, probe failure, or unknown output records a reason rather than sub
 or a declared version. Output over 4 KiB is refused before parsing; no raw probe output is
 saved. Laravel reports PHP and FrankenPHP from the FrankenPHP binary, not PHP CLI. The .NET values
 are installed shared runtimes, not evidence of which version the host resolved. Phoenix reports
-Elixir, OTP major and ERTS, not OTP patch. Build-toolchain versions for native apps need separate
-evidence. The flag is not available on grouped or timed runs; these observations do not qualify
-a result.
+Elixir, OTP major and ERTS from the release and, when the file is present, the OTP patch used to
+build the release as `otpBuild`. Older Phoenix images without that file report no OTP patch.
+See [build-toolchain evidence](../workloads/deployments.md#build-toolchain-evidence-in-native-images).
+The flag is not available on grouped or timed runs; these observations do not qualify a result.
 
 Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
 host for CI parity and diagnostics, not the host measured by a catalog round. Its job times

@@ -10,7 +10,8 @@ COPY config config
 RUN mix deps.compile
 COPY lib lib
 COPY client.js ./
-RUN mix compile --warnings-as-errors && mix esbuild.install --if-missing && mix esbuild native_live --minify && mix release
+RUN mix compile --warnings-as-errors && mix esbuild.install --if-missing && mix esbuild native_live --minify && mix release \
+    && elixir -e 'File.cp!(Path.join([to_string(:code.root_dir()), "releases", System.otp_release(), "OTP_VERSION"]), "_build/prod/rel/native_live/releases/OTP_VERSION")'
 COPY test test
 
 FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -20,5 +21,7 @@ ENV ERL_FLAGS="+S 2:2 +SDcpu 1 +SDio 1" LANG=C.UTF-8 MIX_ENV=prod PHX_SERVER=tru
 WORKDIR /app
 COPY --from=build --chown=app:app /app/_build/prod/rel/native_live ./
 USER app
+RUN --mount=type=bind,from=build,source=/app/_build/prod/rel/native_live/releases/OTP_VERSION,target=/tmp/builder-otp \
+    test -s /tmp/builder-otp && cmp -s /tmp/builder-otp /app/releases/OTP_VERSION
 EXPOSE 8080
 CMD ["/app/bin/native_live", "start"]

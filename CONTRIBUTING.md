@@ -177,7 +177,9 @@ harness, parity or JSON jobs; the scope job still runs. The separate `bench/full
 locks still select their respective adapters.
 Changes to shared benchmark inputs or the workflow, and manual runs, test all 20 parity
 apps and both JSON jobs. Unknown app directories and files directly in `bench/fullstack/apps/`
-also select everything. An `aspnet-aot` change runs the JSON jobs.
+also select everything. An `aspnet-aot` change or an ntex `Cargo.lock` change runs the JSON
+jobs without selecting unrelated Catalog adapters. The JSON harness does not build ntex;
+validate its app separately when changing that lock.
 Run `node --test scripts/benchmark-scope.test.mjs` to check both selectors, including
 the imports of the Catalog parity commands for each app. The test also works when a
 worktree links its root and benchmark installs to their counterparts in another checkout.
@@ -328,6 +330,12 @@ The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/de
 after the release suite, with no path filter. It requires one passing test and its report of
 fixed and 250,000 seeded streams. A pull request that changes either connection reports the seed,
 stream counts and listed-difference totals from its candidate's CI log.
+The test pins those totals class by class, exactly, with the refusals a replay held, for each
+feature set: one for a build with `compress` (`--all-features`, as CI builds it) and one for a
+build without it, such as the default features. Behind an unused `Upgrade` hyper drops the part of
+a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
+builds list different totals. Neither moved with the CPUs of the Linux containers they were
+measured in, 2 to 8 ([the account](docs/design.md#choice-own-http1) says which).
 
 Hosted coverage starts when the change adding this step merges. The required `rust` check runs
 the gate on each pull request's candidate merge as of the run and again on tested `main` tips.

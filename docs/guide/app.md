@@ -106,6 +106,7 @@ included: one past it is answered `431 Request Header Fields Too Large` as soon 
 the HTTP server, with no body and none of the app's headers, and the connection closes (a client
 still sending the rest may see it reset instead). With the limit raised above 64 KiB, a URL over
 64 KiB gets 414. A request has at most 100 headers whatever the size.
+<a id="connection-budget"></a>
 `App::max_connections(n)` caps how many connections are open across the listeners (none unless
 set, [design Choice 19](../design.md#choice-head-size)). A switched connection, a WebSocket after
 its `101` or a tunnel after a `2xx` to `CONNECT`, counts until its route drops the socket
@@ -220,6 +221,9 @@ answers are sent, then hyper serves that request and the rest of the connection.
 or relay handler uses the same `Upgrade`, `Switch` and `Stream` on either connection. See
 [WebSockets and relays](#websockets-and-relays) for what the own connection checks before a switch
 and why it does not open `CONNECT` tunnels.
+
+When a connection ends, its thread keeps at most one empty 1 KiB answer buffer for the next
+connection that needs to write. A buffer that grew beyond that size is not kept.
 
 An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the version it is
 marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
@@ -1467,6 +1471,9 @@ the request with `req.into_parts()` and pass `Request::from_parts(parts, body)` 
 as [the auction's bid limit](../../examples/auction-room/src/app.rs) does. The original parts
 carry the request's extensions, including its cancellation signal and any caller lookup already
 made. Copying just the method, URI and headers into a new request does not carry those across.
+When that new request has no extensions, the selected handler is a plain zero-argument handler,
+and the app has no layout reads, Corten can skip preparing a replacement signal. This saves
+work on a rebuilt request; it does not restore the original extensions.
 
 Middleware that belongs to part of the app is given to that part, an area or an API, and runs for
 every request at its prefix, never by a path the middleware compares. A request anywhere else

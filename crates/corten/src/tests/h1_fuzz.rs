@@ -1587,6 +1587,7 @@ struct Found {
     first_unused_upgrade: Option<String>,
     first_connect: Option<String>,
     failures: Vec<String>,
+    trace: Vec<String>,
 }
 
 /// Sends the streams `which` gives to both connections, under each of two limits on a head (the
@@ -1600,6 +1601,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
     let servers = limits.map(|limit| (serve(false, limit), serve(true, limit)));
     let wide_hyper = serve(false, 1 << 20);
     let mut found = Found::default();
+    let trace = std::env::var_os("H1_FUZZ_TRACE").is_some();
     let panics = PANICS.get();
     let fixed = fixed(&bases);
     for index in which {
@@ -1640,6 +1642,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         let limit = limits[index % 2];
         let long_and_malformed = limit_and_grammar((&theirs, hyper_sent), (&ours, own_sent), limit, &wide_hyper).await;
         let verdict = judge(&theirs, &ours, long_and_malformed, both_framings);
+        let mut replayed = false;
         let verdict = match verdict {
             Verdict::Unlisted(_) | Verdict::Laxer(_) => {
                 if let Some(candidate) = switch_difference(&sent, &theirs, &ours) {
@@ -1654,9 +1657,8 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                         None
                     };
                     let replay_outcome = replay.as_ref().map(|replay| &replay.outcome);
-                    if replay_outcome == Some(&ours) {
-                        found.replayed_refusals += 1;
-                    }
+                    let held_whole = replay_outcome == Some(&ours);
+                    found.replayed_refusals += usize::from(held_whole);
                     let long_and_malformed = match &replay {
                         Some(replay) => {
                             limit_and_grammar((&replay.outcome, &replay.submitted), (&ours, own_sent), limit, &wide_hyper).await
@@ -1664,7 +1666,9 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                         None => false,
                     };
                     let listed = candidate.listed(&theirs, replay_outcome, &ours, long_and_malformed);
-                    found.replayed_limits += usize::from(listed == Some(LIMIT_OR_GRAMMAR));
+                    let held_limit = listed == Some(LIMIT_OR_GRAMMAR);
+                    found.replayed_limits += usize::from(held_limit);
+                    replayed = held_whole || held_limit;
                     listed.map_or(verdict, Verdict::Listed)
                 } else {
                     verdict
@@ -1672,6 +1676,29 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             }
             _ => verdict,
         };
+        // Each listed stream, to compare two runs stream by stream: its numbered class,
+        // whether a replay held it, and for a refusal behind an unused Upgrade how much
+        // of own's refusal hyper's cut matches, both with their Date masked as the judge reads them.
+        if let (true, Verdict::Listed(class)) = (trace, &verdict) {
+            let cut = (*class == UNUSED_UPGRADE)
+                .then(|| {
+                    let (own_wire, hyper_wire) = (ours.wire(), theirs.wire());
+                    let (prior, last) = final_head(&own_wire)?;
+                    let cut = refusal_prefix(hyper_wire.strip_prefix(prior)?)?;
+                    Some(format!(" cut={} of={}", cut.len(), last.len()))
+                })
+                .flatten()
+                .unwrap_or_default();
+            // Leave the retired trailer class (2) unused so older traces still compare.
+            let class = match *class {
+                LIMIT_OR_GRAMMAR => 1,
+                BOTH_FRAMINGS => 3,
+                UNUSED_UPGRADE => 4,
+                CONNECT_REFUSED => 5,
+                _ => 0,
+            };
+            found.trace.push(format!("H1 TRACE stream={index} class={class} replayed={replayed}{cut}"));
+        }
         let describe = |what: &str| {
             let sent = String::from_utf8_lossy(&stream.bytes()).into_owned();
             let writes: Vec<usize> = stream.writes.iter().map(Vec::len).collect();
@@ -1766,6 +1793,7 @@ where
         all.first_unused_upgrade = all.first_unused_upgrade.or(found.first_unused_upgrade);
         all.first_connect = all.first_connect.or(found.first_connect);
         all.failures.extend(found.failures);
+        all.trace.extend(found.trace);
     }
     all
 }
@@ -1788,7 +1816,11 @@ fn report(seed: u64, found: &Found) {
         first_unused_upgrade,
         first_connect,
         failures,
+        trace,
     } = found;
+    for line in trace {
+        eprintln!("{line}");
+    }
     let limit_or_grammar = listed - both_framings - unused_upgrades - connects;
     eprintln!(
         "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a length and chunks in {both_framings}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
@@ -1843,11 +1875,16 @@ fn a_head_with_a_length_and_chunks_differs_by_its_class_alone_wherever_it_is_cut
     assert_eq!((found.both_framings, found.listed, found.same), (whole, whole, head), "of {} streams", found.streams);
 }
 
-/// The long gate run by `rust-release`. Locally, `cargo test --release -p corten-run --lib --
-/// tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike --exact --ignored --nocapture`.
-/// `H1_FUZZ_SEED` and `H1_FUZZ_STREAMS` override the seed and number of generated streams;
-/// `H1_FUZZ_ONLY` (comma-separated stream numbers) replays just those streams. The exact
-/// canonical totals are checked only without overrides.
+/// The long gate run by `rust-release`. Locally, `cargo test --release -p corten-run --all-features
+/// --lib -- tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike --exact --ignored
+/// --nocapture`. `H1_FUZZ_SEED` and `H1_FUZZ_STREAMS` override the seed and number of generated
+/// streams; `H1_FUZZ_ONLY` (comma-separated stream numbers) replays just those streams. The exact
+/// canonical totals are checked only without overrides, and are pinned for a build with
+/// `compress` and for one without it. `H1_FUZZ_TRACE` prints a line for each listed stream (its
+/// number, its stable class number, whether a replay held it, and for a refusal
+/// behind an unused Upgrade the length of hyper's cut and of own's refusal, each with its Date
+/// masked), to compare two runs stream by stream, and changes nothing else. The lines come in the
+/// order the workers finish, which differs between runs: sort them by `stream=` to compare.
 #[test]
 #[ignore]
 fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
@@ -1876,16 +1913,24 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
     if ["H1_FUZZ_SEED", "H1_FUZZ_STREAMS", "H1_FUZZ_ONLY"].iter().all(|name| std::env::var_os(name).is_none()) {
         const EXPECTED_SEED: u64 = 20_261_124;
         const EXPECTED_GENERATED: usize = 250_000;
-        // Hyper 1.13 retired the trailer class. The four counts retained from `621106262`
-        // are pinned individually; see docs/design.md#choice-own-http1.
-        const EXPECTED_LISTED: [usize; 4] = [229, 58, 327, 116];
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
-        let head_limit = all.listed - all.both_framings - all.unused_upgrades - all.connects;
+        // Behind an unused Upgrade, hyper drops the unflushed part of its refusal. That cut
+        // depends on the preceding replies, whose `vary: accept-encoding` changes with `compress`.
+        // Alike, then listed: head at the limit, length with chunks, a cut behind an unused
+        // Upgrade and a refused CONNECT; then both replay totals. Account:
+        // docs/design.md#choice-own-http1.
+        let (features, expected) = if cfg!(feature = "compress") {
+            ("with `compress` (as `--all-features` builds it, and CI)", (254_444, 730, [229, 58, 327, 116], 34, 1))
+        } else {
+            ("without `compress` (as the default features build it)", (254_481, 693, [229, 58, 290, 116], 41, 1))
+        };
+        let limit_or_grammar = all.listed - all.both_framings - all.unused_upgrades - all.connects;
+        let classes = [limit_or_grammar, all.both_framings, all.unused_upgrades, all.connects];
         assert_eq!(
-            [head_limit, all.both_framings, all.unused_upgrades, all.connects],
-            EXPECTED_LISTED,
-            "the canonical counts for head limits, both framing fields, unused upgrades and refused CONNECTs"
+            (all.same, all.listed, classes, all.replayed_refusals, all.replayed_limits),
+            expected,
+            "the canonical long run's totals for a build {features}: (alike, listed, each listed class, replayed refusals, replayed limit refusals)"
         );
     }
 }

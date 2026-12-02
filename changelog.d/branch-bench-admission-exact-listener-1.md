@@ -1,0 +1,1 @@
+- A monitored benchmark recognizes its own verified SSH listener when drained setup receipts name different listener identities. Unrelated sessions still block timing. [Monitored admission](https://github.com/corten-run/corten/issues/2591).

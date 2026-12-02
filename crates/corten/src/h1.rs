@@ -207,6 +207,9 @@ std::thread_local! {
     pub(crate) static OUT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// How many requests with a body the connections of this thread have read the body of.
     pub(crate) static BODIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many of those bodies were given to the app through a feed, not as one frame that had
+    /// already arrived with the head ([`Conn::request`]).
+    pub(crate) static FEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many bodies their app dropped unfinished the connections of this thread have read
     /// past or given up ([`Conn::pass`]), and how many times a piece that a read of the
     /// connection's had cut was taken for one with what followed.
@@ -446,6 +449,37 @@ impl From<Refusal> for Instead {
     }
 }
 
+std::thread_local! {
+    static SPARE_OUT: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// A connection borrows the thread's spare only when it first needs room for an answer.
+#[derive(Default)]
+struct Out(Vec<u8>);
+
+impl std::ops::Deref for Out {
+    type Target = Vec<u8>;
+
+    fn deref(&self) -> &Vec<u8> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Out {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0
+    }
+}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        if self.capacity() == OUT_FIRST {
+            self.clear();
+            let _ = SPARE_OUT.try_with(|spare| spare.set(std::mem::take(&mut self.0)));
+        }
+    }
+}
+
 /// One connection's buffers and IO.
 struct Conn<I> {
     io: I,
@@ -462,7 +496,7 @@ struct Conn<I> {
     limit: usize,
     /// Answers written and not yet sent; the first `sent` bytes have gone to the IO. Kept from
     /// one answer to the next with the room they made it take, up to [`OUT_KEPT`] (`Conn::rest`).
-    out: Vec<u8>,
+    out: Out,
     sent: usize,
     /// A body piece too large to copy, sent after `out` and followed by `after` (a chunk's end).
     large: Option<Bytes>,
@@ -544,7 +578,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             indices: Vec::new(),
             cached: None,
             limit,
-            out: Vec::new(),
+            out: Out::default(),
             sent: 0,
             large: None,
             after: b"",
@@ -561,6 +595,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
 
     /// Dispatches a complete head in place. Only the handler's future and the facts needed to
     /// write its answer leave here, not another copy of the request's parts.
+    #[inline(never)]
     fn parse<S: tower_service::Service<http::Request<Body>>>(
         &mut self,
         service: &mut S,
@@ -606,11 +641,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             return Err(Instead::Hypers);
         }
         let bytes = self.inbox.take(scanned.len);
+        let mut body = None;
         let Head { parts, keep_alive } =
-            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut self.feed, self.limit, &mut self.switch)?;
+            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body, &mut self.switch)?;
         let asked = Asked { head: parts.method == Method::HEAD, http11: parts.version == Version::HTTP_11, keep_alive };
-        let answering = if self.feed.is_some() {
-            service.call(self.request(parts))
+        let answering = if let Some(said) = body {
+            service.call(self.request(parts, said, bytes.len()))
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
@@ -733,7 +769,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         }
         let sent = self.out.is_empty() && self.large.is_none();
         if sent && self.out.capacity() > OUT_KEPT {
-            self.out = Vec::new();
+            self.out.0 = Vec::new();
         }
         #[cfg(test)]
         if self.inbox.is_empty() && sent {
@@ -746,7 +782,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     #[inline]
     fn lend(&mut self) {
         if self.out.capacity() == 0 {
-            self.out.reserve(OUT_FIRST);
+            let spare = SPARE_OUT.take();
+            self.out.0 = if spare.capacity() == 0 { Vec::with_capacity(OUT_FIRST) } else { spare };
         }
     }
 
@@ -773,29 +810,36 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         Ok(())
     }
 
-    /// The request whose head is `parts`, with the body [`head::build`] began, as the app is
-    /// given it: what hyper's `Incoming` is on its connection, wrapped as that is so that a read
-    /// of it that waits for the client is marked for the deadline
-    /// ([`crate::extract::Arriving`]). What has been read of it already (it came with the head)
-    /// is the app's at once, a piece that needs no read; not for a client that waits to be told
-    /// to send it, which is told when the app asks.
+    /// Gives the app what came with the head at once. A complete fixed-length body needs no feed;
+    /// a switch or a client that expects to be told to send stays on the normal reader. A read
+    /// that waits for the client is marked for the deadline ([`crate::extract::Arriving`]).
     ///
     /// Apart from the path of a request that has no body, which is made where it was before
     /// bodies were read ([`serve`]).
     #[cold]
     #[inline(never)]
-    fn request(&mut self, parts: http::request::Parts) -> http::Request<Body> {
-        let body = match &self.feed {
-            Some(feed) => {
-                let (coming, expects) = feed.coming();
-                if !expects {
-                    self.feed(None);
+    fn request(&mut self, parts: http::request::Parts, said: head::Said, head: usize) -> http::Request<Body> {
+        #[cfg(test)]
+        BODIES.set(BODIES.get() + 1);
+        let (decoder, within) = match said.framing {
+            head::Framing::Length(length) => {
+                if !said.expects && !said.switches && length <= self.inbox.len() as u64 {
+                    return http::Request::from_parts(parts, Body::received(self.inbox.take(length as usize)));
                 }
-                Body::new(crate::extract::Arriving(coming))
+                (body::Decoder::length(length), (head as u64).saturating_add(length) <= READ as u64)
             }
-            None => Body::empty(),
+            head::Framing::Chunked => (body::Decoder::chunked(self.limit), false),
+            head::Framing::None => unreachable!("head frames a body"),
         };
-        http::Request::from_parts(parts, body)
+        #[cfg(test)]
+        FEEDS.set(FEEDS.get() + 1);
+        let feed = Feed::new(decoder, said.expects && parts.version == Version::HTTP_11, within);
+        let (coming, expects) = feed.coming();
+        self.feed = Some(feed);
+        if !expects {
+            self.feed(None);
+        }
+        http::Request::from_parts(parts, Body::new(crate::extract::Arriving(coming)))
     }
 
     /// One read for a body. Apart from the read for a head, and never inlined: a head's read is
@@ -1673,4 +1717,78 @@ where
     #[cfg(test)]
     SERVE.set(SERVE.get().max(std::mem::size_of_val(&serve)));
     serve
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connections_reuse_only_the_starting_answer_buffer() {
+        let connection = || Conn::new(tokio::io::duplex(64).0, 64 * 1024);
+        let mut first = connection();
+        first.lend();
+        first.out.extend_from_slice(b"unsent");
+        let allocation = first.out.as_ptr();
+        drop(first);
+        let spare = SPARE_OUT.take();
+        assert_eq!(spare.as_ptr(), allocation);
+        assert!(spare.is_empty());
+        SPARE_OUT.set(spare);
+
+        let mut next = connection();
+        assert_eq!(next.out.capacity(), 0, "no answer yet");
+        next.lend();
+        assert_eq!(next.out.as_ptr(), allocation);
+        assert_eq!(SPARE_OUT.take().capacity(), 0);
+        next.out.resize(OUT_FIRST + 1, 0);
+        drop(next);
+        assert_eq!(SPARE_OUT.take().capacity(), 0, "a grown buffer is freed");
+    }
+
+    /// Whether [`Conn::request`] gave the body of `sent`, a whole head and what came with it,
+    /// through a feed, and the first frame the app is given of it.
+    async fn fed(sent: &str) -> (bool, Bytes) {
+        let (io, _client) = tokio::io::duplex(64);
+        let mut conn = Conn::new(io, 64 * 1024);
+        conn.inbox = Inbox::holding(sent.as_bytes());
+        let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
+        assert!(!scanned.hypers, "{sent:?}");
+        let bytes = conn.inbox.take(scanned.len);
+        let mut said = None;
+        let made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said, &mut conn.switch).unwrap();
+        let before = FEEDS.get();
+        let request = conn.request(made.parts, said.expect("a body"), bytes.len());
+        let fed = FEEDS.get() > before;
+        let first = if said.is_some_and(|said| said.expects) {
+            Bytes::new()
+        } else {
+            let frame = http_body_util::BodyExt::frame(&mut request.into_body()).await;
+            frame.expect("a frame").unwrap().into_data().unwrap()
+        };
+        (fed, first)
+    }
+
+    /// A fixed-length body that came whole with its head is given as one frame without a feed;
+    /// one a byte short, one whose client waits to be told to send it, and one of a request that
+    /// may switch protocols (`Upgrade`, `CONNECT`) are given through the feed.
+    #[tokio::test]
+    async fn a_body_that_came_whole_with_its_head_needs_no_feed() {
+        const HOST: &str = "host: localhost\r\n";
+        let whole = format!("POST / HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello");
+        assert_eq!(fed(&whole).await, (false, Bytes::from_static(b"hello")), "a whole body");
+        let short = format!("POST / HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhell");
+        assert_eq!(fed(&short).await, (true, Bytes::from_static(b"hell")), "a byte short");
+        let cases = [
+            ("expects", format!("POST / HTTP/1.1\r\n{HOST}content-length: 5\r\nexpect: 100-continue\r\n\r\nhello")),
+            (
+                "upgrade",
+                format!("POST / HTTP/1.1\r\n{HOST}upgrade: echo\r\nconnection: upgrade\r\ncontent-length: 5\r\n\r\nhello"),
+            ),
+            ("connect", format!("CONNECT localhost:443 HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello")),
+        ];
+        for (name, sent) in cases {
+            assert!(fed(&sent).await.0, "{name}: a whole body stays on the feed");
+        }
+    }
 }

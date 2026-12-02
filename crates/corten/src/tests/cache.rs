@@ -2478,6 +2478,44 @@ impl crate::Middleware for Rebuilds {
     }
 }
 
+/// The end of the staged chain still prepares a rebuilt request for a custom extractor.
+/// In particular, the GET's zero-argument handler says nothing about the explicit HEAD.
+#[tokio::test]
+async fn rebuilt_requests_follow_the_selected_handler() {
+    struct RebuiltSignal;
+
+    impl crate::extract::FromRequestParts<()> for RebuiltSignal {
+        type Rejection = StatusCode;
+
+        async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
+            if parts.extensions.get::<crate::Signal>().is_some() || parts.extensions.get::<crate::signal::Detached>().is_none() {
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+            Ok(Self)
+        }
+    }
+
+    let routes = Table::new()
+        .route("/plain", crate::route::get(|| async { "plain" }).0)
+        .route("/extractor", crate::route::get(|_: RebuiltSignal| async { "extractor" }).0)
+        .route(
+            "/explicit",
+            crate::route::get(|| async { "get" }).0.merge(crate::router::head(|_: RebuiltSignal| async { StatusCode::ACCEPTED })),
+        );
+    let router = App::new(Routes::from(routes)).middleware(Rebuilds::Fresh).router();
+
+    for (uri, text) in [("/plain", "plain"), ("/extractor", "extractor"), ("/explicit", "get")] {
+        let (status, _, body) = fetch(&router, "GET", uri, &[]).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}");
+        assert_eq!(body, text, "GET {uri}");
+    }
+    for (uri, status) in [("/plain", StatusCode::OK), ("/extractor", StatusCode::OK), ("/explicit", StatusCode::ACCEPTED)] {
+        let (got, _, body) = fetch(&router, "HEAD", uri, &[]).await;
+        assert_eq!(got, status, "HEAD {uri}");
+        assert!(body.is_empty(), "HEAD {uri}");
+    }
+}
+
 /// Staged middleware that answers `/short` itself with an empty `404`, never running the route.
 struct AnswersShort;
 
