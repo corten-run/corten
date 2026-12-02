@@ -555,7 +555,7 @@ test("an approved sealed replay stays live past the old cutoff and stops at 90 m
   assert.equal(stops, 1);
 });
 
-test("a sealed replay with confirmed absence still stops at 45 minutes", async (t) => {
+test("a sealed replay with confirmed absence has the same 90 minute limit", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   t.mock.method(performance, "now", () => 0);
   let stops = 0, settle;
@@ -563,7 +563,7 @@ test("a sealed replay with confirmed absence still stops at 45 minutes", async (
     result: new Promise((resolve) => { settle = resolve; }), stop: () => stops++,
   }) });
   const outcome = pending.then(() => null, (error) => error.controllerStage);
-  t.mock.timers.tick(45 * 60_000 - 1);
+  t.mock.timers.tick(90 * 60_000 - 1);
   const stopsBeforeCutoff = stops;
   t.mock.timers.tick(1);
   settle({});
