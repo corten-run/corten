@@ -403,6 +403,8 @@ test("only a first direct main push reads the tip, before any heavy work can beg
 
 const longGateName = "Run the full HTTP/1.1 differential gate";
 const longTestName = "tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike";
+const seedsGateName = "Run the HTTP/1.1 differential gate at more seeds";
+const seedsTestName = "tests::h1_fuzz::own_and_hyper_answer_every_stream_alike_at_more_seeds";
 
 function rustWorkflow() {
   return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
@@ -466,6 +468,32 @@ exit "$STATUS"
     const script = rust.steps[0].run.replaceAll("${{ needs.rust-checks.result }}", "success")
       .replaceAll("${{ needs.rust-release.result }}", result);
     assert.equal(run(script, {}).status, result === "success" ? 0 : 1, result);
+  }
+  // The gate at more seeds, behind the long one, requires a report for each of its nine seeds.
+  const seedsIndex = release.steps.findIndex(step => step.name === seedsGateName);
+  assert.equal(seedsIndex, release.steps.indexOf(gate) + 1);
+  const seeds = release.steps[seedsIndex];
+  assert.equal(seeds.if, undefined);
+  assert.equal(seeds["continue-on-error"], undefined);
+  assert.equal(seeds.shell, "bash");
+  for (const word of [seedsTestName, "--exact", "--ignored"]) {
+    assert.ok(seeds.run.split(/\s+/).includes(word), word);
+  }
+  const reports = (/** @type {number} */ count) =>
+    Array.from({ length: count }, (_, at) => `H1 FUZZ seed=${at + 1} streams=7000`).join("\n");
+  for (const [SUMMARY, REPORT, STATUS, want] of /** @type {[string, string, string, number][]} */ ([
+    [pass, reports(9), "0", 0],
+    [pass, reports(8), "0", 1],
+    [pass, reports(10), "0", 1],
+    ["test result: ok. 0 passed; 0 failed; 1 ignored;", reports(9), "0", 1],
+    [`${pass}\n${pass}`, reports(9), "0", 1],
+    [pass, reports(9), "101", 101],
+  ])) {
+    const result = run(seeds.run, {
+      PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY, REPORT, STATUS,
+      H1_FUZZ_ONLY: "0", H1_FUZZ_SEED: "1", H1_FUZZ_STREAMS: "1",
+    });
+    assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
   }
 });
 

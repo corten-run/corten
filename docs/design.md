@@ -12708,8 +12708,9 @@ rules something out.
     the server's writes are taken in parts and wait for the client, one route's handler waits
     before it answers, so requests arrive while one is being answered, and one route's body
     waits a millisecond before its last piece, so the piece is ready as more of what the client
-    sent comes, or its end. Two limits on a head are
-    run, 32 KiB and 700 bytes. Since bodies are read here the gate sends them: of a known
+    sent comes, or its end. Each stream is sent under one of two limits on a head, by its
+    number: 32 KiB for an even one and 700 bytes for an odd one; no stream is sent under both.
+    Since bodies are read here the gate sends them: of a known
     length and chunked, with extensions and trailers, of a few bytes and of a few thousand,
     framed as the grammar has them and in each wrong way the list of those has (the head's
     lines, and 30 chunked bodies that are wrong or odd in one place each), to a handler that
@@ -12791,7 +12792,21 @@ rules something out.
     built with (below), the streams alike, the streams listed, each listed class, the refusals
     a replay held whole and the limit refusals a replay held. The head-limit, cut-refusal and
     CONNECT classes together must be fewer than one stream in 200, and each of the two
-    stricter classes fewer than one in 2,000. A pull
+    stricter classes fewer than one in 2,000. Behind it the job runs the gate at nine more
+    fixed seeds (`own_and_hyper_answer_every_stream_alike_at_more_seeds`: 1, 2, 3, 424242,
+    77777777, 918273645, 555000111, 1234567890123 and 20261202), 7,000 streams made at random
+    at each and not the fixed ones, which are the same at every seed. No stream may fail at any
+    seed, the first bound holds at each, and the two stricter bounds over the nine together:
+    at a seed of this size each stricter class is a few streams, as many as its bound allows
+    give or take a few (at 8,000 a seed, five of the nine had 4 or 5 streams with both
+    framing fields, where the bound allows 3, and the nine together 27 in 72,000, one in
+    2,667). No total is pinned at these seeds. A seed that changes from run to run is not
+    used: a failure it found would land on an unrelated pull request. At 7,000 a seed the nine
+    passed in 3.1 seconds with all features (both framing fields in 21 of the 63,000 streams,
+    a bare LF among trailers in one) and 2.9 without `compress`, where the long run took 9.6
+    and 11.6 seconds in two runs with all features and 10.1 without, each measured in a release
+    build in a container held to four CPUs; the hosted step of the long run took 5 to 9
+    seconds in three runs on `main`. A pull
     request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. Before protocol
     switches, the bodies branch's run at `17b71e898`, seed 20261124, sent 255,174 streams:
@@ -12881,6 +12896,44 @@ rules something out.
     and 40 refusals held by a replay, the pinned set without it. As on `main`, only the class of
     a refusal behind an unused Upgrade and the replays move with `compress`: 36 fewer streams in
     that class here, where `main` has 37 fewer.
+
+    A security review of the connection and the gate, by someone who wrote neither, ran the
+    long run at nine more seeds with 30,000 or 40,000 streams made at random (a debug build with
+    every feature), and three of its runs failed one stream each, every one with Corten's
+    connection the laxer: stream 23274 of seed 918273645, 24317 of seed 1234567890123 and 16429
+    of seed 555000111. In each, Corten's connection sent one answer, or the head of one, behind
+    everything hyper's sent, and both closed; no framing differed. Each was a stream hyper's
+    first read took whole and Corten's did not: a held body in one write of 8,045 bytes over a
+    pipe of 4,096, which the generator took for whole because it counted hyper's read and not
+    the pipe, and two bodies given back by the route that echoes them, in single writes of 829
+    and 2,759 bytes under the 700-byte limit, where Corten's first read stops. hyper knew how
+    each body ended before it wrote; Corten's connection, which writes what an answer has
+    given before it reads on, did not. The generator now sends a held body, or one given back,
+    only in a stream no longer than either connection's first read and than the pipe, and any
+    other such stream to a route the app does not have; no class was added, the judge is
+    unchanged, and the difference is held from both sides by a fixed test (what the gate does
+    not send, below). No draw of the generator moved, so every stream keeps its number, but
+    10,259 of the canonical run's 257,818 streams changed. The canonical run then gave, with
+    `compress`, 257,085 alike (8 more) and 733 listed (8 fewer): 233 for a head at the limit
+    (3 more, one held by a replay as before), 8, 59, 322 refusals behind an unused Upgrade (2
+    fewer) and 111 refused tunnels (9 fewer), with 33 refusals held by a replay as before; and
+    without it 257,120 alike (7 more) and 698 listed: 233, 8, 59, 287 (1 fewer) and 111, with
+    35 refusals held by a replay (5 fewer). None failed in either. Every changed stream was
+    sent under both generators in both builds with the trace, and each that moved is
+    accounted for. Eight streams alike before are now of the first class (62183, 104641,
+    126495, 135879, 173551, 178639, 234595 and 241167) and five of it are now alike (24193,
+    116673, 119607, 131733 and 253925): each named `/held`, was sent in one write as a whole
+    one, and is now cut into several as its draw said, each with a head at the 700-byte limit,
+    so where each connection's reads end in that head moved. Eight refused tunnels are alike
+    now (41591, 48548, 97098, 104603, 163152, 174932, 184695 and 207354): each was a `CONNECT`
+    to `/held` or `/echo`, which now names no route, so neither connection opens a tunnel.
+    Stream 235290 moves from the fifth class to the fourth: its `CONNECT` to `/held` is now
+    refused, which leaves hyper an upgrade ready, and the refusal behind it is cut. Refusals
+    behind an unused Upgrade in streams 42170 and 145079, and with `compress` in 206003 too,
+    are alike now; fourteen more streams stay in the fourth class with another cut or replay
+    (in the build without `compress` that is where the five fewer replays are). Of the nine
+    more seeds, the gate now runs 7,000 streams made at random at each in `rust-release`, after
+    the long run (above).
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -13285,14 +13338,25 @@ rules something out.
     switches are bodiless fixed-length echoes; `both_connections_switch_at_the_same_byte_after_a_read_body`
     compares a bodied switch's 101 and its opaque bytes separately); a body its handler holds
     while the rest of it
-    comes in more than one write, or that is longer than hyper's first read (a fixed test
-    holds each side of both); a body of more than a few thousand bytes, except in the fixed
+    comes in more than one write (a fixed test holds each side), or a body its handler holds or
+    gives back as its answer in a stream longer than either connection's first read (hyper's
+    8,192 bytes, Corten's 2,560 or the limit on a head where that is lower) or than the pipe
+    holds: such a stream goes to a route the app does not have. Where hyper's first read took
+    such a stream whole and Corten's did not, hyper knows how the body ends before it writes and
+    Corten's connection does not, so Corten's begins one answer, or an answer's head, that hyper
+    never does, and both close. For the three streams the long run failed on at other seeds
+    before the generator counted both reads and the pipe,
+    `a_stream_longer_than_cortens_first_read_begins_one_answer_more_there` holds that
+    difference from both sides, sent as they were then, and
+    `the_streams_three_seeds_failed_on_are_answered_alike` holds them alike as they are sent
+    now. A body of more than a few thousand bytes, except in the fixed
     tests of the bounds and of a long body left unread; a stream longer than one of
     hyper's reads, 8,192 bytes, except for heads at the limit (one fixed test crosses it with a
     body left unread; `h1_compare.rs` records each connection's first read and checks which
     mixed heads are answered before the next write; its fairness check allows at most 16
     dispatches before another task runs, without pinning the exact yield); more than one change
-    to a stream, more than two limits on a head, and a target over 65,534 bytes or a header name
+    to a stream, a stream under more than one limit on a head and a run under more than two,
+    and a target over 65,534 bytes or a header name
     of 64 KiB (fixed tests compose two edits to ordinary fields, and
     `two_edits_that_each_change_framing_or_refusal` in `h1_compare.rs` composes two that each
     change framing or refusal, behind an answered request and before another: two
@@ -13317,7 +13381,17 @@ rules something out.
     record dispatch order and count for fixed response outcomes, and the fixed comparisons
     check tagged dispatch order as well as wire bytes, including all orders of `304`, `HEAD`
     and ordinary answers); a write or flush that fails
-    (a fixed test injects each on both connections); TLS, which no test in the crate has with
+    (a fixed test injects each on both connections), and a read that fails, which no test
+    injects on either connection: an IO error from the socket's read is sent by neither the gate
+    nor a fixed test; more than four requests in a generated stream, so the bound of 16 answers
+    between completed drains and flushes is reached by fixed tests alone; trailers as the app
+    is given them, which the gate's route that says what it was given does not hash (its
+    fingerprint has the head and the body's bytes), so the gate compares how trailers frame a
+    body and not what the app reads of them, which the fixed `/framing` comparisons in
+    `h1_body.rs` do; streams beyond the seeds it runs at: the canonical seed, at 250,000
+    streams made at random with every total pinned, and nine more at 7,000 each with no failure,
+    but no total pinned and the stricter classes' bounds held only over the nine together;
+    TLS, which no test in the crate has with
     the switch on or off, since the crate
     has no TLS library among its dependencies or its tests' (a fixed test compares both servers
     through an IO that buffers writes until flush, a stand-in that does not implement TLS:
@@ -13815,7 +13889,12 @@ rules something out.
     2026-12-02, two edits that each change framing or refusal, composed in one request, on both
     connections with the default made Corten's (the tree of `461484726` with the fixed test
     added, a debug build): every pair alike but for the second and third listed classes, each
-    judged by the gate's judge, and no difference off the list.
+    judged by the gate's judge, and no difference off the list;
+    2026-12-02, on the tree of `f837e3d38a` with the generator that counts both first reads
+    and the pipe, release builds with LTO off in a container held to four CPUs: the long gate
+    with all features (733 listed) and with the default ones (698), each passing its pin, the
+    changed streams under both generators with the trace in both builds, and the gate at the
+    nine more seeds with all features and with the default ones, none failing.
 
 ## Rules
 

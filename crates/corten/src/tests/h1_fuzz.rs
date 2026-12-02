@@ -136,7 +136,7 @@ impl crate::Listener for Piped {
 
 /// A hash of `bytes` in `state`, for an answer that says what its handler was given without
 /// repeating it (FNV-1a).
-fn mix(state: &mut u64, bytes: &[u8]) {
+pub(super) fn mix(state: &mut u64, bytes: &[u8]) {
     for byte in bytes.iter().chain(&[0xff]) {
         *state = (*state ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -1571,6 +1571,25 @@ pub(super) fn mutate(dice: &mut Dice, mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
+/// The two limits on a head a run has: a stream is sent under one of them, by its number
+/// ([`limit`]). The app's own unless set, and one a long line of the grammar passes.
+const LIMITS: [usize; 2] = [32 * 1024, 700];
+
+/// The limit on a head stream `index` is sent under: the first of [`LIMITS`] for an even number,
+/// the second for an odd one.
+fn limit(index: usize) -> usize {
+    LIMITS[index % 2]
+}
+
+/// How much hyper's connection reads at first (`INIT_BUFFER_SIZE`).
+const HYPER_READ: usize = 8192;
+
+/// How much Corten's connection reads at first under the limit stream `index` is sent under:
+/// [`crate::h1::FIRST`] bytes, or the limit where that is lower.
+fn own_first_read(index: usize) -> usize {
+    crate::h1::FIRST.min(limit(index))
+}
+
 /// The stream numbered `index` of the run with this seed: the fixed ones first.
 ///
 /// A stream that goes over a pipe that holds little has a body only in requests whose handler
@@ -1630,20 +1649,36 @@ fn stream(seed: u64, index: usize, bases: &[Vec<u8>]) -> Stream {
             }
         }
     }
-    // A handler that holds its body is sent its request whole, in one write no longer than
-    // hyper's first read. hyper reads a piece ahead of the app, so while a body is held it has
-    // read what came meanwhile, in pieces that end where its reads did, and Corten's connection
-    // has read none of it: where the rest comes in several writes, or is longer than a read,
-    // the two cut the body in different places and learn of its end, and of the client's
-    // behind it, at different times. Those are differences `docs/design.md#choice-own-http1`
-    // lists, each held by a fixed test, and not ones a stream made at random can be judged by;
-    // such a stream goes to a route the app does not have, which reads no body either.
+    // A handler that holds its body is sent its request whole, in one write that each
+    // connection's first read takes all of: no longer than hyper's ([`HYPER_READ`]), Corten's
+    // ([`own_first_read`]) or what the pipe holds, which is all the first read of either finds.
+    // hyper reads a piece ahead of the app, so while a body is held it has read what came
+    // meanwhile, in pieces that end where its reads did, and Corten's connection has read none
+    // of it: where the rest comes in several writes, or is longer than a read, the two cut the
+    // body in different places and learn of its end, and of the client's behind it, at
+    // different times. Those are differences `docs/design.md#choice-own-http1` lists, each held
+    // by a fixed test, and not ones a stream made at random can be judged by; such a stream goes
+    // to a route the app does not have, which reads no body either.
+    //
+    // A handler that reads its body while its answer is written ([`echo`]) is held to the same
+    // length, in any number of writes: where hyper's first read took the whole stream and
+    // Corten's did not, hyper knows how the body ends before it writes the answer's head and
+    // Corten's connection, which writes what the answer has given before it reads on, does not;
+    // so the one begins an answer the other never does (a head, or one more answer before the
+    // client's end). Within one read of each, both have the same bytes when they write.
+    let one_read = bytes.len() <= HYPER_READ.min(pipe).min(own_first_read(index));
     const HELD: &[u8] = b" /held ";
     let held = find(&bytes, HELD).is_some();
-    let whole = held && bytes.len() <= 8192;
+    let whole = held && one_read;
     if held && !whole {
         while let Some(at) = find(&bytes, HELD) {
             bytes[at..at + HELD.len()].copy_from_slice(b" /hold ");
+        }
+    }
+    const ECHO: &[u8] = b" /echo ";
+    if !one_read {
+        while let Some(at) = find(&bytes, ECHO) {
+            bytes[at..at + ECHO.len()].copy_from_slice(b" /ekho ");
         }
     }
     let mut writes = Vec::new();
@@ -1738,15 +1773,15 @@ struct Found {
     trace: Vec<String>,
 }
 
-/// Sends the streams `which` gives to both connections, under each of two limits on a head (the
-/// app's own unless set, and one a long line of the grammar passes), and judges each. The first
+/// Sends the streams `which` gives to both connections and judges each. A stream is sent under
+/// one limit on a head, by its number ([`limit`]): an even one under the app's own and an odd
+/// one under one a long line of the grammar passes, so no stream is sent under both. The first
 /// streams are cut from `bases` ([`stream`]).
 async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item = usize>, done: &AtomicUsize) -> Found {
     count_panics();
     let bases = bases();
     // Hyper's connection and Corten's own, for each limit.
-    let limits = [32 * 1024, 700];
-    let servers = limits.map(|limit| (serve(false, limit), serve(true, limit)));
+    let servers = LIMITS.map(|limit| (serve(false, limit), serve(true, limit)));
     let wide_hyper = serve(false, 1 << 20);
     let mut found = Found::default();
     let trace = std::env::var_os("H1_FUZZ_TRACE").is_some();
@@ -1792,7 +1827,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             sent.extend_from_slice(last_request(index).as_bytes());
         }
         let stricter = counted.and_then(|counted| class_by_bytes(&sent, &ours).filter(|(class, ..)| *class == counted));
-        let limit = limits[index % 2];
+        let limit = limit(index);
         let long_and_malformed = limit_and_grammar((&theirs, hyper_sent), (&ours, own_sent), limit, &wide_hyper).await;
         let verdict = judge(&theirs, &ours, long_and_malformed, stricter);
         let mut replayed = false;
@@ -1850,8 +1885,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             let sent = String::from_utf8_lossy(&stream.bytes()).into_owned();
             let writes: Vec<usize> = stream.writes.iter().map(Vec::len).collect();
             format!(
-                "stream {index} (seed {seed}, head limit {}): {what}\n  sent {sent:?}\n  in writes of {writes:?}, closed behind: {}, over a pipe of {} bytes\n  hyper: {theirs:?}\n  own:   {ours:?}",
-                limits[index % 2],
+                "stream {index} (seed {seed}, head limit {limit}): {what}\n  sent {sent:?}\n  in writes of {writes:?}, closed behind: {}, over a pipe of {} bytes\n  hyper: {theirs:?}\n  own:   {ours:?}",
                 stream.closes,
                 stream.pipe
             )
@@ -2081,9 +2115,9 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // CONNECT; then the refusals and the limit refusals held by a replay. Account:
         // docs/design.md#choice-own-http1.
         let (features, expected) = if cfg!(feature = "compress") {
-            ("with `compress` (as `--all-features` builds it, and CI)", (257_077, 741, [230, 8, 59, 324, 120], 33, 1))
+            ("with `compress` (as `--all-features` builds it, and CI)", (257_085, 733, [233, 8, 59, 322, 111], 33, 1))
         } else {
-            ("without `compress` (as the default features build it)", (257_113, 705, [230, 8, 59, 288, 120], 40, 1))
+            ("without `compress` (as the default features build it)", (257_120, 698, [233, 8, 59, 287, 111], 35, 1))
         };
         let limit_or_grammar = all.listed - all.bare_lfs - all.both_framings - all.unused_upgrades - all.connects;
         let classes = [limit_or_grammar, all.bare_lfs, all.both_framings, all.unused_upgrades, all.connects];
@@ -2092,6 +2126,107 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
             expected,
             "the canonical long run's totals for a build {features}: (alike, listed, each listed class, replayed refusals, replayed limit refusals)"
         );
+    }
+}
+
+/// The seeds the gate is run at besides [`SEED`], by [`own_and_hyper_answer_every_stream_alike_at_more_seeds`]:
+/// the nine a review ran the long run at, three of which it failed on before the generator
+/// counted the pipe and Corten's first read ([`stream`]).
+const MORE_SEEDS: [u64; 9] = [1, 2, 3, 424_242, 77_777_777, 918_273_645, 555_000_111, 1_234_567_890_123, 20_261_202];
+
+/// How many streams made at random are sent at each of [`MORE_SEEDS`]: all nine together take
+/// about a quarter of the time the long run's 250,000 do.
+const AT_MORE_SEEDS: usize = 7_000;
+
+/// The gate at each of [`MORE_SEEDS`], so that its result is not one seed's: the streams made at
+/// random alone (the fixed ones are the same at every seed, and the long run sends them), with no
+/// failure and every additional switch committed at each, the head-limit and switch classes
+/// within their bound at each and the two stricter ones over the seeds together, and no total
+/// pinned. Run by `rust-release` after the long run. `H1_FUZZ_STREAMS` overrides how many streams
+/// each seed sends.
+#[test]
+#[ignore]
+fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
+    let random = std::env::var("H1_FUZZ_STREAMS").ok().and_then(|number| number.parse().ok()).unwrap_or(AT_MORE_SEEDS);
+    let fixed_streams = fixed(&bases());
+    let threads = std::thread::available_parallelism().map_or(4, usize::from);
+    let runs: Vec<(u64, Found)> = MORE_SEEDS
+        .into_iter()
+        .map(|seed| {
+            let parts = (0..threads).map(|thread| (fixed_streams + thread..fixed_streams + random).step_by(threads)).collect();
+            let found = watched(seed, bases, parts, STALLED);
+            report(seed, &found);
+            (seed, found)
+        })
+        .collect();
+    let mut all = Found::default();
+    for (seed, found) in &runs {
+        assert_eq!(found.streams, random, "seed {seed}: every stream was sent");
+        assert!(found.failures.is_empty(), "seed {seed}: {} of {} streams fail the gate", found.failures.len(), found.streams);
+        assert_eq!(found.switched, random.div_ceil(257), "seed {seed}: every additional switch committed");
+        let limits_and_switches = found.listed - found.bare_lfs - found.both_framings;
+        assert!(
+            limits_and_switches * 200 < found.streams,
+            "seed {seed}: {limits_and_switches} of {} streams differ by a head at the limit, a cut refusal or a CONNECT refusal",
+            found.streams
+        );
+        all.streams += found.streams;
+        all.listed += found.listed;
+        all.bare_lfs += found.bare_lfs;
+        all.both_framings += found.both_framings;
+    }
+    // The two stricter classes, each held to fewer than one stream in 2,000, are a few streams at
+    // a seed of this size, as many as the bound allows give or take a few: their bound is held
+    // over the seeds together, as it is over the long run's 250,000.
+    bounded(&all);
+}
+
+/// The streams the long run failed on at three of [`MORE_SEEDS`] before the generator counted the
+/// pipe and Corten's first read: a held body over a pipe that holds less than the stream, and two
+/// bodies given back that are longer than Corten's first read under the lower limit. Each is
+/// now sent to a route the app does not have, and answered alike.
+#[test]
+fn the_streams_three_seeds_failed_on_are_answered_alike() {
+    for (seed, index) in [(918_273_645, 23_274), (1_234_567_890_123, 24_317), (555_000_111, 16_429)] {
+        let sent = stream(seed, index, &bases()).bytes();
+        assert!(find(&sent, b" /hold ").or_else(|| find(&sent, b" /ekho ")).is_some(), "seed {seed}, stream {index}");
+        let found = watched(seed, bases, vec![std::iter::once(index)], STALLED);
+        report(seed, &found);
+        assert!(found.failures.is_empty(), "seed {seed}, stream {index}: {}", found.failures[0]);
+        assert_eq!(found.same, 1, "seed {seed}, stream {index} is answered alike");
+    }
+}
+
+/// The same three streams as they were made before ([`the_streams_three_seeds_failed_on_are_answered_alike`]),
+/// to the routes that hold a body and give one back, in one write: the difference the generator
+/// keeps from the gate, held from both sides (`docs/design.md#choice-own-http1`, what the gate
+/// does not send). hyper's first read takes the whole stream and Corten's does not (it is longer
+/// than Corten's, or than the pipe holds), so Corten's connection begins one answer, or an
+/// answer's head, behind everything hyper sent, which hyper never does; both close, and nothing
+/// else differs.
+#[tokio::test(start_paused = true)]
+async fn a_stream_longer_than_cortens_first_read_begins_one_answer_more_there() {
+    for (seed, index) in [(918_273_645, 23_274), (1_234_567_890_123, 24_317), (555_000_111, 16_429)] {
+        let made = stream(seed, index, &bases());
+        let mut bytes = made.bytes();
+        for (now, was) in [(b" /hold ", b" /held "), (b" /ekho ", b" /echo ")] {
+            while let Some(at) = find(&bytes, now) {
+                bytes[at..at + was.len()].copy_from_slice(was);
+            }
+        }
+        assert!(bytes.len() > own_first_read(index).min(made.pipe), "seed {seed}, stream {index}");
+        let sent = Stream { writes: vec![bytes], ..made };
+        let hyper = exchange(&serve(false, limit(index)), &sent).await;
+        let own = exchange(&serve(true, limit(index)), &sent).await;
+        let label = format!("seed {seed}, stream {index}:\n  hyper {hyper:?}\n  own   {own:?}");
+        assert!(hyper.closed && own.closed && hyper.after.0.is_empty() && own.after.0.is_empty(), "{label}");
+        let (theirs, ours) = (&hyper.before.0, &own.before.0);
+        let more = ours.strip_prefix(theirs.as_slice()).unwrap_or_else(|| panic!("{label}"));
+        // One status line, and a complete head with CRLF line ends behind it.
+        let mut fields = [httparse::EMPTY_HEADER; 32];
+        let mut answer = httparse::Response::new(&mut fields);
+        assert!(response_head(more, &mut answer).is_some() && answers(more).len() == 1, "{label}");
+        assert_eq!(answers(ours).len(), answers(theirs).len() + 1, "{label}");
     }
 }
 

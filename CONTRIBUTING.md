@@ -335,7 +335,11 @@ feature set: one for a build with `compress` (`--all-features`, as CI builds it)
 build without it, such as the default features. Behind an unused `Upgrade` hyper drops the part of
 a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
 builds list different totals. Neither moved with the CPUs of the Linux containers they were
-measured in, 2 to 8 ([the account](docs/design.md#choice-own-http1) says which).
+measured in, 2 to 8 ([the account](docs/design.md#choice-own-http1) says which). After it the job
+runs the same gate at nine more fixed seeds, 7,000 streams made at random at each, and requires
+one passing test and a report for each seed: no failure at any seed, the bound of the head-limit
+and switch classes at each and the two stricter classes' bounds over the nine together, with no
+totals pinned.
 
 Hosted coverage starts when the change adding this step merges. The required `rust` check runs
 the gate on each pull request's candidate merge as of the run and again on tested `main` tips.

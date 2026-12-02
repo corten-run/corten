@@ -149,6 +149,20 @@ jobs:
             echo '::error::Expected exactly one passing HTTP/1.1 differential gate test and its stream report.'
             exit 1
           fi
+      # The same gate at nine more fixed seeds, so its result is not one seed's: no failure at any,
+      # the class bounds, no totals pinned.
+      - name: Run the HTTP/1.1 differential gate at more seeds
+        shell: bash
+        run: |
+          env -u H1_FUZZ_ONLY -u H1_FUZZ_SEED -u H1_FUZZ_STREAMS \
+            cargo test --locked --release --workspace --all-features --lib -- \
+            tests::h1_fuzz::own_and_hyper_answer_every_stream_alike_at_more_seeds \
+            --exact --ignored --nocapture --color never 2>&1 | tee "$RUNNER_TEMP/h1-seeds.log"
+          if [ "$(grep -cE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/h1-seeds.log")" != 1 ] ||
+             [ "$(grep -c '^H1 FUZZ seed=' "$RUNNER_TEMP/h1-seeds.log")" != 9 ]; then
+            echo '::error::Expected one passing HTTP/1.1 differential gate test at more seeds and a report for each of its nine seeds.'
+            exit 1
+          fi
 
   msrv:
     needs: main-tip

@@ -29,10 +29,15 @@
 //! trailer of any name (trailers are a frame of their own behind the body's bytes and are never
 //! made headers of the request, so `Content-Length` there frames nothing). So a size line has no
 //! limit of its own on either, beyond its extensions' and a size that fits 64 bits: the zeros
-//! before a size and the spaces and tabs behind it are not counted. They are not kept either, so
-//! they make the server hold nothing; a client that sends them without end is sending a body
-//! that does not end, and is cut where that one is: by the app's deadline
-//! ([`crate::App::deadline`]), where it has one.
+//! before a size and the spaces and tabs behind it are not counted. They are not kept as bytes of
+//! their own, but they are read into the same allocation as the pieces the app is given (a piece
+//! shares its read's buffer, [`super::Inbox::take`]), and skipping them does not free it: an app
+//! that keeps the pieces it is given as they came, and does not copy them into one, keeps alive
+//! the read each came in, padding and all, up to one read a piece (8 KiB, and at most 256 KiB once
+//! reads have grown). That is bounded by the bytes the client sends and by the app's deadline
+//! ([`crate::App::deadline`]), where it has one, as with hyper, whose pieces share its reads'
+//! buffers too; a client that sends padding without end is sending a body that does not end, and
+//! is cut where that one is.
 //!
 //! **Nothing is read ahead of the app.** The connection reads the socket for a body only when the
 //! app has asked the body for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it
