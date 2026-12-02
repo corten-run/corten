@@ -642,6 +642,7 @@ async fn a_bare_lf_among_the_trailers_fails_the_body_on_both_connections() {
         for (conn, outcome) in [("hyper", theirs), ("own", ours)] {
             assert_eq!(did(&outcome), Does::Fails.did(), "{conn}, {trailers:?}: {outcome:?}");
             assert!(find(&outcome.before.0, b"failed after 5").is_some(), "{conn}, {trailers:?}: {outcome:?}");
+            assert!(outcome.closed, "{conn}, {trailers:?}: {outcome:?}");
             assert!(outcome.after.0.is_empty(), "{conn}, {trailers:?}: {outcome:?}");
         }
     }

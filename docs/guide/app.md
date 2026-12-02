@@ -2981,9 +2981,9 @@ cannot take it at once, so a switch that may come with a body reads it, or runs 
 `own_http1`.
 
 A request's `Connection: upgrade, close` can still switch on either connection. Its `close`
-ends HTTP persistence, not the switch at the interim 101. Unlike hyper, the own connection does
-not add `close` to the 101, since that would promise to close the transport after that message
-(RFC 9112, 9.6).
+ends HTTP persistence, not the switch at the interim 101. Neither the own connection nor
+hyper 1.13 automatically adds `close` to the 101. Hyper 1.12 added it, which would promise to
+close the transport after that message (RFC 9112, 9.6).
 
 If the handler read the body to its end, or the ordinary bounded discard proves its end, the
 first byte the stream reads is the first byte after that body. If the body cannot be proved

@@ -12440,9 +12440,9 @@ rules something out.
 
     A request with `Connection: upgrade, close` can switch on either connection. RFC 9112 9.6
     requires no more HTTP requests and closure after the final response, not the interim 101;
-    RFC 9110 7.8 leaves the original request to be answered under the new protocol. Unlike hyper,
-    the own connection does not repeat `close` in a committed 101, which would require it to
-    close the transport after that message (RFC 9112 9.6).
+    RFC 9110 7.8 leaves the original request to be answered under the new protocol. Hyper 1.12
+    added `close` in a committed 101, which would require it to close the transport after that
+    message (RFC 9112 9.6). Neither the own connection nor hyper 1.13 automatically adds it.
 
     A switch needs a proved request end, by decoding or the ordinary bounded discard. Where it
     cannot prove the end, the own connection replaces the 101 with an empty 400 and closes. It does
