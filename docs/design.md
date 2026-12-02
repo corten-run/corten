@@ -12458,9 +12458,8 @@ rules something out.
     `Transfer-Encoding` a layer gave it, as the own connection drops them; a raw hyper upgrade's
     101 is left as the app made it. In the cases the paired test compares (a layer's body with
     `Content-Length`, or `Transfer-Encoding`, on a 101 to a request with no body), the two 101s
-    are the same bytes once `Date` is masked. That is not said of every 101: to
-    `Connection: upgrade, close` the heads differ (above), and behind a body hyper could not drain
-    hyper may send no 101 at all ([Limit 13](#limit-protocol-switch)).
+    are the same bytes once `Date` is masked. That is not said of every 101: behind a body hyper
+    could not drain, hyper may send no 101 at all ([Limit 13](#limit-protocol-switch)).
     After the previous answers and the switch head
     are flushed, the same watched socket and the bytes beyond the proved frame end go to the work
     behind `Stream`. It drains those bytes once before reading the socket, with no HTTP parse.
@@ -13365,8 +13364,9 @@ rules something out.
     reasoned (in a stream longer than one of hyper's reads the cut of an unread body falls
     elsewhere, as one test fixes, which only changes whether the requests behind it are
     answered or the connection closed; no difference from hyper listed above has a request
-    begin at a byte its framing does not give: a body is read to the end its head frames, by
-    hyper's rules or the two stricter ones, or its connection is closed, so the differences
+    begin at a byte its framing does not give: a body is read to the end its head frames, or its
+    connection is closed. The own connection also refuses simultaneous `Content-Length` and
+    `Transfer-Encoding` on a request, as described above. The differences
     are in whether a connection is kept and in how much of an answer a client that has left
     is sent, and in none does this connection take for a request bytes hyper would not);
     reasoned (the extra instructions with the switch off are likely not code the change runs for
