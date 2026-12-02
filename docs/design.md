@@ -2965,13 +2965,14 @@ rules something out.
     every head on this connection each counted more, and were taken out: the first is the cold
     path's to make, and the last is lowered while the lines are held (`Conn::drop_empty_lines`).
     Measured with `bench/request-cost` against `main` at `da3d92c44` (callgrind, three runs each,
-    the medians, at `a0b6fb939`): 5 fewer to 37 more instructions a request in each case whose
-    target is a path, the chunked one below and `close-own` aside, at most 0.32% of its request
-    (`pipeline-own` 9,441 to 9,436, and 7,010 to 7,029 sixteen at a time, the unstaged route
-    12,168 to 12,200, a page 32,661 to 32,678), 52 fewer for a head that comes in pieces on this
-    connection (`unstaged-any-long-split-own`, 32,400 to 32,348), and 63 for an absolute target
-    (25,091 to 25,154), with no allocation more in any case. `close-own` read 328 fewer, which
-    says nothing: its base read 25,255 in an earlier count against the same `main`. The bound
+    the medians, at `c56d77206`): 2 fewer to 34 more instructions a request in each case whose
+    target is a path, the chunked one below aside, at most 0.35% of its request (`pipeline-own`
+    9,440 to 9,438, and 7,011 to 7,030 sixteen at a time, the unstaged route 12,167 to 12,201,
+    and 9,933 to 9,967 sixteen at a time, a page 32,662 to 32,679), 50 fewer for a head that
+    comes in pieces on this connection (`unstaged-any-long-split-own`, 32,399 to 32,349), and 65
+    for an absolute target (25,091 to 25,156), whose path and query are read whole out of line
+    (`security::unordinary`) and whose method is looked at for a tunnel, with no allocation more
+    in any case. The bound
     below moves by as many, to about 140 over 6,932 (estimated from those counts: the harness
     the bound was counted on was not run). A `*` with any other method is the same `400`, and `OPTIONS *` is the router's
     `204` with an `Allow` of the methods the app's routes have (`Dispatch::unrouted`; not a
@@ -12246,8 +12247,8 @@ rules something out.
     connection is closed behind its answer (`body::extension`, run only behind a `;`; the size
     and its CRLF are read as before, and the padding below is counted only on a line that begins
     with a `0`). Measured with `bench/request-cost` against `main` at `da3d92c44` (callgrind,
-    three runs each, the medians, at `a0b6fb939`): its chunked POST of 18 one-byte chunks on this
-    connection 45,642 to 45,778 instructions a request (+136, 0.30%, where a `GET` on it is +2),
+    three runs each, the medians, at `c56d77206`): its chunked POST of 18 one-byte chunks on this
+    connection 45,642 to 45,779 instructions a request (+137, 0.30%, where a `GET` on it is +5),
     with no allocation more. Http11Probe's four chunk-line probes
     (`SMUG-CHUNK-BARE-SEMICOLON`, `SMUG-CHUNK-EXT-INVALID-TOKEN`, `SMUG-CHUNK-EXT-CTRL`,
     `SMUG-CHUNK-SIZE-TRAILING-OWS`) send four of these. Every extension the gate's grammar writes
@@ -13907,6 +13908,16 @@ rules something out.
     an earlier head of the same change), and every other case with the switch off 5 to 17
     more. A fall leaves what the switch-off path costs no higher, so the Choice stands, and
     where the fall comes from was not traced;
+    2026-12-02, the request-cost count of `c56d77206` (the HTTP/1.1 compliance fixes) against
+    `main` at `da3d92c44`, which meets the same condition: `post-absolute` counts 65 more
+    (25,091 and 25,156; 63 more at `a0b6fb939`), every other case with the switch off 10 to 34
+    more (`switch` 42,258 and 42,277), and no case over the +0.5% budget. The rise is the host
+    check's reading of a request-target (`security::targeted` and `security::ordinary`), which
+    both connections run before routing by design, and an absolute target's is the larger
+    because its path and query are read whole out of line. None of it is this connection's
+    code on hyper's path, and `Dispatch`, which every request reads, is as on `main`. The check
+    answers what HTTP requires of a target ([Choice 28](#choice-fixed-stages)), so the Choice
+    stands;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
