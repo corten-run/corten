@@ -599,21 +599,21 @@ macro_rules! float {
                 };
                 // Below this magnitude the binary32 spacing is smaller than the drawn decimal
                 // unit, so rounding an on-grid value to that unit recovers its grid point.
-                let may_lose_digit = <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS
-                    && places <= NATIVE_DECIMAL_PLACES
-                    && {
-                        let scaled = (self as f64) * (10_u64.pow(places as u32) as f64);
-                        scaled.abs() >= 8_388_608.0
-                            && !(min == 0.0 && self < max
-                                // For up to twelve places, the 24-bit significand times 5^p
-                                // is exact in f64. An integer scaled value needs no rounding.
-                                && places <= 12 && (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&scaled)
-                                && scaled.fract() == 0.0
-                                && Decimal::from_display(&out[start..step_end]).is_some_and(|gap| {
-                                    // With a spare digit, the drawn step is also the handler's step.
-                                    (1..100_000).contains(&gap.digits) && (scaled as i64) % (gap.digits as i64) == 0
-                                }))
-                    };
+                let scaled = if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && places <= NATIVE_DECIMAL_PLACES {
+                    (self as f64) * (10_u64.pow(places as u32) as f64)
+                } else {
+                    0.0
+                };
+                let may_lose_digit = scaled.abs() >= 8_388_608.0
+                    && !(min == 0.0 && self < max
+                        // For up to twelve places, the 24-bit significand times 5^p
+                        // is exact in f64. An integer scaled value needs no rounding.
+                        && places <= 12 && (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&scaled)
+                        && scaled.fract() == 0.0
+                        && Decimal::from_display(&out[start..step_end]).is_some_and(|gap| {
+                            // With a spare digit, the drawn step is also the handler's step.
+                            (1..100_000).contains(&gap.digits) && (scaled as i64) % (gap.digits as i64) == 0
+                        }));
                 if (may_lose_digit || min != step && min.fract() != 0.0 && !min_uses_step_places())
                     && min <= self && self <= max && step > 0.0
                 {
@@ -659,9 +659,13 @@ macro_rules! float {
                                 let shown = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
                                 round_trips(shown).then_some(text)
                             };
-                            if may_lose_digit && places == grid_places {
-                                // A float can stand for several exact points. Keep ordinary
-                                // ties-to-even rounding when it already gives a valid point.
+                            // Keep valid ordinary ties-to-even spellings. When scaling was
+                            // exact and the operands fit, a nonzero remainder proves the
+                            // formatted coefficient could not be on the grid.
+                            if may_lose_digit && places == grid_places
+                                && !(places <= 12 && scaled.abs() < NATIVE_DECIMAL_LIMIT as f64
+                                    && (scaled.round_ties_even() as i64 - from_digits as i64) % step_digits as i64 != 0)
+                            {
                                 let ordinary = (|| {
                                     let mut text = Buf { bytes: [0; 64], len: 0 };
                                     write!(text, "{self:.places$}").ok()?;
@@ -1207,12 +1211,13 @@ mod tests {
 
     #[test]
     fn a_valid_ties_to_even_f32_prefill_keeps_its_spelling() {
-        let bounds = Bounds::new(0.0f32, 2_000_000.0).step(0.1);
-        let value = 1_234_567.0_f32 + 0.25;
-        assert_eq!(bounds.read(&Entry::typed("1234567.2")).unwrap().to_bits(), value.to_bits());
-        let mut out = String::new();
-        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
-        assert_eq!(out, r#" value="1234567.2""#);
+        for (step, value, expected) in [(0.1, 1_234_567.25_f32, "1234567.2"), (0.01, 335_545.125_f32, "335545.12")] {
+            let bounds = Bounds::new(0.0f32, 2_000_000.0).step(step);
+            assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, format!(r#" value="{expected}""#));
+        }
     }
 
     #[test]
