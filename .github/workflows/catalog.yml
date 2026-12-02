@@ -28,7 +28,7 @@ jobs:
       PARITY_APPS: >-
         ["corten", "nextjs", "tanstack-start", "sveltekit", "react-router", "leptos",
         "django", "rails", "laravel", "aspnet", "spring", "phoenix", "astro", "nuxt",
-        "topcoat", "axum-maud", "gin", "drogon", "fastapi", "express"]
+        "topcoat", "axum-maud", "gin", "drogon", "fastapi", "express", "proa"]
     steps:
       - name: Stop a superseded main push
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'

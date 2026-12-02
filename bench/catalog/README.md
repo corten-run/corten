@@ -347,6 +347,12 @@ node --test bench/catalog/check.test.mjs
 node bench/catalog/run.mjs c1 --build --check-only
 ```
 
+To check only Proa, run `node bench/catalog/run.mjs c2 --apps proa --build --check-only`.
+It uses the same fixture and API checks, including all JSON records and Chromium profiles.
+Proa source-only changes select this job rather than unrelated Catalog adapters or JSON-only jobs.
+Shared changes still select the full hosted matrix. The standalone twenty-app default and the
+official `--group catalog-page` membership are unchanged.
+
 For a standalone parity run, add `--runtime-versions` to `--check-only` to record app runtime
 observations in each app's `runtimeObservation` in `summary.json`. After fixture parity succeeds,
 the runner launches one version command in a new container, without networking, checkout mounts

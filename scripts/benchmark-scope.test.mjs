@@ -56,8 +56,24 @@ test("the ntex lock runs JSON checks without unrelated Catalog adapters", () => 
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/Gemfile.lock"]),
     { apps: ["rails"], json: true });
   assert.deepEqual(selectScope([...allApps, "ntex"], paths), { apps: ["ntex"], json: true });
-  for (const shared of [lock + ".bak", "bench/fullstack/apps/proa/Cargo.lock", "bench/catalog/upstream.mjs"]) {
+  for (const shared of [lock + ".bak", "bench/fullstack/apps/newapp/Cargo.lock", "bench/catalog/upstream.mjs"]) {
     assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
+});
+
+test("Proa changes select the real hosted check-only runner, not unrelated Catalog or JSON jobs", () => {
+  const folder = "bench/fullstack/apps/proa/";
+  const gin = "bench/fullstack/apps/gin/go.sum";
+  assert.ok(workflow.jobs.parity.steps.some(({ run }) => run === 'node bench/catalog/run.mjs c1 --apps ${{ matrix.app }} --build --check-only'));
+  for (const file of ["Cargo.toml", "Cargo.lock", "Dockerfile", "src/main.rs"]) {
+    const path = folder + file;
+    assert.deepEqual(selectScope(allApps, [path]), { apps: ["proa"], json: false });
+    assert.deepEqual(selectScope(allApps, [path, gin]), { apps: ["gin", "proa"], json: false });
+    assert.equal(selectEvidence([path]), true);
+    assert.equal(selectKernel([path]), true);
+  }
+  for (const path of ["bench/catalog/upstream.mjs", "bench/fullstack/apps/unknown/Cargo.lock"]) {
+    assert.deepEqual(selectScope(allApps, [folder + "Cargo.lock", path]), { apps: allApps, json: true });
   }
 });
 
