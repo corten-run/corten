@@ -43,7 +43,7 @@ jobs:
     if: >-
       github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)
       && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1')
-      || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')))
+      || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
     timeout-minutes: 1
     steps:
@@ -61,13 +61,40 @@ jobs:
           else
             echo "::warning::Could not read the live main tip; checking the original push."
           fi
-      - uses: actions/checkout@v7
+      - name: Validate direct CI dispatch inputs
         if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          DISPATCH_BASE: ${{ inputs.base }}
+          PATCH_SHA: ${{ inputs.candidate }}
+        run: |
+          sha_pattern='^[0-9a-f]{40}$'
+          patch_pattern='^refs/heads/patch/[0-9]+\.[0-9]+\.[0-9]+$'
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            if [[ ! "$DISPATCH_BASE" =~ $sha_pattern || "$DISPATCH_BASE" == "$GITHUB_SHA" || -n "$PATCH_SHA" ]]; then
+              echo "::error::Dispatch on main with a full earlier base SHA and no candidate."
+              exit 1
+            fi
+          elif [[ "$GITHUB_REF" =~ $patch_pattern ]]; then
+            if [[ ! "$PATCH_SHA" =~ $sha_pattern || -n "$DISPATCH_BASE" ]]; then
+              echo "::error::Dispatch on patch/X.Y.Z with a full candidate SHA and no base."
+              exit 1
+            fi
+            if [[ "$GITHUB_SHA" != "$PATCH_SHA" ]]; then
+              echo "::error::The dispatch SHA does not match the requested candidate."
+              exit 1
+            fi
+          else
+            echo "::error::Dispatch CI only on main or a patch/X.Y.Z branch."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Check the requested patch and its live branch tip
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')
         env:
           PATCH_SHA: ${{ inputs.candidate }}
         run: bash scripts/ci-patch-tip.sh
@@ -300,6 +327,7 @@ jobs:
         env:
           PUSH_BEFORE: ${{ github.event.before }}
           DISPATCH_BASE: ${{ inputs.base }}
+          DISPATCH_ADMISSION: ${{ needs.main-tip.result }}
           GITHUB_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: |
           case "$GITHUB_EVENT_NAME" in
@@ -316,7 +344,8 @@ jobs:
                 base=$PUSH_BEFORE
               fi ;;
             workflow_dispatch)
-              if [[ "$GITHUB_REF" =~ ^refs/heads/patch/[0-9]+\.[0-9]+\.[0-9]+$ && -z "$DISPATCH_BASE" ]]; then
+              if [[ "$DISPATCH_ADMISSION" == success && -z "$DISPATCH_BASE" &&
+                  "$GITHUB_REF" =~ ^refs/heads/patch/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
                 # Patch admission already bound the dispatch SHA. Check everything the
                 # candidate brings beyond main, as a new release tag would.
                 base=0000000000000000000000000000000000000000

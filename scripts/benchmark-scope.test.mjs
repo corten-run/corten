@@ -326,6 +326,7 @@ test("the Actions lookup gets a read-only token in the benchmark scope jobs and 
   const step = smoke.steps.find(step => step.name === "The bench size check's base");
   assert.deepEqual(step.env, { PUSH_BEFORE: "${{ github.event.before }}",
     DISPATCH_BASE: "${{ inputs.base }}",
+    DISPATCH_ADMISSION: "${{ needs.main-tip.result }}",
     GITHUB_TOKEN: "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}" });
   assert.match(step.run, /base=\$\(git rev-parse 'HEAD\^1'\) ;;/);
   assert.match(step.run, /if \[ "\$GITHUB_REF" = refs\/heads\/main \]; then\s+base=\$\(node scripts\/benchmark-scope.mjs ci-base-cumulative-v1\) \|\| exit 1\s+else\s+base=\$PUSH_BEFORE/);
@@ -336,6 +337,13 @@ test("patch preflight only reads and checks the candidate around the ordinary CI
   const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const admission = ci.jobs["main-tip"];
   const verdict = ci.jobs["patch-preflight"];
+  const validate = admission.steps.findIndex(step => step.name === "Validate direct CI dispatch inputs");
+  const checkoutPatch = admission.steps.findIndex(step => step.uses?.startsWith("actions/checkout@"));
+  assert.ok(validate >= 0 && validate < checkoutPatch, "reject bad input before checkout");
+  assert.equal(admission.steps[validate].if, "github.event_name == 'workflow_dispatch'");
+  assert.deepEqual(admission.steps[validate].env, {
+    DISPATCH_BASE: "${{ inputs.base }}", PATCH_SHA: "${{ inputs.candidate }}",
+  });
   assert.deepEqual(verdict.needs, ["main-tip", "rust", "msrv", "browser"]);
   for (const check of ["rust", "msrv", "browser"]) {
     assert.ok(verdict.steps[0].run.includes('test "${{ needs.' + check + '.result }}" = success'), check);
@@ -343,7 +351,6 @@ test("patch preflight only reads and checks the candidate around the ordinary CI
   assert.deepEqual(ci.permissions, { contents: "read" });
   for (const job of [admission, verdict]) {
     assert.match(job.if, /github\.event_name == 'workflow_dispatch'/);
-    assert.match(job.if, /startsWith\(github\.ref, 'refs\/heads\/patch\/'\)/);
     assert.match(job.if, /github\.workflow_ref == format\('\{0\}\/\.github\/workflows\/ci\.yml@\{1\}'/);
     assert.equal(job.environment, undefined);
     assert.equal(job.permissions, undefined);
@@ -351,6 +358,46 @@ test("patch preflight only reads and checks the candidate around the ordinary CI
     assert.deepEqual(checkout.with, { ref: "${{ github.sha }}", "persist-credentials": false });
     const verify = job.steps.find(step => step.run === "bash scripts/ci-patch-tip.sh");
     assert.deepEqual(verify.env, { PATCH_SHA: "${{ inputs.candidate }}" });
+  }
+  assert.match(verdict.if, /startsWith\(github\.ref, 'refs\/heads\/patch\/'\)/);
+  for (const step of admission.steps.filter(step => step.uses?.startsWith("actions/checkout@") ||
+    step.run === "bash scripts/ci-patch-tip.sh")) {
+    assert.equal(step.if, "github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')");
+  }
+});
+
+test("direct CI dispatch refuses missing, conflicting and unsupported inputs before the matrix", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, () => {
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { run } = ci.jobs["main-tip"].steps.find(step => step.name === "Validate direct CI dispatch inputs");
+  const main = "refs/heads/main";
+  const patch = "refs/heads/patch/1.2.3";
+  const base = "a".repeat(40);
+  const candidate = "b".repeat(40);
+  for (const [ref, givenBase, givenCandidate, error] of [
+    [main, base, "", undefined],
+    [patch, "", candidate, undefined],
+    [main, "", "", "Dispatch on main"],
+    [main, "not-a-sha", "", "Dispatch on main"],
+    [main, candidate, "", "Dispatch on main"],
+    [main, base, candidate, "Dispatch on main"],
+    [patch, "", "", "Dispatch on patch/X.Y.Z"],
+    [patch, base, candidate, "Dispatch on patch/X.Y.Z"],
+    [patch, "", base, "The dispatch SHA does not match"],
+    ["refs/heads/patch/not-a-version", "", candidate, "Dispatch CI only"],
+    ["refs/heads/feature", base, "", "Dispatch CI only"],
+    ["refs/tags/patch/1.2.3", "", candidate, "Dispatch CI only"],
+  ]) {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
+      env: { ...process.env, GITHUB_REF: ref, GITHUB_SHA: candidate, DISPATCH_BASE: givenBase,
+        PATCH_SHA: givenCandidate },
+      encoding: "utf8", timeout: 5_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, error ? 1 : 0, result.stdout + result.stderr);
+    assert.equal(error ? result.stdout.includes(`::error::${error}`) : result.stdout === "", true,
+      result.stdout);
   }
 });
 
@@ -397,14 +444,14 @@ test("only direct PRs share a cancellable ref group; an older main run cannot ca
   }
 });
 
-test("only a first direct main push runs the main-tip check, before any heavy work can begin", () => {
+test("a first direct main push or manual CI dispatch checks admission before heavy work", () => {
   const initial = "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'";
   const read = (file) => parse(readFileSync(new URL(`.github/workflows/${file}`, root), "utf8")).jobs;
   const direct = (file) => ` && github.workflow_ref == format('{0}/.github/workflows/${file}@refs/heads/main', github.repository)`;
   const ci = read("ci.yml");
   assert.equal(ci["main-tip"].if,
     "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)" +
-    ` && ((${initial}) || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')))`);
+    ` && ((${initial}) || github.event_name == 'workflow_dispatch')`);
   assert.equal(ci["main-tip"].steps[0].name, "Stop a superseded main push");
   assert.equal(ci["main-tip"].steps[0].if, "github.event_name == 'push'");
   const admit = "(needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')";
@@ -538,7 +585,7 @@ test("CI dispatch validates its explicit main ancestor and checks the whole patc
   const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const { run } = ci.jobs.smoke.steps.find(step => step.name === "The bench size check's base");
   const zero = "0".repeat(40);
-  for (const [event, ref, base, expected] of [
+  for (const [event, ref, base, expected, admission = "success"] of [
     ["workflow_dispatch", "refs/heads/main", ancestor, ancestor],
     ["workflow_dispatch", "refs/heads/main", unrelated],
     ["workflow_dispatch", "refs/heads/main", head],
@@ -548,6 +595,7 @@ test("CI dispatch validates its explicit main ancestor and checks the whole patc
     ["workflow_dispatch", "refs/tags/main", ancestor],
     ["workflow_dispatch", "refs/heads/other", ancestor],
     ["workflow_dispatch", "refs/heads/patch/1.2.3", "", zero],
+    ["workflow_dispatch", "refs/heads/patch/1.2.3", "", undefined, "skipped"],
     ["workflow_dispatch", "refs/heads/patch/1.2.3", ancestor],
     ["push", "refs/tags/v1.0.0", zero, zero],
   ]) {
@@ -555,7 +603,7 @@ test("CI dispatch validates its explicit main ancestor and checks the whole patc
     write("github-env", "");
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
       cwd, env: { ...env, GITHUB_ENV: output, GITHUB_EVENT_NAME: event, GITHUB_REF: ref,
-        GITHUB_SHA: head, DISPATCH_BASE: base, PUSH_BEFORE: base },
+        GITHUB_SHA: head, DISPATCH_BASE: base, DISPATCH_ADMISSION: admission, PUSH_BEFORE: base },
       encoding: "utf8", timeout: 25_000,
     });
     assert.equal(result.status, expected ? 0 : 1, result.error ?? result.stderr);
