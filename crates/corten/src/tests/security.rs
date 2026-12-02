@@ -300,6 +300,10 @@ async fn http_does_not_allow(own: bool) {
         (b"GET /caf%C3%A9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "word caf\u{e9}"),
         (b"GET /lane/caf%C3%A9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "lane caf\u{e9}"),
         (b"GET /spec?q=caf%C3%A9 HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "word spec"),
+        // A fragment is taken off by `http` before the check reads the target, a byte outside
+        // ASCII in it included: the path is what is answered.
+        (b"GET /spec#caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "word spec"),
+        (b"GET /lane/spec?q=1#caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "lane spec"),
         // `OPTIONS *` asks what the server supports: no handler runs.
         (b"OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 204, ""),
         // A tunnel is not made, whatever host it names, nor is its `Host` held to the app's names.
@@ -427,13 +431,18 @@ impl crate::Middleware for Flood {
     }
 }
 
-/// The methods the app has are the `Allow` of its `204` to `OPTIONS *` alone: a refusal of the
-/// same request, the host check's `421` or `400` or a middleware's `429`, carries none. On
-/// hyper's connection and on Corten's own.
+/// The methods the app has are the `Allow` of its `204` to `OPTIONS *` alone, those of every
+/// route (a `POST` and a `PUT` here, beside the `GET`, `HEAD` and `OPTIONS` every app has): a
+/// refusal of the same request, the host check's `421` or `400` or a middleware's `429`, carries
+/// none. On hyper's connection and on Corten's own.
 #[tokio::test]
 async fn only_the_answer_to_options_star_says_what_the_server_allows() {
     for own in [false, true] {
-        let app = App::new(wire_url::router()).middleware(Flood).own_http1(own);
+        let routes = Table::new()
+            .route("/", get(|| async { "home" }))
+            .route("/save", crate::router::post(|| async { "saved" }))
+            .route("/swap", crate::router::put(|| async { "swapped" }));
+        let app = App::new(Routes::from(routes)).middleware(Flood).own_http1(own);
         let (addr, stop, server) = on_the_wire(app).await;
         let mut wire = Wire::to(addr).await;
         for (request, status) in [
@@ -444,7 +453,7 @@ async fn only_the_answer_to_options_star_says_what_the_server_allows() {
         ] {
             let (answered, head, _) = wire.ask(request).await;
             assert_eq!(answered, status, "own {own}: {head}");
-            let allow = head.contains("\r\nallow: GET,HEAD,OPTIONS\r\n");
+            let allow = head.contains("\r\nallow: GET,HEAD,POST,PUT,OPTIONS\r\n");
             assert_eq!((allow, head.contains("\r\nallow:")), (status == 204, status == 204), "own {own}: {head}");
         }
         drop(wire);

@@ -451,8 +451,9 @@ answers any other ([below](#host-names)). What differs:
     zeros before a size and the spaces before its `;` count with the extensions toward their
     16 KiB here, where hyper takes any number of them.
 17. More than 32 bytes of empty lines before a request line (sixteen CRLFs). Corten's connection
-    refuses the request with 400 and closes the connection; hyper reads them up to
-    `max_request_head`. Up to the cap they are dropped as they come, so a client that sends them
+    refuses the request with 400 and closes the connection, whatever follows them, an HTTP/2
+    preface included; hyper reads them up to `max_request_head` (and closes without an answer
+    when a preface follows). Up to the cap they are dropped as they come, so a client that sends them
     a byte at a time does not make the connection read them again with each byte, as hyper does.
     They count against `max_request_head` on both, and lines that reach it are 431 on both.
 18. A method as long as `max_request_head`, from the head's first byte. Corten's connection
@@ -593,7 +594,9 @@ first two are what HTTP requires, and the last two are Corten's choice where HTT
 4. by Corten's choice too, of the rest of a request-target, which HTTP says a server should
    answer with a `400` or a redirect when it is invalid: a byte outside ASCII in its path or
    query (`/café` from a client that sends it as typed; a browser sends `/caf%C3%A9`, which is
-   answered), which no URI holds, and `*` with any method but `OPTIONS`, the one it is for
+   answered), which no URI holds (a fragment is taken off before the check reads the target, on
+   both connections, so `/spec#café` is answered as `/spec`), and `*` with any method but
+   `OPTIONS`, the one it is for
    ([RFC 9112](https://www.rfc-editor.org/rfc/rfc9112#section-3.2.4), 3.2.4).
 
 `OPTIONS *` asks what the server supports, and is answered `204 No Content` with an `Allow`

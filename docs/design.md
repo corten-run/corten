@@ -2941,7 +2941,9 @@ rules something out.
     HTTP/1.1 unless it says otherwise), in this repository's tests and in apps'; what the mark gives
     up is that such a request another library's server read and hands to the router is answered.
     Nor refusing anything else in a request-target (its path, its query, its form) but the two
-    below, a byte outside ASCII and `*` with a method other than `OPTIONS`, which an earlier form
+    below, a byte outside ASCII in its path or query (a fragment `http` has taken off before the
+    check sees the target, so `/spec#café` is `/spec`) and `*` with a method other than
+    `OPTIONS`, which an earlier form
     of this change refused and this one left to the router, until it was reopened for them.
     It was reopened when HttpArena's compliance suite (Http11Probe at its commit d50d818) found both
     connections answering `GET /café` (`MAL-NON-ASCII-URL`) and `GET *` (`COMP-ASTERISK-WITH-GET`)
@@ -12274,9 +12276,13 @@ rules something out.
     refuses what it holds when it reaches the limit, and that comes before the cap (a limit of 32
     and sixteen CRLFs: 431 on both, where an earlier form of this rule waited for a head). The
     walk over them stops at the first line past either, so a client that sends many at once does
-    not have all of them read before the refusal, and the look for an HTTP/2 preface before the
-    answer (`head::speaks_h2`) reads no more line ends than the cap and one byte, so it does not
-    walk them either (a preface behind the cap is past what is taken, and is answered the 400).
+    not have all of them read before the refusal. That refusal has a reason of its own
+    (`Refusal::EmptyLines`), answered without the look for an HTTP/2 preface that every other
+    refusal makes first (`head::speaks_h2`), so the lines left unread are not walked by it
+    either, and a preface behind more lines than are taken is answered the 400, whether the
+    lines came in one read or several (hyper reads them on and closes without an answer). Behind
+    as many as are taken, the preface is looked for as before, and neither connection answers
+    it (`an_http2_preface_behind_more_empty_lines_than_are_taken_gets_the_cap_s_400`).
     Dropped, they are still what hyper holds unread: a client that closes its side behind them
     while an answer waits is answered as with hyper (`Conn::nothing_unread`), and hyper's look for
     the end of an unfinished head, which begins three bytes before where it stopped and so takes
