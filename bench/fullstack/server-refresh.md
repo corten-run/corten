@@ -321,6 +321,10 @@ at 0.4.3, up from 0.4.1. Their required lock changes include the Proa and
 RSJS companion crates. The adapter, feature flags, image recipe, and Catalog
 workload are unchanged.
 
+The default hosted Catalog matrix does not include Proa. Check its production
+image with the [explicit Catalog group's fixture and API checks](../catalog/README.md#explicit-catalog-page-group)
+before measuring it.
+
 These dependencies are inputs to future builds. Saved results and reservations
 keep the inputs they recorded; the Proa 0.4.1 admission pilot is still a 0.4.1
 result. Do not infer a speedup from this refresh.
