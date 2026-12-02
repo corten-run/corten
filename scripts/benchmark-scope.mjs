@@ -73,6 +73,10 @@ export function selectScope(allApps, paths) {
       json = true;
     } else if (matches(path, catalogShared)) {
       return { apps: allApps, json: true };
+    } else if (path === "bench/fullstack/apps/ntex/Cargo.lock") {
+      // ntex is a JSON API peer. Keep Catalog parity if it joins that matrix.
+      if (allApps.includes("ntex")) selected.add("ntex");
+      json = true;
     } else if (path.startsWith("bench/fullstack/apps/")) {
       const [, , , app, file] = path.split("/");
       if (!file || (app !== "aspnet-aot" && !allApps.includes(app))) return { apps: allApps, json: true };
