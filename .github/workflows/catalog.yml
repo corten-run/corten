@@ -126,6 +126,7 @@ jobs:
       - run: node bench/catalog/fixtures.mjs
       - run: node bench/marketplace/fixtures.mjs
         if: matrix.app != 'proa'
+        timeout-minutes: 1
       - name: Test the standalone Corten app
         if: matrix.app == 'corten'
         run: cargo test --manifest-path bench/catalog/corten/Cargo.toml --locked
