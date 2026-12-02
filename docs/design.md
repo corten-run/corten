@@ -10661,9 +10661,11 @@ rules something out.
     fail on its counts, from one that is counted, and leaves nobody saying a change is none of
     the kinds a count cannot judge.
 
-    Stands on: bet (for an exceptional-path correctness fix, verified replies, representative
-    ordinary controls and independent review can support accepting its measured cost without
-    bounding its cycles: none of these proves an unmeasured path is unaffected);
+    Stands on: reasoned (verified behavior, representative affected and unaffected controls
+    and independent review inform a decision about the measured cost of a necessary fix,
+    including when the cost falls on ordinary paths. Accepting that cost follows the ordering
+    of values and requires an explicit decision. The controls do not prove that an unmeasured
+    path is unaffected or that a cycle margin was met);
     bet (a change of none of the listed kinds whose count stays inside the budget
     costs a request under +1% of its cycles, which nothing has measured, the figure being a
     proposal; a difference between two commits inside the budget is the change's and not the
@@ -10765,7 +10767,8 @@ rules something out.
     request whose only decided miss is an idle reading by resident growth, and whose live-byte
     medians are unchanged, would not miss the margin of a placement run); value (Fast, and proven
     fast: a claim has the number that can see it behind it, instructions where a count sees
-    the change and cycles where only cycles do, README Values).
+    the change and cycles where only cycles do, README Values; correctness, security,
+    privacy and reliability come before performance).
 
     Revisit when: a fix accepted with a performance cost is later shown to regress paths not
     identified in its review or to cost materially more than the decision allowed for;

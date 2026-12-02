@@ -24,9 +24,10 @@ keeping or changing the cadence. No schedule is in effect until approved.
    the runtime or the request path. Apply these to the changes being shipped, not only the
    version bump. A necessary correctness, security, privacy or reliability fix can ship with an
    [accepted performance cost](CONTRIBUTING.md#accepting-a-correctness-cost). Record the decision
-   for the candidate and link the recovery issue in the release-preparation pull request. This
-   does not waive review, required checks, candidate-versus-tag evidence below, publication
-   approval or any applicable P0/P1 defect. Take
+   for the candidate and link the recovery issue in the release-preparation pull request, or
+   keep the record private under [Urgent patches](#urgent-patches). This does not waive review,
+   required checks, candidate-versus-tag evidence below, publication approval or any applicable
+   P0/P1 defect. Take
    [`bench/request-cost`](bench/request-cost/README.md)'s counts of the candidate and of the
    last release's tag and record both in the release-preparation pull request, or that its
    probe does not build against that tag, unless
@@ -66,6 +67,11 @@ the [GitHub advisory page](https://docs.github.com/en/code-security/tutorials/fi
 not from a public pull request. Verify the fix is on `main` and the release candidate passes the
 normal gates. Publish the advisory only after the fix is on `main` and the maintainer approves
 publication. Coordinate disclosure with the fixed release so users know what to install.
+While a fix is embargoed, record any accepted performance cost, its evidence and a recovery
+task in the private advisory before merge. This satisfies the follow-up requirement without
+opening a public issue or linking private details from a public pull request. After coordinated
+disclosure, open and link the public performance follow-up using only details cleared for
+publication.
 
 ## Prepare the candidate
 

@@ -818,15 +818,18 @@ establish a general ranking.
       without separate approval or a dedicated cycle study. Document the decision on the PR for
       the exact reviewed head: what cost is accepted, on which paths, why the fix needs it, and
       what remains unknown. If the available evidence cannot bound the likely user impact, or
-      the regression is material on an ordinary path, escalate to a maintainer with authority
-      for that tradeoff before proceeding. Record what further evidence is needed or why the
-      risk of waiting warrants shipping first. Missing or inconclusive evidence is not a pass.
+      the regression is material on any affected path, obtain explicit project maintainer
+      approval for that tradeoff before proceeding. How often users take the path informs the
+      decision but does not remove that approval. Record what further evidence is needed or
+      why the risk of waiting warrants shipping first. Missing or inconclusive evidence is not
+      a pass.
 
       In the decision, link a follow-up for each accepted regression or unresolved performance
       target. In the issue, name the affected workload, the measurements or uncertainty, and
       what to measure to verify recovery without backing out the fix. Do not change the reported
       benchmark verdict. Required checks, independent review, release safeguards and the trend
-      still apply.
+      still apply. For an embargoed fix, record the decision, evidence and follow-up privately
+      as described in [Urgent patches](RELEASING.md#urgent-patches).
 
       **Trend.** `main` is to be read across placements against the last release, weekly and
       before each release, so that costs that each passed do not add up unseen
