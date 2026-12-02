@@ -883,6 +883,9 @@ test("report.mjs --convergence prints this checkout's adapter labels and limits,
   historical.apps.aspnet.label = "ASP.NET Core 10 Razor Pages (C#, Kestrel, htmx)";
   assert.ok(report(historical).includes(`\n| ${historical.apps.aspnet.label} |`));
   assert.ok(!report(historical, { convergence: given }).includes(historical.apps.aspnet.label));
+  assert.equal(checkoutLabel("nextjs"), "Next.js (Pages Router, React SSR)");
+  assert.equal(checkoutLabel("phoenix"), "Phoenix (Elixir, controller + HEEx)");
+  assert.equal(checkoutLabel("laravel"), "Laravel (PHP, Octane on FrankenPHP, Blade)");
   assert.ok(text.endsWith("## Limits\n\nThis round's saved upstream limit is not this checkout's text, so it is not printed here; report.mjs without --convergence prints it.\nThis round's saved CPU window limit is not this checkout's text, so it is not printed here; report.mjs without --convergence prints it.\n"), text.slice(-400));
   // A round whose limits are this checkout's text prints them on both paths.
   const same = structuredClone(s); Object.assign(same.measurement, checkoutLimits);
