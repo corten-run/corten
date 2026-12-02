@@ -4,6 +4,10 @@ The marketplace keeps Rails controllers, ERB, native JSON serialization, CSRF
 protection, and ordinary HTML forms. Turbo Drive handles navigation and GET forms;
 the alert form updates a Turbo Frame. Without JavaScript the same POST renders the
 whole page, with the same localized validation and persistence.
+The Marketplace-only stylesheet is dynamic: Turbo removes it when a visit leaves
+Marketplace, without reloading the document. Shared styles keep their normal
+reload tracking. With JavaScript disabled the Home link remains an ordinary
+navigation.
 An HTML GET for a missing item renders the native not-found page with status
 `404`, even without JavaScript. Missing-item POST and API responses are unchanged.
 
@@ -38,6 +42,7 @@ node bench/fullstack/apps/rails/test/native-alerts.mjs rails http://localhost:80
 independent HTTP contract against those native apps. It checks all locales, JS and
 no-JS browser contexts, native transport, CSRF/cross-site rejection, missing fields
 and items, sequential order, eight concurrent POSTs, and separate cookie jars.
-For Rails it also checks that a missing item has a visible not-found heading and
-no record in the no-JavaScript browser. It does not time throughput or make
+For Rails it also checks the Home link's document lifetime and stylesheet cleanup
+in both browser modes, and the visible missing-item page without JavaScript.
+It does not time throughput or make
 comparative performance claims.

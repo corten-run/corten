@@ -108,6 +108,18 @@ try {
         await page.locator('.marketplace__contents a').first().click();
         await expect(page).toHaveURL(new RegExp(`/marketplace/${locale}/item_2`));
         assert.deepEqual(await read(), stored, 'Navigation leaves persistent state intact');
+        if (stack === 'rails') {
+          const marketplaceStyle = page.locator('link[rel=stylesheet][href*="/assets/marketplace-"]');
+          await expect(marketplaceStyle).toHaveCount(1);
+          const beforeHome = await page.evaluate(() => performance.timeOrigin);
+          await page.locator('.site-header__bar a[href="/"]').click();
+          await expect(page).toHaveURL(base + '/');
+          await expect(page.getByRole('heading', { level: 1, name: 'Popular items', exact: true })).toBeVisible();
+          await expect(marketplaceStyle).toHaveCount(0);
+          const afterHome = await page.evaluate(() => performance.timeOrigin);
+          if (javaScriptEnabled) assert.equal(afterHome, beforeHome, 'Leaving Marketplace through Turbo must not force a document reload');
+          else assert.notEqual(afterHome, beforeHome, 'The no-JavaScript Home link still loads its own document');
+        }
         if (stack === 'rails' && !javaScriptEnabled) {
           const missing = await page.goto(`${base}/marketplace/${locale}/item_missing`);
           assert.equal(missing?.status(), 404);
