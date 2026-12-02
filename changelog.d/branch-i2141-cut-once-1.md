@@ -1,0 +1,1 @@
+- When a public page's body fails while the page store reads it, Corten sends the same private 500 without marking it private twice. [#2141 Private, no-store and failure answers cost 2% to 22% more instructions since #1890 settled them through the full cache stages](https://github.com/corten-run/corten/issues/2141).

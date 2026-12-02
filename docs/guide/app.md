@@ -1864,7 +1864,9 @@ is a tool's answer from an MCP endpoint whose `Tools::auth` found its caller (wi
 answer carries that with it: another app
 of Corten's whose staged middleware asks it for an answer inline and relays it (as it is, or
 changed in place, its cookie taken off included) sends it the same way, though that app's own
-request read no caller, while an answer that middleware makes in its place, or a relayed answer
+request read no caller. When the stages settle a request that read a caller, the answer carries
+that mark even if Corten already marked it unshareable as a failure or refusal. An answer the
+relaying middleware makes in its place, or a relayed answer
 nothing made personal, keeps what it writes. An answer relayed over HTTP carries only its
 headers. A `no-store` on it goes out
 `private, no-store`: some CDNs ignore a bare `no-store`, and none keeps a `private` answer. A
@@ -2128,7 +2130,8 @@ page's body is held whole, so its verdict is said as the answer leaves. Any othe
 size is said as it ends, not before, and it still reaches your middleware and the browser as it
 comes, trailers and all. That verdict is what `corten dev` saw as the body was sent, after the
 route answered: a release build reads the body before the answer leaves, within the route's
-deadline, and keeps it only if it reads whole there. So "would keep its answer ... if it reads
+deadline, and keeps it only if it reads whole there. If that read fails, the store keeps nothing
+and Corten sends its own private 500 instead of the incomplete public answer. So "would keep its answer ... if it reads
 the body whole within the route's deadline" means a slow body may still miss it, and a body that
 failed under `corten dev` is said to have failed as `corten dev` read it, without a status a
 release build would answer, since one that fails only once the request's signal has ended
