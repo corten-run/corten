@@ -103,12 +103,12 @@ function recordBrowserDOM(identity, makeSnapshot, missing, publicURL, phrases) {
     const publicAlertRouteFields = () => {
       const forms = document.querySelectorAll("main article.marketplace .marketplace__alert form"), form = forms[0];
       if (forms.length !== 1 || form.method !== "post") return [];
-      const controls = form.elements;
+      const controls = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get.call(form);
       if (!(controls instanceof HTMLFormControlsCollection)) return [];
-      const nativeControls = [...controls];
-      // Custom controls can submit names not present in their markup.
-      if (nativeControls.some(field => field.localName.includes("-") || field.hasAttribute("is"))) return [];
-      const fields = nativeControls.filter(field => ["tag", "item_id"].includes(field.getAttribute("name")));
+      const nativeControls = [...controls], names = ["tag", "item_id"];
+      // Custom controls and dirname can submit keys other than the control's name.
+      if (nativeControls.some(field => field.localName.includes("-") || field.hasAttribute("is") || names.includes(field.getAttribute("dirname")))) return [];
+      const fields = nativeControls.filter(field => names.includes(field.getAttribute("name")));
       // Image submitters are intentionally absent from form.elements.
       for (const field of document.querySelectorAll('input[name="tag"],input[name="item_id"]')) {
         if (field.type === "image" && field.form === form) fields.push(field);

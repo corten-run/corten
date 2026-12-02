@@ -369,8 +369,9 @@ Two fixed public form contracts exclude values already known from the page:
    POST form, only when its canonical same-origin action keeps the current
    item path. Both fields must repeat the path's locale and item respectively.
    Native controls associated with that form, including image submitters, count
-   by name, not by ID. A form with a custom control does not use this exception:
-   the control can submit a name other than the one in its markup.
+   by name, not by ID. A form with a custom control or a `dirname` using one
+   of the route keys does not use the exception: either can submit a key that
+   differs from the control's name.
 
 Each excluded input must be hidden, have only name/type/value attributes, and
 agree in its live, default and attribute values. No hidden reads are added to

@@ -189,11 +189,20 @@ test("the native alert form's hidden route fields are public only as an exact bo
     assert.equal(observation.failure, null);
     comparePage(replayBrowserDOM(observation, expectation(observation)).page, records().item_2, "en-US");
   }
-  await t.test("unrelated ID is not a duplicate name", async () => {
-    f.setBody(alert(fields + '<input id="tag" type="hidden" value="">'));
+  for (const id of ["tag", "elements"]) await t.test(`unrelated ${id} ID does not hide named controls`, async () => {
+    f.setBody(alert(fields + `<input id="${id}" type="hidden" value="">`));
     const { observation } = await f.read();
     assert.equal(observation.failure, null);
     comparePage(replayBrowserDOM(observation, expectation(observation)).page, records().item_2, "en-US");
+  });
+  for (const [name, control] of [["tag", "input"], ["item_id", "textarea"]]) await t.test(`${control} dirname contributes ${name} independently of its name`, async () => {
+    f.setBody(control === "input" ? alert(fields).replace('name="target_price"', `name="target_price" dirname="${name}"`)
+      : alert(fields + `<textarea name="direction" dirname="${name}"></textarea>`));
+    const { observation } = await f.read();
+    const count = await f.page.evaluate((key) => new FormData(document.querySelector(".marketplace__alert form")).getAll(key).length, name);
+    assert.equal(count, 2);
+    assert.equal(observation.failure, "credential-filter-blocked");
+    assert.deepEqual(observation.events, []);
   });
   for (const customName of ["tag", "other"]) await t.test(`form-associated custom control ${customName} contributes a duplicate`, async () => {
     f.setBody(alert(fields));
