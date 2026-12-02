@@ -1173,7 +1173,7 @@ mod tests {
     #[test]
     fn a_valid_ties_to_even_f32_prefill_keeps_its_spelling() {
         let bounds = Bounds::new(0.0f32, 2_000_000.0).step(0.1);
-        let value = 1_234_567.25f32;
+        let value = 1_234_567.0_f32 + 0.25;
         assert_eq!(bounds.read(&Entry::typed("1234567.2")).unwrap().to_bits(), value.to_bits());
         let mut out = String::new();
         bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
