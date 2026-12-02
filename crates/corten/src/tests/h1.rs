@@ -3104,19 +3104,19 @@ const USUAL_NAMES: &[(&str, &str)] = &[
 /// The request Corten's connection makes of `head`, a whole head, scanned as the connection
 /// scans one.
 fn built(head: &str) -> Result<crate::h1::head::Head, crate::h1::head::Refusal> {
-    built_with_feed(head, &mut None)
+    built_with_body(head, &mut None)
 }
 
-fn built_with_feed(
+fn built_with_body(
     head: &str,
-    feed: &mut Option<crate::h1::body::Feed>,
+    body: &mut Option<crate::h1::head::Said>,
 ) -> Result<crate::h1::head::Head, crate::h1::head::Refusal> {
     let limit = 64 * 1024;
     let bytes = Bytes::copy_from_slice(head.as_bytes());
     let mut indices = Vec::new();
     let scanned = crate::h1::head::scan(&bytes, limit, &mut indices)?.expect("a whole head");
     assert_eq!(scanned.len, bytes.len(), "{head:?} is one head");
-    crate::h1::head::build(&bytes, scanned, &indices, &mut None, feed, limit, &mut None)
+    crate::h1::head::build(&bytes, scanned, &indices, &mut None, body, &mut None)
 }
 
 /// A head's lines as a request's map holds them: each name's text and each value, in the map's
@@ -3242,7 +3242,7 @@ fn a_header_name_http_refuses_is_refused() {
         let bytes = Bytes::from(format!("{request}{name}: v\r\n\r\n"));
         let (at, end) = (request.len(), request.len() + name.len());
         let scanned = Scanned { len: bytes.len(), method: ::http::Method::GET, target: (4, 5), http11: true };
-        let made = build(&bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None, 64 * 1024, &mut None);
+        let made = build(&bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None, &mut None);
         assert!(matches!(made, Err(Refusal::Bad)), "{name:?}");
     }
 }
@@ -3360,31 +3360,31 @@ fn a_browsers_head_is_made_into_the_request_it_was_before() {
 /// read as an offer to switch (and hands nothing off), and `Connection` is read for keep-alive.
 #[test]
 fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
-    use crate::h1::body::Decoder;
+    use crate::h1::head::Framing;
 
     let spell = |name: &str| [name.to_owned(), name.to_ascii_uppercase(), name[..1].to_ascii_uppercase() + &name[1..]];
     for name in spell("content-length") {
-        let mut feed = None;
-        built_with_feed(&format!("POST / HTTP/1.1\r\n{HOST}{name}: 5\r\n\r\n"), &mut feed).expect(&name);
-        assert!(matches!(feed.expect(&name).reading().decoder, Decoder::Length(5)), "{name}");
+        let mut body = None;
+        built_with_body(&format!("POST / HTTP/1.1\r\n{HOST}{name}: 5\r\n\r\n"), &mut body).expect(&name);
+        assert_eq!(body.expect(&name).framing, Framing::Length(5), "{name}");
     }
     for name in spell("transfer-encoding") {
-        let mut feed = None;
-        built_with_feed(&format!("POST / HTTP/1.1\r\n{HOST}{name}: chunked\r\n\r\n"), &mut feed).expect(&name);
-        assert!(matches!(feed.expect(&name).reading().decoder, Decoder::Chunked { .. }), "{name}");
+        let mut body = None;
+        built_with_body(&format!("POST / HTTP/1.1\r\n{HOST}{name}: chunked\r\n\r\n"), &mut body).expect(&name);
+        assert_eq!(body.expect(&name).framing, Framing::Chunked, "{name}");
     }
     for name in spell("expect") {
-        let mut feed = None;
+        let mut body = None;
         let head = format!("POST / HTTP/1.1\r\n{HOST}content-length: 5\r\n{name}: 100-continue\r\n\r\n");
-        built_with_feed(&head, &mut feed).expect(&name);
-        assert!(feed.expect(&name).reading().expects, "{name}");
+        built_with_body(&head, &mut body).expect(&name);
+        assert!(body.expect(&name).expects, "{name}");
     }
     for name in spell("upgrade") {
         let bytes = Bytes::from(format!("GET / HTTP/1.1\r\n{HOST}{name}: echo\r\nconnection: upgrade\r\n\r\n"));
         let mut indices = Vec::new();
         let scanned = crate::h1::head::scan(&bytes, 64 * 1024, &mut indices).ok().flatten().expect(&name);
         let mut offered = None;
-        crate::h1::head::build(&bytes, scanned, &indices, &mut None, &mut None, 64 * 1024, &mut offered).expect(&name);
+        crate::h1::head::build(&bytes, scanned, &indices, &mut None, &mut None, &mut offered).expect(&name);
         assert!(offered.is_some(), "{name}");
     }
     for name in ["connection", "Connection", "CONNECTION", "cOnNeCtIoN"] {

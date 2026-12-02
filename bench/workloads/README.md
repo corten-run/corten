@@ -298,12 +298,20 @@ ASP.NET Core. Unit tests use a deliberately small test server, not a comparative
 
 `retainedFamilies` in the registry keeps existing runner/test entry points for cold start, CPU/memory/
 latency, HTML/CSS/JS/WASM bytes, browser readiness/actions, clean/incremental/development builds,
-editor/test-build/disk/core scaling and supported hardware instruction counts. Save-to-reload
-is retained as explicitly not implemented: no save-to-browser-reload harness exists yet.
+editor/test-build/disk/core scaling and supported hardware instruction counts. No grouped
+`save-to-reload` implementation or qualified result is recorded. The
+[standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
+source edit in Corten Card Market and Next.js; the registry lists it separately in
+`standaloneDiagnostics`, outside the campaign contract. The serialized group inventory retains
+its older wording for compatible replay. It lists the
+[standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)
+separately as `watchlist-save-to-reload`, scoped to Corten. It observes a Rust edit in
+`corten dev` only; it supplies no comparative or grouped result.
 Each needs a workload-specific port or an explicit historical/unsupported/not-run label;
 grouping never removes it or invents new measurements. No new cadence is defined here.
 The registry tests check each retained family's entry point even when no adapter passes.
-They also check which diagnostics are Corten-only, including both distributed listings-feed commands.
+They also check which diagnostics are Corten-only, including Watchlist and both distributed
+listings-feed commands. Replay an older round with the registry at its measured commit.
 
 A group's published result commits its report and provenance, and a summary only if it fits
 and is approved for disclosure. The collected archive and other raw output stay outside the

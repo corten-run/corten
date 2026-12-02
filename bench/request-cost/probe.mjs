@@ -61,10 +61,11 @@ export class WithoutOwnHttp1 extends Error {}
 
 /**
  * The probe, serving `configuration` on 127.0.0.1:`port` on CPU `cpu`, with `HOSTS` set to
- * `hosts`, `PROBE_OWN_HTTP1=1` with `own` and `PROBE_ACCESS_LOG=1` with `accessLog`. Otherwise
- * those variables are unset, whatever this process's environment holds. With `callgrind`, under
- * callgrind writing its profiles to `callgrind.out`, with `callgrind.options` more.
- * @param {string} binary @param {"api" | "pages" | "public-page" | "screen" | "switch"} configuration
+ * `hosts` or, without it, not set, `PROBE_OWN_HTTP1=1` with `own` or, without it, not set, and
+ * `PROBE_ACCESS_LOG=1` with `accessLog` or, without it, not set, whatever this process's
+ * environment holds. With `callgrind`, under callgrind writing its profiles to `callgrind.out`,
+ * with `callgrind.options` more.
+ * @param {string} binary @param {import("./requests.mjs").Case["configuration"]} configuration
  * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, accessLog?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
  */
 export async function start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind, idleMemory = false, deadline }) {

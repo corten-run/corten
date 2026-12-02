@@ -47,6 +47,58 @@ for (const [name, paths, apps, json] of [
   test(name, () => assert.deepEqual(selectScope(allApps, paths), { apps, json }));
 }
 
+test("the ntex lock runs JSON checks without unrelated Catalog adapters", () => {
+  const lock = "bench/fullstack/apps/ntex/Cargo.lock";
+  const paths = [lock, "changelog.d/branch-i2554-ntex-ahash-1.md"];
+  assert.deepEqual(selectScope(allApps, paths), { apps: [], json: true });
+  assert.equal(selectEvidence(paths), true);
+  assert.equal(selectKernel(paths), true);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/Gemfile.lock"]),
+    { apps: ["rails"], json: true });
+  assert.deepEqual(selectScope([...allApps, "ntex"], paths), { apps: ["ntex"], json: true });
+  for (const shared of [lock + ".bak", "bench/fullstack/apps/newapp/Cargo.lock", "bench/catalog/upstream.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
+});
+
+test("Proa changes select the real hosted check-only runner, not unrelated Catalog or JSON jobs", () => {
+  const folder = "bench/fullstack/apps/proa/";
+  const gin = "bench/fullstack/apps/gin/go.sum";
+  const steps = workflow.jobs.parity.steps;
+  // Recognize the shared invocation with or without the one supported Phoenix option.
+  const checkOnly = 'node bench/catalog/run.mjs c1 --apps ${{ matrix.app }} --build --check-only';
+  const withVersions = `${checkOnly} ` + "${{ matrix.app == 'phoenix' && '--runtime-versions' || '' }}";
+  const isCheckOnly = (run) => run === checkOnly || run === withVersions;
+  const catalog = steps.find(({ run }) => isCheckOnly(run));
+  assert.ok(catalog);
+  assert.ok(!isCheckOnly(`${catalog.run} || true`));
+  assert.ok(!isCheckOnly(catalog.run.replace("--check-only", "--check-only-other")));
+  assert.ok(!isCheckOnly(catalog.run.replace("--check-only", "")));
+  assert.ok(!isCheckOnly(catalog.run.replace("${{ matrix.app }}", "proa")));
+  assert.equal(catalog.if, undefined, "both Proa and existing adapters run Catalog");
+  const marketplace = steps.find(({ id }) => id === "marketplace");
+  assert.match(marketplace?.run, /bench\/marketplace\/run\.mjs/);
+  for (const step of [marketplace, steps.find(({ run }) => run === "node bench/marketplace/fixtures.mjs")]) {
+    assert.equal(step?.if, "matrix.app != 'proa'", "only the Catalog-only row skips Marketplace");
+  }
+  for (const app of ["proa", "gin"]) {
+    const entries = parityEntries(app);
+    assert.ok(entries.includes("bench/catalog/run.mjs"));
+    assert.equal(entries.includes("bench/marketplace/run.mjs"), app === "gin");
+    assert.equal(entries.includes("bench/marketplace/fixtures.mjs"), app === "gin");
+  }
+  for (const file of ["Cargo.toml", "Cargo.lock", "Dockerfile", "src/main.rs"]) {
+    const path = folder + file;
+    assert.deepEqual(selectScope(allApps, [path]), { apps: ["proa"], json: false });
+    assert.deepEqual(selectScope(allApps, [path, gin]), { apps: ["gin", "proa"], json: false });
+    assert.equal(selectEvidence([path]), true);
+    assert.equal(selectKernel([path]), true);
+  }
+  for (const path of ["bench/catalog/upstream.mjs", "bench/fullstack/apps/unknown/Cargo.lock"]) {
+    assert.deepEqual(selectScope(allApps, [folder + "Cargo.lock", path]), { apps: allApps, json: true });
+  }
+});
+
 // Every Catalog and Evidence job sets up Node from this file, so a pin bump alone has to run them
 // all on the new Node, not pass their scope jobs and skip the rest.
 test("a Node pin bump alone runs every Catalog app, both JSON jobs and both Evidence selections", () => {
@@ -575,8 +627,8 @@ function parityEntries(app) {
     if (!entries.length || !condition) return entries;
     // A diagnostic that also runs after an earlier step failed: its app selection is the same.
     const selection = /^always\(\) && (matrix\.app == '[^']+') && \((?:steps\.[\w-]+\.outcome == '(?:success|failure)'(?: \|\| )?)+\)$/.exec(condition)?.[1] ?? condition;
-    const single = /^matrix\.app == '([^']+)'$/.exec(selection);
-    if (single) return single[1] === app ? entries : [];
+    const single = /^matrix\.app (==|!=) '([^']+)'$/.exec(selection);
+    if (single) return (single[1] === "==") === (single[2] === app) ? entries : [];
     const multiple = /^contains\(fromJSON\('([^']+)'\), matrix\.app\)$/.exec(selection);
     assert.ok(multiple, "trace new parity condition: " + condition);
     return JSON.parse(multiple[1]).includes(app) ? entries : [];

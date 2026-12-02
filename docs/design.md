@@ -915,7 +915,9 @@ rules something out.
    one host refuses real visitors on a larger one or does not protect a smaller one. The guide gives
    what each connection may hold and the peak repeated floods reach, so an app exposed directly sets
    it from its container's memory; a proxy in front bounds connections and heads before they reach
-   the app.
+   the app. The process's file-descriptor limit is not a memory budget and includes the app's own
+   files and outbound sockets. The starter does not choose a cap without a deployment budget
+   ([#2603 Decide whether serve caps connections by default: slow readers and undeadlined bodies are bounded only by max_connections](https://github.com/corten-run/corten/issues/2603)).
 
    Stands on: bet (an app's requests fit in 32 KiB: Corten's own headers and cookie are a few
    hundred bytes); measured, runs not recorded (under hyper's own ceiling, 4,000 unfinished heads
@@ -7790,8 +7792,18 @@ rules something out.
     Any-step bounds and programmatic prefills share one formatter, using exponent notation
     past 18 digits written out. The digit budget governs notation, not logical ranges.
     Plain inputs use `Bounds::input_value`, which `NumberField` also uses; it preserves
-    submitted text on redisplay. Existing stepped fields and standalone `Entry` attributes
-    keep their formatting.
+    submitted text on redisplay. A stepped prefill can use a finer minimum's decimal places
+    when a point on the drawn grid still reads as the same stored float. Synthesize only fixed
+    decimals: retain at most 18 fractional places and require the aligned minimum, step, point,
+    and distance from the minimum to fit 18 digits. Chromium and WebKit truncate long fixed
+    hints and can block a longer equivalent exponent spelling: with `min=1e-19`, `step=1e-18`,
+    they accept `0.009007199254740991` but block `90071992547409911e-19`, which reads as the
+    same `f64`. Firefox refuses both for this grid. The limit bounds what Corten synthesizes,
+    not what every browser will submit. Within it, with `min=1.0000000000000002` and `step=1`,
+    Firefox refuses both `2` and the exact grid point `2.0000000000000002`; Chromium and WebKit
+    accept both. When the drawn bounds or a point need more precision, keep the ordinary step
+    formatting, which may round the display or leave it off the grid. Standalone `Entry`
+    attributes keep their formatting.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
@@ -7804,12 +7816,14 @@ rules something out.
     and HTML that works without JavaScript).
 
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
-    native range hints at full double precision.
+    native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-11-18, gallery POSTs with JavaScript disabled in Chromium, Firefox and
-    WebKit (Playwright 1.64.1), with 422 for ordinary endpoints and 200 for inward values, and
-    a separate no-JavaScript probe confirming the precise-end counterexample in Chromium and
-    WebKit.
+    Last checked: 2026-12-01, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
+    the corrected stepped prefill without JavaScript and blocked the old spelling. The handler
+    reads the corrected text as the same stored float; 2026-11-18, gallery POSTs without
+    JavaScript returned 422 at ordinary endpoints and 200 for inward values in all three engines
+    (Playwright 1.64.1). A separate probe confirmed the precise-end counterexample in Chromium
+    and WebKit.
 
 65. <a id="choice-locked-check"></a>**Checking and shipping use the lock; local builds update it.**
     `corten check` uses `--locked` on the full Cargo metadata it already reads, before formatting
@@ -8914,7 +8928,10 @@ rules something out.
     called on, so for a request that does not carry the stages' signal `handle` takes the one it
     carries, or makes one for a request with none, which each of its `Req`s shares
     (`signal::Detached`, beside the request's extensions, so what reads a `Signal` still finds
-    none), and marks the answer from it as it comes back, in a box of its own (the box a layout read's
+    none). It skips that work only with no layout reads, no extensions on the rebuilt request,
+    and a selected handler known to discard it without extraction. The handler watch and
+    `Keyed` still mark what comes back. Otherwise `handle` marks the answer from the signal
+    as it comes back, in a box of its own (the box a layout read's
     fill takes holds no signal): every staged request pays a look for its signal in its
     extensions, compared by pointer, and looks for a layout read's fill only in an app with layout
     reads, the one place the stages start it, and the route's future is the size it was (costs
@@ -9315,7 +9332,14 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
+    Last checked: 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
+    before counting, then two opposite-order rounds of 1,000 requests per case and build. A
+    rebuilt request to a handler with no arguments saved five allocations and about 958
+    instructions for plain JSON, and five allocations and about 936 instructions for keyed JSON.
+    The ordinary plain, keyed and unstaged keyed controls each moved by less than one
+    instruction per request with allocations unchanged. These counts do not measure cycles;
+    2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
     `an_absolute_form_write_drops_the_page_named_by_a_matching_location` checks which `Location`
     invalidates the kept page; 2026-11-23 for the buffer past the table read across placements, `8d02090bf`
     against `14126d2a8` on the Xeon Platinum 8280 with jemalloc 5.3.0, rustc 1.100.0 and Linux
@@ -9753,10 +9777,20 @@ rules something out.
     retrospective regroupings were not runs under that protocol and no gated block verdict
     was measured here. Aligned-code relinks verified layouts, not the cycle cost of a second
     pad. The catalog's base against itself read a +9.85% JSON bound in the motivating
-    observation); platform (rustc and LLD's section and alignment behavior, validated on the
-    recorded versions; the map checks layout rather than assuming every shift equals the
-    pad); reasoned (more pairs on one binary narrow the reading around that binary's own
-    offset; phase-balanced relinks and same-run A/A address different sources of variation);
+    observation); measured (main `c9f3d7c90` against itself on the switch-on `get` workload,
+    on an eight-CPU Xeon Platinum 8168, in four eligible blocks of K = 30 placements. With
+    three-second turns and R = 8, the placement-median SDs were 1.377% and 1.384%, at 85.43
+    and 86.37 host seconds per placement including block overhead. With one-second turns
+    and R = 4, they were 2.146% and 1.965%, at 40.17 and 36.27 seconds. At equal host time
+    including overhead, the estimated short-to-normal spread ratio was 0.99 (bootstrap
+    95% interval [0.77, 1.27], at fixed observed costs). This cost-normalized estimate did not
+    establish a host-time saving at comparable spread. On 2026-12-01 the maintainer kept
+    three-second turns and eight pairs per placement. This A/A did not size or decide a gated
+    run. The records are under `evidence/placement-noise-c9f3d7c90`); platform (rustc and LLD's
+    section and alignment behavior, validated on the recorded versions; the map checks
+    layout rather than assuming every shift equals the pad); reasoned (more pairs on one binary
+    narrow the reading around that binary's own offset; phase-balanced relinks and same-run A/A
+    address different sources of variation);
     bet (the pads represent relevant real builds even though they keep neighbours; pad costs
     cancel between sides, including when their second pad sizes differ; line phase is enough
     to vary the relevant data placement; one- and two-pad spreads and sizing transfer; the
@@ -9826,8 +9860,9 @@ rules something out.
     decided is read the other way across placements on the same commits and setup; a placement
     run with another kernel or toolchain on an
     otherwise matching setup records a spread wider than the one here, so they belong among what a
-    spread must match; a run's time across placements falls to a single-build
-    run's, so the protocol could be the rule rather than an option; a tool reads the image
+    spread must match; a run's time across placements falls to a single-build run's, so the
+    protocol could be the rule rather than an option (the turn-shape test compared two placement
+    protocols, not a placement run with a single-build run); a tool reads the image
     `count.mjs` starts across placements (its binary linked again with a pad, started and
     counted under the turn protocol;
     [#2120 Nothing reads the catalog's page or JSON across placements, so a cost only the catalog image shows inside the default band is seen by no reading](https://github.com/corten-run/corten/issues/2120)
@@ -9952,7 +9987,9 @@ rules something out.
     a server with `App::own_http1` on runs, and read against item 2 and 2.1 at `29060651c`:
     each single-build test and binding here is a pull request's comparison's, and the reading
     before that switch becomes the default is decided by its placement run alone. No run was
-    made for that reopening, and the measurements above keep their dates.
+    made for that reopening, and the measurements above keep their dates;
+    2026-12-01, the four turn-shape noise blocks on main `c9f3d7c90`, with plans, saved
+    readings and analysis at `115e9e7ca` (tag `evidence/placement-noise-c9f3d7c90`).
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -10265,13 +10302,14 @@ rules something out.
     [design Choice 72](#choice-placement-runs) gives against gating a release: it reads every
     change since that release together and cannot attribute a cost to one.
 
-    There is one narrower decision within the measured way. A maintainer may accept a
-    measured cost on an exceptional path to restore correct or private behavior under
-    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests). A correct refusal need not
-    be as cheap as an incorrect one. The affected-path comparison shows what correctness
-    costs in the units actually read; the ordinary control and independent review check
-    that unrelated requests do not pay for it. Neither establishes a cycle bound. This
-    is a judgment about an acceptable cost, not a new performance threshold.
+    The performance verdict and the decision to ship a necessary fix answer different
+    questions. Under the [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost),
+    a maintainer can accept a cost on an exceptional or ordinary path rather than keep
+    incorrect or unsafe behavior. Affected and unaffected comparisons show where the work
+    changed in the units actually read; neither an instruction count nor a decision establishes
+    a cycle bound. Independent review, an exact-head decision and a linked recovery issue
+    keep the tradeoff visible. This follows the README's ordering of values; it is not a new
+    performance threshold.
 
     The budget is +0.5% of base's instructions in a case, about 95 on `get`. It is a proposal,
     not a measured threshold. It is well over the 4-instruction spread measured for
@@ -10629,9 +10667,11 @@ rules something out.
     fail on its counts, from one that is counted, and leaves nobody saying a change is none of
     the kinds a count cannot judge.
 
-    Stands on: bet (for an exceptional-path correctness fix, verified replies, representative
-    ordinary controls and independent review can support accepting its measured cost without
-    bounding its cycles: none of these proves an unmeasured path is unaffected);
+    Stands on: reasoned (verified behavior, representative affected and unaffected controls
+    and independent review inform a decision about the measured cost of a necessary fix,
+    including when the cost falls on ordinary paths. Accepting that cost follows the ordering
+    of values and requires an explicit decision. The controls do not prove that an unmeasured
+    path is unaffected or that a cycle margin was met);
     bet (a change of none of the listed kinds whose count stays inside the budget
     costs a request under +1% of its cycles, which nothing has measured, the figure being a
     proposal; a difference between two commits inside the budget is the change's and not the
@@ -10733,10 +10773,12 @@ rules something out.
     request whose only decided miss is an idle reading by resident growth, and whose live-byte
     medians are unchanged, would not miss the margin of a placement run); value (Fast, and proven
     fast: a claim has the number that can see it behind it, instructions where a count sees
-    the change and cycles where only cycles do, README Values).
+    the change and cycles where only cycles do, README Values; correctness, security,
+    privacy and reliability come before performance).
 
-    Revisit when: a fix accepted on exceptional-path evidence is later shown to regress
-    ordinary requests; the kit's counts of a release's candidate against the last release's tag,
+    Revisit when: a fix accepted with a performance cost is later shown to regress paths not
+    identified in its review or to cost materially more than the decision allowed for;
+    the kit's counts of a release's candidate against the last release's tag,
     which [RELEASING.md](../RELEASING.md#readiness-checkpoints) has a release take, are over 2%
     more in a case (four budgets, a proposal as the budget is) at a release after the first to
     record them, whose count is the baseline, the changes before it not having been counted,
@@ -11683,10 +11725,13 @@ rules something out.
     **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
     request's head, calls the connection's service with it, writes the answer into one buffer and
     goes on to the next request. A head is read by `httparse`, the parser hyper reads requests
-    with, given the settings hyper's server gives it and made into the same `http` types by the
-    same constructors (but for the names a browser usually sends, taken as the value those
-    constructors make of them; below), so what it refuses is what hyper refuses at the same
-    byte. For an unfinished head, the connection searches for line feeds in the new bytes
+    with, given the settings hyper's server gives it and made into the same `http` values, so
+    what it refuses is what hyper refuses at the same byte. Three things are taken without the
+    general entry point, each as the value it makes: the field names a browser usually sends and
+    those that frame and type a body (below); the methods `GET` and `POST`, written exactly so, as `http`'s
+    constants; and a target in origin form longer than `/`, by `http::uri::PathAndQuery`, the
+    parser `http::Uri` itself gives such a target to (`build` in `crates/corten/src/h1/head.rs`;
+    a test compares each form of target with `Uri::from_maybe_shared`). For an unfinished head, the connection searches for line feeds in the new bytes
     and the last three it already had, so a line ending split across reads is seen. It parses
     the head again when its end may have come, as hyper does, and once more without its end
     where the bytes came with no wait between them, as far as hyper's first read
@@ -11717,12 +11762,12 @@ rules something out.
     is a marker, and hyper's encoder writes one marked HTTP/2 as HTTP/1.1 and panics at any
     version but HTTP/1.0 and HTTP/1.1. This only normalizes the marker before the answer is
     encoded; the encoding that follows is the one an answer marked HTTP/1.1 gets on either
-    connection, which is not always HTTP/1.1: an answer to an HTTP/1.0 request is rewritten to
-    HTTP/1.0, and an informational status other than `101` is replaced with an empty HTTP/1.1
-    `500`, even to an HTTP/1.0 request, as both writers do for any answer. A `101` or a `2xx`
-    to `CONNECT` so marked is then held to what one marked HTTP/1.1 is: a switch that passes
-    the checks under Protocol switches below starts, and Corten's own connection still answers
-    a tunnel with its `501`.
+    connection. An ordinary answer to an HTTP/1.0 request is written as HTTP/1.0. Both writers
+    replace a final informational status other than `101` with an empty `500`: hyper writes that
+    replacement as HTTP/1.1, and Corten's own connection uses the request's version. A `101`
+    or a `2xx` to `CONNECT` so marked is then held to what one marked HTTP/1.1 is: a switch that
+    passes the checks under Protocol switches below starts, and Corten's own connection still
+    answers a tunnel with its `501`.
     Until then, to a request other than HTTP/1.0,
     it panicked the task of a connection hyper served (the switch off, or a connection handed
     to it); to an HTTP/1.0 request it did not, since hyper rewrites the version to HTTP/1.0
@@ -12159,8 +12204,13 @@ rules something out.
     entire own connection, also after an unused `Upgrade` or a kept HTTP/1.0 request. HTTP/1.0
     refuses transfer coding regardless of whether a length is present.
 
-    The app is given what hyper gives it (`body::Coming`, inside the `Body` a handler has
-    today): the same pieces, a piece being what one read brought of the body up to its end or
+    The app is given what hyper gives it, inside the `Body` a handler has today. A
+    fixed-length body that arrived whole with its head is handed over as one ready frame
+    (`Body::received`), with no feed behind it (`Conn::request`); every other body is given
+    through the feed (`body::Coming`): one whose client sent `Expect: 100-continue`, one of a
+    request with an `Upgrade` line or a `CONNECT`, a chunked body, and one not wholly read with
+    its head. Test: `a_body_that_came_whole_with_its_head_needs_no_feed`. Either way, the same
+    pieces, a piece being what one read brought of the body up to its end or
     its chunk's; the same answers to `size_hint` and `is_end_stream` before each piece, which
     are what `App::body_limit` and every extractor's limit read, so a length over a limit is a
     413 before a byte is read, a chunked body a 413 where it passes the limit and a body its
@@ -12390,18 +12440,45 @@ rules something out.
     an unrequested `101` (hyper sends the `101` and closes, or writes an HTTP/1.1 500 for another
     informational status); `http_1_0_does_not_send_a_switch_or_an_interim_answer` holds both.
     The substituted 500 discards the original headers without validating `Content-Length`.
-    A marker kept from another request does not change the HTTP/1.0 refusal or stop its access
-    event: no switch check runs for that 101, so the event is written with the encoder's 500.
-    An app-authored HTTP/2 reply without a keep-alive token goes out as HTTP/1.0 and closes here;
-    hyper rewrites its version but can reuse the socket without the token.
-    `http_1_0_normalizes_an_application_response` holds that difference (RFC 9112 9.3).
+    For a `101` the 500 is a refused switch, so, as for one refused on HTTP/1.1, the request's
+    body is given up with it: closing does not wait for the rest of an upload a task still
+    holds, and that task's read fails. For another informational status the connection reads
+    the rest of such an upload for the task before it closes, as hyper's does (its dispatcher
+    ends a connection whose encoder failed only once its reading is done);
+    `a_replaced_informational_answer_waits_for_an_upload_unless_it_refuses_a_switch` holds
+    the first on this connection and the second on both. A marker kept from another request
+    does not change the HTTP/1.0 refusal or stop its access event: no switch check runs for that
+    101, so the event is written with the encoder's 500. An app-authored HTTP/2 reply without a
+    keep-alive token goes out as HTTP/1.0 and closes here; hyper rewrites its version but can reuse the socket without the
+    token. `http_1_0_normalizes_an_application_response` holds that difference (RFC 9112 9.3).
     A supplied `Content-Length` on an answer that is not replaced has to be decimal regardless
     of the response status (RFC 9110 8.6). `HEAD` and `304` lengths describe the representation,
     not the bytes sent. A `204` cannot carry a length, and an explicit length on a sized body
-    that is sent must match the bytes the encoder will write. Hyper can write the app's line as
-    given; the tests
-    `http_1_0_does_not_advertise_a_length_it_cannot_send` and
-    `http_1_0_length_metadata_is_decimal_without_counting_absent_content` hold those differences.
+    that is sent must match the bytes the encoder will write. Where a length is written (the
+    answer has content, or answers `HEAD`), the encoder also refuses lengths that disagree or a
+    length beside a `Transfer-Encoding`, deciding before it writes any of the head so the order
+    of the fields does not matter. Where none is written, hyper and Corten both drop every length
+    and the coding and send the answer. hyper 1.12.0's `encode_headers` refuses disagreeing
+    lengths on a body of unknown size in either order; on an exactly sized body it asserts that
+    each length matches only in debug builds and writes the first in release, so its outcome is
+    not defined there. It refuses a coding that follows a written length, but on HTTP/1.0 skips a
+    coding that comes first and writes the length after it. Corten refuses the combination in
+    both orders, as both connections do on HTTP/1.1 (RFC 9112 6.2). `h1_outcomes.rs` holds the
+    wire outcomes on both connections in both orders.
+
+    **An answer's own framing, on either version.** Two rules differ from hyper's encoder. Where
+    an answer's body is sent and its size is exact, every `Content-Length` it carries has to be
+    that size, or the answer is refused with none of its head sent and the connection closes:
+    a stale length left by a layer that changed the body would otherwise have the bytes behind
+    it read as the next answer, or the next answer's head read as body, by the client or a
+    proxy that pools connections (RFC 9112 6.3). hyper 1.12.0 writes the header as given and
+    frames the body by its size in a release build, and asserts that they agree in a debug
+    build, so the two are not compared there;
+    `a_length_that_is_not_the_size_of_the_body_is_refused` holds this connection to it. A
+    `HEAD` or `304` length is not held to the body, which is not sent. And a `204` is sent
+    without a `Content-Length`, which RFC 9110 8.6 forbids it, where hyper writes a handler's;
+    `a_204_is_sent_without_its_length` holds both connections to what they do. Neither rule is
+    reached by the gate's streams, whose handlers answer neither way.
 
     **Protocol switches.** The own connection offers a switch only on HTTP/1.1 and only when
     the request meets the `Upgrade` extractor's predicate. hyper keeps an upgrade for any
@@ -12695,9 +12772,11 @@ rules something out.
 
     The required `rust` check uses `rust-release` to run the ignored
     test with the fixed streams and 250,000 made at random. In that canonical run the test
-    checks the seed, generated stream count and listed-difference total against its recorded
-    expectations. The head-limit, cut-refusal and CONNECT classes together must be fewer than
-    one stream in 200, and each of the two stricter classes fewer than one in 2,000. A pull
+    checks the seed and generated stream count, and pins exactly, for the feature set it was
+    built with (below), the streams alike, the streams listed, each listed class, the refusals
+    a replay held whole and the limit refusals a replay held. The head-limit, cut-refusal and
+    CONNECT classes together must be fewer than one stream in 200, and each of the two
+    stricter classes fewer than one in 2,000. A pull
     request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. Before protocol
     switches, the bodies branch's run at `17b71e898`, seed 20261124, sent 255,174 streams:
@@ -12730,7 +12809,23 @@ rules something out.
     or widened, and no bound changed. With the bodies branch's later judge changes merged
     (`7b2d1fbc9`: the bare-LF answer read by its framing, a cut kept in the shared start of the
     two limit statuses, no body behind an answer that has none), the run at `d10bc730f` gave
-    the same figures.
+    the same figures. Those totals are exact for a build with `compress`, as `--all-features`
+    and the `rust-release` job build it, and the test pins a second set for a build without
+    it. Behind an unused `Upgrade` hyper drops the part of a parser refusal it has not flushed
+    when its connection ends, and how much that is depends on the bytes of the answers before
+    it, which `compress` changes (its `vary: accept-encoding` line). Measured on `c9c609f37`
+    with the stream trace the pin's change adds, a build with the default features, without
+    `compress`, lists 701: 229 for a head at the limit (one held by a replay), 8, 58, 290 for a
+    refusal behind an unused Upgrade and 116, with 254,473 alike and 41 refusals held by a
+    replay. Of the fourth class, 40 streams are cut with `compress` and whole without it, and
+    three the other way; the replays hold 32 refusals only with it and 39 only without it. No
+    stream of another class moves. Neither set moved with the CPUs a run had: with all features
+    one binary gave the same totals, and the same class, replay and cut stream by stream, in
+    Linux containers held to 2, 3, 4 and 8 CPUs and on four CPUs it shared with other builds,
+    and without `compress` held to 4 and 8; no other system was run. The judge is unchanged.
+    Counting a refusal hyper sent whole behind an unused `Upgrade` in the fourth class too
+    makes that class 6,088 in both builds, but lists 6,499 streams, far over the bound of one
+    in 200.
 
     After removing the handoff and merging the switches review fixes (`19b83fdcd`), the clean
     canonical release run at `a45099ba4`, seed 20261124, sent 257,818 ordinary streams: 257,077
@@ -12762,6 +12857,15 @@ rules something out.
     230 head-limit refusals (one held by replay), 8 bare LF, 59 length and chunks, 324 cut
     refusals, and 120 refused tunnels. All 973 separate switches committed alike, and 33 refusals
     were held by replay. No class total moved from the previous HTTP/1.0 run.
+
+    With `main`'s pin per feature set merged (`7baa15002`), the canonical long release gate
+    built with all features gave the same figures, and they are the pinned set with `compress`:
+    257,818 streams, 257,077 alike, 741 listed (230, one held by a replay, 8, 59, 324 and 120),
+    33 refusals held by a replay, none failed. Built with the default features, without
+    `compress`, it lists 705: 230 (one held by a replay), 8, 59, 288 and 120, with 257,113 alike
+    and 40 refusals held by a replay, the pinned set without it. As on `main`, only the class of
+    a refusal behind an unused Upgrade and the replays move with `compress`: 36 fewer streams in
+    that class here, where `main` has 37 fewer.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -12800,21 +12904,25 @@ rules something out.
     name up among those it has a constant for, and copies any other into an allocation of its own. A
     navigation from Chromium has seven names of that kind (four `Sec-Fetch-` lines and three
     client hints). Runtime requests that set `corten` add another name of that kind. So
-    `field_name` (`crates/corten/src/h1/head.rs`) matches twenty names by their bytes first, each
+    `field_name` (`crates/corten/src/h1/head.rs`) matches twenty-three names by their bytes first, each
     in two spellings, and gives `http`'s constant for it or the same `HeaderName` made once when
     the crate compiles; a debug build checks each against what `from_bytes` makes of the same
     bytes, so every debug test holds every arm (a release build counts the same with the check
     and without it). A `HeaderName` compares and hashes
     by its lower-case text, so each is equal to what `from_bytes` makes of the same bytes, which
     every name in another spelling and every other name still goes to, to be read and refused as
-    it was; a name with a byte `from_bytes` refuses is equal to none of the twenty. A socket
+    it was; a name with a byte `from_bytes` refuses is equal to none of the twenty-three. A socket
     test on both connections checks the app's names and duplicate value order in these and
     other spellings, with one `Host` per request, and the refusal of space or tab before the
-    colon. `Upgrade`, `Content-Length`, `Transfer-Encoding` and `Expect` are not in the
-    byte-matched list. `build` reads them as `HeaderName`s in any spelling, uses the framing
-    fields to start a body where there is one, and checks for an HTTP/1.1 switch offer after
+    colon. `Upgrade` and `Expect` are not in the byte-matched list. `build` reads every field
+    as a `HeaderName`, whichever way it came, so `Content-Length` and `Transfer-Encoding` frame a
+    body, and `Upgrade` and `Expect` are read, by the same rules in any spelling; it uses the
+    framing fields to start a body where there is one, and checks for an HTTP/1.1 switch offer after
     framing. `scan` has no handoff.
-    `Connection` is read for keep-alive by the same `HeaderName` whichever way it came. The twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
+    `Connection` is read for keep-alive by the same `HeaderName` whichever way it came. Three of
+    the twenty-three, `Content-Length`, `Content-Type` and `Transfer-Encoding`, are the names that
+    frame and type a request's body, added for requests that have one (each went through
+    `from_bytes` on every POST before). The other twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
     27.2 had over HTTP/1.1 in a manual sample of requests without a body. Through Playwright
     1.65.1, `node scripts/request-heads.mjs` captures a navigation, a link followed, a reload,
     a stylesheet, an image and handwritten fetches that mirror selected runtime requests, and
@@ -13617,12 +13725,38 @@ rules something out.
     that day, above;
     2026-11-30, at `157b5a63a` (`main` at `c9f3d7c90` merged): both test defaults, the public
     `shutdown` test, and the standard and long release gates with the totals of `2a533ef91`
-    class by class (14 and 738 listed, none failed), in a container with eight CPUs. In one
-    held to four CPUs and 6 GiB the long release gate listed 701 at `6b161ae5e` and at
-    `675f71469` alike (229, 1 of them held by a replay, 8, 58, 290 and 116; none failed; 41
-    refusals replayed where the canonical run has 34): 37 fewer in the class of a refusal
-    behind an unused Upgrade, so that class's total depends on the machine the run is on
-    ([#2450 The long differential gate's pinned totals differ between machines: 37 refusals behind an unused Upgrade are listed on one and alike on another](https://github.com/corten-run/corten/issues/2450));
+    class by class (14 and 738 listed, none failed), in a container with eight CPUs. A long
+    release gate run in a container held to four CPUs and 6 GiB listed 701 at `6b161ae5e` and
+    at `675f71469` alike (229, 1 of them held by a replay, 8, 58, 290 and 116; none failed; 41
+    refusals replayed where the canonical run has 34). That was first taken for a total that
+    depends on the machine
+    ([#2450 The long differential gate's pinned totals differ between machines: 37 refusals behind an unused Upgrade are listed on one and alike on another](https://github.com/corten-run/corten/issues/2450)).
+    It is the total of a build without `compress` in every container tested (the next
+    entry), and which features that run was built with was not recorded;
+    2026-12-01, on `c9c609f37` with the stream trace: the long release gate built with all
+    features and with the default ones, each in containers held to four and to eight CPUs
+    (with all features also to two and three, and to four CPUs shared with other builds),
+    738 and 701 listed and the same stream for stream on every machine, and the judge with
+    whole refusals counted in the fourth class (6,499 listed in both builds, not kept), and with
+    the pin per feature set, the long release gate built with all features, with the default
+    ones and with `compress` alone, each passing on four CPUs with 738, 701 and 738 listed;
+    2026-12-02, at `4c3a51571` (`main` at `9ca049d0e` merged, with its new body reader for the
+    own connection): the long release gate with the default features on four CPUs, 701 listed
+    as before (229, 1 of them held by a replay, 8, 58, 290 and 116; 41 refusals replayed), from
+    a tree that counted the limit refusals a replay held without pinning them: `712c1dda1` pins
+    the 1 it counted;
+    2026-12-02, at `7baa15002` (HTTP/1.0 keep-alive with `main`'s pin per feature set merged):
+    the long release gate with all features, 741 listed and passing its pin, and with the
+    default features, 705 listed (230, 1 of them held by a replay, 8, 59, 288 and 120; 40
+    refusals replayed), the set now pinned without `compress`, none failed in either;
+    2026-12-02, the hosted request-cost count of `f4caf8036` against `main` at `31f71a87f`,
+    which meets the Revisit-when condition above for a count with the switch off more than 48 instructions
+    from `main`: `switch` counts 58 fewer (42,394 and 42,336; 95 fewer against `66beb9449` at
+    an earlier head of the same change), and every other case with the switch off 5 to 17
+    more. A fall leaves what the switch-off path costs no higher, so the Choice stands, and
+    where the fall comes from was not traced;
+    2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
+    `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
     2026-11-29 and ended on 2026-11-30, records under the same tag; 2026-11-30, the header names placement
     plan `own-http1-head-names` at `371e7aea5` and `24af1bcbf`, begun on 2026-11-29 and ended
@@ -13645,7 +13779,13 @@ rules something out.
     HTTP/1.0 run at `a45099ba4`, with 741 listed and none failed;
     2026-12-01, the protocol-switch placement runs, `66beb9449` and `f370cc06f` each against
     `c9f3d7c90`, begun on 2026-11-30 and ended on 2026-12-01, with the maintainer's acceptance
-    of the `pipeline` miss that day, records under `evidence/own-http1-switches-2394`.
+    of the `pipeline` miss that day, records under `evidence/own-http1-switches-2394`;
+    2026-12-01, hyper 1.12.0's `role.rs` (`Server::encode`, `encode_headers`) and `conn.rs`
+    (`encode_head`) read for an answer's lengths and codings and for a final informational
+    status, against `crates/corten/src/h1/head.rs` and `h1.rs` with the HTTP/1.0 framing,
+    exact-length, `204` and upload-cancelling changes of
+    [#2380 Keep HTTP/1.0 keep-alive on Corten's own connection](https://github.com/corten-run/corten/pull/2380),
+    and `tests::h1_outcomes` on both connections there.
 
 ## Rules
 

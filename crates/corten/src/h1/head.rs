@@ -59,8 +59,6 @@ use std::{
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 
-use super::body::{Decoder, Feed};
-
 /// The most headers a request may have, as hyper's (`DEFAULT_MAX_HEADERS`).
 const MAX_HEADERS: usize = 100;
 /// The longest request target, as hyper's (`MAX_URI_LEN`): what `http::Uri` can hold.
@@ -118,9 +116,10 @@ pub(crate) struct Head {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Said {
     pub framing: Framing,
-    /// The client waits to be told to send the body (`Expect: 100-continue`, on HTTP/1.1: an
-    /// HTTP/1.0 client is told nothing before its answer, as with hyper).
+    /// The last `Expect` line says `100-continue`. Only an HTTP/1.1 client is told to send.
     pub expects: bool,
+    /// A `CONNECT` or a request with an `Upgrade` line stays on the normal body reader.
+    pub switches: bool,
 }
 
 /// Where a header's name and value are in the head's bytes.
@@ -183,7 +182,11 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
     if target.len() > MAX_URI {
         return Err(Refusal::UriTooLong);
     }
-    let method = Method::from_bytes(method.as_bytes()).map_err(|_| Refusal::Bad)?;
+    let method = match method {
+        "GET" => Method::GET,
+        "POST" => Method::POST,
+        other => Method::from_bytes(other.as_bytes()).map_err(|_| Refusal::Bad)?,
+    };
     // Where `part`, a piece of `bytes` that `httparse` handed back, is in it.
     let base = bytes.as_ptr() as usize;
     let place = |part: &[u8]| {
@@ -206,7 +209,7 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 }
 
 /// The `HeaderName` of a header line's name, as `HeaderName::from_bytes` makes it. The names a
-/// browser sends with a request that has no body are taken by their bytes in two spellings each:
+/// browser commonly sends, including body headers, are taken by their bytes in two spellings each:
 /// all in lower case, as a browser writes some and a front end that lowers every name passes on
 /// all, and with each word's first letter a capital, as a browser writes the others and a Go
 /// front end writes all. That spares `http` lowering each byte and, for the names it has no
@@ -220,6 +223,9 @@ fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
         b"accept-language" | b"Accept-Language" => header::ACCEPT_LANGUAGE,
         b"accept-encoding" | b"Accept-Encoding" => header::ACCEPT_ENCODING,
         b"connection" | b"Connection" => header::CONNECTION,
+        b"content-length" | b"Content-Length" => header::CONTENT_LENGTH,
+        b"content-type" | b"Content-Type" => header::CONTENT_TYPE,
+        b"transfer-encoding" | b"Transfer-Encoding" => header::TRANSFER_ENCODING,
         b"cookie" | b"Cookie" => header::COOKIE,
         b"referer" | b"Referer" => header::REFERER,
         b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => header::UPGRADE_INSECURE_REQUESTS,
@@ -243,24 +249,32 @@ fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
 
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`]. `cached`
 /// is a header map to fill, emptied by the answer before.
-/// `feed`: given the body's reader only where the head frames a body ([`begin`]), with `limit` on
-/// a chunked body's trailers.
+/// `body` receives the framing only when the head declares a nonempty body.
 pub(crate) fn build(
     bytes: &Bytes,
     scanned: Scanned,
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
-    feed: &mut Option<Feed>,
-    limit: usize,
+    body: &mut Option<Said>,
     switch: &mut Option<super::SwitchRequest>,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
-    let uri = http::Uri::from_maybe_shared(bytes.slice(target.0..target.1)).map_err(|_| Refusal::Bad)?;
+    let target = bytes.slice(target.0..target.1);
+    // The length is already checked. For origin-form, use the same parser as Uri without
+    // moving a whole Uri through its general constructor. Leave its one-byte cases to it.
+    let uri = if target.len() > 1 && target[0] == b'/' {
+        http::uri::PathAndQuery::from_maybe_shared(target).map(http::Uri::from)
+    } else {
+        http::Uri::from_maybe_shared(target)
+    }
+    .map_err(|_| Refusal::Bad)?;
     let mut headers = cached.take().unwrap_or_default();
-    headers.reserve(indices.len());
+    if headers.capacity() < indices.len() {
+        headers.reserve(indices.len());
+    }
     let mut keep_alive = http11;
     let mut closes = false;
-    let mut upgrade = false;
+    let mut may_switch = method == Method::CONNECT;
     // The body's framing, as hyper's `Server::parse` finds it, in its order and with its names:
     // the length the lines so far give, whether any line was a `Transfer-Encoding`, and whether
     // the last of those ended in `chunked`.
@@ -311,7 +325,7 @@ pub(crate) fn build(
                     keep_alive = has_token(&value, "keep-alive");
                 }
             }
-            header::UPGRADE => upgrade = true,
+            header::UPGRADE => may_switch = true,
             header::EXPECT => expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue"),
             _ => {}
         }
@@ -327,7 +341,7 @@ pub(crate) fn build(
     };
     // A client that expects to be told, with no body to send, is told nothing.
     if framing != Framing::None {
-        begin(feed, Said { framing, expects: expects && http11 }, bytes.len(), limit);
+        *body = Some(Said { framing, expects, switches: may_switch });
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
     parts.method = method;
@@ -339,39 +353,23 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    if upgrade || parts.method == Method::CONNECT {
-        *switch = switch_request(&mut parts, expects && framing != Framing::None);
+    if may_switch {
+        switch_request(switch, &mut parts, expects && framing != Framing::None);
     }
     Ok(Head { parts, keep_alive })
 }
 
 #[cold]
-fn switch_request(parts: &mut http::request::Parts, expects: bool) -> Option<super::SwitchRequest> {
-    if parts.method == Method::CONNECT {
+#[inline(never)]
+fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::request::Parts, expects: bool) {
+    *switch = if parts.method == Method::CONNECT {
         parts.extensions.insert(crate::access::NativeConnect);
         Some(super::SwitchRequest::Connect)
     } else if parts.method == Method::GET && parts.version == Version::HTTP_11 {
         crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Upgrade)
     } else {
         None
-    }
-}
-
-/// Begins the body of a request whose head frames one: the connection's end of it, in `feed`,
-/// with nothing of it read or given yet. Made where the head is read, so that a head is what it
-/// was before bodies were read, and the connection holds nothing more for a request that has no
-/// body; the request's answerer finds it there (`Conn::request`). `head`: the head's length.
-#[cold]
-#[inline(never)]
-fn begin(feed: &mut Option<Feed>, said: Said, head: usize, limit: usize) {
-    let (decoder, within) = match said.framing {
-        Framing::None => return,
-        Framing::Length(length) => (Decoder::length(length), (head as u64).saturating_add(length) <= super::READ as u64),
-        Framing::Chunked => (Decoder::chunked(limit), false),
     };
-    #[cfg(test)]
-    super::BODIES.set(super::BODIES.get() + 1);
-    *feed = Some(Feed::new(decoder, said.expects, within));
 }
 
 #[cfg(test)]
@@ -442,9 +440,21 @@ pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
     status
 }
 
-/// A head with invalid framing (a `Content-Length` that is not a number, two that disagree, one
-/// beside a `Transfer-Encoding`, or in a kept HTTP/1.0 answer one that disagrees with an exactly
-/// sized body): nothing of it is written and the connection closes.
+/// A head whose framing cannot be sent: nothing of it is written and the connection closes.
+///
+/// On either version: where content is sent, a `Content-Length` that is not the size of an
+/// exactly sized body (hyper's release build writes it, and its debug build asserts).
+///
+/// On HTTP/1.1, the rest is what hyper's encoder refuses, as `write` meets it: a framing field
+/// (`Content-Length` or `Transfer-Encoding`) after another framing line was written, and on a
+/// body of unknown length a `Content-Length` that is not a number or disagrees with the first.
+/// A `204`'s lengths are dropped, not checked.
+///
+/// On HTTP/1.0 it is decided before any of the head is written, whatever the order of the
+/// fields: a `Content-Length` that is not a number, and, where a length is written (the answer
+/// has content or is to `HEAD`), lengths that disagree or one beside a `Transfer-Encoding`.
+///
+/// An answer the encoder replaces with a `500` is not checked.
 #[derive(Debug)]
 pub(crate) struct Unsendable;
 
@@ -476,16 +486,27 @@ fn http10_headers(
     }
     if status == StatusCode::NO_CONTENT {
         headers.remove(header::CONTENT_LENGTH);
-    } else if can_chunk(status, asked) {
-        // A kept connection must agree with the length it advertised. The 1.1 path keeps
-        // hyper's convention of trusting the app's length for an exactly sized body.
-        if let (Known::Exactly(length), Some(value)) = (body, headers.get(header::CONTENT_LENGTH)) {
-            if digits(value.as_bytes()) != Some(length) {
-                return Err(Unsendable);
-            }
-        }
+        return Ok(keep_alive);
+    }
+    // Framing is decided here, before any of the head is written, so the order of the fields
+    // cannot change it, where `write` alone would refuse a coding behind a length and drop one
+    // ahead of it, as hyper does on HTTP/1.0. `write` drops every length of an answer with no
+    // content that is not to `HEAD`, as hyper does, so only a length it writes is held to the
+    // others and to the coding. (`write` holds each length to an exactly sized body it sends.)
+    let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
+    let Some(first) = lengths.next().filter(|_| body != Known::Nothing || asked.head) else { return Ok(keep_alive) };
+    if lengths.any(|other| significant(other.as_bytes()) != significant(first.as_bytes()))
+        || headers.contains_key(header::TRANSFER_ENCODING)
+    {
+        return Err(Unsendable);
     }
     Ok(keep_alive)
+}
+
+/// A decimal length without its leading zeros, which compares as the number it is.
+fn significant(value: &[u8]) -> &[u8] {
+    let zeros = value.iter().take_while(|digit| **digit == b'0').count();
+    &value[zeros..]
 }
 
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
@@ -541,7 +562,8 @@ pub(crate) fn write(
         out.extend_from_slice(status.canonical_reason().unwrap_or("<none>").as_bytes());
         out.extend_from_slice(b"\r\n");
     }
-    let chunks = version != Version::HTTP_10 && can_chunk(status, asked);
+    let content = can_chunk(status, asked);
+    let chunks = version != Version::HTTP_10 && content;
     let mut coding = Coding::Length(0);
     let mut wrote_date = false;
     // A header with several values that is written as one line: `name: a, b`.
@@ -564,6 +586,8 @@ pub(crate) fn write(
         }
         let name = current.as_ref().expect("the first entry has a name");
         match *name {
+            // A `204` cannot say a length (RFC 9110 8.6); hyper writes one it is given.
+            header::CONTENT_LENGTH if status == StatusCode::NO_CONTENT => continue,
             header::CONTENT_LENGTH => {
                 if wrote_len && !joined {
                     out.truncate(start);
@@ -571,7 +595,13 @@ pub(crate) fn write(
                 }
                 match body {
                     Known::Exactly(known) => {
-                        // The header is trusted to say what the body does, as hyper trusts it.
+                        // Where the body is sent, every length has to be its size, or the bytes
+                        // after it would be read as the next answer. hyper's release build
+                        // trusts the header here; its debug build asserts that they agree.
+                        if content && digits(value.as_bytes()) != Some(known) {
+                            out.truncate(start);
+                            return Err(Unsendable);
+                        }
                         if !joined {
                             coding = Coding::Length(known);
                             out.extend_from_slice(b"content-length: ");
@@ -804,6 +834,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn built_targets_agree_with_the_general_uri_parser() {
+        for (method, target) in [
+            ("GET", "/"),
+            ("POST", "/a?x=%2F"),
+            ("get", "//host/a"),
+            ("X-extra", "/a#part"),
+            ("GET", "/a?"),
+            ("GET", "http://localhost/a?x=1"),
+            ("OPTIONS", "*"),
+            ("CONNECT", "localhost:80"),
+            ("GET", "http://[invalid"),
+            // `httparse` passes these to `build`; `http` refuses the first and keeps a bare key in
+            // the second, on either path.
+            ("GET", "/a?<"),
+            ("GET", "/a?flag"),
+        ] {
+            let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
+            let result = build(&bytes, scanned, &indices, &mut None, &mut None, &mut None);
+            let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
+            let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
+            let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
+            let made = result.map(|head| (head.parts.method, text(&head.parts.uri), head.parts.uri));
+            assert_eq!(made, expected, "{method} {target}");
+        }
+    }
+
+    #[test]
     fn a_date_is_written_as_rfc_9110_gives_it() {
         let text = |at: SystemTime| String::from_utf8(Dated::at(at).text.to_vec()).unwrap();
         let since = |seconds: u64, nanos: u32| UNIX_EPOCH + Duration::new(seconds, nanos);
@@ -871,7 +930,7 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(&sent, scanned, &indices, &mut None, &mut None, 1024, &mut switch).unwrap();
+                    build(&sent, scanned, &indices, &mut None, &mut None, &mut switch).unwrap();
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
                     assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Upgrade(_))), offers, "{sent:?}");
                     assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Connect)), method == "CONNECT", "{sent:?}");
@@ -888,17 +947,10 @@ mod tests {
             let head = Bytes::from(format!("POST / HTTP/1.1\r\n{lines}\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
-            let mut feed = None;
-            build(&head, scanned, &indices, &mut None, &mut feed, 1 << 16, &mut None).map(|head| {
+            let mut body = None;
+            build(&head, scanned, &indices, &mut None, &mut body, &mut None).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
-                let (framing, expects) = feed.as_ref().map_or((Framing::None, false), |feed| {
-                    let reading = feed.reading();
-                    let framing = match reading.decoder {
-                        Decoder::Length(length) => Framing::Length(length),
-                        Decoder::Chunked { .. } => Framing::Chunked,
-                    };
-                    (framing, reading.expects)
-                });
+                let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)
             })
         };

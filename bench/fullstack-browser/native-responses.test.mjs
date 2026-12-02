@@ -175,6 +175,83 @@ test("unknown/secret queries, hidden/meta values, wrong scope and caller-selecte
   const wrongForm = await f.read(); assert.equal(wrongForm.observation.failure, "native-dom-snapshot-failed");
   assert.equal(replayBrowserDOM(wrongForm.observation, expectation(wrongForm.observation)).extractionComplete, false);
 });
+test("the native alert form's hidden route fields are public only as an exact bound pair", async (t) => {
+  const f = await browserDOMFixture(t);
+  const page = referenceHtml(records().item_2, "en-US");
+  const fields = '<input name="tag" type="hidden" value="en-US"><input name="item_id" type="hidden" value="item_2">';
+  const alert = (input, action = "/marketplace/en-US/item_2?seller=&sort=asc") => {
+    const marker = '<form action="/marketplace/en-US/item_2" method="post">';
+    assert.ok(page.includes(marker));
+    return page.replace(marker, `<form action="${action}" method="post">${input}`);
+  };
+  f.setBody(alert(fields));
+  for (const observation of [(await f.read()).observation, await f.readInert()]) {
+    assert.equal(observation.failure, null);
+    comparePage(replayBrowserDOM(observation, expectation(observation)).page, records().item_2, "en-US");
+  }
+  for (const id of ["tag", "elements"]) await t.test(`unrelated ${id} ID does not hide named controls`, async () => {
+    f.setBody(alert(fields + `<input id="${id}" type="hidden" value="">`));
+    const { observation } = await f.read();
+    assert.equal(observation.failure, null);
+    comparePage(replayBrowserDOM(observation, expectation(observation)).page, records().item_2, "en-US");
+  });
+  for (const [name, control] of [["tag", "input"], ["item_id", "textarea"]]) await t.test(`${control} dirname contributes ${name} independently of its name`, async () => {
+    f.setBody(control === "input" ? alert(fields).replace('name="target_price"', `name="target_price" dirname="${name}"`)
+      : alert(fields + `<textarea name="direction" dirname="${name}"></textarea>`));
+    const { observation } = await f.read();
+    const count = await f.page.evaluate((key) => new FormData(document.querySelector(".marketplace__alert form")).getAll(key).length, name);
+    assert.equal(count, 2);
+    assert.equal(observation.failure, "credential-filter-blocked");
+    assert.deepEqual(observation.events, []);
+  });
+  for (const customName of ["tag", "other"]) await t.test(`form-associated custom control ${customName} contributes a duplicate`, async () => {
+    f.setBody(alert(fields));
+    const { identity } = await f.read();
+    const count = await f.page.evaluate((name) => {
+      const token = "private-custom-control-canary";
+      class ExtraRouteField extends HTMLElement {
+        static formAssociated = true;
+        constructor() {
+          super();
+          const data = new FormData();
+          data.append("tag", token);
+          this.attachInternals().setFormValue(name === "tag" ? token : data);
+        }
+      }
+      customElements.define("extra-route-field", ExtraRouteField);
+      const extra = document.createElement("extra-route-field");
+      extra.setAttribute("name", name);
+      const form = document.querySelector(".marketplace__alert form");
+      form.append(extra);
+      document.querySelector("article label").htmlFor = token;
+      return new FormData(form).getAll("tag").length;
+    }, customName);
+    assert.equal(count, 2);
+    const observation = await collectBrowserDOM(f.page, identity);
+    assert.equal(observation.failure, "credential-filter-blocked");
+    assert.deepEqual(observation.events, []);
+    assert.doesNotMatch(JSON.stringify(observation), /private-custom-control-canary/);
+  });
+  for (const [name, html] of [
+    ["wrong scope", page.replace("</body>", fields + "</body>")],
+    ["wrong action", alert(fields, "/marketplace/en-US/item_3")],
+    ["same item on a different origin", alert(fields, "http://127.0.0.1:1/marketplace/en-US/item_2")],
+    ["unpaired route field", alert(fields.split('<input name="item_id"')[0])],
+    ["duplicate route field", alert(fields + '<input name="item_id" type="hidden" value="item_2">')],
+    ["image submitter with duplicate name", alert(fields + '<label>Image submitter<input name="tag" type="image" alt="Submit"></label>')],
+    ["private duplicate outside alert form", alert(fields).replace("</body>", '<input name="csrf" type="hidden" value="item_2"></body>')],
+    ["private extra attribute", alert(fields.replace('name="tag"', 'data-extra="private-canary" name="tag"'))],
+    ["nonpublic submitted value", alert(fields.replace('value="item_2"', 'value="private-canary"'))
+      .replace(/<h1>[^<]*<\/h1>/, "<h1>private-canary</h1>")],
+  ]) await t.test(name, async () => {
+    f.setBody(html);
+    const { observation } = await f.read();
+    assert.equal(observation.failure, "credential-filter-blocked");
+    assert.deepEqual(observation.events, []);
+    assert.doesNotMatch(JSON.stringify(observation), /private-canary/);
+    assert.equal(replayBrowserDOM(observation, expectation(observation)).extractionComplete, false);
+  });
+});
 test("private source variants cannot leak through semantically unchanged strict snapshot guards", async (t) => {
   const f = await browserDOMFixture(t);
   for (const [name, source, live] of [

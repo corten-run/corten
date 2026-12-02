@@ -607,7 +607,7 @@ test("a case with own_http1 on starts the probe with PROBE_OWN_HTTP1=1, and the 
   assert.deepEqual([own.started.PROBE_OWN_HTTP1, own.started.HOSTS, own.started.configuration], ["1", "*", "api"]);
   assert.equal(own.window.serving, 1_000_600);
   // Cases the stand-in answers, with the switch on and off.
-  for (const name of ["get", "get-own", "pipeline-own", "get-any", "text"]) {
+  for (const name of ["get", "get-own", "pipeline-own", "get-any", "text", "rebuilt-json"]) {
     const { started } = await counting(name, 1, { PROBE_OWN_HTTP1: "1" });
     assert.equal(started.PROBE_OWN_HTTP1, cases[name]?.own ? "1" : null, name);
   }
