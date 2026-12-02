@@ -298,8 +298,12 @@ ASP.NET Core. Unit tests use a deliberately small test server, not a comparative
 
 `retainedFamilies` in the registry keeps existing runner/test entry points for cold start, CPU/memory/
 latency, HTML/CSS/JS/WASM bytes, browser readiness/actions, clean/incremental/development builds,
-editor/test-build/disk/core scaling and supported hardware instruction counts. The comparative
-`save-to-reload` family remains unimplemented. The registry lists the
+editor/test-build/disk/core scaling and supported hardware instruction counts. No grouped
+`save-to-reload` implementation or qualified result is recorded. The
+[standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
+source edit in Corten Card Market and Next.js; the registry lists it separately in
+`standaloneDiagnostics`, outside the campaign contract. The serialized group inventory retains
+its older wording for compatible replay. It lists the
 [standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)
 separately as `watchlist-save-to-reload`, scoped to Corten. It observes a Rust edit in
 `corten dev` only; it supplies no comparative or grouped result.

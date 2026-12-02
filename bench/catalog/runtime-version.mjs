@@ -45,13 +45,25 @@ const dotnet = {
   },
 };
 const elixir = {
-  argv: ["/app/bin/item_page", "eval",
-    'IO.puts(Enum.join(["corten-runtime:", System.version(), System.otp_release(), to_string(:erlang.system_info(:version))], " "))'],
+  argv: ["/app/bin/item_page", "eval", String.raw`
+    build = case File.open("/app/releases/OTP_VERSION", [:read], &IO.binread(&1, 32)) do
+      {:error, :enoent} -> []
+      {:ok, bytes} when is_binary(bytes) and byte_size(bytes) < 32 ->
+        version = String.trim(bytes)
+        if not Regex.match?(~r/\A[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}\z/, version), do: raise("invalid OTP build version")
+        [version]
+      _ -> raise "unreadable OTP build version"
+    end
+    IO.puts(Enum.join(["corten-runtime:", System.version(), System.otp_release(), to_string(:erlang.system_info(:version))] ++ build, " "))
+  `],
   parse(text) {
     // The release can send emulator boot warnings to the same stream as eval.
     const rows = text.split(/\r?\n/).filter(line => line.startsWith("corten-runtime:"));
-    const match = rows.length === 1 && /^corten-runtime: (\d{1,4}\.\d{1,4}\.\d{1,4}) (\d{1,4}) (\d{1,4}(?:\.\d{1,4}){1,3})$/.exec(rows[0]);
-    return match ? { engine: "elixir", version: match[1], otpMajor: match[2], erts: match[3] } : null;
+    const match = rows.length === 1 && /^corten-runtime: (\d{1,4}\.\d{1,4}\.\d{1,4}) (\d{1,4}) (\d{1,4}(?:\.\d{1,4}){1,3})(?: (\d{1,4}(?:\.\d{1,4}){1,3}))?$/.exec(rows[0]);
+    if (!match) return null;
+    const [, version, otpMajor, erts, otpBuild] = match;
+    if (otpBuild && otpBuild.split(".")[0] !== otpMajor) return null;
+    return { engine: "elixir", version, otpMajor, erts, ...(otpBuild ? { otpBuild } : {}) };
   },
 };
 const probes = new Map([
