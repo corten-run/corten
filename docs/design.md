@@ -13292,19 +13292,25 @@ rules something out.
     not determined. Tiny-chunk-flood, seven runs each way, interleaved, peaked at 3,075 to
     3,260 MiB with the switch off (median 3,156) and at 2,182 to 2,349 with it on (median
     2,283): every run with it on is below every run with it off, so the attack that read higher
-    at earlier heads reads about 870 MiB lower at the median here. At the peak the process's
-    anonymous memory was about 1,526 to 1,544 MiB off against 729 to 767 on, and the kernel's
-    socket memory 1,282 to 1,558 off against 1,379 to 1,429 on; the server had read 1,273 to
+    at earlier heads reads about 870 MiB lower at the median here. In five more runs each way
+    sampled in detail, at the highest sampled total of each, which is not the container's
+    peak (no sample is taken at the peak), the process's anonymous memory was 1,526 to 1,544
+    MiB off against 729 to 901 on, and the kernel's socket memory 1,282 to 1,558 off against
+    1,134 to 1,429 on; the server had read 1,273 to
     1,342 MB with the switch on against 772 to 777 off, and nearly every connection ended at
     the body deadline of 30 seconds. Inferred, not measured: hyper's read buffer grows as its
     reads fill (8 KB, then 24 KB) where Corten's stays at one read of 8 KB. The pipelining
     flood, seven runs each way, peaked higher with the switch on, 2,606 to 2,840 MiB (median
-    2,706) against 2,501 to 2,700 (median 2,564), 142 MiB or 5.5% more at the median, and that
-    difference is the kernel's socket memory (the highest sample 1,935 to 2,077 MiB on against
-    1,760 to 1,903 off); the process held less with it on (the highest sampled anonymous memory
-    495 to 511 MiB on against 610 to 618 off, three runs each way read in that detail). That
-    meets the flood's first and last parts as restated: the process holds no more, and the
-    difference at the peak is recorded here. The kernel's bound for one socket was not read
+    2,706) against 2,501 to 2,700 (median 2,564), 142 MiB or 5.5% more at the median. In three
+    more runs each way sampled in detail, apart from those seven, the kernel's socket memory
+    was the share that rose with the switch on (its highest sample 1,935 to 2,077 MiB on
+    against 1,760 to 1,903 off) and the process's the share that fell (the highest sampled
+    anonymous memory 495 to 511 MiB on against 610 to 618 off). That points to socket memory as
+    the likely contributor to the difference at the peak, but does not account for it: the
+    samples are not taken at the peak, and do not fall at the same moment (one run with the
+    switch off peaked at 2,681 MiB, and its highest socket sample came at a sampled total of
+    2,325). That meets the flood's first and last parts as restated: the process holds no more,
+    by those samples, and the difference at the peak is recorded here. The kernel's bound for one socket was not read
     again; that part stands on the decision of 2026-11-29 above. Every other attack of the
     profile's HTTP/1.1 list read within what its runs vary by, or lower with the switch on:
     header-count-flood and duplicate-header-merge were run seven times each way and the five
@@ -13312,11 +13318,15 @@ rules something out.
     peaked at or below the range with it off. Six attacks need a `/parse` route the entry does
     not have and were not read: decompression-bomb, decomp-codec-bypass, hashdos,
     json-nesting-bomb, multipart-flood and json-bignum. How soon a new client is answered is
-    not a condition of this Choice, and is recorded and not made one: under tiny-chunk-flood a
-    probe that waits up to 10 seconds was answered in 2.2 to 2.8 seconds with the switch on
-    against 1.3 to 1.8 off, every probe answered; against the harness's own cutoff of 2
-    seconds, the switch on missed in seven runs of seven and off in one of seven; in the header
-    floods bound by CPU both were near the cutoff
+    not a condition of this Choice, and is recorded and not made one. Against the harness's
+    own cutoff of 2 seconds, a probe missed it in seven tiny-chunk-flood runs of seven with
+    the switch on and in one of seven with it off; in the five header floods bound by CPU, four
+    runs each way, it missed in every run with the switch on, and with it off in four of four
+    (percent-decode-quadratic), three (redos-headers and qvalue-cpu-bomb), one (cookie-flood)
+    and none (range-bomb). In two more tiny-chunk-flood runs each way, with a probe that waits
+    up to 10 seconds, every probe was answered: the slowest in 2.8 seconds in each run with the
+    switch on against 1.6 and 1.8 off, and seven probes in each run with it on took more than
+    2 seconds against none with it off
     ([#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)).
 
     The placement run reads the tree that makes the connection the default, with bodies read
