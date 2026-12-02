@@ -220,7 +220,7 @@ fn keeps(name: &[u8], value: &[u8]) -> bool {
 }
 
 /// The `HeaderName` of a header line's name, as `HeaderName::from_bytes` makes it. The names a
-/// browser sends with a request that has no body are taken by their bytes in two spellings each:
+/// browser commonly sends, including body headers, are taken by their bytes in two spellings each:
 /// all in lower case, as a browser writes some and a front end that lowers every name passes on
 /// all, and with each word's first letter a capital, as a browser writes the others and a Go
 /// front end writes all. That spares `http` lowering each byte and, for the names it has no
@@ -234,6 +234,9 @@ fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
         b"accept-language" | b"Accept-Language" => header::ACCEPT_LANGUAGE,
         b"accept-encoding" | b"Accept-Encoding" => header::ACCEPT_ENCODING,
         b"connection" | b"Connection" => header::CONNECTION,
+        b"content-length" | b"Content-Length" => header::CONTENT_LENGTH,
+        b"content-type" | b"Content-Type" => header::CONTENT_TYPE,
+        b"transfer-encoding" | b"Transfer-Encoding" => header::TRANSFER_ENCODING,
         b"cookie" | b"Cookie" => header::COOKIE,
         b"referer" | b"Referer" => header::REFERER,
         b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => header::UPGRADE_INSECURE_REQUESTS,
