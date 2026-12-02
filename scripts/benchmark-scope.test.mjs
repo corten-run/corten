@@ -192,6 +192,20 @@ test("the workload overview keeps Corten and JSON checks without hiding shared i
     assert.deepEqual(selectScope(allApps, [overview, shared]), { apps: allApps, json: true });
 });
 
+test("the multicore guide keeps Corten and JSON parity without rebuilding unrelated apps", () => {
+  const guide = "bench/workloads/multicore/README.md";
+  const paths = [guide, "changelog.d/branch-i1445-native-topology-1.md"];
+  assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence(paths), true);
+  assert.equal(selectKernel(paths), true);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/gin/Dockerfile"]),
+    { apps: ["corten", "gin"], json: true });
+  for (const shared of ["bench/workloads/multicore/express.mjs", guide + ".bak"]) {
+    assert.deepEqual(selectScope(allApps, [shared]), { apps: allApps, json: true });
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true });
+  }
+});
+
 test("known controller and CI tests keep their workload checks without building unrelated Catalog apps", () => {
   const tests = ["account-diagnostics", "bootstrap", "bootstrap-execution", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
     "preplan-archive", "production", "provider-worker", "public-errors", "recovery", "setup-recovery"]
