@@ -184,9 +184,42 @@ fn padded(extensions: &mut u32, size: u64, digits: usize, first: bool) -> bool {
     *extensions < EXTENSIONS
 }
 
+/// Where a byte of an extension takes its reader: [`extension`], with the steps an extension of
+/// tokens takes (a name, a `=`, a value, a `;`) made here, in line, and the rest (spaces, a
+/// quoted string, a byte the grammar has no place for) left to it, out of line.
+#[inline(always)]
+fn extension_step(state: State, byte: u8) -> Option<State> {
+    match state {
+        State::ExtStart | State::ExtName if is_tchar(byte) => Some(State::ExtName),
+        State::ExtValueStart | State::ExtToken if is_tchar(byte) => Some(State::ExtToken),
+        State::ExtName if byte == b'=' => Some(State::ExtValueStart),
+        State::ExtName | State::ExtToken if byte == b';' => Some(State::ExtStart),
+        _ => extension(state, byte),
+    }
+}
+
+/// The bytes a token may hold (RFC 9110 5.6.2), a bit each: all are ASCII.
+const TCHARS: u128 = {
+    let mut tchars = 0;
+    let mut byte = 0u8;
+    while byte < 128 {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            )
+        {
+            tchars |= 1 << byte;
+        }
+        byte += 1;
+    }
+    tchars
+};
+
 /// A byte a token may hold (RFC 9110 5.6.2).
+#[inline]
 pub(crate) fn is_tchar(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
+    byte < 128 && TCHARS >> byte & 1 != 0
 }
 
 /// Reads one body out of a connection's bytes.
@@ -321,16 +354,28 @@ impl Decoder {
                         (State::Size | State::SizeLws, b';') => State::ExtStart,
                         (State::Size | State::ExtName | State::ExtToken | State::ExtValueEnd, b'\r') => State::SizeLf,
                         (inside, _) if inside.in_extension() && byte != b'\r' && byte != b'\n' => {
-                            *extensions += 1;
-                            if *extensions >= EXTENSIONS {
-                                return Step::Wrong;
+                            // The extension's bytes to its line's end, or to the end of what is
+                            // read, here rather than a turn of this loop each.
+                            let (mut inside, mut byte) = (inside, byte);
+                            loop {
+                                *extensions += 1;
+                                if *extensions >= EXTENSIONS {
+                                    return Step::Wrong;
+                                }
+                                let Some(next) = extension_step(inside, byte) else {
+                                    #[cfg(test)]
+                                    SIZE_LINES.set(SIZE_LINES.get() + 1);
+                                    return Step::Wrong;
+                                };
+                                inside = next;
+                                match inbox.data().get(at) {
+                                    Some(&more) if more != b'\r' && more != b'\n' => {
+                                        byte = more;
+                                        at += 1;
+                                    }
+                                    _ => break inside,
+                                }
                             }
-                            let Some(next) = extension(inside, byte) else {
-                                #[cfg(test)]
-                                SIZE_LINES.set(SIZE_LINES.get() + 1);
-                                return Step::Wrong;
-                            };
-                            next
                         }
                         // A size line's end where the grammar has none: hyper takes it.
                         (State::SizeLws | State::ExtStart | State::ExtNameWs, b'\r')
@@ -708,6 +753,32 @@ impl Drop for Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The table of token bytes is RFC 9110 5.6.2's list, and the steps made in line are the
+    /// grammar's: for every state an extension has and every byte, the same as [`extension`].
+    #[test]
+    fn the_in_line_extension_steps_are_the_grammar_s() {
+        for byte in 0..=u8::MAX {
+            assert_eq!(is_tchar(byte), byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte), "{byte}");
+        }
+        let states = [
+            State::ExtStart,
+            State::ExtName,
+            State::ExtNameWs,
+            State::ExtValueStart,
+            State::ExtToken,
+            State::ExtQuoted,
+            State::ExtEscape,
+            State::ExtValueEnd,
+            State::ExtValueWs,
+        ];
+        for state in states {
+            assert!(state.in_extension());
+            for byte in (0..=u8::MAX).filter(|&byte| byte != b'\r' && byte != b'\n') {
+                assert_eq!(extension_step(state, byte), extension(state, byte), "{state:?} {byte}");
+            }
+        }
+    }
 
     /// The limit on trailers these tests give a body.
     const LIMIT: usize = 16 * 1024;
