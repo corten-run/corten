@@ -954,6 +954,8 @@ async fn unstaged_status_part_keyed() -> (StatusCode, Option<Refusing>, ()) {
 fn upstream(body: String) -> crate::Public<crate::Relay> {
     let mut headers = http::HeaderMap::new();
     headers.insert("surrogate-control", http::HeaderValue::from_static("max-age=3600"));
+    headers.append("example-cache-control", http::HeaderValue::from_static("max-age=3600"));
+    headers.append("example-cache-control", http::HeaderValue::from_static("stale-while-revalidate=60"));
     headers.insert(http::header::ETAG, http::HeaderValue::from_static("\"upstream\""));
     crate::Public::new(Duration::from_secs(60), crate::Relay::new(StatusCode::OK, headers, Body::from(body)))
 }
@@ -1005,14 +1007,23 @@ async fn an_unstaged_tuple_whose_part_refuses_with_a_keyed_public_answer_is_the_
 #[tokio::test]
 async fn an_unstaged_no_store_answer_around_a_keyed_public_relay_keeps_no_cdn_header() {
     let router = App::new(unstaged_shared_url::router()).router();
-    let (status, headers, body) = call_with(router.clone(), "GET", "/no-store-relay-keyed", None, None).await;
+    let req =
+        Request::builder().uri("/no-store-relay-keyed").header("if-none-match", "\"upstream\"").body(Body::empty()).unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert!(res.extensions().get::<crate::cache::Unrepeatable>().is_some());
+    let (parts, body) = res.into_parts();
+    let (status, headers) = (parts.status, parts.headers);
+    let body = body.collect().await.unwrap().to_bytes();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "private, no-store", "{headers:?}");
     assert!(!headers.contains_key("surrogate-control") && !headers.contains_key("etag"), "{headers:?}");
-    assert!(body.contains("data-submit value="));
-    let (_, headers, _) = call_with(router.clone(), "GET", "/no-store-relay-plain", None, None).await;
+    assert!(!headers.contains_key("example-cache-control"), "{headers:?}");
+    assert!(std::str::from_utf8(&body).unwrap().contains("data-submit value="));
+    let (_, headers, body) = call_with(router, "GET", "/no-store-relay-plain", None, None).await;
     assert_eq!(headers["cache-control"], "private, no-store", "{headers:?}");
     assert!(!headers.contains_key("surrogate-control") && headers["etag"] == "\"upstream\"", "{headers:?}");
+    assert!(!headers.contains_key("example-cache-control"), "{headers:?}");
+    assert_eq!(body, "plain");
 }
 
 /// An unstaged answer whose handler drew a key goes out without a tag it was given, an upstream's
@@ -1024,10 +1035,12 @@ async fn an_unstaged_answer_whose_handler_drew_a_submit_key_keeps_no_tag_it_was_
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "private, no-cache", "{headers:?}");
     assert!(!headers.contains_key("etag") && !headers.contains_key("surrogate-control"), "{headers:?}");
+    assert!(!headers.contains_key("example-cache-control"), "{headers:?}");
     let (_, headers, _) = call_with(router.clone(), "GET", "/relay-plain", None, None).await;
     assert_eq!(headers["cache-control"], "public, max-age=60", "{headers:?}");
     assert_eq!(headers["etag"], "\"upstream\"", "{headers:?}");
     assert_eq!(headers["surrogate-control"], "max-age=3600", "{headers:?}");
+    assert_eq!(headers.get_all("example-cache-control").iter().count(), 2, "{headers:?}");
 }
 
 /// The unstaged lane's pass over an answer that sets a cookie keeps the `private` beside the

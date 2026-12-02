@@ -4638,11 +4638,12 @@ fn unstaged_headers(mut res: crate::response::Response) -> crate::response::Resp
     let kept_out = crate::cache::Typed::is_no_store(&res);
     let cookie = res.headers().contains_key(header::SET_COOKIE);
     let headers = res.headers_mut();
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    // Remove CDN overrides before adding the safety headers, when their space can be reused.
     if kept_out || cookie {
         unshared(headers, kept_out);
     }
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     if cookie {
         res.extensions_mut().insert(crate::cache::Personal);
     }
@@ -4724,8 +4725,13 @@ impl<F: std::future::Future<Output = crate::response::Response>> std::future::Fu
 #[cold]
 #[inline(never)]
 fn drew_key(res: &mut crate::response::Response) {
+    // This watch only runs inside a lane. Let that lane settle typed NoStore answers
+    // once, including the sweep of CDN headers.
+    let kept_out = crate::cache::Typed::is_no_store(res);
     let headers = res.headers_mut();
-    unshared(headers, false);
+    if !kept_out {
+        unshared(headers, false);
+    }
     headers.remove(http::header::ETAG);
     crate::cache::unrepeatable(res);
 }

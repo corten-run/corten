@@ -8555,8 +8555,11 @@ rules something out.
     The watch covers those handlers with or without kept answers or `compress`, staged or
     `unstaged`. No stage settles an unstaged answer's caching, so one whose handler drew a key
     is made `private, no-cache` (`private, no-store` when it says `no-store`) as the handler
-    returns, with no caching header a CDN reads first and no tag. It carries that mark to an app
-    that relays it inline. Framework routes wired directly through the internal router are
+    returns, with no caching header a CDN reads first and no tag. A typed `NoStore` answer
+    still loses its tag in the watch, but the lane settles its cache policy and removes CDN
+    headers once, before adding its safety headers. The typed cache mark, not the text of the
+    header, decides that handoff. The key's mark still reaches an app that relays the response
+    inline. Framework routes wired directly through the internal router are
     not wrapped by this handler watch.
     A render that draws a key and reads for itself that it did (a page's, a patch's, the layout
     reads', and one made with `req.rendered`, wherever that one is placed) also marks the
