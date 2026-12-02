@@ -220,29 +220,41 @@ uses the same `Upgrade`, `Switch` and `Stream` on either connection. See [WebSoc
 relays](#websockets-and-relays) for the HTTP/1.1 switch checks and why Corten's connection does
 not open `CONNECT` tunnels.
 
+On Corten's connection, a reply that sends a body of exact size can carry no `Content-Length`
+but that size: one that says another, or is not a number, is refused with none of the reply
+sent and the connection closed, where hyper writes it as given and the bytes after the body
+would be read as the next answer. A `204` is sent without a `Content-Length`, which hyper
+writes if the reply has one.
+
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
 with an unknown length ends at EOF, even if its `Connection` header says `keep-alive`. A
 fixed-length reply, `HEAD`, or a reply with no content can leave the connection open only if the
 reply also says `keep-alive` and does not say `close`. Corten adds the token to an app-authored
 HTTP/1.1 reply when the connection can still be kept; a reply authored with another version
-has to supply it. An HTTP/1.0 reply with a non-decimal `Content-Length` is refused before its
-head is sent, unless Corten replaces the reply and discards the original headers. Decimal
+has to supply it. Before sending any of the head, Corten refuses a reply with a non-decimal
+`Content-Length`, and one that sends a length (it has content or answers `HEAD`) beside
+another length that disagrees or beside a `Transfer-Encoding`, in whichever order the fields
+come. A reply with no content to another method has its lengths and coding dropped, as hyper
+does. None of this applies when Corten replaces the reply and throws away its headers. Decimal
 lengths on `HEAD` and `304` describe the representation, not the bytes on the wire. Neither
 chunked coding nor trailers are sent on HTTP/1.0. `Host` may be absent, but is checked when
 supplied. A fixed-length request body is read normally and `Transfer-Encoding` is refused with
 400. `Expect: 100-continue` and `Upgrade` have no effect, and a final informational answer
-becomes an empty `500`. A parser refusal uses the last accepted request's version, or HTTP/1.1
-if there has been none. A `CONNECT` answered with `2xx` or `101` is replaced by an HTTP/1.0
+becomes an empty `500` that closes the connection. For a `101` it closes without waiting for
+the rest of an upload; for another status, as with hyper, an upload a task still reads is read
+to its end first. A parser refusal uses the last accepted request's version, or HTTP/1.1 if
+there has been none. A `CONNECT` answered with `2xx` or `101` is replaced by an HTTP/1.0
 `501`, not a tunnel.
 
 An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the version it is
 marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
 `Version::HTTP_3`) is marked HTTP/1.1 before it is encoded, with the switch on or off, as hyper
-treats one marked HTTP/2, and is then written exactly as one marked HTTP/1.1: as HTTP/1.0 to an
-HTTP/1.0 request, and with an informational status other than `101` replaced by an empty
-HTTP/1.1 `500`, even to an HTTP/1.0 request. A `101` or a `2xx` to a `CONNECT` so marked is
-then treated as one marked HTTP/1.1: a switch that passes the checks in
+treats one marked HTTP/2, and is then written exactly as one marked HTTP/1.1. An ordinary
+answer to an HTTP/1.0 request is written as HTTP/1.0. Both writers replace a final
+informational status other than `101` with an empty `500`: hyper writes the replacement as
+HTTP/1.1, and Corten's own connection uses the request's version. A `101` or a `2xx` to a
+`CONNECT` so marked is then treated as one marked HTTP/1.1: a switch that passes the checks in
 [WebSockets and relays](#websockets-and-relays) starts, and Corten's own connection still answers
 a tunnel with its `501`.
 

@@ -1083,6 +1083,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             if let Poll::Ready(Ok(mut answer)) = running.as_mut().poll(cx) {
                 if self.switch.is_some() || answer.status() == StatusCode::SWITCHING_PROTOCOLS && asked.http11 {
                     self.final_switch(cx, &mut answer, &mut asked);
+                } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
+                    // HTTP/1.0 has no switch: the encoder replaces this `101` with an empty `500`
+                    // that ends the connection. As a refused switch does on HTTP/1.1, the request's
+                    // body is given up with it, so closing does not wait for the rest of an upload
+                    // a task still holds, and that task's read fails.
+                    self.feed = None;
+                    self.ends = true;
                 }
                 answering.set(None);
                 return Poll::Ready(Ok(self.write_head(answer, asked, closing, turn)));

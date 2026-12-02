@@ -11709,12 +11709,12 @@ rules something out.
     is a marker, and hyper's encoder writes one marked HTTP/2 as HTTP/1.1 and panics at any
     version but HTTP/1.0 and HTTP/1.1. This only normalizes the marker before the answer is
     encoded; the encoding that follows is the one an answer marked HTTP/1.1 gets on either
-    connection, which is not always HTTP/1.1: an answer to an HTTP/1.0 request is rewritten to
-    HTTP/1.0, and an informational status other than `101` is replaced with an empty HTTP/1.1
-    `500`, even to an HTTP/1.0 request, as both writers do for any answer. A `101` or a `2xx`
-    to `CONNECT` so marked is then held to what one marked HTTP/1.1 is: a switch that passes
-    the checks under Protocol switches below starts, and Corten's own connection still answers
-    a tunnel with its `501`.
+    connection. An ordinary answer to an HTTP/1.0 request is written as HTTP/1.0. Both writers
+    replace a final informational status other than `101` with an empty `500`: hyper writes that
+    replacement as HTTP/1.1, and Corten's own connection uses the request's version. A `101`
+    or a `2xx` to `CONNECT` so marked is then held to what one marked HTTP/1.1 is: a switch that
+    passes the checks under Protocol switches below starts, and Corten's own connection still
+    answers a tunnel with its `501`.
     Until then, to a request other than HTTP/1.0,
     it panicked the task of a connection hyper served (the switch off, or a connection handed
     to it); to an HTTP/1.0 request it did not, since hyper rewrites the version to HTTP/1.0
@@ -12382,18 +12382,45 @@ rules something out.
     an unrequested `101` (hyper sends the `101` and closes, or writes an HTTP/1.1 500 for another
     informational status); `http_1_0_does_not_send_a_switch_or_an_interim_answer` holds both.
     The substituted 500 discards the original headers without validating `Content-Length`.
-    A marker kept from another request does not change the HTTP/1.0 refusal or stop its access
-    event: no switch check runs for that 101, so the event is written with the encoder's 500.
-    An app-authored HTTP/2 reply without a keep-alive token goes out as HTTP/1.0 and closes here;
-    hyper rewrites its version but can reuse the socket without the token.
-    `http_1_0_normalizes_an_application_response` holds that difference (RFC 9112 9.3).
+    For a `101` the 500 is a refused switch, so, as for one refused on HTTP/1.1, the request's
+    body is given up with it: closing does not wait for the rest of an upload a task still
+    holds, and that task's read fails. For another informational status the connection reads
+    the rest of such an upload for the task before it closes, as hyper's does (its dispatcher
+    ends a connection whose encoder failed only once its reading is done);
+    `a_replaced_informational_answer_waits_for_an_upload_unless_it_refuses_a_switch` holds
+    the first on this connection and the second on both. A marker kept from another request
+    does not change the HTTP/1.0 refusal or stop its access event: no switch check runs for that
+    101, so the event is written with the encoder's 500. An app-authored HTTP/2 reply without a
+    keep-alive token goes out as HTTP/1.0 and closes here; hyper rewrites its version but can reuse the socket without the
+    token. `http_1_0_normalizes_an_application_response` holds that difference (RFC 9112 9.3).
     A supplied `Content-Length` on an answer that is not replaced has to be decimal regardless
     of the response status (RFC 9110 8.6). `HEAD` and `304` lengths describe the representation,
     not the bytes sent. A `204` cannot carry a length, and an explicit length on a sized body
-    that is sent must match the bytes the encoder will write. Hyper can write the app's line as
-    given; the tests
-    `http_1_0_does_not_advertise_a_length_it_cannot_send` and
-    `http_1_0_length_metadata_is_decimal_without_counting_absent_content` hold those differences.
+    that is sent must match the bytes the encoder will write. Where a length is written (the
+    answer has content, or answers `HEAD`), the encoder also refuses lengths that disagree or a
+    length beside a `Transfer-Encoding`, deciding before it writes any of the head so the order
+    of the fields does not matter. Where none is written, hyper and Corten both drop every length
+    and the coding and send the answer. hyper 1.12.0's `encode_headers` refuses disagreeing
+    lengths on a body of unknown size in either order; on an exactly sized body it asserts that
+    each length matches only in debug builds and writes the first in release, so its outcome is
+    not defined there. It refuses a coding that follows a written length, but on HTTP/1.0 skips a
+    coding that comes first and writes the length after it. Corten refuses the combination in
+    both orders, as both connections do on HTTP/1.1 (RFC 9112 6.2). `h1_outcomes.rs` holds the
+    wire outcomes on both connections in both orders.
+
+    **An answer's own framing, on either version.** Two rules differ from hyper's encoder. Where
+    an answer's body is sent and its size is exact, every `Content-Length` it carries has to be
+    that size, or the answer is refused with none of its head sent and the connection closes:
+    a stale length left by a layer that changed the body would otherwise have the bytes behind
+    it read as the next answer, or the next answer's head read as body, by the client or a
+    proxy that pools connections (RFC 9112 6.3). hyper 1.12.0 writes the header as given and
+    frames the body by its size in a release build, and asserts that they agree in a debug
+    build, so the two are not compared there;
+    `a_length_that_is_not_the_size_of_the_body_is_refused` holds this connection to it. A
+    `HEAD` or `304` length is not held to the body, which is not sent. And a `204` is sent
+    without a `Content-Length`, which RFC 9110 8.6 forbids it, where hyper writes a handler's;
+    `a_204_is_sent_without_its_length` holds both connections to what they do. Neither rule is
+    reached by the gate's streams, whose handlers answer neither way.
 
     **Protocol switches.** The own connection offers a switch only on HTTP/1.1 and only when
     the request meets the `Upgrade` extractor's predicate. hyper keeps an upgrade for any
@@ -13631,7 +13658,13 @@ rules something out.
     HTTP/1.0 run at `a45099ba4`, with 741 listed and none failed;
     2026-12-01, the protocol-switch placement runs, `66beb9449` and `f370cc06f` each against
     `c9f3d7c90`, begun on 2026-11-30 and ended on 2026-12-01, with the maintainer's acceptance
-    of the `pipeline` miss that day, records under `evidence/own-http1-switches-2394`.
+    of the `pipeline` miss that day, records under `evidence/own-http1-switches-2394`;
+    2026-12-01, hyper 1.12.0's `role.rs` (`Server::encode`, `encode_headers`) and `conn.rs`
+    (`encode_head`) read for an answer's lengths and codings and for a final informational
+    status, against `crates/corten/src/h1/head.rs` and `h1.rs` with the HTTP/1.0 framing,
+    exact-length, `204` and upload-cancelling changes of
+    [#2380 Keep HTTP/1.0 keep-alive on Corten's own connection](https://github.com/corten-run/corten/pull/2380),
+    and `tests::h1_outcomes` on both connections there.
 
 ## Rules
 

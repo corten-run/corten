@@ -442,9 +442,21 @@ pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
     status
 }
 
-/// A head with invalid framing (a `Content-Length` that is not a number, two that disagree, one
-/// beside a `Transfer-Encoding`, or in a kept HTTP/1.0 answer one that disagrees with an exactly
-/// sized body): nothing of it is written and the connection closes.
+/// A head whose framing cannot be sent: nothing of it is written and the connection closes.
+///
+/// On either version: where content is sent, a `Content-Length` that is not the size of an
+/// exactly sized body (hyper's release build writes it, and its debug build asserts).
+///
+/// On HTTP/1.1, the rest is what hyper's encoder refuses, as `write` meets it: a framing field
+/// (`Content-Length` or `Transfer-Encoding`) after another framing line was written, and on a
+/// body of unknown length a `Content-Length` that is not a number or disagrees with the first.
+/// A `204`'s lengths are dropped, not checked.
+///
+/// On HTTP/1.0 it is decided before any of the head is written, whatever the order of the
+/// fields: a `Content-Length` that is not a number, and, where a length is written (the answer
+/// has content or is to `HEAD`), lengths that disagree or one beside a `Transfer-Encoding`.
+///
+/// An answer the encoder replaces with a `500` is not checked.
 #[derive(Debug)]
 pub(crate) struct Unsendable;
 
@@ -476,16 +488,27 @@ fn http10_headers(
     }
     if status == StatusCode::NO_CONTENT {
         headers.remove(header::CONTENT_LENGTH);
-    } else if can_chunk(status, asked) {
-        // A kept connection must agree with the length it advertised. The 1.1 path keeps
-        // hyper's convention of trusting the app's length for an exactly sized body.
-        if let (Known::Exactly(length), Some(value)) = (body, headers.get(header::CONTENT_LENGTH)) {
-            if digits(value.as_bytes()) != Some(length) {
-                return Err(Unsendable);
-            }
-        }
+        return Ok(keep_alive);
+    }
+    // Framing is decided here, before any of the head is written, so the order of the fields
+    // cannot change it, where `write` alone would refuse a coding behind a length and drop one
+    // ahead of it, as hyper does on HTTP/1.0. `write` drops every length of an answer with no
+    // content that is not to `HEAD`, as hyper does, so only a length it writes is held to the
+    // others and to the coding. (`write` holds each length to an exactly sized body it sends.)
+    let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
+    let Some(first) = lengths.next().filter(|_| body != Known::Nothing || asked.head) else { return Ok(keep_alive) };
+    if lengths.any(|other| significant(other.as_bytes()) != significant(first.as_bytes()))
+        || headers.contains_key(header::TRANSFER_ENCODING)
+    {
+        return Err(Unsendable);
     }
     Ok(keep_alive)
+}
+
+/// A decimal length without its leading zeros, which compares as the number it is.
+fn significant(value: &[u8]) -> &[u8] {
+    let zeros = value.iter().take_while(|digit| **digit == b'0').count();
+    &value[zeros..]
 }
 
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
@@ -541,7 +564,8 @@ pub(crate) fn write(
         out.extend_from_slice(status.canonical_reason().unwrap_or("<none>").as_bytes());
         out.extend_from_slice(b"\r\n");
     }
-    let chunks = version != Version::HTTP_10 && can_chunk(status, asked);
+    let content = can_chunk(status, asked);
+    let chunks = version != Version::HTTP_10 && content;
     let mut coding = Coding::Length(0);
     let mut wrote_date = false;
     // A header with several values that is written as one line: `name: a, b`.
@@ -564,6 +588,8 @@ pub(crate) fn write(
         }
         let name = current.as_ref().expect("the first entry has a name");
         match *name {
+            // A `204` cannot say a length (RFC 9110 8.6); hyper writes one it is given.
+            header::CONTENT_LENGTH if status == StatusCode::NO_CONTENT => continue,
             header::CONTENT_LENGTH => {
                 if wrote_len && !joined {
                     out.truncate(start);
@@ -571,7 +597,13 @@ pub(crate) fn write(
                 }
                 match body {
                     Known::Exactly(known) => {
-                        // The header is trusted to say what the body does, as hyper trusts it.
+                        // Where the body is sent, every length has to be its size, or the bytes
+                        // after it would be read as the next answer. hyper's release build
+                        // trusts the header here; its debug build asserts that they agree.
+                        if content && digits(value.as_bytes()) != Some(known) {
+                            out.truncate(start);
+                            return Err(Unsendable);
+                        }
                         if !joined {
                             coding = Coding::Length(known);
                             out.extend_from_slice(b"content-length: ");
