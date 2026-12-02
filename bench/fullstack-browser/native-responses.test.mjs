@@ -235,6 +235,7 @@ test("the native alert form's hidden route fields are public only as an exact bo
   for (const [name, html] of [
     ["wrong scope", page.replace("</body>", fields + "</body>")],
     ["wrong action", alert(fields, "/marketplace/en-US/item_3")],
+    ["same item on a different origin", alert(fields, "http://127.0.0.1:1/marketplace/en-US/item_2")],
     ["unpaired route field", alert(fields.split('<input name="item_id"')[0])],
     ["duplicate route field", alert(fields + '<input name="item_id" type="hidden" value="item_2">')],
     ["image submitter with duplicate name", alert(fields + '<label>Image submitter<input name="tag" type="image" alt="Submit"></label>')],
