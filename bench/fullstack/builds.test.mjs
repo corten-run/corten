@@ -834,11 +834,15 @@ test("Spring bounds each Maven run inside the image build or step that contains 
   // so their bounds stop before the step's own, with a minute left for pulling images.
   assert.ok(springTestStepSeconds(testStep, image) + 60 <= stepSeconds(testStep), "the native test step outlasts its build's and tests' Maven bounds");
 
-  // The parity job's 95 minutes cover Spring's test (30) and proof (12) steps and both shared runners'
-  // builds at the image's Maven runs (18m20s each): 1h18m40s, which leaves 16m20s for checkout,
-  // npm ci, the fixtures, the image builds outside Maven and the checks, which the sum does not reserve.
+  // The parity job's 95 minutes cover Spring's test (30) and proof (12) steps, both shared runners'
+  // Maven build bounds (18m20s each), and the conditional Marketplace fixture step (1).
+  // That leaves 15m20s for setup, Catalog fixtures, the rest of the builds, and the checks.
   const workflowText = readFileSync(join(repo, ".github/workflows/catalog.yml"), "utf8").replace(/\r/g, "");
-  assert.equal(springParity(workflowText, image), 16 * 60 + 20);
+  assert.equal(springParity(workflowText, image), 15 * 60 + 20);
+  const marketplaceFixtures = "      - run: node bench/marketplace/fixtures.mjs\n        if: matrix.app != 'proa'\n";
+  const fixtureLimit = "        timeout-minutes: 1\n";
+  assert.ok(workflowText.includes(marketplaceFixtures + fixtureLimit));
+  assert.throws(() => springParity(workflowText.replace(marketplaceFixtures + fixtureLimit, marketplaceFixtures), image), /not a positive integer/);
   assert.ok(workflowText.includes("\n    timeout-minutes: 95\n"), "the parity job's timeout moved");
   assert.throws(() => springParity(workflowText.replace("\n    timeout-minutes: 95\n", "\n    timeout-minutes: 75\n"), image), /do not cover Spring's/);
   const proofLimit = "        timeout-minutes: 12\n";
@@ -855,7 +859,7 @@ test("Spring bounds each Maven run inside the image build or step that contains 
   assert.ok(workflowText.includes(catalogBuild) && workflowText.includes(springTestIf) && workflowText.includes(proofIf), "the Catalog build, Spring test or proof step moved");
   // Actions ignores case, so these still run the proof for spring and leave the sum as it is.
   for (const to of ["        id: spring_proof\n        if: matrix.app == 'Spring'\n", "        id: spring_proof\n        if: contains(fromJSON('[\"SPRING\"]'), matrix.app)\n"]) {
-    assert.equal(springParity(workflowText.replace(proofIf, to), image), 16 * 60 + 20, `refused ${to.trim()}`);
+    assert.equal(springParity(workflowText.replace(proofIf, to), image), 15 * 60 + 20, `refused ${to.trim()}`);
   }
   for (const [from, to, refusal] of /** @type {[string, string, RegExp][]} */ ([
     [catalogBuild, catalogBuild.replace("\n        run:", "\n        if: matrix.app == 'gin'\n        run:"), /once in each shared runner/],
