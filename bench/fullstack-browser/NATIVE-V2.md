@@ -631,7 +631,12 @@ actual successful native command receipt (not synthesized from a coverage flag):
 ```
 
 Discovery must precede initial getTargets; Runtime/Page/Network enables precede
-initial inventory. Initial inventory precedes application work; continuous target
+initial inventory. On the already-running page, `Network.enable` requests
+Chromium's durable body buffer: 32 MiB total and 16 MiB per response. A document
+replacement can otherwise discard an already completed Fetch before the browser
+ledger and native observer read its body. This changes capture only; the ordinary
+body receipt, its exact request identity, and the existing replay checks still apply.
+Initial inventory precedes application work; continuous target
 events reconcile exactly to final inventory, with no observer loss. Relevant
 worker of any kind, unknown worker context, extra own page/frame or unobserved
 target scope stays blocked. Discovery-time transient workers count even when gone

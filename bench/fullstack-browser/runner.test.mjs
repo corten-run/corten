@@ -24,6 +24,7 @@ import { discoverReactEndpoint } from "./bindings.mjs";
 import { ExecutionLedger, replayExecution, participantSnapshot } from "./native-execution.mjs";
 import { OwnedDocker } from "./run.mjs";
 import { NativeNetworkAudit } from "./cancellations.mjs";
+import { PlatformLifecycle } from "./lifecycle.mjs";
 
 test("isolated runner binds Docker actor limits and refuses to start outside the delegated scope", async () => {
   assert.deepEqual(browserDockerLimits("application", true), ["--cpus", "1", "--memory", "1073741824", "--cpuset-cpus", "1"]);
@@ -119,6 +120,45 @@ test("native caller v2 replays actual failed-start cleanup and rejects missing b
 const req = (options = {}) => ({ method: () => "GET", headers: () => ({}), isNavigationRequest: () => false,
   url: () => "http://127.0.0.1/marketplace/en-US/item_2", resourceType: () => "fetch", postData: () => "", ...options });
 const plan = createBrowserPlan({ records: records() });
+
+test("the lifecycle keeps completed Fetch bodies across a replacement document", { timeout: 15000 }, async () => {
+  const { chromium } = await import("@playwright/test");
+  const fetchBody = "<p>old loader Fetch</p>", documentBody = "<p>new loader Document</p>";
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    res.end(req.url === "/fetch" ? fetchBody : documentBody);
+  });
+  let browser;
+  try {
+    server.listen(0, "127.0.0.1"); await once(server, "listening");
+    const base = `http://127.0.0.1:${server.address().port}`;
+    browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    const page = await context.newPage(), cdp = await context.newCDPSession(page);
+    const lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enableDomains();
+    const requests = new Map();
+    cdp.on("Network.requestWillBeSent", (event) => {
+      if (event.request.url === `${base}/fetch` || event.request.url === `${base}/landing`)
+        requests.set(event.type, event);
+    });
+    await page.goto(`${base}/initial`);
+    const observed = page.waitForResponse(`${base}/fetch`);
+    assert.equal(await page.evaluate(async () => (await fetch("/fetch")).text()), fetchBody);
+    const response = await observed;
+    await page.goto(`${base}/landing`);
+    const prior = requests.get("Fetch"), landing = requests.get("Document");
+    assert.ok(prior?.loaderId && landing?.loaderId && prior.loaderId !== landing.loaderId);
+    assert.equal(prior.frameId, landing.frameId);
+    assert.notEqual(prior.requestId, landing.requestId);
+    assert.equal((await cdp.send("Network.getResponseBody", { requestId: prior.requestId })).body, fetchBody);
+    assert.equal((await response.body()).toString(), fetchBody);
+    assert.equal((await cdp.send("Network.getResponseBody", { requestId: landing.requestId })).body, documentBody);
+  } finally {
+    try { await browser?.close(); }
+    finally { if (server.listening) { server.close(); await once(server, "close"); } }
+  }
+});
 
 test("native host tool identities require complete canonical lock proof", () => {
   const tools = { node: "a".repeat(64), browser: "b".repeat(64), lockSha256: "c".repeat(64), benchLockSha256: "e".repeat(64) };

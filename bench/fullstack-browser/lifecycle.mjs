@@ -100,7 +100,11 @@ export class PlatformLifecycle {
   }
   async enableDomains() {
     for (const domain of ["Runtime", "Page", "Network"]) {
-      await boundedSend(this.cdp, `${domain}.enable`); this.domains.add(domain);
+      // On the pinned Chromium, the separate configure command loses subsequent Document bodies.
+      await boundedSend(this.cdp, `${domain}.enable`, domain === "Network" ? { enableDurableMessages: true,
+        maxTotalBufferSize: 32 * 1024 ** 2, maxResourceBufferSize: 16 * 1024 ** 2,
+      } : undefined);
+      this.domains.add(domain);
       this.events.push({ event: "domain-enabled", domain, receivedAt: performance.now() });
     }
   }
