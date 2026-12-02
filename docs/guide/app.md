@@ -2151,8 +2151,9 @@ page's body is held whole, so its verdict is said as the answer leaves. Any othe
 size is said as it ends, not before, and it still reaches your middleware and the browser as it
 comes, trailers and all. That verdict is what `corten dev` saw as the body was sent, after the
 route answered: a release build reads the body before the answer leaves, within the route's
-deadline, and keeps it only if it reads whole there and no write invalidates it before it is stored. So "would keep its answer ... if it reads
-the body whole within the route's deadline" means a slow body may still miss it, and a body that
+deadline, then checks for writes under the lock that replaces the stored answer. A write after
+that check still invalidates the answer for later requests. So "would keep its answer ... if it
+reads the body whole within the route's deadline" means a slow body may still miss it, and a body that
 failed under `corten dev` is said to have failed as `corten dev` read it, without a status a
 release build would answer, since one that fails only once the request's signal has ended
 (`Abort::Responded`, as the answer leaves) reads whole in a release build. A
