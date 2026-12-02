@@ -5,13 +5,29 @@ use std::{
     time::Instant,
 };
 
-use crate::http::{Method, Request, Response};
+use crate::http::{Method, Request};
+use http::Response;
 
+#[derive(Clone)]
 pub(crate) struct Access {
     started: Instant,
     method: Method,
     path: String,
 }
+
+/// A response the HTTP connection can still replace. Taken before its head is written.
+#[derive(Clone)]
+pub(crate) struct Deferred(Access, Option<Arc<str>>);
+
+impl Deferred {
+    pub(crate) fn write(self, res: &Response<impl http_body::Body>) {
+        self.0.write(res, self.1);
+    }
+}
+
+/// Only a CONNECT parsed by the own connection can have its successful answer replaced.
+#[derive(Clone)]
+pub(crate) struct NativeConnect;
 
 /// Only apps with tower layers need a shared handoff: a layer can dispatch on another task
 /// and replace the entire response, so neither a task-local nor response extensions suffice.
@@ -55,6 +71,11 @@ pub(crate) fn answer(
         });
     }
     let access = Access::start(&req);
+    let (native_offer, native_connect) = if req.method() == Method::GET {
+        (req.extensions().get::<crate::upgrade::Native>().is_some(), false)
+    } else {
+        (false, req.method() == Method::CONNECT && req.extensions().get::<NativeConnect>().is_some())
+    };
     let matched = matched(&req);
     let route = shared.then(|| {
         let route = Shared::default();
@@ -63,12 +84,20 @@ pub(crate) fn answer(
     });
     let answering = next(req);
     Box::pin(async move {
-        let Ok(res) = answering.await;
+        let Ok(mut res) = answering.await;
         let matched = match route {
             Some(route) => route.take(),
             None => matched,
         };
-        access.write(&res, matched);
+        // The connection may still replace these; it writes the event with what it sends.
+        let switching = res.status() == http::StatusCode::SWITCHING_PROTOCOLS;
+        if (native_connect && (switching || res.status().is_success()))
+            || (switching && (native_offer || crate::upgrade::has_commit(&res)))
+        {
+            res.extensions_mut().insert(Deferred(access, matched));
+        } else {
+            access.write(&res, matched);
+        }
         res
     })
 }
@@ -78,7 +107,7 @@ impl Access {
         Self { started: Instant::now(), method: req.method().clone(), path: req.uri().path().to_owned() }
     }
 
-    fn write(self, res: &Response, matched: Option<Arc<str>>) {
+    fn write(self, res: &Response<impl http_body::Body>, matched: Option<Arc<str>>) {
         let route = matched.as_deref();
         let duration = self.started.elapsed();
         // Hyper's HTTP/1 server sends no final informational status but `101`: it writes an empty

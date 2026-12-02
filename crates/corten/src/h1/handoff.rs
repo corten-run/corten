@@ -1,16 +1,8 @@
-//! A connection is hyper's from the first request this one does not answer itself: one whose head
-//! has an `Upgrade` line, a `CONNECT`, or an HTTP/1.0 request that asks to keep its connection
+//! A connection is hyper's from the first HTTP/1.0 request that asks to keep its connection
 //! ([`super::head`]). This connection sends the answers to the requests before it, then gives back
 //! its IO with everything it read and did not answer, that request's head first ([`Rewound`]), and
 //! the caller serves the rest of the connection with hyper, which reads that request itself, and
 //! its body if it has one.
-//!
-//! So an app that switches protocols sees one thing whichever connection read the requests
-//! before: hyper's `OnUpgrade` in the request's extensions, and hyper's `Upgraded` once the `101`
-//! (or a tunnel's `2xx`) has gone. hyper has no public way to make either, so a connection of
-//! Corten's own could only hand over types of its own, and every place that takes hyper's would
-//! need a second arm. And an HTTP/1.0 client that keeps its connection is answered by the one
-//! server that writes `connection: keep-alive` for it.
 //!
 //! Nothing is taken from the read buffer before the head is known to be this connection's to
 //! answer, so the bytes hyper is given are the ones the client sent, in the allocation they were
@@ -105,21 +97,33 @@ where
     type Future = HandedAnswer<S::Future>;
 
     fn call(&self, req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
-        let req = req.map(crate::extract::arriving);
+        let mut req = req.map(crate::extract::arriving);
+        let offer = crate::upgrade::HyperOffer::for_request(&mut req);
         // Called without `poll_ready`: the router's is ready at once, always
         // (`docs/design.md#choice-axum-router`), and a connection's service only passes it on.
-        HandedAnswer(self.0.clone().call(req))
+        HandedAnswer(self.0.clone().call(req), offer)
     }
 }
 
-/// [`Handed`]'s future: the service's, with the answer's body as a [`HandedBody`].
-pub(crate) struct HandedAnswer<F>(F);
+/// [`Handed`]'s future: the service's, with the answer's body as a [`HandedBody`]. It is where
+/// hyper is handed the final response on this connection, so a helper's switch starts here
+/// ([`crate::upgrade::finish_hyper`]), as `crate::watch::Answer` starts one on a server without
+/// [`crate::App::own_http1`]; dropped, it drops one that did not.
+pub(crate) struct HandedAnswer<F>(F, Option<crate::upgrade::HyperOffer>);
 
 impl<F: Future<Output = Result<http::Response<Answered>, Infallible>> + Unpin> Future for HandedAnswer<F> {
     type Output = Result<http::Response<HandedBody>, Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.get_mut().0).poll(cx).map(|answer| answer.map(|answer| answer.map(HandedBody)))
+        let Self(inner, offer) = self.get_mut();
+        Pin::new(inner).poll(cx).map(|answer| {
+            answer.map(|mut answer| {
+                if answer.status() == http::StatusCode::SWITCHING_PROTOCOLS {
+                    crate::upgrade::finish_hyper(offer.as_ref(), &mut answer, Answered::discard);
+                }
+                answer.map(HandedBody)
+            })
+        })
     }
 }
 

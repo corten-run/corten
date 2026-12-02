@@ -310,13 +310,12 @@ impl tracing::Subscriber for Logged {
 }
 
 /// An answer marked with a version HTTP/1.1 cannot say (HTTP/3, HTTP/0.9) panicked hyper's
-/// connection task, and Corten's own connection refused it. Either connection now writes it as
-/// HTTP/1.1, as hyper writes one marked HTTP/2 (as HTTP/1.0 to an HTTP/1.0 request): the same
-/// bytes as the answer marked HTTP/1.1, on both connections, with the answers before it whole,
-/// the connection kept or closed (its transport shut down or not) as for that answer, and a `101`
-/// or a `2xx` to `CONNECT` so marked switching, the route's upgrade future given the socket, and
-/// the same `corten::access` events. Only a `debug!` says so: the answer marked HTTP/1.1 logs no
-/// warning or error.
+/// connection task, and Corten's own connection refused it. On both connections, compare ordinary
+/// replies and a `101` from Corten's helper. On hyper alone, also compare a raw `101`. A successful
+/// `CONNECT` opens a tunnel on hyper and becomes an empty, closing `501` on the own connection.
+/// In each case the HTTP/3 and HTTP/0.9 markers give the same bytes, transport shutdowns and
+/// access events as the HTTP/1.1 marker on that connection, with the preceding answers whole.
+/// Only the coercion adds a `debug!`; none of the cases logs a warning or error.
 #[tokio::test(start_paused = true)]
 async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     count_panics();
@@ -326,14 +325,14 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     const TUNNEL: &str = "CONNECT /case HTTP/1.1\r\nhost: localhost\r\n\r\n";
     /// What the route writes on the connection it is switched to, then shuts it.
     const SWITCHED: &[u8] = b"switched";
-    // A case: its name, the requests before it in the same write, the request, the version (minor)
-    // of the answer's status line, its status, and what follows the answer: the next request's
-    // answer (kept), nothing (closed) or the route's bytes (switched).
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Then {
         Kept,
         Closed,
-        Switched,
+        HelperSwitch,
+        RawSwitch,
+        Tunnel,
+        RefusedTunnel,
     }
     /// What a connection did with an answer: the bytes it sent, how often it shut its transport
     /// down, the access events and the warnings and errors logged.
@@ -343,13 +342,14 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
         access: Vec<Line>,
         others: Vec<Line>,
     }
-    let cases: [(&str, &str, &str, u8, u16, Then); 6] = [
+    let cases = [
         ("HTTP/1.1, first", "", CASE, 1, 200, Then::Kept),
         ("HTTP/1.1, behind a pipelined answer", BEFORE, CASE, 1, 200, Then::Kept),
         ("HTTP/1.0", BEFORE, OLD, 0, 200, Then::Closed),
         ("HTTP/1.0 keep-alive", BEFORE, OLD_KEPT, 0, 200, Then::Kept),
-        ("101 to an Upgrade the route takes", BEFORE, UPGRADE, 1, 101, Then::Switched),
-        ("2xx to CONNECT", BEFORE, TUNNEL, 1, 200, Then::Switched),
+        ("101 through Corten's Upgrade helper", BEFORE, UPGRADE, 1, 101, Then::HelperSwitch),
+        ("101 through raw hyper upgrade", BEFORE, UPGRADE, 1, 101, Then::RawSwitch),
+        ("2xx to CONNECT", BEFORE, TUNNEL, 1, 200, Then::Tunnel),
     ];
     let logged = Logged::default();
     // As `log_to` says: a second subscriber, so `tracing` asks this thread's for each event.
@@ -358,37 +358,55 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     for (name, before, request, minor, status, then) in cases {
         // What each connection did with the answer marked HTTP/1.1, which the others are held to.
         let mut marked_http11: [Option<Seen>; 2] = [None, None];
+        let connections: &[bool] = if then == Then::RawSwitch { &[false] } else { &BOTH };
         for version in [http::Version::HTTP_11, http::Version::HTTP_3, http::Version::HTTP_09] {
-            for own in BOTH {
+            for &own in connections {
                 let scenario = (name, version, own);
                 let ran = Ledger::default();
                 let switched = Arc::new(AtomicUsize::new(0));
                 let case = {
                     let (ran, switched) = (ran.clone(), switched.clone());
-                    crate::router::any(move |mut req: Request<Body>| {
-                        ran.lock().unwrap().push("case");
-                        let mut response = if then == Then::Switched {
-                            let on = hyper::upgrade::on(&mut req);
+                    if then == Then::HelperSwitch {
+                        crate::router::any(move |upgrade: crate::upgrade::Upgrade| {
+                            ran.lock().unwrap().push("case");
                             let switched = switched.clone();
-                            tokio::spawn(async move {
-                                let Ok(upgraded) = on.await else { return };
-                                switched.fetch_add(1, Relaxed);
-                                let mut io = hyper_util::rt::TokioIo::new(upgraded);
-                                io.write_all(SWITCHED).await.unwrap();
-                                io.shutdown().await.unwrap();
-                            });
-                            reply("case", Body::empty())
-                        } else {
-                            reply("case", Body::from("case"))
-                        };
-                        *response.status_mut() = StatusCode::from_u16(status).unwrap();
-                        if status == 101 {
-                            response.headers_mut().insert(header::CONNECTION, http::HeaderValue::from_static("upgrade"));
-                            response.headers_mut().insert(header::UPGRADE, http::HeaderValue::from_static("test"));
-                        }
-                        *response.version_mut() = version;
-                        ready(response)
-                    })
+                            let mut response = upgrade
+                                .switch(HeaderMap::new(), move |mut stream, _| async move {
+                                    switched.fetch_add(1, Relaxed);
+                                    stream.write_all(SWITCHED).await.unwrap();
+                                    stream.shutdown().await.unwrap();
+                                })
+                                .header(http::HeaderName::from_static("x-reply-tag"), http::HeaderValue::from_static("case"))
+                                .into_response();
+                            *response.version_mut() = version;
+                            ready(response)
+                        })
+                    } else {
+                        crate::router::any(move |mut req: Request<Body>| {
+                            ran.lock().unwrap().push("case");
+                            let mut response = if matches!(then, Then::RawSwitch | Then::Tunnel) {
+                                let on = hyper::upgrade::on(&mut req);
+                                let switched = switched.clone();
+                                tokio::spawn(async move {
+                                    let Ok(upgraded) = on.await else { return };
+                                    switched.fetch_add(1, Relaxed);
+                                    let mut io = hyper_util::rt::TokioIo::new(upgraded);
+                                    io.write_all(SWITCHED).await.unwrap();
+                                    io.shutdown().await.unwrap();
+                                });
+                                reply("case", Body::empty())
+                            } else {
+                                reply("case", Body::from("case"))
+                            };
+                            *response.status_mut() = StatusCode::from_u16(status).unwrap();
+                            if then == Then::RawSwitch {
+                                response.headers_mut().insert(header::CONNECTION, http::HeaderValue::from_static("upgrade"));
+                                response.headers_mut().insert(header::UPGRADE, http::HeaderValue::from_static("test"));
+                            }
+                            *response.version_mut() = version;
+                            ready(response)
+                        })
+                    }
                 };
                 let tagged_route = |tag: &'static str| {
                     let ran = ran.clone();
@@ -413,7 +431,8 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 connect.send(io).unwrap();
                 logged.0.lock().unwrap().clear();
                 let panics = PANICS.get();
-                let after = if then == Then::Switched { "" } else { AFTER };
+                let (status, then) = if own && then == Then::Tunnel { (501, Then::RefusedTunnel) } else { (status, then) };
+                let after = if matches!(then, Then::HelperSwitch | Then::RawSwitch | Then::Tunnel) { "" } else { AFTER };
                 client.write_all([before, request, after].concat().as_bytes()).await.unwrap();
                 let wire = eof(&mut client).await;
                 assert_eq!(PANICS.get(), panics, "{scenario:?}; not a panic");
@@ -433,7 +452,13 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 );
                 let named =
                     |name| head.headers.iter().filter(move |line| line.name.eq_ignore_ascii_case(name)).map(|line| line.value);
-                assert!(named("x-reply-tag").eq([b"case".as_slice()]), "{scenario:?}: {head:?}");
+                if then == Then::RefusedTunnel {
+                    assert!(named("x-reply-tag").next().is_none(), "{scenario:?}: {head:?}");
+                    assert!(named("connection").eq([b"close".as_slice()]), "{scenario:?}: {head:?}");
+                    assert!(named("content-length").eq([b"0".as_slice()]), "{scenario:?}: {head:?}");
+                } else {
+                    assert!(named("x-reply-tag").eq([b"case".as_slice()]), "{scenario:?}: {head:?}");
+                }
                 let rest = &rest[at..];
                 match then {
                     Then::Kept => {
@@ -443,9 +468,14 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                         assert!(tagged(rest, "after").is_empty(), "{scenario:?}; the connection kept for the next request");
                     }
                     Then::Closed => assert_eq!(rest, b"case", "{scenario:?}; the answer whole, then closed"),
-                    Then::Switched => {
+                    Then::HelperSwitch | Then::RawSwitch | Then::Tunnel => {
                         assert_eq!(rest, SWITCHED, "{scenario:?}; the route's bytes through the switched connection");
                         assert_eq!(switched.load(Relaxed), 1, "{scenario:?}; the route's upgrade future given the socket");
+                    }
+                    Then::RefusedTunnel => {
+                        assert!(rest.is_empty(), "{scenario:?}; no body or further reply: {rest:?}");
+                        assert_eq!(switched.load(Relaxed), 0, "{scenario:?}; the route did not get the socket");
+                        assert_eq!(shut.load(Relaxed), 1, "{scenario:?}; the transport shut down");
                     }
                 }
                 let ran = ran.lock().unwrap().clone();
@@ -489,8 +519,10 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 );
             }
         }
-        let [Some(hyper), Some(own)] = &marked_http11 else { unreachable!() };
-        assert_eq!(hyper.wire, own.wire, "{name}; the same bytes on both connections");
+        if !matches!(then, Then::RawSwitch | Then::Tunnel) {
+            let [Some(hyper), Some(own)] = &marked_http11 else { unreachable!() };
+            assert_eq!(hyper.wire, own.wire, "{name}; the same bytes on both connections");
+        }
     }
 }
 
