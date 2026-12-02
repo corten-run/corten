@@ -1221,6 +1221,17 @@ mod tests {
     }
 
     #[test]
+    fn a_negative_halfway_f32_prefill_keeps_its_non_unit_grid_point() {
+        let bounds = Bounds::new(-17_000.0f32, 0.0).step(0.000100003);
+        let value = -8_686_085.0f32 / 1024.0;
+        let expected = "-8482.504882812";
+        assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, format!(r#" value="{expected}""#));
+    }
+
+    #[test]
     fn an_estimate_can_choose_a_point_on_a_dense_grid() {
         let bounds = Bounds::new(0.005f32, 2e6).step(0.01);
         let value = 1_000_000.0_f32 + 0.125;
