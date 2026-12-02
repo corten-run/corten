@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { fixturePath, heading, headingEdit, pair, pairOrder } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, headingEdit, pair, pairOrder, sourceEdit, verifyShelf, withPairedSaves } from "./paired-reload-input.mjs";
 import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeCleanup, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 test("paired reload changes the same visible heading in each real home view and nothing else", () => {
@@ -42,6 +42,39 @@ test("paired reload refuses shared or unequal measurement slots before accessing
     assert.throws(() => execFileSync(process.execPath, [fileURLToPath(script), ...args], { timeout: 5000, stdio: "pipe" }),
       /Usage: node bench\/fullstack\/paired-reload\.mjs/);
   }
+});
+
+test("paired reload cannot return partial samples after the second update fails", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-paired-reload-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const lock = join(dir, ".stage");
+  const originals = pair.map((input) => Buffer.from(input.anchor));
+  const paths = pair.map((input) => join(dir, input.app));
+  paths.forEach((path, i) => writeFileSync(path, originals[i]));
+  const failure = new Error("Next.js did not update its heading");
+  await assert.rejects(withProbeLock(lock, async (owned) => {
+    const [corten, next] = pair.map((input, i) => sourceEdit(input, originals[i], () => paths[i], owned));
+    return withPairedSaves(corten, next, async () => {
+      corten.save("First app update");
+      next.save("Second app update");
+      paths.forEach((path, i) => assert.notDeepEqual(readFileSync(path), originals[i]));
+      throw failure;
+    });
+  }), (error) => error === failure);
+  paths.forEach((path, i) => assert.deepEqual(readFileSync(path), originals[i]));
+  assert.equal(existsSync(lock), false);
+});
+
+test("the matched shelf rejects a different fixture that still has Card Name 5", { timeout: 15_000 }, async () => {
+  const expected = expectedShelf(readFileSync(new URL(`../../${fixturePath}`, import.meta.url)));
+  assert.deepEqual(expected, [{ href: "/items/item_5", title: "Card Name 5" }]);
+  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    const expectedCard = '<a href="/items/item_5"><strong>Card Name 5</strong></a>';
+    await page.setContent(`<main>${expectedCard}</main>`);
+    await verifyShelf(page, expected, "control");
+    await page.setContent(`<main>${expectedCard}<a href="/items/item_6"><strong>Extra item</strong></a></main>`);
+    await assert.rejects(verifyShelf(page, expected, "control"), /did not render the matched fixture shelf/);
+  });
 });
 
 test("inherited Git selectors cannot present a primary checkout as a linked worktree", (t) => {

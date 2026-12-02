@@ -5,8 +5,8 @@ import { arch, platform } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { fixturePath, heading, headingEdit, pair, pairOrder } from "./paired-reload-input.mjs";
-import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, withProbeBrowser, withProbeCleanup, withProbeLock } from "./reload-probe.mjs";
+import { expectedShelf, fixturePath, heading, pair, pairOrder, sourceEdit, verifyShelf, withPairedSaves } from "./paired-reload-input.mjs";
+import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, watchDevStream, withProbeBrowser, withProbeLock } from "./reload-probe.mjs";
 
 const [cortenPort, nextPort, runsArg = "4", ...extra] = process.argv.slice(2);
 const isPort = (/** @type {string | undefined} */ arg) => /^\d{1,5}$/.test(arg ?? "") && Number(arg) > 0 && Number(arg) <= 65535;
@@ -34,6 +34,7 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
     return { file, bytes };
   };
   const fixture = tracked(fixturePath).bytes;
+  const shelf = expectedShelf(fixture);
   // Next dev may rewrite its TypeScript config at startup. Capture its effective bytes,
   // not the committed version, and refuse a rewrite while collecting samples.
   const toolInputs = () => ({
@@ -44,23 +45,14 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
   const tools = toolInputs();
   const source = pair.map((input, index) => {
     const { file, bytes: original } = tracked(input.path);
-    const edit = headingEdit(input, original);
     const port = Number(index === 0 ? cortenPort : nextPort);
     const path = () => {
       if (probeSourcePath(root, input.path) !== file) throw new Error("The linked checkout moved; leaving the source alone");
       return file;
     };
-    let current = original;
-    const save = (/** @type {Buffer} */ bytes) => {
-      replaceProbeSource(owned, path(), current, bytes);
-      current = bytes;
-    };
     return {
       input, url: `http://127.0.0.1:${port}/`,
-      save: (/** @type {string} */ text) => save(edit(text)),
-      restore: () => {
-        if (!readFileSync(path()).equals(original)) save(original);
-      },
+      ...sourceEdit(input, original, path, owned),
     };
   });
 
@@ -75,8 +67,7 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
       const stream = app.input.app === "corten" ? await watchDevStream(page, `${app.url}corten/dev`, timeoutMs) : undefined;
       const initial = await page.goto(app.url, { timeout: timeoutMs });
       if (initial?.status() !== 200 || page.url() !== app.url) throw new Error(`${app.input.app} did not load its home page`);
-      // Unlike the empty-shelf fallback, the fixture home has this named item.
-      await page.getByRole("link", { name: /Card Name 5/ }).first().waitFor({ timeout: timeoutMs });
+      await verifyShelf(page, shelf, app.input.app);
       await stream?.readyInitial(heading, sampleHeading(0));
       sites.push({ ...app, page, stream, before: heading });
     }
@@ -89,9 +80,9 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
       return ms;
     };
     const rows = [];
-    // Independent cleanup: failure restoring either file must not skip the other.
-    return withProbeCleanup(() => withProbeCleanup(async () => {
+    return withPairedSaves(source[0], source[1], async () => {
       for (const site of sites) await measure(site, 0);
+      for (const site of sites) await verifyShelf(site.page, shelf, site.input.app);
       for (let run = 1; run <= Number(runsArg); run += 1) {
         for (const input of pairOrder(run)) {
           const site = sites.find((site) => site.input === input);
@@ -104,12 +95,14 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
           JSON.stringify(toolInputs()) !== JSON.stringify(tools)) {
         throw new Error("The checkout, fixture, or build inputs changed during the probe");
       }
+      for (const site of sites) await verifyShelf(site.page, shelf, site.input.app);
       return rows;
-    }, source[1].restore, "restoring Next.js source"), source[0].restore, "restoring Corten source");
+    });
   });
   return {
     commit, phase: "warm-dev", endpoint: "/", locale, browser: browser.version(), node: process.version,
-    host: { platform: platform(), arch: arch() }, fixture: { path: fixturePath, sha256: sha256(fixture) },
+    host: { platform: platform(), arch: arch() },
+    fixture: { declaredPath: fixturePath, checkoutSha256: sha256(fixture), observedShelf: shelf },
     toolInputSha256: tools,
     inputs: pair.map(({ app, path }) => ({ app, path })), timeoutMs, warmupEditsPerApp: 1,
     browserNetwork: "HTTP requests restricted to app origin; service workers and HTTP cache disabled; native dev streams enabled",

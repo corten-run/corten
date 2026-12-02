@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { contractSha256, definition, groupNames, groups, retainedFamilies, selectedApps, validateInventory } from "./registry.mjs";
+import { contractSha256, definition, groupNames, groups, retainedFamilies, selectedApps, standaloneDiagnostics, validateInventory } from "./registry.mjs";
 import { coverage } from "./evidence.mjs";
 import { resultSchema, timedProfilesFor, v5Schema } from "../marketplace/run-contract.mjs";
 import { groupApps, scheduledGroup } from "../marketplace/groups.mjs";
@@ -125,6 +125,11 @@ test("every auxiliary family remains backed by its original entry point", () => 
   const rust = retainedFamilies.find((f) => f.id === "render-allocation-and-json-cost");
   assert.equal(rust.kind, "ignored-rust-tests");
   assert.deepEqual(rust.tests, ["render_cost", "read_cost"]);
+  assert.match(retainedFamilies.find((f) => f.id === "save-to-reload").reason, /No grouped .*standalone paired probe/);
+  const [paired] = standaloneDiagnostics;
+  assert.equal(paired.id, "paired-save-to-reload");
+  assert.deepEqual(paired.apps, ["corten", "nextjs"]);
+  assert.ok(existsSync(new URL(`../../${paired.entry}`, import.meta.url)));
 });
 
 test("explicit marketplace integration preserves old reservations and propagates exact approved selection", () => {

@@ -2813,11 +2813,12 @@ Git with the host and toolchain details; do not put these diagnostic samples in 
 ### Paired save to visible reload
 
 This separate diagnostic compares one warm development edit in Corten Card Market and Next.js.
-Both serve the English home page at `/` from the same committed item fixture. Both temporarily
+Configure both English home pages at `/` to use the same committed item fixture. Both temporarily
 change the visible “Popular items” heading, not the page title or data. One untimed save per app
 checks that development updates reach the open tab and makes the heading a literal on both sides.
 Subsequent saves change that same literal and alternate which app goes first, with the same
-number of samples per app.
+number of samples per app. Before and after sampling, the probe checks all rendered item links and titles
+against the committed fixture. That checks the visible shelf, not which file either server opened.
 
 Use a clean, disposable linked worktree, free loopback ports, and the repository's Node
 version. Install the locked root dependencies and Playwright Chromium. From the checkout root:
@@ -2847,7 +2848,7 @@ Chromium keeps a separate context per app, blocks service workers and off-origin
 and disables the HTTP cache through request interception. Local dev SSE and WebSocket are
 allowed. The saved samples include the write, native development rebuild/update, and Playwright
 visibility polling. They are not first-paint timestamps, production timings, or measurements of
-equal build work. The receipt records the checkout, fixture and lock digests, effective Next
+equal build work. The receipt records the checkout, declared fixture digest and observed shelf, lock digests, effective Next
 TypeScript config digest, browser, Node, host platform, sampling order and raw samples. Record the
 actual dev commands, toolchain versions, host and cache conditions beside it. This command does not
 publish a baseline.

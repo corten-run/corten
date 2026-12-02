@@ -301,7 +301,8 @@ latency, HTML/CSS/JS/WASM bytes, browser readiness/actions, clean/incremental/de
 editor/test-build/disk/core scaling and supported hardware instruction counts. No grouped
 `save-to-reload` implementation or qualified result is recorded. The
 [standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
-source edit in Corten Card Market and Next.js; it is outside the campaign contract. The registry lists the
+source edit in Corten Card Market and Next.js; the registry lists it separately in
+`standaloneDiagnostics`, outside the campaign contract. It lists the
 [standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)
 separately as `watchlist-save-to-reload`, scoped to Corten. It observes a Rust edit in
 `corten dev` only; it supplies no comparative or grouped result.
