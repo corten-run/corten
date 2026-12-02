@@ -344,6 +344,12 @@ test("patch preflight only reads and checks the candidate around the ordinary CI
   assert.deepEqual(admission.steps[validate].env, {
     DISPATCH_BASE: "${{ inputs.base }}", PATCH_SHA: "${{ inputs.candidate }}",
   });
+  const ancestry = admission.steps.findIndex(step => step.name === "Verify the dispatch base is an earlier main ancestor");
+  assert.ok(validate < ancestry && ancestry < checkoutPatch, "verify the main base before heavy jobs");
+  assert.equal(admission.steps[ancestry].if, "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
+  assert.deepEqual(admission.steps[ancestry].env, {
+    DISPATCH_BASE: "${{ inputs.base }}", GH_TOKEN: "${{ github.token }}",
+  });
   assert.deepEqual(verdict.needs, ["main-tip", "rust", "msrv", "browser"]);
   for (const check of ["rust", "msrv", "browser"]) {
     assert.ok(verdict.steps[0].run.includes('test "${{ needs.' + check + '.result }}" = success'), check);
@@ -398,6 +404,43 @@ test("direct CI dispatch refuses missing, conflicting and unsupported inputs bef
     assert.equal(result.status, error ? 1 : 0, result.stdout + result.stderr);
     assert.equal(error ? result.stdout.includes(`::error::${error}`) : result.stdout === "", true,
       result.stdout);
+  }
+});
+
+test("manual CI dispatch checks main ancestry before the matrix without a full checkout", {
+  skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
+}, t => {
+  const { cwd, env, write } = fixture(t, { cumulative: false });
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { run } = ci.jobs["main-tip"].steps.find(step => step.name === "Verify the dispatch base is an earlier main ancestor");
+  const bin = join(cwd, "bin");
+  write("bin/gh", `#!/usr/bin/env bash
+set -eu
+[[ "$1" == api && "$2" == "repos/example/repo/compare/$DISPATCH_BASE...$GITHUB_SHA?per_page=1" ]]
+[[ "$3" == --jq && "$4" == '[.status,.base_commit.sha,.merge_base_commit.sha] | @tsv' ]]
+printf '%s\\n' "$FIXTURE_COMPARISON"
+exit "$FIXTURE_STATUS"
+`);
+  execFileSync("chmod", ["+x", join(bin, "gh")]);
+  const base = "a".repeat(40);
+  const head = "b".repeat(40);
+  for (const [given, comparison, result, expected] of [
+    [base, `ahead\t${base}\t${base}`, 0, 0],
+    [base, `diverged\t${base}\t${"c".repeat(40)}`, 0, 1],
+    [base, `behind\t${base}\t${head}`, 0, 1],
+    ["0".repeat(40), "", 1, 1],
+    [base, `ahead\t${head}\t${base}`, 0, 1],
+    [base, `ahead\t${base}\t${head}`, 0, 1],
+    [base, `ahead\t${base}\t${base}`, 1, 1],
+  ]) {
+    const checked = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
+      cwd, env: { ...env, PATH: `${bin}:${env.PATH}`, GITHUB_REPOSITORY: "example/repo", GITHUB_SHA: head,
+        DISPATCH_BASE: given, FIXTURE_COMPARISON: comparison, FIXTURE_STATUS: String(result) },
+      encoding: "utf8", timeout: 5_000,
+    });
+    assert.ifError(checked.error);
+    assert.equal(checked.status, expected, checked.stderr + checked.stdout);
+    assert.equal(checked.stdout, expected ? "::error::Cannot verify base as a commit strictly before the dispatched main commit.\n" : "");
   }
 });
 

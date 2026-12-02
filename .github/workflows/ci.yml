@@ -88,6 +88,20 @@ jobs:
             echo "::error::Dispatch CI only on main or a patch/X.Y.Z branch."
             exit 1
           fi
+      - name: Verify the dispatch base is an earlier main ancestor
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          DISPATCH_BASE: ${{ inputs.base }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! comparison=$(timeout -k 2s 15s gh api \
+              "repos/$GITHUB_REPOSITORY/compare/$DISPATCH_BASE...$GITHUB_SHA?per_page=1" \
+              --jq '[.status,.base_commit.sha,.merge_base_commit.sha] | @tsv' 2>/dev/null) ||
+              [[ "$comparison" != ahead$'\t'"$DISPATCH_BASE"$'\t'"$DISPATCH_BASE" ]]; then
+            echo "::error::Cannot verify base as a commit strictly before the dispatched main commit."
+            exit 1
+          fi
       - uses: actions/checkout@v7
         if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')
         with:

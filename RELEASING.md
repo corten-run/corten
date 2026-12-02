@@ -158,7 +158,9 @@ gh workflow run ci.yml --ref patch/X.Y.Z -f candidate=CANDIDATE_SHA
 Omit `base`, which is only for `main` dispatches. Confirm success of the `patch-preflight` job
 in the run for the requested SHA. It checks the branch tip before and after the ordinary
 Rust, MSRV and browser gates, including the locked package dry run, without creating a tag
-or accessing the release environment. Until the hosted positive and moved-branch control in
+or accessing the release environment. Dispatch fresh or use **Re-run all jobs** so both tip
+checks run; rerunning selected or failed jobs alone may reuse the earlier admission check.
+Until the hosted positive and moved-branch control in
 [#2617 Run patch release preflight on the merged SHA without publishing](https://github.com/corten-run/corten/issues/2617)
 are verified, this is an additional check, not a substitute for step 4.
 
