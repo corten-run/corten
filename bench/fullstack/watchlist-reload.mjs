@@ -1,9 +1,9 @@
 // A standalone Watchlist dev-loop diagnostic, not part of any timed workload or ranking.
-import { lstatSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { linkedProbeGit, observeSave, probeHeadings, replaceProbeSource, watchDevStream, withProbeLock, withProbePage } from "./reload-probe.mjs";
+import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 const [portArg, runsArg = "3", ...extra] = process.argv.slice(2);
 if (!/^\d{1,5}$/.test(portArg ?? "") || Number(portArg) < 1 || Number(portArg) > 65535 ||
@@ -13,17 +13,19 @@ if (!/^\d{1,5}$/.test(portArg ?? "") || Number(portArg) < 1 || Number(portArg) >
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const git = linkedProbeGit(root);
-const relative = "examples/watchlist/src/home.rs";
-const file = join(root, relative);
+const file = probeSourcePath(root);
+const source = () => {
+  if (probeSourcePath(root) !== file) throw new Error("The linked checkout moved; leaving the source alone");
+  return file;
+};
 const lock = join(dirname(file), ".watchlist-reload");
 
 const receipt = await withProbeLock(lock, async () => {
   const commit = git(["rev-parse", "HEAD"]);
-  if (!lstatSync(file).isFile()) throw new Error("The Watchlist source must be a regular file");
   const original = readFileSync(file);
   // Check the bytes we will edit, not an earlier read of the worktree. Git applies the path's
   // clean conversions (including checkout line endings) before comparing with the committed blob.
-  if (git(["hash-object", `--path=${relative}`, "--stdin"], original) !== git(["rev-parse", `${commit}:${relative}`])) {
+  if (git(["hash-object", `--path=${watchlistSource}`, "--stdin"], original) !== git(["rev-parse", `${commit}:${watchlistSource}`])) {
     throw new Error("The captured Watchlist source differs from the committed source");
   }
   const heading = "Watchlist";
@@ -33,7 +35,7 @@ const receipt = await withProbeLock(lock, async () => {
   if (parts.length !== 2) throw new Error("The Watchlist source must contain exactly one original heading");
   let current = original;
   const save = (/** @type {Buffer} */ bytes) => {
-    replaceProbeSource(lock, file, current, bytes);
+    replaceProbeSource(lock, source(), current, bytes);
     current = bytes;
   };
 
@@ -56,7 +58,7 @@ const receipt = await withProbeLock(lock, async () => {
         before = after;
       }
     } finally {
-      if (!readFileSync(file).equals(original)) save(original);
+      if (!readFileSync(source()).equals(original)) save(original);
     }
   });
   return {

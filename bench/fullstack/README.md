@@ -2788,8 +2788,9 @@ node bench/fullstack/watchlist-reload.mjs 18483 3
 ```
 
 Use a free loopback port, no other editor or dev server in that checkout, and stop the server
-afterward. The diagnostic saves headings unique to each invocation so another checkout's rebuild
-cannot satisfy this probe. It watches for each heading to replace the old one in the same tab
+afterward. Run the probe without inherited Git repository or config overrides; it also refuses
+symlinks or junctions in the source path. The diagnostic saves headings unique to each invocation
+so another checkout's rebuild cannot satisfy this probe. It watches for each heading to replace the old one in the same tab
 without forcing a reload. It waits for the new document's dev event stream before the next edit
 and restores the original file on normal exit or handled
 failure when the probe still owns the bytes. It refuses a dirty source file, detected outside

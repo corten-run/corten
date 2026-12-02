@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { chromium } from "@playwright/test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { linkedProbeGit, observeSave, probeHeadings, replaceProbeSource, watchDevStream, withProbeLock, withProbePage } from "./reload-probe.mjs";
+import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 test("inherited Git selectors cannot present a primary checkout as a linked worktree", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-reload-git-"));
@@ -31,6 +31,31 @@ test("inherited Git selectors cannot present a primary checkout as a linked work
   assert.deepEqual(readdirSync(primary), [".git"], "verification must not create a source or lock");
 });
 
+test("a redirected source directory is refused before making a lock or edit", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-reload-source-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const primary = join(dir, "primary"), linked = join(dir, "linked");
+  const original = Buffer.from("Watchlist");
+  for (const root of [primary, linked]) {
+    const file = join(root, watchlistSource);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, original);
+  }
+  const file = probeSourcePath(linked);
+  const sourceDir = dirname(file), outsideDir = dirname(join(primary, watchlistSource));
+  rmSync(file);
+  rmdirSync(sourceDir);
+  symlinkSync(outsideDir, sourceDir, process.platform === "win32" ? "junction" : "dir");
+  assert.deepEqual(readFileSync(file), original, "the existing heading and captured-file checks alone would pass");
+  await assert.rejects(async () => {
+    const target = probeSourcePath(linked);
+    const lock = join(dirname(target), ".watchlist-reload");
+    await withProbeLock(lock, async () => replaceProbeSource(lock, target, original, Buffer.from("Not disposable")));
+  }, /without redirected directories/);
+  assert.deepEqual(readdirSync(outsideDir), ["home.rs"]);
+  assert.deepEqual(readFileSync(join(primary, watchlistSource)), original);
+});
+
 test("stalled page creation closes the browser and releases source custody", { timeout: 1000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
   t.after(() => rmSync(dir, { recursive: true }));
@@ -44,6 +69,15 @@ test("stalled page creation closes the browser and releases source custody", { t
   assert.equal(existsSync(lock), false);
   opened.resolve({});
   await new Promise((resolve) => setImmediate(resolve));
+});
+
+test("a restoration error remains visible when closing the browser also fails", async () => {
+  const restoration = new Error("Failed to restore source");
+  const closure = new Error("Failed to close browser");
+  const browser = { newPage: async () => ({}), close: async () => { throw closure; } };
+  await assert.rejects(withProbePage(browser, 1000, async () => { throw restoration; }),
+    (error) => error instanceof AggregateError && error.cause === restoration &&
+      error.errors.length === 2 && error.errors[0] === restoration && error.errors[1] === closure);
 });
 
 test("staging preserves the live file on a partial write and does not replace an outside edit", (t) => {
@@ -87,6 +121,17 @@ test("a concurrent probe does not acquire the source until the first releases it
   }
   assert.equal(existsSync(path), false);
   assert.equal(await withProbeLock(path, async () => "done"), "done");
+});
+
+test("a replacement source lock is not removed by the original holder", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const lock = join(dir, ".stage");
+  await assert.rejects(withProbeLock(lock, async () => {
+    renameSync(lock, join(dir, "moved"));
+    mkdirSync(lock);
+  }), /source lock was replaced/);
+  assert.ok(existsSync(lock));
 });
 
 const fakePage = (waitFor) => ({
@@ -194,10 +239,26 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
   const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const file = join(dir, "source.txt");
+  const subscribers = new Set();
   const fixture = createServer((request, response) => {
     response.setHeader("cache-control", "no-store");
     if (request.url === "/source") {
       response.end(readFileSync(file));
+    } else if (request.url === "/events") {
+      response.setHeader("content-type", "text/event-stream");
+      response.write("data: ready\n\n");
+      subscribers.add(response);
+      response.on("close", () => subscribers.delete(response));
+    } else if (request.url === "/stream.js") {
+      response.setHeader("content-type", "text/javascript");
+      response.end(`
+        const stream = new EventSource("/events");
+        stream.addEventListener("save", ({ data }) => {
+          if (location.pathname === "/with-stream") return location.reload();
+          history.replaceState({ changed: true }, "", location.href);
+          document.querySelector("h1").textContent = data;
+        });
+      `);
     } else if (request.url === "/watch.js") {
       response.setHeader("content-type", "text/javascript");
       response.end(`
@@ -229,7 +290,8 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
       response.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'");
       response.setHeader("content-type", "text/html; charset=utf-8");
       const stale = request.url === "/stale" ? "<h2>After save</h2>" : "<h2 hidden></h2>";
-      response.end(`<!doctype html><h1>${readFileSync(file, "utf8")}</h1>${stale}<script src="/watch.js"></script>`);
+      const script = ["/with-stream", "/same-document"].includes(request.url) ? "stream" : "watch";
+      response.end(`<!doctype html><h1>${readFileSync(file, "utf8")}</h1>${stale}<script src="/${script}.js"></script>`);
     }
   });
   await new Promise((resolve, reject) => {
@@ -269,6 +331,41 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
         const elapsed = await result;
         assert.ok(elapsed > 0 && elapsed < 5000);
         assert.equal(navigations, mode === "reload" ? 1 : 0);
+      }
+    });
+  }
+
+  for (const mode of ["with-stream", "same-document"]) {
+    await t.test(mode, async (child) => {
+      const page = await browser.newPage();
+      child.after(() => page.close());
+      const origin = `http://127.0.0.1:${address.port}`;
+      const stream = await watchDevStream(page, `${origin}/events`, 5000);
+      let before = "Before save";
+      writeFileSync(file, before);
+      await page.goto(`${origin}/${mode}`);
+      await stream.readyInitial(before, "Stale marker");
+      const sameDocument = mode === "same-document";
+      for (const after of sameDocument ? ["After save"] : ["First save", "Second save"]) {
+        const previous = stream.beforeSave();
+        const sample = observeSave(page, {
+          before, after, stream, timeoutMs: sameDocument ? 1500 : 5000,
+          save() {
+            writeFileSync(file, after);
+            for (const response of subscribers) response.write(`event: save\ndata: ${after}\n\n`);
+          },
+        });
+        if (sameDocument) {
+          await assert.rejects(sample, /save did not replace the dev document/);
+          assert.equal(stream.beforeSave(), previous);
+          assert.equal(await page.getByRole("heading").textContent(), after);
+          assert.equal(await page.evaluate(() => history.state.changed), true);
+        } else {
+          const elapsed = await sample;
+          assert.ok(elapsed > 0 && elapsed < 5000);
+          assert.notEqual(stream.beforeSave(), previous);
+        }
+        before = after;
       }
     });
   }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 
@@ -18,6 +18,18 @@ export function linkedProbeGit(root, env = process.env) {
     throw new Error("Use a dedicated linked worktree for the temporary source edit");
   }
   return git;
+}
+
+export const watchlistSource = "examples/watchlist/src/home.rs";
+
+/** @param {string} root */
+export function probeSourcePath(root) {
+  const file = join(realpathSync(root), watchlistSource);
+  const dir = dirname(file);
+  if (realpathSync(dir) !== dir || !lstatSync(file).isFile()) {
+    throw new Error("The Watchlist source must be a regular file in the linked checkout, without redirected directories");
+  }
+  return file;
 }
 
 /** @param {string} heading */
@@ -59,11 +71,34 @@ export function replaceProbeSource(/** @type {string} */ stageDir, /** @type {st
  * @param {() => Promise<T>} run
  */
 export async function withProbeLock(dir, run) {
+  const parent = realpathSync(dirname(dir));
   mkdirSync(dir);
+  const owned = lstatSync(dir, { bigint: true });
+  return withProbeCleanup(run, () => {
+    if (realpathSync(dirname(dir)) !== parent) throw new Error("The source lock directory was redirected; leaving it alone");
+    const current = lstatSync(dir, { bigint: true });
+    if (!current.isDirectory() || current.dev !== owned.dev || current.ino !== owned.ino) {
+      throw new Error("The source lock was replaced; leaving it alone");
+    }
+    rmdirSync(dir);
+  }, "releasing the source lock");
+}
+
+/** @template T @param {() => Promise<T>} run @param {() => void | Promise<void>} cleanup @param {string} action */
+async function withProbeCleanup(run, cleanup, action) {
+  let failure;
   try {
     return await run();
+  } catch (error) {
+    failure = { error };
+    throw error;
   } finally {
-    rmdirSync(dir);
+    try {
+      await cleanup();
+    } catch (error) {
+      if (failure) throw new AggregateError([failure.error, error], `The probe also failed while ${action}`, { cause: failure.error });
+      throw error;
+    }
   }
 }
 
@@ -87,11 +122,11 @@ async function bounded(run, timeoutMs, message) {
  * @param {(page: import('@playwright/test').Page) => Promise<T>} run
  */
 export async function withProbePage(browser, timeoutMs, run) {
-  try {
-    return await run(await bounded(() => browser.newPage(), timeoutMs, "Opening the probe page timed out"));
-  } finally {
-    await bounded(() => browser.close(), timeoutMs, "Closing the probe browser timed out");
-  }
+  return withProbeCleanup(
+    async () => run(await bounded(() => browser.newPage(), timeoutMs, "Opening the probe page timed out")),
+    () => bounded(() => browser.close(), timeoutMs, "Closing the probe browser timed out"),
+    "closing the browser",
+  );
 }
 
 /** @param {import('@playwright/test').Page} page @param {string} present @param {string} absent */
