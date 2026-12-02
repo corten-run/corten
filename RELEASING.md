@@ -150,10 +150,7 @@ branch for one patch, not a maintained release branch.
    published release: check the [`corten-run` versions on crates.io](https://crates.io/api/v1/crates/corten-run/versions)
    and take the highest version that is not yanked. This is the framework package users install. If a
    newer minor shipped meanwhile, patch from its tag instead. Prepare one release at a time, so a
-   patch and a minor are never tagged in parallel. Immediately before tagging, run
-   `git ls-remote --exit-code origin refs/heads/patch/X.Y.Z` with the actual patch ref. Stop if
-   the remote lookup fails or its SHA differs from the checked SHA. Then [publish](#publish)
-   that SHA.
+   patch and a minor are never tagged in parallel. Then [publish](#publish) that SHA.
 5. After the release, add its versioned section to `main` in a pull request, keeping only the
    newest release in `CHANGELOG.md`. Move the older of the two sections unchanged into its
    own `CHANGELOG.X.Y.Z.md` and link it under `## Release archive` in version order. Remove the
@@ -197,6 +194,10 @@ broader pattern would let something other than a release tag deploy). If either 
 and do not push the tag. GitHub creates an environment a
 workflow names without protection rules, so `publish` would run with no approval. A repository
 admin restores the protection first.
+
+For a patch release, run `git ls-remote --exit-code origin refs/heads/patch/X.Y.Z` with the
+actual patch ref immediately before tagging. Stop if the remote lookup fails or returns a SHA
+different from `CANDIDATE_SHA`.
 
 Then replace `X.Y.Z` and `CANDIDATE_SHA` below, tag the validated commit explicitly and push
 only that tag:
