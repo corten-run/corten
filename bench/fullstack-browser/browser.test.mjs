@@ -243,6 +243,36 @@ test("Astro route observations do not attribute temporarily moved native resourc
   } finally { await browser.close(); }
 });
 
+test("reading the Astro announcement does not retain the replaced body", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const strongControl of [true, false]) {
+      const page = await browser.newPage();
+      try {
+        await page.addInitScript(installResourceObserver);
+        await page.goto("data:text/html,<article class=marketplace><button>Original</button></article><div aria-live=assertive class=astro-route-announcer>Old</div>");
+        const cdp = await page.context().newCDPSession(page);
+        const audit = new ResourceAudit(page, cdp, true);
+        await page.evaluate(() => document.querySelector("button").addEventListener("click", () => {}));
+        const original = await audit.checkpoint();
+        assert.equal(original.scopes.find((row) => row.scope === original.scope).owned.listeners, 1);
+        const prior = strongControl ? await page.evaluateHandle(() => document.querySelector(".astro-route-announcer"))
+          : await readAstroAnnouncement(page, performance.now() + 5000);
+        try {
+          await page.evaluate(() => {
+            const body = document.createElement("body");
+            body.innerHTML = '<article class="marketplace">New</article>';
+            document.body.replaceWith(body);
+          });
+          await cdp.send("HeapProfiler.collectGarbage");
+          await cdp.send("HeapProfiler.collectGarbage");
+          assert.equal(audit.retired(original, await audit.checkpoint())?.owned?.listeners, strongControl ? 1 : 0);
+        } finally { if (strongControl) await prior.dispose(); }
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});
+
 test("CDP reads TanStack's mounted lexical binding without submitting or saving scope contents", { timeout: 30000 }, async () => {
   const server = createServer((req, res) => {
     res.setHeader("content-type", "text/html");
