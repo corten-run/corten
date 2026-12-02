@@ -787,7 +787,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         BODIES.set(BODIES.get() + 1);
         let (decoder, within) = match said.framing {
             head::Framing::Length(length) => {
-                if !said.expects && self.switch.is_none() && length <= self.inbox.len() as u64 {
+                if !said.expects && !said.switches && length <= self.inbox.len() as u64 {
                     return http::Request::from_parts(parts, Body::received(self.inbox.take(length as usize)));
                 }
                 (body::Decoder::length(length), (head as u64).saturating_add(length) <= READ as u64)

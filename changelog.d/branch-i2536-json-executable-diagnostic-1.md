@@ -1,0 +1,1 @@
+- Failed native JSON API timing observations now distinguish why an executable inode mismatch could not be retried or accepted. [#2536 JSON API r164 is cancelled on a device-or-inode executable recheck](https://github.com/corten-run/corten/issues/2536).

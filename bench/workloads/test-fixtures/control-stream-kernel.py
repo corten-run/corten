@@ -22,7 +22,19 @@ entries = [{'path': '', 'type': 'directory'}, {'path': 'blobs', 'type': 'directo
 data = {root + '/helper.py': source.encode(), root + '/binding.json': json.dumps(binding).encode(),
         folder + '/json-audit-subject.json': json.dumps({'subjectSha256': subject, 'commit': binding['commit'], 'sourcesManifest': {'snapshot': {'entries': entries}}}).encode(),
         folder + '/audit-sources/blobs/' + blob_hash: blob}
+slow_receiver = mode in ('slow-audit-receiver', 'audit-renewal-stopped')
+if slow_receiver:
+    for i in range(12):
+        body = bytes([i]) * 65536
+        digest = hashlib.sha256(body).hexdigest()
+        entries.append({'path': 'blobs/' + digest, 'type': 'file', 'bytes': len(body), 'sha256': digest})
+        data[folder + '/audit-sources/blobs/' + digest] = body
+    data[folder + '/json-audit-subject.json'] = json.dumps({
+        'subjectSha256': subject, 'commit': binding['commit'], 'sourcesManifest': {'snapshot': {'entries': entries}}
+    }).encode()
 rows, descriptors, incoming, output, pinned = {}, {}, bytearray(), [], []
+wire, received = bytearray(), bytearray()
+largest_queue = 0
 diagnostic = bytearray()
 clock, next_fd = 1000000, 2
 session = '/user.slice/user-0.slice/session-7.scope'
@@ -112,6 +124,8 @@ def emit(frame):
     elif kind == 'challenge':
         if mode == 'exit-after-renewals' and frame['payload']['sequence'] == 3:
             data['/bench/exit-code'] = b'2\n'
+        if mode == 'audit-renewal-stopped' and any(row['kind'] == 'audit-data' for row in output):
+            return
         if mode != 'lost-lease': send('renew', frame['payload'])
         if mode == 'replayed-renewal': send('renew', frame['payload'])
         if mode == 'unknown-input': send('shell', {'command': 'never executed'})
@@ -141,8 +155,14 @@ def raw_read(fd, length):
         result = bytes(incoming[:length]); del incoming[:length]; return result
     row = descriptors[fd]; result = data[row['path']][row['offset']:row['offset'] + length]; row['offset'] += len(result); return result
 def raw_write(fd, value):
+    global largest_queue
     if fd == 1:
-        for line in bytes(value).splitlines(): emit(json.loads(line))
+        if slow_receiver:
+            value = value[:1048576 - len(wire)]
+            wire.extend(value)
+            largest_queue = max(largest_queue, len(wire))
+        else:
+            for line in bytes(value).splitlines(): emit(json.loads(line))
     elif fd == 2: diagnostic.extend(value)
     else: data[descriptors[fd]['path']] += bytes(value)
     return len(value)
@@ -156,7 +176,16 @@ def pin(pid, cpus):
 def select(readers, writers, errors, timeout):
     global clock
     clock += 100000000
-    assert clock < 30000000000, 'fixture producer did not terminate'
+    assert clock < (90000000000 if slow_receiver else 30000000000), 'fixture producer did not terminate'
+    if slow_receiver:
+        received.extend(wire[:4096])
+        del wire[:4096]
+        while b'\n' in received:
+            pos = received.index(b'\n')
+            emit(json.loads(received[:pos]))
+            del received[:pos + 1]
+        if len(wire) >= 1048576:
+            writers = []
     return ([0] if incoming else [], writers, [])
 class Scan:
     def __init__(self, path): self.path = path
@@ -196,4 +225,5 @@ print(json.dumps({'binding': binding, 'registration': next((v['payload'] for v i
     'renewal': json.loads(data[root + '/stream-lease.json'])['renewal'] if root + '/stream-lease.json' in data else None,
     'invalid': root + '/stream-invalid.json' in data, 'diagnostic': diagnostic.decode(),
     'auditPublished': folder + '/json-audit-delivery-pending.json' in data,
+    'largestQueue': largest_queue,
     'seal': json.loads(data[root + '/stream-sealed.json']) if root + '/stream-sealed.json' in data else None}))

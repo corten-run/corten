@@ -115,11 +115,18 @@ test("new emitted pre-entry query compiles; the legacy script keeps its original
   assert.equal(digest(terminalSetupScript(legacy, 1)), "3e53685d2b597f7629797a2c635b08d978ee5b04d0620c3fa631ca03185c370c");
 });
 
-test("a query with no failed watcher keeps the base generator's exact bytes and no drain source", () => {
+test("a query bound to the previous guardian keeps the base generator's exact bytes", () => {
   const f = fixture("setup-normal");
+  const helperSha256 = "bef1442e38eac8fa4b65d503a7d334ca2a005559a44e8cd49801cbf6a25e0924";
+  const ledger = f.state.control.ledger.slice(0, 2).map((row) => ({ ...row, request: { ...row.request, helperSha256 } }));
+  const previous = { ...f.state, control: { ...f.state.control, helperSha256, ledger } };
   // Observed byte-for-byte against babd52d28's generator for this two-row ledger.
-  assert.equal(digest(terminalSetupScript({ ...f.state, control: { ...f.state.control, ledger: f.state.control.ledger.slice(0, 2) } }, 1)),
+  assert.equal(digest(terminalSetupScript(previous, 1)),
     "9cc7b02fe6f4e77034de0e043f246ddad6bc2e295a12c11630ec53a13a7481ce");
+});
+
+test("a current query with no failed watcher omits the drain source", () => {
+  const f = fixture("setup-normal");
   assert.equal(f.script, terminalSetupScript(f.state, 1, 2, []));
   for (const marker of ["watcherFailures", "setup_drain_query", "<fixed-setup-drain-source>", "benchmark-failed-setup-host/v3"]) assert.ok(!f.script.includes(marker), marker);
   assert.equal(f.proof.schema, "benchmark-control-setup-query/v1"); assert.equal(Object.hasOwn(f.proof, "drained"), false);

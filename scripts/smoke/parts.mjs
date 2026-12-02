@@ -1,4 +1,5 @@
-import { base, engine, skip, check, steps, within } from "./helpers.mjs";
+import { randomUUID } from "node:crypto";
+import { base, engine, skip, check, steps, within, driverStep, openOwnedContext, reportChecksAfter, withCleanup, withPage } from "./helpers.mjs";
 
 /** @param {unknown} error */
 const firstLine = (error) => (error instanceof Error ? error.message : String(error)).split("\n")[0];
@@ -10,21 +11,18 @@ const firstLine = (error) => (error instanceof Error ? error.message : String(er
 export async function failedPartLink(browser) {
   const home = new URL("/", base).href;
   const target = new URL("/?picks=true", base).href;
-  /** @type {Promise<import("@playwright/test").BrowserContext> | undefined} */
-  let opening;
-  /** @type {import("@playwright/test").BrowserContext | undefined} */
-  let context;
+  /** @type {Awaited<ReturnType<typeof openOwnedContext>> | undefined} */
+  let owned;
   /** @type {import("@playwright/test").Page | undefined} */
   let page;
   let step = "set up the failed part";
   let failure = "";
-  /** @param {import("@playwright/test").BrowserContext} owned */
-  const close = async (owned) => within(5000, "context close timed out", owned.close());
   try {
     const setup = steps(10_000, "failed-part setup timed out");
-    const owned = await setup.step(() => (opening = browser.newContext()));
-    context = owned;
-    const follow = await setup.step(() => owned.newPage());
+    const opened = await openOwnedContext(browser, "failed-part", { step: setup.step, closeMs: 5000 });
+    owned = opened;
+    await setup.step(opened.init);
+    const follow = await setup.step(() => opened.context.newPage());
     page = follow;
     // Neither the initial read nor any unexpected read at the destination can supply the picks.
     await setup.step(() => follow.route((url) => url.href === home || url.href === target, (route) =>
@@ -90,18 +88,113 @@ export async function failedPartLink(browser) {
   } catch (error) {
     failure = step + ": " + firstLine(error) + " (at " + (page?.url() ?? "no page") + ")";
   } finally {
-    if (context) {
-      await close(context).catch((error) => {
+    if (owned) {
+      await owned.close().catch((error) => {
         failure += (failure ? "; " : "") + "close the failed-part context: " + firstLine(error);
-      });
-    } else if (opening) {
-      // Setup has already failed; do not wait for acquisition, but close its context if it arrives.
-      void opening.then(close, () => {}).catch((error) => {
-        console.error("close the late failed-part context: " + firstLine(error));
       });
     }
   }
   return failure;
+}
+
+/** @param {import("@playwright/test").Page} page @param {boolean} swaps @param {string} noSwaps @param {typeof check} record */
+export async function heldSlowPart(page, swaps, noSwaps, record) {
+  const home = new URL("/", base).href;
+  const id = randomUUID();
+  const draws = ["load", "return", "empty", "abort"].map((draw) => ({
+    draw, url: new URL(`/?smoke-picks=${id}-${draw}`, home).href, asked: Promise.withResolvers(), reads: 0,
+  }));
+  const [load, returned, empty, aborted] = draws;
+  let documentDraw = load;
+  const held = Promise.withResolvers();
+  let documents = 0;
+  /** @param {import("@playwright/test").Request} request */
+  const countDocuments = (request) => { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++; };
+  /** @param {URL} url */
+  const match = (url) => url.href === home || draws.some((draw) => draw.url === url.href);
+  /** @param {import("@playwright/test").Route} route */
+  const handle = async (route) => {
+    const request = route.request();
+    const mode = request.headers().corten;
+    if (request.method() !== "GET") return route.fallback();
+    const part = draws.find((draw) => draw.url === request.url());
+    if (part && mode === "action") {
+      part.reads++;
+      part.asked.resolve(undefined);
+      if (part === empty) return route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: "" });
+      if (part !== aborted) await held.promise;
+      return route.abort("internetdisconnected").catch(() => {});
+    }
+    if (request.url() !== home || !(request.isNavigationRequest() || mode === "nav" || mode === "page")) return route.fallback();
+    // The return fragment may be prefetched. Its tag still names the return draw, never the
+    // original document's read, even if that earlier request reaches Playwright late.
+    const draw = request.isNavigationRequest() ? documentDraw : returned;
+    const response = await route.fetch({ headers: { ...request.headers(), "accept-encoding": "identity" } });
+    const headers = response.headers();
+    delete headers["content-encoding"];
+    delete headers["content-length"];
+    const html = await response.text();
+    await route.fulfill({
+      response, headers,
+      body: html.replace('data-corten-read-now data-from="/"', `data-corten-read-now data-from="${draw.url}"`),
+    });
+  };
+  const placeholder = (draw, waiting) => waiting.step(() => page.evaluate(() => {
+    const part = document.getElementById("picks");
+    const visible = (selector) => {
+      const el = part?.querySelector(selector);
+      if (!el || getComputedStyle(el).visibility !== "visible") return false;
+      const box = el.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
+    };
+    return {
+      from: part?.querySelector("template[data-corten-read-now]")?.getAttribute("data-from"),
+      busy: part?.getAttribute("aria-busy"),
+      failed: part?.getAttribute("data-corten-read-failed"),
+      line: visible("span"),
+      link: visible("a"),
+    };
+  })).then((shown) => ({ ...shown, reads: draw.reads }));
+  const busyDraw = async (draw) => {
+    const waiting = steps(5000, `no matching picks read and placeholder for the ${draw.draw} draw within 5 s`);
+    await waiting.step(() => draw.asked.promise);
+    await waiting.step(() => page.waitForFunction((from) => location.pathname === "/" &&
+      document.querySelector('#picks[aria-busy="true"] template[data-corten-read-now]')?.getAttribute("data-from") === from,
+    draw.url, { timeout: 5000 }));
+    return placeholder(draw, waiting);
+  };
+  const busy = (shown, draw) => shown.from === draw.url && shown.line && !shown.link && shown.busy === "true" && shown.failed === null && shown.reads === 1;
+  await withCleanup(async () => {
+    await driverStep("held slow part: install draw routes", page.route(match, handle));
+    await page.goto(home, { timeout: 10_000 });
+    const loaded = await busyDraw(load);
+    record("with JavaScript a slow part waiting says it is on its way and is busy, with no link for it", busy(loaded, load), JSON.stringify(loaded));
+    if (swaps) {
+      page.on("request", countDocuments);
+      await page.click('header nav a[href="/news"]', { timeout: 5000 });
+      await page.waitForFunction(() => document.title === "News | Watchlist", null, { timeout: 5000 });
+      await page.click('header nav a[href="/"]', { timeout: 5000 });
+      const drawn = await busyDraw(returned);
+      record("and so does it in a page a client navigation drew", busy(drawn, returned) && documents === 0, JSON.stringify({ ...drawn, documents }));
+      page.off("request", countDocuments);
+    } else skip("and so does it in a page a client navigation drew", noSwaps);
+    for (const [draw, name] of [
+      [empty, "a read whose patch leaves the part as it was marks it failed, as it did not bring it"],
+      [aborted, "a slow part whose read failed links to the page with it read in, in place of its line"],
+    ]) {
+      documentDraw = draw;
+      await page.goto(home, { timeout: 10_000 });
+      const waiting = steps(5000, `the ${draw.draw} picks read was not marked failed within 5 s`);
+      await waiting.step(() => draw.asked.promise);
+      await waiting.step(() => page.waitForSelector("#picks[data-corten-read-failed]:not([aria-busy])", { state: "attached", timeout: 5000 }));
+      const shown = await placeholder(draw, waiting);
+      record(name, shown.from === draw.url && shown.reads === 1 && shown.busy === null && shown.failed === "" && !shown.line && shown.link, JSON.stringify(shown));
+    }
+  }, async () => {
+    held.resolve(undefined);
+    page.off("request", countDocuments);
+    await driverStep("held slow part: remove draw routes", page.unroute(match, handle));
+  });
 }
 
 export async function partReads(page, browser, swaps, noSwaps) {
@@ -112,8 +205,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
   // The reads are a module of their own (part.js, beside the runtime): a page without a slow part
   // never fetches it, and one with it fetches it once, preloaded with the runtime, which imports
   // it from there (#1400).
-  {
-    const lean = await (await browser.newContext()).newPage();
+  await withPage(browser, "page without a slow part", async (lean) => {
     /** @type {string[]} */
     const fetched = [];
     lean.on("request", (r) => new URL(r.url()).pathname.endsWith("/part.js") && fetched.push(`${new URL(lean.url() || base).pathname} ${r.url()}`));
@@ -128,78 +220,24 @@ export async function partReads(page, browser, swaps, noSwaps) {
       onNews === 0 && fetched.length === 1 && (await lean.$$("ul#picks li")).length === 2 && (await lean.$('head link[rel="modulepreload"][href$="/part.js"]')) !== null,
       fetched.join(", "),
     );
-    await lean.context().close();
-  }
+  });
   // While the read may still bring it, the waiting part says it is on its way, is busy and hides
   // the link to the page with it read in: in the page loaded, and in one a client navigation drew.
   // Held, so the waiting part is what is drawn. A read whose patch leaves the part as it was did not
   // bring it, and neither did one that fails (offline): the part shows the link instead, and the
   // page it opens has the part read in (#1264).
-  {
-    const held = await browser.newPage();
-    /** @type {"hold" | "empty" | "abort"} */
-    let answer = "hold";
-    let reads = 0;
-    // The runtime's read of the part is the page's own address, asked with `corten: action`.
-    await held.route(`${base}/`, (route) => {
-      if (route.request().headers().corten !== "action") return route.continue();
-      reads++;
-      if (answer === "hold") return new Promise(() => {});
-      if (answer === "abort") return route.abort("internetdisconnected");
-      return route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: "" });
-    });
-    const read = () => held.waitForResponse((r) => r.request().headers().corten === "action", { timeout: 5000 }).catch(() => {});
-    const placeholder = async () => ({
-      reads,
-      busy: await held.getAttribute("#picks", "aria-busy"),
-      failed: await held.getAttribute("#picks", "data-corten-read-failed"),
-      line: await held.isVisible("#picks span"),
-      link: await held.isVisible("#picks a"),
-    });
-    await held.goto(`${base}/`);
-    await held.waitForSelector('#picks[aria-busy="true"]', { state: "attached", timeout: 5000 }).catch(() => {});
-    const loaded = await placeholder();
-    // Busy: the runtime ran and sent the read, which the route holds unanswered.
-    check("with JavaScript a slow part waiting says it is on its way and is busy, with no link for it", loaded.line && !loaded.link && loaded.busy === "true" && loaded.failed === null && loaded.reads === 1, JSON.stringify(loaded));
-    if (swaps) {
-      let documents = 0;
-      held.on("request", (r) => r.resourceType() === "document" && documents++);
-      await held.click('header nav a[href="/news"]');
-      await held.waitForFunction(() => document.title === "News | Watchlist");
-      await held.click('header nav a[href="/"]');
-      await held.waitForFunction(() => location.pathname === "/" && !!document.querySelector('#picks[aria-busy="true"]'), null, { timeout: 5000 }).catch(() => {});
-      // The part is busy once its fetch starts, which in Firefox can be before the route sees it.
-      for (let waited = 0; reads < 2 && waited < 5000; waited += 100) await held.waitForTimeout(100);
-      const drawn = { ...(await placeholder()), documents };
-      check("and so does it in a page a client navigation drew", drawn.line && !drawn.link && drawn.busy === "true" && drawn.reads === 2 && documents === 0, JSON.stringify(drawn));
-    } else skip("and so does it in a page a client navigation drew", noSwaps);
-    answer = "empty";
-    const emptyRead = read();
-    await held.goto(`${base}/`);
-    await emptyRead;
-    await held.waitForFunction(() => !document.querySelector("#picks[aria-busy]"), null, { timeout: 5000 }).catch(() => {});
-    const kept = await placeholder();
-    check("a read whose patch leaves the part as it was marks it failed, as it did not bring it", kept.busy === null && kept.failed === "" && !kept.line && kept.link, JSON.stringify(kept));
-    answer = "abort";
-    await held.goto(`${base}/`);
-    await held.waitForSelector("#picks[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
-    const failed = await placeholder();
-    check("a slow part whose read failed links to the page with it read in, in place of its line", failed.failed === "" && failed.busy === null && !failed.line && failed.link, JSON.stringify(failed));
-    await held.unrouteAll({ behavior: "ignoreErrors" });
-    await held.context().close();
-  }
+  await reportChecksAfter((record) => withPage(browser, "held slow part", (held) => heldSlowPart(held, swaps, noSwaps, record), 5000));
   const followed = await failedPartLink(browser);
   check("the page it links to has the slow part read in, with JavaScript too", followed === "", followed);
 
   // The part module does not load (a 503), though the page and the runtime do: no read starts, and
   // the waiting part shows its link, as without JavaScript: nothing marked it busy, which alone
   // hides the link (#1400).
-  {
-    const unread = await (await browser.newContext()).newPage();
+  await withPage(browser, "missing part module", async (unread) => {
     let partReads = 0;
     let moduleAsked = 0;
-    await unread.route("**/part.js", (route) => (moduleAsked++, route.fulfill({ status: 503, body: "" })));
-    await unread.route(`${base}/`, (route) => (route.request().headers().corten === "action" && partReads++, route.continue()));
+    await driverStep("missing part module: install route **/part.js", unread.route("**/part.js", (route) => (moduleAsked++, route.fulfill({ status: 503, body: "" }))));
+    await driverStep("missing part module: install home route", unread.route(`${base}/`, (route) => (route.request().headers().corten === "action" && partReads++, route.continue())));
     await unread.goto(`${base}/`);
     await unread.waitForLoadState("load");
     for (let waited = 0; moduleAsked === 0 && waited < 5000; waited += 100) await unread.waitForTimeout(100);
@@ -217,15 +255,13 @@ export async function partReads(page, browser, swaps, noSwaps) {
       without.asked > 0 && without.reads === 0 && without.failed === null && without.busy === null && without.link && !without.line,
       JSON.stringify(without),
     );
-    await unread.unrouteAll({ behavior: "ignoreErrors" });
-    await unread.context().close();
-  }
+    await driverStep("missing part module: remove routes", unread.unrouteAll({ behavior: "ignoreErrors" }));
+  });
   // A page whose head asks to be read again (`ReadAgain`) and which waits for a slow part: the part
   // is read once, so it does not stop the page's own reads as a part read again would (#1400).
-  {
-    const both = await browser.newPage();
+  await withPage(browser, "page and part reads", async (both) => {
     let first = true;
-    await both.route(`${base}/`, async (route) => {
+    await driverStep("page and part reads: install home route", both.route(`${base}/`, async (route) => {
       if (route.request().headers().corten || !first) return route.continue();
       first = false;
       const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
@@ -234,7 +270,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
       delete headers["content-length"];
       const body = (await res.text()).replace("</title>", '</title><noscript data-corten-read-again="1" data-corten-head><meta http-equiv="refresh" content="1"></noscript>');
       await route.fulfill({ status: res.status(), headers, body }).catch(() => {});
-    });
+    }));
     // The page's read again: a navigation's fetch of it, or a reload where there is no Navigation
     // API. Every whole read after the load's own counts, from the first request on: a loaded
     // WebKit fires `load` late enough that the read again can come before `goto` returns.
@@ -244,29 +280,27 @@ export async function partReads(page, browser, swaps, noSwaps) {
     // they come (a loaded WebKit draws them some 300 ms after their read ends), swaps in <main>
     // with them waiting again, so a look afterwards can miss them.
     let drawnFirst = false;
-    await both.exposeBinding("__picksDrawn", () => {
+    await driverStep("page and part reads: expose binding __picksDrawn", both.exposeBinding("__picksDrawn", () => {
       drawnFirst = true;
-    });
-    await both.addInitScript(() =>
+    }));
+    await driverStep("page and part reads: install init script", both.addInitScript(() =>
       new MutationObserver(() => document.querySelectorAll("ul#picks li").length === 2 && (/** @type {any} */ (window)).__picksDrawn()).observe(document, { childList: true, subtree: true }),
-    );
+    ));
     await both.goto(`${base}/`);
     for (let waited = 0; !drawnFirst && waited < 5000; waited += 100) await both.waitForTimeout(100);
     for (let waited = 0; wholeReads < 1 && waited < 5000; waited += 100) await both.waitForTimeout(100);
     const whole = wholeReads > 0;
     check("a page that asks to be read again is, though it also waits for a slow part", drawnFirst && whole, `picks drawn ${drawnFirst}, read again ${whole}`);
-    await both.unrouteAll({ behavior: "ignoreErrors" });
-    await both.context().close();
-  }
+    await driverStep("page and part reads: remove routes", both.unrouteAll({ behavior: "ignoreErrors" }));
+  });
   // A part whose read never ends, on a page that reads itself again and whose data changes each
   // time it is read: the page's reads are not put off for the part, and each draws the part waiting
   // again, which cancels the read before and reads it again (a part slower than the page's own
   // interval never comes; docs/design.md#choice-slow-part-link) (#1400).
-  {
-    const slower = await (await browser.newContext()).newPage();
+  await withPage(browser, "part slower than page", async (slower) => {
     let [wholeAnswers, partReads, cancelled] = [0, 0, 0];
     slower.on("requestfailed", (r) => r.headers().corten === "action" && cancelled++);
-    await slower.route(`${base}/`, async (route) => {
+    await driverStep("part slower than page: install home route", slower.route(`${base}/`, async (route) => {
       if (route.request().headers().corten === "action") {
         partReads++;
         return new Promise(() => {});
@@ -281,7 +315,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
         `</title><noscript data-corten-read-again="1" data-corten-head><meta http-equiv="refresh" content="1"></noscript><!--read ${wholeAnswers}-->`,
       );
       await route.fulfill({ status: res.status(), headers, body }).catch(() => {});
-    });
+    }));
     await slower.goto(`${base}/`);
     for (let waited = 0; (wholeAnswers < 3 || partReads < 2) && waited < 8000; waited += 100) await slower.waitForTimeout(100);
     check(
@@ -289,26 +323,24 @@ export async function partReads(page, browser, swaps, noSwaps) {
       wholeAnswers >= 3 && partReads >= 2 && cancelled >= 1,
       `page read ${wholeAnswers} times, part ${partReads}, ${cancelled} cancelled`,
     );
-    await slower.unrouteAll({ behavior: "ignoreErrors" });
-    await slower.context().close();
-  }
+    await driverStep("part slower than page: remove routes", slower.unrouteAll({ behavior: "ignoreErrors" }));
+  });
   // A navigation away while the part's read is on its way: a client navigation stops the read and
   // leaves nothing marked failed on the page it draws; a page the browser left whole (and may keep
   // in its back-forward cache) has the part read when it is back, never marked failed (#1400).
-  {
-    const away = await (await browser.newContext()).newPage();
+  await withPage(browser, "leave a waiting part", async (away) => {
     // Whether the way back restored the page (the back-forward cache) or loaded it again, for the
     // check's detail: either way the part must come.
-    await away.addInitScript(() => addEventListener("pageshow", (e) => (/** @type {any} */ (window).__restored = e.persisted)));
+    await driverStep("leave a waiting part: install init script", away.addInitScript(() => addEventListener("pageshow", (e) => (/** @type {any} */ (window).__restored = e.persisted))));
     let hold = true;
     let reads = 0;
     let releaseAway = () => {};
-    await away.route(`${base}/`, async (route) => {
+    await driverStep("leave a waiting part: install home route", away.route(`${base}/`, async (route) => {
       if (route.request().headers().corten !== "action") return route.continue();
       reads++;
       if (hold) await new Promise((resolve) => (releaseAway = () => resolve(undefined)));
       await route.continue().catch(() => {});
-    });
+    }));
     await away.goto(`${base}/`);
     await away.waitForSelector('#picks[aria-busy="true"]', { state: "attached", timeout: 5000 }).catch(() => {});
     if (swaps) {
@@ -335,20 +367,18 @@ export async function partReads(page, browser, swaps, noSwaps) {
       (await away.$$("ul#picks li")).length === 2 && (await away.$("[data-corten-read-failed]")) === null,
       `restored ${await away.evaluate(() => /** @type {any} */ (window).__restored)}, ${await away.evaluate(() => document.getElementById("picks")?.outerHTML)}`,
     );
-    await away.unrouteAll({ behavior: "ignoreErrors" });
-    await away.context().close();
-  }
+    await driverStep("leave a waiting part: remove routes", away.unrouteAll({ behavior: "ignoreErrors" }));
+  });
   // A read the browser ends by hiding the page (the back-forward cache) is read again once the page
   // is shown, but not over a part a form's answer replaced meanwhile. Playwright does not always
   // keep a page in the cache, so the browser's two events are dispatched here (#1400).
-  {
-    const hidden = await (await browser.newContext()).newPage();
+  await withPage(browser, "hidden part", async (hidden) => {
     /** Reads asked once the page is shown again. @type {Record<string, number>} */
     const hiddenAsked = {};
     /** @type {(() => void)[]} */
     const hiddenHeld = [];
     let shown = false;
-    await hidden.route("**/smoke/hidden-*", async (route) => {
+    await driverStep("hidden part: install route **/smoke/hidden-*", hidden.route("**/smoke/hidden-*", async (route) => {
       const name = new URL(route.request().url()).pathname.slice("/smoke/".length);
       // Every read until the page is shown fails, a request WebKit sends again after an abort too.
       if (!shown) {
@@ -357,7 +387,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
       }
       hiddenAsked[name] = (hiddenAsked[name] ?? 0) + 1;
       await route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: `<p id="${name}">Read when shown</p>` }).catch(() => {});
-    });
+    }));
     await hidden.goto(`${base}/`);
     await hidden.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="hidden-0"></div>'));
@@ -401,16 +431,14 @@ export async function partReads(page, browser, swaps, noSwaps) {
       after[1][0] === "Drawn by a form" && after[1][1] === null && after[1][2] === null && !hiddenAsked["hidden-b"],
       JSON.stringify({ after, hiddenAsked }),
     );
-    await hidden.unrouteAll({ behavior: "ignoreErrors" });
-    await hidden.context().close();
-  }
+    await driverStep("hidden part: remove routes", hidden.unrouteAll({ behavior: "ignoreErrors" }));
+  });
   // A page the browser prerenders reads its parts once it is shown, not before: the server's slow
   // read is for a page someone sees (#1400). Playwright's headless Chromium did not prerender a
   // Speculation Rules page when this was written, so the browser's state is stood in for:
   // `document.prerendering` true until the test fires `prerenderingchange`.
-  {
-    const ahead = await (await browser.newContext()).newPage();
-    await ahead.addInitScript(() => {
+  await withPage(browser, "prerendered part", async (ahead) => {
+    await driverStep("prerendered part: install init script", ahead.addInitScript(() => {
       let prerendering = true;
       Object.defineProperty(Document.prototype, "prerendering", { configurable: true, get: () => prerendering });
       Object.defineProperty(window, "__activate", {
@@ -419,7 +447,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
           document.dispatchEvent(new Event("prerenderingchange"));
         },
       });
-    });
+    }));
     let aheadReads = 0;
     ahead.on("request", (r) => new URL(r.url()).pathname === "/" && r.headers().corten === "action" && aheadReads++);
     await ahead.goto(`${base}/`);
@@ -433,13 +461,11 @@ export async function partReads(page, browser, swaps, noSwaps) {
       beforeShown.reads === 0 && beforeShown.drawn === 0 && afterShown.reads === 1 && afterShown.drawn === 2,
       JSON.stringify({ beforeShown, afterShown }),
     );
-    await ahead.context().close();
-  }
+  });
   // A part in one of the layout's elements that are the page's (`page` in html!, outside
   // <main>) is read as one in <main> is (#1400).
-  {
-    const laid = await (await browser.newContext()).newPage();
-    await laid.route(`${base}/`, async (route) => {
+  await withPage(browser, "layout part", async (laid) => {
+    await driverStep("layout part: install home route", laid.route(`${base}/`, async (route) => {
       if (route.request().headers().corten) return route.continue();
       const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
       const headers = res.headers();
@@ -447,16 +473,15 @@ export async function partReads(page, browser, swaps, noSwaps) {
       delete headers["content-length"];
       const part = '<aside id="layout-part" data-corten-page><p id="layout-a">Waiting<template data-corten-read-now data-from="/smoke/layout-part"></template></p></aside>';
       await route.fulfill({ status: res.status(), headers, body: (await res.text()).replace("<main", `${part}<main`) }).catch(() => {});
-    });
-    await laid.route("**/smoke/layout-part", (route) =>
+    }));
+    await driverStep("layout part: install route **/smoke/layout-part", laid.route("**/smoke/layout-part", (route) =>
       route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: '<p id="layout-a">Layout part drawn</p>' }),
-    );
+    ));
     await laid.goto(`${base}/`);
     await laid.waitForFunction(() => document.getElementById("layout-a")?.textContent === "Layout part drawn", null, { timeout: 5000 }).catch(() => {});
     check("a waiting part in a layout element that is the page's is read and drawn", (await laid.textContent("#layout-a")) === "Layout part drawn", `${await laid.textContent("#layout-a")}`);
-    await laid.unrouteAll({ behavior: "ignoreErrors" });
-    await laid.context().close();
-  }
+    await driverStep("layout part: remove routes", laid.unrouteAll({ behavior: "ignoreErrors" }));
+  });
 }
 
 export async function partsInPatches(page, openStreams, browser) {
@@ -465,14 +490,14 @@ export async function partsInPatches(page, openStreams, browser) {
   // Navigation API the page above was a full load, whose title is in before <main> is.
   await page.waitForLoadState("domcontentloaded");
   let onceRequests = 0;
-  await page.route("**/live/once", (route) => {
+  await driverStep("part smoke: install route **/live/once", page.route("**/live/once", (route) => {
     onceRequests += 1;
     return route.fulfill({
       status: 200,
       headers: { "content-type": "text/event-stream" },
       body: 'event: patch\ndata: <p id="once">Ready</p>\n\nevent: end\ndata: end\n\n',
     });
-  });
+  }));
   await page.evaluate(() =>
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="once-live" src="/live/once"><p id="once">Waiting</p></corten-live>')),
   );
@@ -503,19 +528,19 @@ export async function partsInPatches(page, openStreams, browser) {
     const onFailed = (/** @type {import("@playwright/test").Request} */ r) => r.url().endsWith("/smoke/fragment-part") && (firstCancelled = true);
     page.on("requestfailed", onFailed);
     const fragmentOf = (/** @type {number} */ n) => `event: patch\ndata: <p id="fragment-a">Waiting ${n}<template data-corten-read-now data-from="/smoke/fragment-part"></template></p>\n\n`;
-    await page.route("**/live/fragment-part", async (route) => {
+    await driverStep("part smoke: install route **/live/fragment-part", page.route("**/live/fragment-part", async (route) => {
       if (++streams === 1) return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: `retry: 100\n${fragmentOf(1)}` });
       await firstSeen;
       return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: `${fragmentOf(2)}event: end\ndata: end\n\n` });
-    });
-    await page.route("**/smoke/fragment-part", async (route) => {
+    }));
+    await driverStep("part smoke: install route **/smoke/fragment-part", page.route("**/smoke/fragment-part", async (route) => {
       const n = ++fragmentReads;
       if (n === 1) {
         sawFirst();
         await new Promise((resolve) => (releaseFirst = resolve));
       }
       await route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: `<p id="fragment-a">Fragment part ${n}</p>` }).catch(() => {});
-    });
+    }));
     await page.evaluate(() =>
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="fragment-live" src="/live/fragment-part"><p id="fragment-a">Idle</p></corten-live>')),
     );
@@ -532,8 +557,8 @@ export async function partsInPatches(page, openStreams, browser) {
       JSON.stringify({ ...fragment, reads: fragmentReads, streams, firstCancelled }),
     );
     page.off("requestfailed", onFailed);
-    await page.unroute("**/live/fragment-part");
-    await page.unroute("**/smoke/fragment-part");
+    await driverStep("part smoke: remove route **/live/fragment-part", page.unroute("**/live/fragment-part"));
+    await driverStep("part smoke: remove route **/smoke/fragment-part", page.unroute("**/smoke/fragment-part"));
     await page.evaluate(() => document.querySelector("#fragment-live")?.remove());
   }
 
@@ -541,10 +566,10 @@ export async function partsInPatches(page, openStreams, browser) {
   // its tag inside it): the parts it waits for are read at once, and two waiting parts that name
   // one address share one read, whose patch draws both (#1400).
   let duoReads = 0;
-  await page.route("**/smoke/duo", (route) => {
+  await driverStep("part smoke: install route **/smoke/duo", page.route("**/smoke/duo", (route) => {
     duoReads += 1;
     return route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: '<p id="duo-a">A</p><p id="duo-b">B</p>' });
-  });
+  }));
   await page.evaluate(async () => {
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="duo-1"></div><div id="duo-2"></div>'));
     const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
@@ -561,7 +586,7 @@ export async function partsInPatches(page, openStreams, browser) {
   await page.evaluate(() => {
     for (const id of ["duo-1", "duo-2"]) document.getElementById(id)?.remove();
   });
-  await page.unroute("**/smoke/duo");
+  await driverStep("part smoke: remove route **/smoke/duo", page.unroute("**/smoke/duo"));
 
   // One of two parts that share a read removed while it is on its way: the read stops, as its
   // patch would draw over the gap, and the other is marked failed at once, so its link shows, not
@@ -570,11 +595,11 @@ export async function partsInPatches(page, openStreams, browser) {
   const duoHeld = new Promise((resolve) => (releaseDuo = () => resolve(undefined)));
   let duoAsked = () => {};
   const duoSent = new Promise((resolve) => (duoAsked = () => resolve(undefined)));
-  await page.route("**/smoke/duo-held", async (route) => {
+  await driverStep("part smoke: install route **/smoke/duo-held", page.route("**/smoke/duo-held", async (route) => {
     duoAsked();
     await duoHeld;
     await route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: '<p id="duo-c">C</p><p id="duo-d">D</p>' }).catch(() => {});
-  });
+  }));
   await page.evaluate(async () => {
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="duo-3"></div><div id="duo-4"></div>'));
     const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
@@ -592,7 +617,7 @@ export async function partsInPatches(page, openStreams, browser) {
   );
   releaseDuo();
   await page.evaluate(() => document.getElementById("duo-4")?.remove());
-  await page.unroute("**/smoke/duo-held");
+  await driverStep("part smoke: remove route **/smoke/duo-held", page.unroute("**/smoke/duo-held"));
 
   // A part replaced while its read's patch waits for a stylesheet it links: the patch, drawn for
   // the part as it was, is not drawn over the one now there (#1400).
@@ -600,18 +625,18 @@ export async function partsInPatches(page, openStreams, browser) {
   const sheetHeld = new Promise((resolve) => (releaseSheet = () => resolve(undefined)));
   let sheetAsked = () => {};
   const sheetSent = new Promise((resolve) => (sheetAsked = () => resolve(undefined)));
-  await page.route("**/smoke/late-sheet.css", async (route) => {
+  await driverStep("part smoke: install route **/smoke/late-sheet.css", page.route("**/smoke/late-sheet.css", async (route) => {
     sheetAsked();
     await sheetHeld;
     await route.fulfill({ status: 200, contentType: "text/css", body: "" }).catch(() => {});
-  });
-  await page.route("**/smoke/late-part", (route) =>
+  }));
+  await driverStep("part smoke: install route **/smoke/late-part", page.route("**/smoke/late-part", (route) =>
     route.fulfill({
       status: 200,
       headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" },
       body: '<link rel="stylesheet" data-corten-style href="/smoke/late-sheet.css"><p id="late-a">Drawn</p>',
     }),
-  );
+  ));
   await page.evaluate(async () => {
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="late-1"></div>'));
     const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
@@ -646,8 +671,8 @@ export async function partsInPatches(page, openStreams, browser) {
     document.getElementById("late-1")?.remove();
     document.head.querySelector('link[href="/smoke/late-sheet.css"]')?.remove();
   });
-  await page.unroute("**/smoke/late-part");
-  await page.unroute("**/smoke/late-sheet.css");
+  await driverStep("part smoke: remove route **/smoke/late-part", page.unroute("**/smoke/late-part"));
+  await driverStep("part smoke: remove route **/smoke/late-sheet.css", page.unroute("**/smoke/late-sheet.css"));
 
   // A newer patch (a script's) that replaces a part and links a stylesheet, and the part's read's
   // answer, which links the same one, both waiting for it: once it loads, both go on in one task,
@@ -665,12 +690,12 @@ export async function partsInPatches(page, openStreams, browser) {
     /** @type {(value?: unknown) => void} */
     let partAsked = () => {};
     const partSent = new Promise((resolve) => (partAsked = resolve));
-    await page.route("**/smoke/shared-sheet.css", async (route) => {
+    await driverStep("part smoke: install route **/smoke/shared-sheet.css", page.route("**/smoke/shared-sheet.css", async (route) => {
       sharedAsked();
       await sharedHeld;
       await route.fulfill({ status: 200, contentType: "text/css", body: "" }).catch(() => {});
-    });
-    await page.route("**/smoke/shared-part", async (route) => {
+    }));
+    await driverStep("part smoke: install route **/smoke/shared-part", page.route("**/smoke/shared-part", async (route) => {
       partAsked();
       await partHeld;
       await route
@@ -680,7 +705,7 @@ export async function partsInPatches(page, openStreams, browser) {
           body: '<link rel="stylesheet" data-corten-style href="/smoke/shared-sheet.css"><p id="shared-a">Stale answer</p>',
         })
         .catch(() => {});
-    });
+    }));
     await page.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="shared-1"></div>'));
       const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
@@ -720,8 +745,8 @@ export async function partsInPatches(page, openStreams, browser) {
       document.getElementById("shared-1")?.remove();
       document.head.querySelector('link[href="/smoke/shared-sheet.css"]')?.remove();
     });
-    await page.unroute("**/smoke/shared-part");
-    await page.unroute("**/smoke/shared-sheet.css");
+    await driverStep("part smoke: remove route **/smoke/shared-part", page.unroute("**/smoke/shared-part"));
+    await driverStep("part smoke: remove route **/smoke/shared-sheet.css", page.unroute("**/smoke/shared-sheet.css"));
   }
 
   // A part's answer and a form's, unrelated to it, both waiting for one stylesheet: once it loads,
@@ -744,12 +769,12 @@ export async function partsInPatches(page, openStreams, browser) {
     const reads = [];
     const sheet = '<link rel="stylesheet" data-corten-style href="/smoke/together-sheet.css">';
     const patchOf = (/** @type {string} */ body) => ({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body });
-    await page.route("**/smoke/together-sheet.css", async (route) => {
+    await driverStep("part smoke: install route **/smoke/together-sheet.css", page.route("**/smoke/together-sheet.css", async (route) => {
       sheetAsked();
       await sheetHeld;
       await route.fulfill({ status: 200, contentType: "text/css", body: "" }).catch(() => {});
-    });
-    await page.route("**/smoke/together-*", async (route) => {
+    }));
+    await driverStep("part smoke: install route **/smoke/together-*", page.route("**/smoke/together-*", async (route) => {
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith(".css")) return route.fallback();
       reads.push(path);
@@ -763,7 +788,7 @@ export async function partsInPatches(page, openStreams, browser) {
       if (path === "/smoke/together-form")
         return route.fulfill(patchOf(`${sheet}<p id="together-out">Saved<span id="together-b">B waiting<template data-corten-read-now data-from="/smoke/together-b"></template></span></p>`));
       return route.fulfill(patchOf(`<span id="${path.slice("/smoke/".length)}">${path.slice(-1).toUpperCase()} drawn</span>`));
-    });
+    }));
     await page.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="together-1"></div>'));
       const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
@@ -813,8 +838,8 @@ export async function partsInPatches(page, openStreams, browser) {
       document.getElementById("together-1")?.remove();
       document.head.querySelector('link[href="/smoke/together-sheet.css"]')?.remove();
     });
-    await page.unroute("**/smoke/together-*");
-    await page.unroute("**/smoke/together-sheet.css");
+    await driverStep("part smoke: remove route **/smoke/together-*", page.unroute("**/smoke/together-*"));
+    await driverStep("part smoke: remove route **/smoke/together-sheet.css", page.unroute("**/smoke/together-sheet.css"));
   }
 
   // Which parts a part's answer drew is decided by the elements it put in the page, not by the
@@ -850,12 +875,12 @@ export async function partsInPatches(page, openStreams, browser) {
     const patchOf = (/** @type {string} */ body) => ({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body });
     // Where the read of the shared address draws: the part the newer answer drew.
     const drawnIn = name === "replace" || name === "poll" ? `${id}-c` : `${id}-b`;
-    await page.route(`**${at}.css`, async (route) => {
+    await driverStep(`part smoke: install route **${at}.css`, page.route(`**${at}.css`, async (route) => {
       sheetAsked();
       await sheetHeld;
       await route.fulfill({ status: 200, contentType: "text/css", body: "" }).catch(() => {});
-    });
-    await page.route(`**${at}-*`, async (route) => {
+    }));
+    await driverStep(`part smoke: install route **${at}-*`, page.route(`**${at}-*`, async (route) => {
       const path = new URL(route.request().url()).pathname;
       reads.push(path.slice(at.length + 1));
       if (path === `${at}-a`) {
@@ -877,7 +902,7 @@ export async function partsInPatches(page, openStreams, browser) {
           ),
         );
       return route.fulfill(patchOf(`<${drawnIn.endsWith("-c") ? "div" : "span"} id="${drawnIn}">Shared drawn</${drawnIn.endsWith("-c") ? "div" : "span"}>`));
-    });
+    }));
     await page.evaluate(
       async ({ at, id, poll }) => {
         document.querySelector("main")?.insertAdjacentHTML("beforeend", __html(`<div id="${id}-1"></div>`));
@@ -925,8 +950,8 @@ export async function partsInPatches(page, openStreams, browser) {
       document.getElementById(`${id}-1`)?.remove();
       document.head.querySelector(`link[href="${at}.css"]`)?.remove();
     }, { at, id });
-    await page.unroute(`**${at}-*`);
-    await page.unroute(`**${at}.css`);
+    await driverStep(`part smoke: remove route **${at}-*`, page.unroute(`**${at}-*`));
+    await driverStep(`part smoke: remove route **${at}.css`, page.unroute(`**${at}.css`));
   }
 
 
@@ -952,7 +977,7 @@ export async function partsInPatches(page, openStreams, browser) {
     /** @type {string[]} */
     const reads = [];
     const patchOf = (/** @type {string} */ body) => ({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body });
-    await page.route(`**/smoke/${id}-*`, async (route) => {
+    await driverStep(`part smoke: install route **/smoke/${id}-*`, page.route(`**/smoke/${id}-*`, async (route) => {
       const path = new URL(route.request().url()).pathname;
       reads.push(path.slice(`/smoke/${id}-`.length));
       if (path.endsWith("-a")) {
@@ -962,7 +987,7 @@ export async function partsInPatches(page, openStreams, browser) {
         return route.fulfill(patchOf(`<section id="${id}-a">A done${drew}</section>`)).catch(() => {});
       }
       return route.fulfill(patchOf(`<span id="${id}-bp">B drawn</span>`));
-    });
+    }));
     await page.evaluate(
       async ({ id, on }) => {
         const w = /** @type {any} */ (window);
@@ -1026,7 +1051,7 @@ export async function partsInPatches(page, openStreams, browser) {
       `${JSON.stringify(state)}, reads ${reads.join(" ")}`,
     );
     await page.evaluate((id) => document.getElementById(`${id}-1`)?.remove(), id);
-    await page.unroute(`**/smoke/${id}-*`);
+    await driverStep(`part smoke: remove route **/smoke/${id}-*`, page.unroute(`**/smoke/${id}-*`));
   }
 
 
@@ -1050,7 +1075,7 @@ export async function partsInPatches(page, openStreams, browser) {
       /** @type {string[]} */
       const asked = [];
       const patchOf = (/** @type {string} */ body) => ({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body });
-      await page.route("**/smoke/sheet-cb*", (route) => {
+      await driverStep("part smoke: install route **/smoke/sheet-cb*", page.route("**/smoke/sheet-cb*", (route) => {
         const path = new URL(route.request().url()).pathname;
         if (path.endsWith(".css")) return route.fulfill({ status: 200, contentType: "text/css", body: "" });
         asked.push(path);
@@ -1063,7 +1088,7 @@ export async function partsInPatches(page, openStreams, browser) {
           );
         if (path.endsWith("-b")) return route.fulfill(patchOf('<p id="sheet-cb-bp">B drawn</p>'));
         return route.fulfill(patchOf('<div id="sheet-cb-owned">Owned drawn</div>'));
-      });
+      }));
       await page.evaluate(async () => {
         const w = /** @type {any} */ (window);
         const corten = /** @type {{ patch: (html: unknown) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
@@ -1100,7 +1125,7 @@ export async function partsInPatches(page, openStreams, browser) {
         document.getElementById("sheet-cb-1")?.remove();
         document.head.querySelector('link[href="/smoke/sheet-cb.css"]')?.remove();
       });
-      await page.unroute("**/smoke/sheet-cb*");
+      await driverStep("part smoke: remove route **/smoke/sheet-cb*", page.unroute("**/smoke/sheet-cb*"));
     } else skip(name, "no customized built-in elements");
   }
 
@@ -1162,17 +1187,17 @@ export async function partsInPatches(page, openStreams, browser) {
       /** @type {(value?: unknown) => void} */
       let releaseSheet = () => {};
       const sheetHeld = new Promise((resolve) => (releaseSheet = resolve));
-      await page.route("**/smoke/release.css", async (route) => {
+      await driverStep("part smoke: install route **/smoke/release.css", page.route("**/smoke/release.css", async (route) => {
         await sheetHeld;
         await route.fulfill({ status: 200, contentType: "text/css", body: "" }).catch(() => {});
-      });
-      await page.route("**/smoke/release-part", (route) =>
+      }));
+      await driverStep("part smoke: install route **/smoke/release-part", page.route("**/smoke/release-part", (route) =>
         route.fulfill({
           status: 200,
           headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" },
           body: '<section id="release-a" data-release="cancelled"><link rel="stylesheet" data-corten-style href="/smoke/release.css">Drawn</section>',
         }),
-      );
+      ));
       const answered = page.waitForResponse((r) => r.url().endsWith("/smoke/release-part"), { timeout: 5000 }).catch(() => null);
       await page.evaluate(async () => {
         document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="release-1"></div>'));
@@ -1202,8 +1227,8 @@ export async function partsInPatches(page, openStreams, browser) {
         document.getElementById("release-1")?.remove();
         document.head.querySelector('link[href="/smoke/release.css"]')?.remove();
       });
-      await page.unroute("**/smoke/release.css");
-      await page.unroute("**/smoke/release-part");
+      await driverStep("part smoke: remove route **/smoke/release.css", page.unroute("**/smoke/release.css"));
+      await driverStep("part smoke: remove route **/smoke/release-part", page.unroute("**/smoke/release-part"));
       await cdp.detach();
     } else skip(name, "the heap is counted through Chromium's DevTools protocol");
   }
@@ -1216,36 +1241,36 @@ export async function partsInPatches(page, openStreams, browser) {
     ["after a newline", "<template\ndata-corten-read-now data-from=\"/smoke/cold-part\">"],
     ["after a tab, in capitals", "<template\tDATA-CORTEN-READ-NOW data-from=\"/smoke/cold-part\">"],
   ]) {
-    const cold = await (await browser.newContext()).newPage();
-    let moduleAsked = 0;
-    cold.on("request", (r) => new URL(r.url()).pathname.endsWith("/part.js") && moduleAsked++);
-    await cold.route("**/smoke/cold-part", (route) =>
-      route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: '<p id="cold-a">Cold drawn</p>' }),
-    );
-    await cold.goto(`${base}/news`);
-    const preloaded = await cold.evaluate(() => !!document.querySelector("[data-corten-part]"));
-    const askedBefore = moduleAsked;
-    await cold.evaluate(async (tag) => {
-      document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="cold-1"></div>'));
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
-      await corten.patch(__html(`<div id="cold-1"><p id="cold-a">Waiting${tag}</template></p></div>`));
-    }, tag);
-    await cold.waitForFunction(() => document.getElementById("cold-a")?.textContent === "Cold drawn", null, { timeout: 5000 }).catch(() => {});
-    const coldText = await cold.textContent("#cold-a");
-    check(
-      `a script's patch that draws a page's first waiting part, its tag written ${spelling}, loads the part module, which reads it`,
-      !preloaded && askedBefore === 0 && moduleAsked === 1 && coldText === "Cold drawn",
-      `preloaded ${preloaded}, module asked ${askedBefore} then ${moduleAsked}, ${coldText}`,
-    );
-    await cold.context().close();
+    await withPage(browser, "cold part", async (cold) => {
+      let moduleAsked = 0;
+      cold.on("request", (r) => new URL(r.url()).pathname.endsWith("/part.js") && moduleAsked++);
+      await driverStep("cold part: install route **/smoke/cold-part", cold.route("**/smoke/cold-part", (route) =>
+        route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: '<p id="cold-a">Cold drawn</p>' }),
+      ));
+      await cold.goto(`${base}/news`);
+      const preloaded = await cold.evaluate(() => !!document.querySelector("[data-corten-part]"));
+      const askedBefore = moduleAsked;
+      await cold.evaluate(async (tag) => {
+        document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="cold-1"></div>'));
+        const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+        await corten.patch(__html(`<div id="cold-1"><p id="cold-a">Waiting${tag}</template></p></div>`));
+      }, tag);
+      await cold.waitForFunction(() => document.getElementById("cold-a")?.textContent === "Cold drawn", null, { timeout: 5000 }).catch(() => {});
+      const coldText = await cold.textContent("#cold-a");
+      check(
+        `a script's patch that draws a page's first waiting part, its tag written ${spelling}, loads the part module, which reads it`,
+        !preloaded && askedBefore === 0 && moduleAsked === 1 && coldText === "Cold drawn",
+        `preloaded ${preloaded}, module asked ${askedBefore} then ${moduleAsked}, ${coldText}`,
+      );
+    });
   }
 
   // A waiting part a patch appends (`data-append`): read as one the patch replaces is (#1400).
   let appendedReads = 0;
-  await page.route("**/smoke/appended", (route) => {
+  await driverStep("part smoke: install route **/smoke/appended", page.route("**/smoke/appended", (route) => {
     appendedReads += 1;
     return route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: '<p id="appended-a">Appended</p>' });
-  });
+  }));
   await page.evaluate(async () => {
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="appended-1"></div>'));
     const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
@@ -1258,7 +1283,7 @@ export async function partsInPatches(page, openStreams, browser) {
     `${await page.evaluate(() => document.getElementById("appended-1")?.innerHTML)}, ${appendedReads} reads`,
   );
   await page.evaluate(() => document.getElementById("appended-1")?.remove());
-  await page.unroute("**/smoke/appended");
+  await driverStep("part smoke: remove route **/smoke/appended", page.unroute("**/smoke/appended"));
 
   // A part's read depends only on the element its tag is in: a cell beside it in the same grid is
   // not busy, and a patch of that cell, or of a live row beside a slow row in a list, while the
@@ -1272,7 +1297,7 @@ export async function partsInPatches(page, openStreams, browser) {
     const names = ["grid", "row", "form"];
     for (const name of names) sent[name] = new Promise((resolve) => (release[`${name}-sent`] = () => resolve(undefined)));
     const held = Object.fromEntries(names.map((name) => [name, new Promise((resolve) => (release[name] = () => resolve(undefined)))]));
-    await page.route("**/smoke/sibling-*", async (route) => {
+    await driverStep("part smoke: install route **/smoke/sibling-*", page.route("**/smoke/sibling-*", async (route) => {
       const name = new URL(route.request().url()).pathname.slice("/smoke/sibling-".length);
       release[`${name}-sent`]();
       await held[name];
@@ -1282,7 +1307,7 @@ export async function partsInPatches(page, openStreams, browser) {
         form: '<form id="form-slow">Form drawn</form>',
       }[name];
       await route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body }).catch(() => {});
-    });
+    }));
     // Not `parentElement`: a patch of a form with that control loops in the runtime's `changedIn`
     // (main's, beyond this part's read, which reads no part's parent).
     const shadows = ["id", "hasAttribute", "getAttribute", "setAttribute", "removeAttribute", "isConnected"].map((name) => `<input name="${name}">`).join("");
@@ -1330,7 +1355,7 @@ export async function partsInPatches(page, openStreams, browser) {
       `${await page.evaluate(() => document.getElementById("sibling-1")?.innerHTML)}`,
     );
     await page.evaluate(() => document.getElementById("sibling-1")?.remove());
-    await page.unroute("**/smoke/sibling-*");
+    await driverStep("part smoke: remove route **/smoke/sibling-*", page.unroute("**/smoke/sibling-*"));
   }
 
   // Reads do not chain: a part waiting in a part's answer is marked failed rather than read, so two
@@ -1341,14 +1366,14 @@ export async function partsInPatches(page, openStreams, browser) {
     /** @type {string[]} */
     const asked = [];
     const patchOf = (/** @type {string} */ body) => ({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body });
-    await page.route("**/smoke/chain-*", (route) => {
+    await driverStep("part smoke: install route **/smoke/chain-*", page.route("**/smoke/chain-*", (route) => {
       const path = new URL(route.request().url()).pathname;
       asked.push(path);
       if (path === "/smoke/chain-a") return route.fulfill(patchOf('<p id="chain-a">A drawn</p><p id="chain-b">B waiting<template data-corten-read-now data-from="/smoke/chain-b"></template></p>'));
       if (path === "/smoke/chain-b") return route.fulfill(patchOf('<p id="chain-b">B drawn</p><p id="chain-a">A waiting<template data-corten-read-now data-from="/smoke/chain-a"></template></p>'));
       if (path === "/smoke/chain-poll") return route.fulfill(patchOf('<p id="chain-e">Poll part drawn</p>'));
       return route.fulfill(patchOf('<p id="chain-e">Polled<template data-corten-read-now data-from="/smoke/chain-poll"></template></p>'));
-    });
+    }));
     await page.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="chain-1"><p id="chain-b">B</p><p id="chain-e">Every</p></div>'));
       const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
@@ -1373,7 +1398,7 @@ export async function partsInPatches(page, openStreams, browser) {
       `${JSON.stringify(chained)}, asked ${asked.join(" ")}`,
     );
     await page.evaluate(() => document.getElementById("chain-1")?.remove());
-    await page.unroute("**/smoke/chain-*");
+    await driverStep("part smoke: remove route **/smoke/chain-*", page.unroute("**/smoke/chain-*"));
   }
 
   // A part waiting in what a part's answer appends (`data-append`), whose content joins the page,
@@ -1382,7 +1407,7 @@ export async function partsInPatches(page, openStreams, browser) {
     /** @type {string[]} */
     const asked = [];
     const patchOf = (/** @type {string} */ body) => ({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body });
-    await page.route("**/smoke/chain-append-*", (route) => {
+    await driverStep("part smoke: install route **/smoke/chain-append-*", page.route("**/smoke/chain-append-*", (route) => {
       const path = new URL(route.request().url()).pathname;
       asked.push(path);
       if (path.endsWith("-a"))
@@ -1390,7 +1415,7 @@ export async function partsInPatches(page, openStreams, browser) {
           patchOf('<p id="chain-append-a">A drawn</p><template id="chain-append-list" data-append><li id="chain-append-b">B waiting<template data-corten-read-now data-from="/smoke/chain-append-b"></template></li></template>'),
         );
       return route.fulfill(patchOf('<li id="chain-append-b">B drawn</li>'));
-    });
+    }));
     await page.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="chain-append-1"></div>'));
       const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
@@ -1407,7 +1432,7 @@ export async function partsInPatches(page, openStreams, browser) {
       `${JSON.stringify(appended)}, asked ${asked.join(" ")}`,
     );
     await page.evaluate(() => document.getElementById("chain-append-1")?.remove());
-    await page.unroute("**/smoke/chain-append-*");
+    await driverStep("part smoke: remove route **/smoke/chain-append-*", page.unroute("**/smoke/chain-append-*"));
   }
 
   // A part whose read the server answers with an error page, or redirects (`corten-location`, a
@@ -1417,50 +1442,50 @@ export async function partsInPatches(page, openStreams, browser) {
   {
     // In a page of its own: the browser logs the 500 and the runtime the tag with no part, which
     // the main page's console check counts.
-    const broken = await (await browser.newContext()).newPage();
-    /** @type {string[]} */
-    const said = [];
-    broken.on("console", (m) => m.type() === "error" && said.push(m.text()));
-    await broken.route("**/smoke/broken-part", (route) =>
-      route.fulfill({ status: 500, headers: { "content-type": "text/html; charset=utf-8" }, body: "<!doctype html><title>Error</title><main><p>Something went wrong</p></main>" }),
-    );
-    await broken.route("**/smoke/signed-out-part", (route) => route.fulfill({ status: 204, headers: { "corten-location": "/news", vary: "corten" } }));
-    let idlessReads = 0;
-    await broken.route("**/smoke/idless", (route) => {
-      idlessReads++;
-      return route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: "" });
-    });
-    await broken.goto(`${base}/`);
-    await broken.evaluate(async () => {
-      document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="broken-1"></div>'));
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
-      await corten.patch(
-        __html(
-          '<div id="broken-1"><p id="broken-a">Waiting<template data-corten-read-now data-from="/smoke/broken-part"></template></p>' +
-            '<p id="signed-a">Waiting<template data-corten-read-now data-from="/smoke/signed-out-part"></template></p>' +
-            '<div class="idless">Waiting<template data-corten-read-now data-from="/smoke/idless"></template></div></div>',
-        ),
+    await withPage(browser, "broken part", async (broken) => {
+      /** @type {string[]} */
+      const said = [];
+      broken.on("console", (m) => m.type() === "error" && said.push(m.text()));
+      await driverStep("broken part: install route **/smoke/broken-part", broken.route("**/smoke/broken-part", (route) =>
+        route.fulfill({ status: 500, headers: { "content-type": "text/html; charset=utf-8" }, body: "<!doctype html><title>Error</title><main><p>Something went wrong</p></main>" }),
+      ));
+      await driverStep("broken part: install route **/smoke/signed-out-part", broken.route("**/smoke/signed-out-part", (route) => route.fulfill({ status: 204, headers: { "corten-location": "/news", vary: "corten" } })));
+      let idlessReads = 0;
+      await driverStep("broken part: install route **/smoke/idless", broken.route("**/smoke/idless", (route) => {
+        idlessReads++;
+        return route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: "" });
+      }));
+      await broken.goto(`${base}/`);
+      await broken.evaluate(async () => {
+        document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="broken-1"></div>'));
+        const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+        await corten.patch(
+          __html(
+            '<div id="broken-1"><p id="broken-a">Waiting<template data-corten-read-now data-from="/smoke/broken-part"></template></p>' +
+              '<p id="signed-a">Waiting<template data-corten-read-now data-from="/smoke/signed-out-part"></template></p>' +
+              '<div class="idless">Waiting<template data-corten-read-now data-from="/smoke/idless"></template></div></div>',
+          ),
+        );
+      });
+      await broken.waitForSelector("#broken-a[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
+      await broken.waitForSelector("#signed-a[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
+      await broken.waitForTimeout(500);
+      check(
+        "a part whose read gets an error page is marked failed, not left busy",
+        (await broken.$("#broken-a[data-corten-read-failed]:not([aria-busy])")) !== null && (await broken.textContent("#broken-a")) === "Waiting",
+        `${await broken.evaluate(() => document.getElementById("broken-1")?.innerHTML)}`,
       );
+      check(
+        "a part whose read is redirected (corten-location) is marked failed, and the page stays",
+        new URL(broken.url()).pathname === "/" && (await broken.$("#signed-a[data-corten-read-failed]:not([aria-busy])")) !== null && !said.some((text) => text.includes("needs a patch")),
+        `${broken.url()} ${said.join(" | ")}`,
+      );
+      check(
+        "a waiting tag in an element with no id is an error, not read, and that element shows its link",
+        idlessReads === 0 && (await broken.$(".idless[data-corten-read-failed]")) !== null && said.some((text) => text.includes("ReadAgain::now goes in the element its patch replaces")),
+        `${idlessReads} reads, ${said.join(" | ")}`,
+      );
+      await driverStep("broken part: remove routes", broken.unrouteAll({ behavior: "ignoreErrors" }));
     });
-    await broken.waitForSelector("#broken-a[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
-    await broken.waitForSelector("#signed-a[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
-    await broken.waitForTimeout(500);
-    check(
-      "a part whose read gets an error page is marked failed, not left busy",
-      (await broken.$("#broken-a[data-corten-read-failed]:not([aria-busy])")) !== null && (await broken.textContent("#broken-a")) === "Waiting",
-      `${await broken.evaluate(() => document.getElementById("broken-1")?.innerHTML)}`,
-    );
-    check(
-      "a part whose read is redirected (corten-location) is marked failed, and the page stays",
-      new URL(broken.url()).pathname === "/" && (await broken.$("#signed-a[data-corten-read-failed]:not([aria-busy])")) !== null && !said.some((text) => text.includes("needs a patch")),
-      `${broken.url()} ${said.join(" | ")}`,
-    );
-    check(
-      "a waiting tag in an element with no id is an error, not read, and that element shows its link",
-      idlessReads === 0 && (await broken.$(".idless[data-corten-read-failed]")) !== null && said.some((text) => text.includes("ReadAgain::now goes in the element its patch replaces")),
-      `${idlessReads} reads, ${said.join(" | ")}`,
-    );
-    await broken.unrouteAll({ behavior: "ignoreErrors" });
-    await broken.context().close();
   }
 }

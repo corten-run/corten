@@ -39,7 +39,7 @@ price-alert form that posts and patches a message), and the same item as JSON, b
 | fastapi | FastAPI 0.162.2, Python 3.14, Jinja2, `fastapi run` (uvicorn, one process; under the matched tier's profile, uvicorn run directly), htmx | [apps/fastapi](apps/fastapi) | not yet |
 | express | Express 5.3.0, Node 24, EJS 7, htmx | [apps/express](apps/express) | not yet |
 | rails | Rails 8.1.4, Ruby 3.4 with YJIT, Puma (3 threads), Turbo and Stimulus | [apps/rails](apps/rails) | not yet |
-| laravel | Laravel 13.38, PHP 8.4, Octane on FrankenPHP (2 workers), Livewire 4.4 | [apps/laravel](apps/laravel) | not yet |
+| laravel | Laravel 13.45.0, PHP 8.6.0, Octane on FrankenPHP 1.14.0 (2 workers), Livewire 4.4.10 | [apps/laravel](apps/laravel) | not yet |
 | phoenix | Phoenix 1.8.16, LiveView 1.2, Elixir 1.19 on OTP 28, Bandit | [apps/phoenix](apps/phoenix) | not yet |
 
 Each app was written by Corten's maintainers in what we took to be its framework's usual way.
@@ -2769,6 +2769,47 @@ node bench/fullstack/ab.mjs results/ab-x cb-corten cb-corten-next
 node bench/fullstack/flood-memory.mjs results/flood-x cb-corten [runs=3] [floods=8]
 node bench/fullstack/alloc-faults.mjs results/faults-x cb-corten cb-corten-next   # page faults and CPU a request
 ```
+
+### Watchlist save to visible reload
+
+The standalone Watchlist diagnostic measures a warm source edit, not a production request,
+cold build, or comparison across frameworks. Use a dedicated, disposable linked Git worktree.
+Install the root Node dependencies and Playwright Chromium there. From that checkout:
+
+```sh
+cargo build --locked -p corten-cli -p watchlist
+(cd examples/watchlist && HOST=127.0.0.1 ../../target/debug/corten dev --port 18483)
+```
+
+Once the dev server is listening, run this in a second terminal at the same worktree root:
+
+```sh
+node bench/fullstack/watchlist-reload.mjs 18483 3
+```
+
+Use a free loopback port, no other editor or dev server in that checkout, and stop the server
+afterward. Run the probe without inherited Git repository or config overrides; it also refuses
+symlinks or junctions in the source path. The diagnostic saves headings unique to each invocation
+so another checkout's rebuild cannot satisfy this probe. It watches for each heading to replace the old one in the same tab
+without forcing a reload. It waits for the new document's dev event stream before the next edit
+and restores the original file on normal exit or handled
+failure when the probe still owns the bytes. It refuses a dirty source file, detected outside
+edits and a second probe in the same checkout. If the lock is moved or replaced, the probe
+stops without publishing or removing files through the replacement. The lock does not stop a separate editor, and
+the last comparison and the replacement are not atomic with respect to an unrelated write.
+
+Ctrl+C or abrupt process termination can leave the edited source and `.watchlist-reload` lock.
+A reported restore error can leave the edit even when the lock is gone. After any failed run,
+stop the dev server, confirm no probe is running, and check
+`git diff -- examples/watchlist/src/home.rs` and the worktree's other changes. If nothing else
+needs to be kept, discard the disposable checkout and start with a fresh one. Do not remove a
+lock to bypass a probe that might still be running.
+
+The output retains individual host-clock samples and the checkout and browser identifiers.
+Each sample includes the file write, development rebuild and browser observation. It includes
+Playwright polling and is not a timestamp from the first painted frame. Save any output outside
+Git with the host and toolchain details; do not put these diagnostic samples in a production ranking.
+There is no cross-framework save-to-reload result yet.
 
 ## What the repository keeps
 

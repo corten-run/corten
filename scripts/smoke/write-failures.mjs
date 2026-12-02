@@ -1,4 +1,4 @@
-import { base, skip, check, steps, cleanUp, within } from "./helpers.mjs";
+import { base, skip, check, steps, cleanUp, driverStep, openOwnedContext, reportChecksAfter, withCleanup, within } from "./helpers.mjs";
 
 /** A section stylesheet the abandoned navigation links, held until the case ends. */
 const HELD_SHEET = "/smoke/write-failure-held.css";
@@ -9,6 +9,40 @@ const HELD_SHEET = "/smoke/write-failure-held.css";
  * @param {import("@playwright/test").Route} route
  */
 const plainly = (route) => ({ ...route.request().headers(), "accept-encoding": "identity" });
+
+/**
+ * Own the context before init, and release the held requests before removing routes and closing it.
+ * @param {import("@playwright/test").Browser} browser
+ * @param {string} name
+ * @param {(() => void)[]} release
+ * @param {(context: import("@playwright/test").BrowserContext, run: ReturnType<typeof steps>, openPage: () => Promise<import("@playwright/test").Page>, record: typeof check) => Promise<void>} observe
+ */
+async function withWriteFailurePage(browser, name, release, observe) {
+  const until = performance.now() + 10_000;
+  /** @template T @param {string} phase @param {() => Promise<T>} start */
+  const setup = async (phase, start) => {
+    const timeout = `${name}: ${phase} did not finish within the 10 s setup budget`;
+    const remaining = until - performance.now();
+    if (remaining <= 0) throw new Error(timeout);
+    const result = await within(remaining, timeout, start());
+    if (performance.now() >= until) throw new Error(timeout);
+    return result;
+  };
+  const { context, init, close } = await openOwnedContext(browser, name, {
+    step: (start) => setup("open browser context", start),
+    closeMs: 10_000,
+  });
+  /** @type {import("@playwright/test").Page | undefined} */
+  let page;
+  return reportChecksAfter((record) => withCleanup(async () => {
+    await setup("install Trusted Types init script", init);
+    const run = steps(20_000, "the case did not finish within 20 s");
+    await observe(context, run, async () => (page = await run.step(() => context.newPage())), record);
+  }, () => withCleanup(
+    () => cleanUp(...release, () => page && driverStep(`${name}: remove routes`, page.unrouteAll({ behavior: "ignoreErrors" }))),
+    close,
+  )));
+}
 
 /**
  * One case: the write is pressed on the watch form of `/` while a read of the page `to`
@@ -161,24 +195,19 @@ export async function writeFailures(browser) {
     /** @type {() => void} */
     let endCase = () => {};
     const caseEnded = new Promise((resolve) => (endCase = () => resolve(undefined)));
-    const context = await within(10_000, "the case's browser context did not open within 10 s", browser.newContext());
-    /** @type {import("@playwright/test").Page | undefined} */
-    let page;
-    // Every gate opens and the context closes however the case ends, each even when another step of
-    // the teardown fails.
-    try {
-      const run = steps(20_000, "the case did not finish within 20 s");
+    await withWriteFailurePage(browser, name, [releaseRead, failPost, endCase], async (context, run, openPage, record) => {
       /** @type {Record<string, unknown>} */
       let seen = {};
       // The last wait the case reached, said when it stops.
-      let stage = "setup";
+      let stage = "open the browser page";
       try {
-        const p = await run.step(() => context.newPage());
-        page = p;
+        const p = await openPage();
+        stage = "load the initial page";
         await run.step(() => p.goto(`${base}${start === "back" ? to : "/"}`, { waitUntil: "load" }));
+        stage = "check for the Navigation API";
         if (!(await run.step(() => p.evaluate(() => "navigation" in window)))) {
           skip(name, "without the Navigation API a navigation is a full load");
-          continue;
+          return;
         }
         if (start === "back") {
           // `to`, then `/` drawn over it, so Back reads `to` again.
@@ -194,6 +223,7 @@ export async function writeFailures(browser) {
         /** @type {() => void} */
         let readHeard = () => {};
         const readHeld = new Promise((resolve) => (readHeard = () => resolve(undefined)));
+        stage = "install the held page read route";
         await run.step(() =>
           p.route(
             (url) => url.href === `${base}${to}`,
@@ -219,6 +249,7 @@ export async function writeFailures(browser) {
         const sheetAsked = new Promise((resolve) => (sheetHeard = () => resolve(undefined)));
         if (abandoned) {
           // The navigation the read abandons: `/alerts` with a section stylesheet that never loads.
+          stage = "install the abandoned alerts route";
           await run.step(() =>
             p.route(
               (url) => url.href === `${base}/alerts`,
@@ -231,6 +262,7 @@ export async function writeFailures(browser) {
               },
             ),
           );
+          stage = "install the held stylesheet route";
           await run.step(() =>
             p.route(`**${HELD_SHEET}`, async (route) => {
               sheetHeard();
@@ -251,6 +283,7 @@ export async function writeFailures(browser) {
         /** @type {() => void} */
         let laterHeard = () => {};
         const laterHeld = new Promise((resolve) => (laterHeard = () => resolve(undefined)));
+        stage = "install the watch write route";
         await run.step(() =>
           p.route("**/watch", async (route) => {
             posts += 1;
@@ -274,6 +307,7 @@ export async function writeFailures(browser) {
         // the window, which hears one on the document or on a form in the page. Where each went: the
         // form that sent it, the form with its id in the page then (the one in its place), another
         // element, or the document. The form's `<select name="id">` shadows its `id`.
+        stage = "install the failure observer";
         await run.step(() =>
           p.evaluate((outside) => {
             const state = /** @type {any} */ (window);
@@ -449,16 +483,8 @@ export async function writeFailures(browser) {
       // The page `/alerts` draws has no watch form; the others draw one, whose note stays hidden
       // unless it heard the failure.
       const note = at === "successor" ? true : to === "/alerts" ? null : false;
-      check(name, !seen.stopped && heard.length === 1 && heard[0] === wanted && seen.note === note && (outside === "body" || seen.scrolled === true), JSON.stringify(seen));
-    } finally {
-      await cleanUp(
-        () => releaseRead(),
-        () => failPost(),
-        () => endCase(),
-        () => page?.unrouteAll({ behavior: "ignoreErrors" }),
-        () => within(10_000, "the case's browser context did not close within 10 s", context.close()),
-      );
-    }
+      record(name, !seen.stopped && heard.length === 1 && heard[0] === wanted && seen.note === note && (outside === "body" || seen.scrolled === true), JSON.stringify(seen));
+    });
   }
   await readAgainAfterReplace(browser);
 }
@@ -480,23 +506,19 @@ async function readAgainAfterReplace(browser) {
   /** @type {() => void} */
   let failPost = () => {};
   const postLetGo = new Promise((resolve) => (failPost = () => resolve(undefined)));
-  const context = await within(10_000, "the case's browser context did not open within 10 s", browser.newContext());
-  /** @type {import("@playwright/test").Page | undefined} */
-  let page;
-  try {
-    const run = steps(20_000, "the case did not finish within 20 s");
+  await withWriteFailurePage(browser, name, [releaseRead, failPost], async (_context, run, openPage, record) => {
     /** @type {Record<string, unknown>} */
     let seen = {};
-    let stage = "setup";
+    let stage = "open the browser page";
     try {
-      const p = await run.step(() => context.newPage());
-      page = p;
+      const p = await openPage();
       /** @type {() => void} */
       let readHeard = () => {};
       const readHeld = new Promise((resolve) => (readHeard = () => resolve(undefined)));
       /** @type {() => void} */
       let postHeard = () => {};
       const postHeld = new Promise((resolve) => (postHeard = () => resolve(undefined)));
+      stage = "install the read-again route";
       await run.step(() =>
         p.route(
           (url) => url.pathname === path,
@@ -521,11 +543,14 @@ async function readAgainAfterReplace(browser) {
           },
         ),
       );
+      stage = "load the initial page";
       await run.step(() => p.goto(`${base}${path}`, { waitUntil: "load" }));
+      stage = "check for the Navigation API";
       if (!(await run.step(() => p.evaluate(() => "navigation" in window)))) {
         skip(name, "without the Navigation API a page reading itself again is a full load");
         return;
       }
+      stage = "install the failure observer";
       await run.step(() =>
         p.evaluate(() => {
           const state = /** @type {any} */ (window);
@@ -578,13 +603,6 @@ async function readAgainAfterReplace(browser) {
       seen = { ...seen, stopped: run.over || String(error), stage };
     }
     const heard = /** @type {string[] | undefined} */ (seen.heard) ?? [];
-    check(name, !seen.stopped && heard.length === 1 && heard[0] === "form in its place, status 0", JSON.stringify(seen));
-  } finally {
-    await cleanUp(
-      () => releaseRead(),
-      () => failPost(),
-      () => page?.unrouteAll({ behavior: "ignoreErrors" }),
-      () => within(10_000, "the case's browser context did not close within 10 s", context.close()),
-    );
-  }
+    record(name, !seen.stopped && heard.length === 1 && heard[0] === "form in its place, status 0", JSON.stringify(seen));
+  });
 }

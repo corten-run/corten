@@ -16,7 +16,6 @@
 // checks read, and compares an interim block and the trailers with no header masked, though, as
 // in the final block, with each line's CR before its LF taken off and every Date line left out
 // (answers.mjs, masked).
-//   node mask.mjs sed <mask.json>                       the sed script that masks those values
 //   node mask.mjs starts <mask.json> <headers> <headers>  two starts of one binary: exit 1 unless
 //                                                       each masked header was sent once by both
 //                                                       and differs
@@ -40,15 +39,6 @@ export function problems(mask) {
     if (m.range !== undefined && (!Array.isArray(m.range) || m.range.length !== 2 || !m.range.every(Number.isFinite) || m.range[0] >= m.range[1])) why.push(`mask: ${name}'s range is not [low, high] with low under high: a header that differs between two starts takes more than one value`);
   }
   return why;
-}
-
-/** A sed script (POSIX) that turns each masked header's line into its name and "<masked>". */
-export function sed(mask) {
-  return mask.map((m) => {
-    const name = m.header.toLowerCase();
-    const any = [...name].map((c) => (/[a-z]/.test(c) ? `[${c.toUpperCase()}${c}]` : c)).join("");
-    return `s/^${any}:.*$/${name}: <masked>/\n`;
-  }).join("");
 }
 
 const STATUS = /^HTTP\/[0-9.]+ (\d{3})(?: |$)/;
@@ -136,11 +126,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const [mode, file, ...rest] = process.argv.slice(2);
   const text = (f) => readFileSync(f, "utf8");
   const end = (why) => { for (const w of why) console.error(`mask.mjs: ${w}`); process.exit(why.length ? 1 : 0); };
-  if (!["sed", "starts", "stated"].includes(mode) || !file || (mode === "starts" && rest.length !== 2)) { console.error("usage: node mask.mjs sed <mask.json> | starts <mask.json> <headers> <headers> | stated <mask.json> <headers>..."); process.exit(2); }
+  if (!["starts", "stated"].includes(mode) || !file || (mode === "starts" && rest.length !== 2)) { console.error("usage: node mask.mjs starts <mask.json> <headers> <headers> | stated <mask.json> <headers>..."); process.exit(2); }
   const mask = JSON.parse(text(file));
   const bad = problems(mask);
   if (bad.length) end(bad);
-  if (mode === "sed") process.stdout.write(sed(mask));
-  else if (mode === "starts") end(starts(mask, text(rest[0]), text(rest[1])));
+  if (mode === "starts") end(starts(mask, text(rest[0]), text(rest[1])));
   else end(rest.flatMap((f) => stated(mask, text(f)).map((w) => `${f}: ${w}`)));
 }

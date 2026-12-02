@@ -1353,7 +1353,8 @@ rules something out.
    said a missed margin stops the change, Pull requests holds a touched workload to +1% with no
    floor and says a declaration is never added after a run to clear its result, and nothing
    there lets a later run under another protocol stand in for the one that missed
-   ([Choice 70](#choice-kept-pages) says of its own rerun that it is another protocol, not a
+   (the [fresh-start comparison](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9305-L9333) for
+   [Choice 70](#choice-kept-pages) says its rerun is another protocol, not a
    repeat, and does not clear the first run's misses, and took it as the merge gate "as a
    judgment, not a result of either run"). So no run here carries the limit by the rules.
    Whether the later runs are taken as the gate despite the first plan is such a judgment, and
@@ -9130,8 +9131,8 @@ rules something out.
     another URL takes, so that the rule fails toward an answer that is not kept and a store
     with more pages than marks forgets them; a mark that ages (an answer kept only when its
     URL was last asked for within the answer's lifetime), which spares the copy for a URL
-    asked for less often than its page lasts and gives up kept answers to do it (both
-    below); a count of asks with a threshold above two, for a gain no round has shown; a mark
+    asked for less often than its page lasts and gives up kept answers to do it
+    ([counts for both alternatives](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9355-L9361)); a count of asks with a threshold above two, for a gain no round has shown; a mark
     for each language, which costs a second run for each of a page's copies; a mark for a
     URL whatever its host, which shows one host's visitors, by an `Age`, what was asked of
     another; marks that are never cleared, which say nothing once most are set; a table of
@@ -9158,781 +9159,75 @@ rules something out.
     while it is made again, one render for requests that miss together, and one copy for each
     locale rather than for each `Accept-Language` sent.
 
-    Stands on: measured (the catalog benchmark's app with its page marked `Public` for a minute,
-    `44323327e` on this change's `f7e53a594` against `60a77b231` on main's `6045710b0`, each
-    answer's bytes compared first: a kept page took 104,129 cycles a request against 123,879 where
-    nothing is compressed and 110,889 against 202,439 where each answer is, at the medians of 12
-    alternated rounds; within a round that is 14.5% fewer at the median uncompressed, from 3.3% to
-    21.0%, and 46.3% fewer compressed, from 30.9% to 61.3%, lower in all 12 rounds of each, with
-    12.7% and 43.2% the one-sided 95% bounds on the median; user-mode instructions fell 35.5% and
-    81.0%. The same rounds at `88e9d012b`, before a kept page's bytes were copied to their own size,
-    had 4.0% fewer cycles uncompressed, bound 2.0%, and 41.7% fewer compressed, bound 38.8%. A page
-    for one visitor, which asks the store nothing, was not told from main's: its cycles changed by
-    0.0% and -0.6% at the median with bounds of +4.4% and +2.1%, its instructions by +0.4% and +0.1%
-    with bounds of +1.5% and +0.3%. A `Public` page asked for with a session cookie, which is never
-    kept, took 2.1% more instructions at the median of 8 rounds, bound 3.4%, and its cycles were not
-    told from main's, -2.6% with a bound of +7.2%. Reading the rest of such a request's headers in
-    one pass, where each had been looked up by its name, and copying the kept page's head with room
-    for what the stages add (`a383ca3d8` against `13b1252a9`, the change and main with the
-    catalog benchmark's page marked `Public`, by callgrind's count for 1,300 requests less its
-    count for 300): a kept page asked for with the fifteen headers a browser sends ran 44,221
-    instructions against 45,170 and missed the simulated first-level instruction cache 1,878 times
-    against 1,925, one asked for with curl's three ran 28,221 against 28,943, a page made and kept
-    95,178 against 95,791, a page asked for with a session cookie 81,011 against 81,006, a
-    navigation inside the app 79,970 against 79,976 and a data client's request 82,173 against
-    82,324; under load a kept page's cycles changed by -0.6% at the median of 140 pairs of turns,
-    with a one-sided 95% bound of +0.4%, and its user cycles by -1.2% with a bound of -0.3%. 3,000
-    kept pages of 4,488 bytes with their zstd
-    form took 7,260 bytes each of resident memory with glibc's allocator and 8,107 with jemalloc;
-    under a 32 MiB bound and three passes over 40,000 URLs the process settled 57.8 MiB above where
-    it began with glibc's and 35.2 MiB above with jemalloc, so what an allocator holds beyond the
-    bytes asked of it is beside the bound; `tests/kept_memory.rs` holds the bytes asked to the
-    bound, 4,178,878 of 4,194,304 for its page in every coding and 4,050,606 with no compression.
-    The rule for a full store, with the page marked `Public` as above and the bound at 256 KiB
-    so that the requests counted fill it (`89ca521ca` with this change's code against
-    `ab2082b3b` on main's `53a28d65e`), counted under callgrind with a browser's request
-    headers: in a full store a request for a URL not asked for before took 83,109
-    instructions against 92,179, where the same page took 80,663 with nothing kept
-    (`kept_answers(0)`, `39d99b051`) and 77,353 not marked `Public`; the second request for
-    that URL, which keeps its answer, took 92,049, against 92,606 for a URL whose page the
-    store had dropped; and a kept page 44,206 against 44,208. With room a new URL took
-    95,304 to 95,520 in three runs against 95,193 to 95,488, the change's own part of it 12
-    instructions. The 83,109 is an average with the new URLs that were taken for known and
-    kept, about 6 in 100 at that bound's 8,192 marks. So a URL asked for once in a full store
-    costs 9,070 instructions fewer, and one asked for twice 38,767 more where main still had
-    its page for the second, and 9,627 fewer where main had dropped it.
-    In cycles, on a cloud host with eight dedicated CPUs that ran nothing else of its own
-    (idle but for the test, with no stolen time, though an eighth of the turns, half of
-    them in one start, cost up to 45% more than their build's median, both builds alike,
-    which the pairs carry), the same two builds were each started four times on one CPU
-    and loaded in turn for three seconds by `wrk` with 64 connections on two others, ten
-    alternated pairs a start: a stream of new URLs, which fills the store at once, took
-    72,301 cycles a request against 87,109 at the medians, 17.1% fewer within a pair at the
-    median, fewer in 39 of 40 and 16.6% to 17.5% fewer by start; against the store off
-    (`kept_answers(0)`) it took 5.2% more, more in 37 of 40 and 3.8% to 7.3% more by
-    start; and each new URL asked for twice, the spread where the rule loses, took 11.2%
-    more, more in all 40 and 8.6% to 13.1% more by start. A kept page took 0.9% more at
-    the median of the 40, with its instructions the same at the median, and by start 2.5%
-    and 1.5% more, 0.8% and 0.1% fewer. In three starts of ten pairs each, an earlier build
-    of each side (`95816e954` with the rule, `39d99b051` without) put the rule at 1.4% and
-    1.6% more, more in 17 and 23 of 30; the two builds without the rule, whose kept-page
-    code is the same, differed by 0.6% over the three and by 1.2% to 1.8% either way
-    within one, the two with it by 0.4% and by 1.1% to 5.2%; and with room, where the rule
-    adds a load and a compare to a new URL, its build took 1.2% fewer than main's over ten
-    starts of three pairs, from 4.4% fewer to 3.8% more by start. So two builds that run
-    the same instructions differ by one to five hundredths from one start to the next, the
-    same way through a start's pairs, and a kept page's difference is inside that. The
-    rule's builds took more in 7 of their 10 starts and two builds of the same code in 2
-    of 6, which does not tell them apart: no cost of the rule to a kept page is shown, and
-    one of a hundredth or two is not ruled out. While the store still has room (a bound
-    of 6 GiB, so that no turn fills it), a new URL took 108,731 cycles on main against
-    68,006 with the store off, 59.7% more, more in all of 30 pairs and 57.1% to 78.1% more
-    by start: 50,977 against 29,559 in the kernel and 58,099 against 38,421 in user mode.
-    The kernel's part goes with memory the store touches for the first time: 1.6 page
-    faults a request for a page of 4,944 bytes, where the store off takes none and a full
-    store 0.03 at most (counted by `perf stat` on a machine that ran other work, which a
-    count of faults does not depend on), and a full store spends 31,863 cycles in the
-    kernel.
-    What a page made and kept with room asks of the process was then cut, under callgrind
-    (valgrind 3.24.0, rustc 1.100.0, a probe app serving a `Public` page of 5,208 bytes over one
-    keep-alive connection with a browser's fifteen headers, `Accept-Language` among them, a new
-    URL each request and a bound of 1 GiB that no run fills, the count for 1,300 requests less
-    that for 300 over 1,000, three rounds alternating the builds, given as the median of the
-    three and their range), under glibc 2.41 and under the template's allocator, Debian's
-    libjemalloc2 5.3.0 put in with `LD_PRELOAD`. The table's key is the hash of the path and
-    query, taken once by keys of the store's own for the lookup and the keeping (`1f248f657`;
-    the count of writes and a full store's mark hash it on their own), and a kept copy's URL,
-    `Host` and, for an answer that varies on it, `Accept-Language` are held in one allocation
-    made from the request's bytes when the answer is kept (`eb20c55bb`). A miss that is not kept
-    never builds that key: until then it holds the request's URL and header values by handles
-    that copy none of their bytes, though the first clone of a header a middleware made for
-    itself may allocate the count of its holders. A kept body is found and keyed the same way,
-    with the way it was asked for compared beside its key. The bound counts a copy's URL once,
-    where it counted it twice (by the entry and by the table's key), so under the same bound an
-    answer with a long URL near its share is kept where it was not, and the store reaches the
-    point where it is full a little later; which answers may be kept is otherwise the same. On
-    main's `a0eeeacca` (which counts a write by path only once an answer may be kept, and keeps
-    files) a page made and kept ran 104,989 instructions under glibc (104,986 to 104,991) and
-    98,549 under jemalloc (98,548 to 98,552), against 91,762 and 85,994 with the store off; with
-    this change merged with it (`63ec8bd65`) 103,343 (103,340 to 103,348) and 97,520 (97,518 to
-    97,525), 1.6% and 1.0% fewer, and fewer in each pair by 1,643 to 1,649 and 1,027 to 1,031.
-    For a page of 7,635 bytes it ran 116,629 against 118,258 and 113,131 against 114,257, fewer
-    by 1,625 to 1,632 and 1,119 to 1,175; for a JSON body made and kept (the page's words as one
-    string, in a build with `compress`, sent to the browser's codings in 2,191 bytes) 204,581
-    against 206,254 and 198,357 against 199,543, fewer by 1,668 to 1,676 and 1,185 to 1,191.
-    Counted the round before the merge (`b573520d1` against `04c209fca`), the allocator was
-    called 49 times a request against 52 under both, `memcpy` 86 times against 88, and the minor
-    page faults fell from 1.641 to 1.618 a request under glibc and from 1.884 to 1.877 under
-    jemalloc. A kept page took 60,650 instructions (60,649 to 60,653) against 60,646 (60,645 to
-    60,647) under glibc, 2 to 8 more in each pair, and under jemalloc 54,681 (54,679 to 54,688)
-    against 54,643 (54,641 to 54,644), 38 to 44 more. In the round before (`b573520d1` against
-    `04c209fca`) main's runs differed by more than the two builds under both allocators, and
-    that cost was not resolved there. For the larger page it took 61,020 (61,017 to 61,021)
-    against 61,033 (61,028 to 61,039) under glibc, 11 to 19 fewer in each pair, and under
-    jemalloc 54,874 in each round against 54,836 (54,836 to 54,838), 36 to 39 more; in an
-    earlier round (`eb20c55bb` against `92a745a63`) that page's runs under jemalloc ranged from
-    54,809 to 54,861, more than the 40 between the builds, and its cost was not resolved there.
-    A kept JSON body took 59,198 (59,193 to 59,198) against 59,077 (59,076 to 59,085) under
-    glibc, 113 to 120 more in each pair, of which the store's own lookup (`Asked::of` and
-    `Asked::find`) was 36 by function at `b573520d1` and the rest glibc's `_int_malloc` and the
-    chunks it unlinks under `Extensions::insert`, with the heap laid out otherwise; and 53,679
-    against 53,639 under jemalloc, 37 to 44 more. The store off, a page not `Public` and a write
-    differed by 7 or less at the medians under both.
-    The steps between, under jemalloc at 5,208 bytes and on main's `92a745a63`:
-    hashing once took 809 off; the key in one allocation made for the miss (`3278beb10`) 553
-    more off, but it held and counted an `Accept-Language` the page did not vary on, so a page
-    near its share of the bound was not kept for a client that sent a long one; making it only
-    when the page is kept (`09170f7ec`) put 336 of those back, in moving the request's URL and
-    header values, whose bytes it shares until then, with the answer's future; and copying the
-    page again, where those steps had shrunk its buffer, put back 190 more (below). At `df1856704` such a request ran 10,601
-    instructions more than with the store off under glibc, of which, by function, about 4,500
-    are the allocator's
-    (ten more allocations and a `realloc`, among them the entry, its key, the URL's list in the
-    table, a copy of the head for the answer sent and the mark on it, in a heap the store
-    grows, `_int_malloc` alone 1,592), about 2,300 the store reading the request and the answer
-    (the headers it is asked with, `Vary`, what an answer must not carry, the head's size), 900
-    putting the entry in its place under the lock, 500 `memcpy` and the rest the URL's hashes.
-    Holding the handler's whole buffer and counting its capacity was tried first (on
-    `6c8c27b55`): a page's buffer is sized for the last page rendered and an eighth more, so a
-    uniform page holds an eighth it does not use, and its faults rose from 1.65 to 1.81 a
-    request. Asking the allocator to shrink the buffer to the page's length instead of copying
-    the page (at `bfb957ebb`) saved 220 to 648 instructions under glibc, which shrinks a chunk
-    where it is, for pages of 5,208 to 7,979 bytes; under jemalloc it saved 162 and 223 where
-    the page and its buffer are in one size class (5,208 and 6,247 bytes), where jemalloc leaves
-    the buffer as it is, and cost 497 to 665 more for the seven other lengths tried, from 5,555
-    to 7,979 bytes, where jemalloc moves the page to an allocation of the smaller class: the
-    copy again, with the lookups of a `realloc` around it. With jemalloc's classes a seventh to
-    a quarter apart, a buffer an eighth larger than its page is in the next class for more than
-    half of all lengths, so the page is copied, as before. Hashing a path for its count of
-    writes by the table's keyed hash too, so that a lookup and a write share one hash, cost a
-    kept page 125 to 156 instructions more, and was left out.
-    In cycles, on a quiet cloud host (a dedicated 8-CPU DigitalOcean c-8 in sfo3, Xeon Platinum
-    8280, one thread a core, Debian 13 with Linux 6.12.117, rustc 1.100.0), `30ff52ca0` (this
-    change before it merged main's [#1883 Count a write by path only once an answer may be kept](https://github.com/corten-run/corten/pull/1883),
-    its code outside tests that of `11824d580`) against main's `e7e89add8`, in a probe app on
-    jemalloc as the template then ran it (a 64 KiB thread cache), with the `json` feature: a record page of 6,124 bytes and a
-    JSON body of 1,999 bytes, asked for with no coding. Both builds were pinned to the same CPU, one whose core had no
-    other work, each started once (afresh for each turn where every request is for a new URL, so each turn begins with
-    an empty store that keeps room) and loaded in turn for 3 s by `wrk` with 64 connections on
-    two other CPUs, the order turned about each pair, 100 pairs a case after one not recorded,
-    the app's user and kernel cycles and user instructions counted by `perf stat` and divided by
-    the requests answered. The margin set before the run was the one-sided 95% upper bound on
-    the median change within a pair in cycles a request under +1%, in every case. A new URL
-    each request took 76,458 cycles against 77,205 at the medians, 1.28% fewer at the median of
-    the pairs with a bound of 0.59% fewer (user 2.27% fewer, kernel 0.13% fewer with a bound of
-    0.31% more), on 2.02% fewer user instructions (51,687 against 52,755); a new URL for the
-    JSON body 68,424 against 69,324, 1.37% fewer with a bound of 0.92% fewer (user 2.48% fewer,
-    kernel 0.07% more), on 1.83% fewer instructions (57,081 against 58,146). Kernel cycles, where
-    the faults of memory the store touches first are counted, were about flat; this run did not
-    count the faults themselves again. A kept page took
-    0.51% fewer (bound 0.39% fewer) on 0.19% more instructions (24,244 against 24,198), a kept
-    JSON body 0.01% fewer (bound 0.08% more) on 0.18% more, and the store off 0.58% fewer (bound
-    0.45% fewer) on the same instructions. A page not `Public`, whose code this change does not
-    touch, took 1.07% more, with a bound of 1.18% more, so the margin was not met there, on the
-    same instructions (39,454 against 39,449; user cycles 2.68% more, kernel 0.45% fewer). In
-    the same run on the same host a page not `Public` that another change leaves as it is
-    ([#1865 Send a Public answer's Cache-Control without reading it again or making it per answer](https://github.com/corten-run/corten/pull/1865))
-    took 1.27% more on 0.03% more instructions. So two builds that run the same instructions
-    differed on this host by up to about a hundredth of their cycles, from 0.6% fewer to 1.3%
-    more: the 1.07% is not shown to be a cost of this change, whose instructions there are flat,
-    and is not ruled out as one. The new URLs' 1.3% and 1.4% fewer are about that size, and are
-    claimed only as cycles that went the way of the instructions saved, as their user cycles
-    did. Both builds' answers were compared before each case and were the same once a kept
-    copy's `Age` was masked, and no turn failed. The merge with main after the run (`63ec8bd65`)
-    was counted again by callgrind (above) and, on 2026-11-22, in cycles by the same method on a
-    second quiet host of the same size (Xeon Platinum 8358), `4e87017b9`, whose code is the
-    merge's, against main's `a0eeeacca`, 100 pairs a case, with perf counting every turn for all
-    of it: a new URL took 1.51% fewer cycles at the median of the pairs (bound 1.05% fewer) on
-    1.97% fewer user instructions (51,687 against 52,724), a new URL for the JSON body 2.64% fewer
-    (bound 2.11% fewer) on 1.80% fewer (57,087 against 58,131), a kept JSON body 0.59% fewer (bound
-    0.36% fewer) on 0.18% more, and the store off 0.27% more (bound 0.51% more) on 0.01% more,
-    each within the margin; a kept page, each build started once, took 1.80% more with a bound of
-    2.02% more (from 5.37% fewer to 5.25% more; user 2.56% more, kernel 0.92% more) on 0.19% more
-    instructions (24,247 against 24,202), and the page not `Public` 1.51% more with a bound of
-    1.67% more on 0.02% more, which missed it. So the first run met the margin on four of the six
-    cases; the two new URLs already started a build afresh each turn, and of the four started
-    once a build, two met it and two missed it. Those two were run again on that host with every turn on a newly
-    started build, 100 pairs each, and met it: a kept page took 0.31% more with a bound of 0.90%
-    more (from 8.08% fewer to 10.63% more; user 1.06% more, kernel 0.47% fewer) on 0.19% more
-    instructions (24,235 against 24,190), and the page not `Public` 0.54% more with a bound of
-    0.86% more (from 10.13% fewer to 6.34% more) on 0.01% more. The rerun is another protocol, not
-    a repeat, and does not clear the first run's misses. As a judgment, not a result of either
-    run, the fresh-start run is taken as the merge gate for these two: one start is one
-    process of each build, while a hundred starts sample a hundred under the same probe, so the
-    result leans less on one pair of starts (that the code's placement in memory differs from
-    start to start is a plausible reason for the one-start differences, not one these runs show); and the page not
-    `Public`, whose code this change does not touch, missed by a like amount. Whether a long-lived
-    process of this build is slower on a kept page neither run resolves, and neither shows a gain
-    there, where 0.19% more instructions stand. With the change a new URL took 30,522 user and
-    30,180 kernel cycles at the medians, against 21,165 and 24,579 for the store off in its own
-    turns (main: 31,198 and 30,383, against 20,801 and 24,795), so what a page asked for once still
-    costs over the store off is in user cycles as well as the kernel's. The faults counted earlier
-    (1.6 a request where the store off takes none, above) make first touches of memory a likely
-    part of it, not a measured one: these runs counted neither page faults nor first-level
-    instruction-cache misses, so that no turn's counters were multiplexed.
-    By simulation from these counts (`bench/catalog/sim-kept-store.mjs` at `16f2f5480`: the
-    store's clock with and without the rule, 5,461 pages of 6 KiB in 32 MiB, four million
-    requests of which the second two million are counted, drawn from a Zipf law over the
-    app's URLs): over 4,000 URLs, which fit, with three requests in ten from a crawler
-    asking for each of its URLs once, the handler ran for 30.3% of requests against 38.7%
-    and an answer was copied for 2.1% against 38.7%, 10.7% fewer instructions a request;
-    over a million URLs with no crawler the handler ran for 59.3% against 64.5%, 8.3% fewer
-    instructions; over 50,000 URLs with no crawler both ran it for 38.3%. In the 54 mixes
-    tried (4,000, 50,000 and a million URLs; exponents of 0.6, 0.9 and 1.1; no crawler, one
-    that never repeats and one that walks 100,000 URLs again and again; pages that last for
-    good and for 200,000 requests) the rule ran the handler more often in none, as often in
-    18 and for up to 11.0 fewer requests in 100 in the rest, for instructions from the same
-    to 12.5% fewer. A crawler's repeated walk beside 4,000 URLs came out as without the
-    rule. The rule loses where each new URL is asked for a few times together and never
-    again: with every URL asked for twice the handler ran for 96.9% of requests against
-    50.0% and a request took 26% more instructions, with every URL three times for 64.5%
-    against 33.3%, and with three requests in ten such pairs beside 50,000 URLs for 58.5%
-    against 46.9%.
-    Two rules were built and counted before this one, with the bound unset. Asking the marks
-    whether or not there is room (`dd9bfebee`, a mark of half a hash) took 82,163 for a new
-    URL and 95,743 for the second request for it, which on main is given the kept page for
-    44,212. Keeping an answer only when its URL was last asked for within the answer's
-    lifetime (`d323669cd`) took 86,414 for a URL asked for again too late against 92,194,
-    and by arithmetic on these counts, for requests that come at random once a lifetime, ran
-    a page's handler for 61 requests in 100 where keeping every answer runs it for 50.
-    What a write pays for its count, under callgrind (valgrind 3.24.0, rustc 1.99.1, release with
-    debuginfo) on an app with one route whose `GET` and `POST` each answer text, sent
-    `POST /items/7/edit` in process with `oneshot`, as (instructions at 1,200 writes less those at
-    200) over 1,000, the same totals in each of 4 rounds that alternated the two builds: at
-    `fc86d8eff` (main) 16,870.7 a write against 15,790.0 with `kept_answers(0)`, so 1,080.7
-    (6.4%) went to a count no page could use; at `6984b2ac4`, where an app with no route that
-    keeps a page makes no store, 15,787.4 with or without `kept_answers(0)`, 1,083.3 (6.4%)
-    fewer. With a `Public` page at another path a write still pays for its count, 16,872.0 at
-    `6984b2ac4` against 16,875.0 at `fc86d8eff`, and 15,790.7 against 15,797.0 with
-    `kept_answers(0)`. Under load on a quiet host, the same write to the app with no `Public` page in 140 pairs of
-    turns ran 21,265.5 user instructions a request against 22,424.4 (-5.0% at the median of the
-    pairs, one-sided 95% bound -4.7%), and its user and kernel cycles a request fell by 2.8% at
-    the median with a bound of -2.6% (user cycles -6.5%, bound -5.8%; kernel -0.6%, bound
-    +0.2%): the margin set before the run, a bound under +1%, was met. A first run on a shared
-    workstation, with other builds running, gave +1.5% (bound +2.8%) and is set aside as noise. Historical, a parent and child from
-    before main changed the reading of a request's mode that a write runs: 16,292.0 a write at
-    `30b39d455` against 15,210.8 at `45489ced9`, and with a `Public` page 16,308.7 against 16,310.7.
-    What a write pays before the counts by path are made, under callgrind (valgrind 3.19.0,
-    rustc 1.99.1, release with line tables, every feature) with the request-cost harness's
-    write cases (`crates/corten/tests/router_cost.rs`: a `POST` sent in process as a form of
-    the same origin sends one, as (instructions at 1,200 requests less those at 200) over
-    1,000, the median of three rounds that agree to within 2.3), `aa34d8d78` (this change)
-    against `1091ae766` (main's `e7e89add8` with the harness's cases): in an app whose one
-    `Public` route answers text too small to keep, 15,446.1 a write against 16,425.1, 979.0
-    fewer (6.0%), and 15,221.1 against 16,205.0 once that text had been asked for; with a
-    `Public` page not yet asked for, 15,221.9 against 16,201.1; with no `Public` route,
-    15,357.1 against 15,357.0. Of the 979, the hash of the path (`count_of`, with what it
-    calls) is 486, by callgrind's count for the function in `1091ae766` at that path of 13
-    bytes. Where the counts are there the change costs a little: a write
-    with a page kept took 16,734.1 against 16,714.1, 20.0 more (0.12%) to find the counts
-    made, and a kept page given again 17,971.5 against 17,966.5, 5.0 more (0.03%) for the
-    second count it reads. What the store still costs a write that finds no counts is not
-    resolved: with the store turned off in the same app (`kept_answers(0)`) a write took
-    15,357.0 in the app with the text route and 15,359.1 in the one with the page, against
-    the 15,446.1 and 15,221.9 above, 89 more and 137 fewer.
-    The counts differ between apps and between warm-ups by more than what is compared within
-    one, which this does not explain: a write is about 220 cheaper once the text route had been
-    asked for, in both builds, and the app with no `Public` route costs more than the one with
-    a page not yet asked for. Each figure above is a pair in one app. Under load on a quiet
-    cloud host (Xeon Platinum 8280, Linux 6.12.117), with the catalog benchmark app given a
-    `POST` route and a `Public` text route too small to keep (`48ef77477`, this change's first
-    commit `3f86d3992` with those routes, against `3d23cf64f`, main's `e7e89add8` with them;
-    the commits after `3f86d3992` change tests and text), `wrk` 4.1.0 sending the write on 64
-    connections from two threads on two cores of their own, the app on one, `perf stat` on the
-    app's process, six starts of both builds and eight pairs of 3 s turns in each with the
-    order turned about: 42,961 cycles a write against 43,832, 1.7% fewer at the median of the
-    48 pairs (-6.8% to +5.3% by pair, +0.6% to -3.1% by start, fewer in 34): user cycles
-    18,249 against 18,920 and kernel cycles 24,756 against 24,886, with 22,694 user
-    instructions a write against 23,345. That is 651 instructions fewer where the harness
-    counts 979, at a path of 5 bytes (`/save`) where the harness's has 13; the hash reads the
-    path a byte at a time, and whether its length is all of that difference is not checked.
-    Both builds' answers were checked before the run and no request failed in its 96 turns.
-    The same build against itself gave +0.2% (-1.8% to +2.0% by start), and
-    the two trees built without compression, where neither has a store and a write does the
-    same work in both, +0.2% (-5.8% to +4.8% by start, 20,687 user instructions against
-    20,704). Two builds differ from one start to the next by more than this saves, no
-    smallest worthwhile reduction was declared before the run, and perf's running percentage
-    and the user instruction-cache misses were not recorded, so this claims no fewer cycles: the cycles went the way of the
-    instructions saved, and do not show the saving on their own. What a
-    write with a page kept and a kept page given again pay in cycles for their 20.0 and 5.0
-    instructions is not measured, being far under what that run can tell apart.
-    A kept body, with the catalog benchmark's JSON route marked `Public` for a minute and two
-    routes beside it that make nothing, of 2 bytes and of 2,000 (`69c8fb1bf` with this
-    change's code against `c26cbdb5a` on main's `564034b86`), counted under callgrind with a
-    browser's request headers and its four codings: the JSON of twenty records asked for in
-    turn took 41,063 instructions a request against 137,464, and 39,392 against 51,152 asked
-    for with no coding; the 2,000 bytes 40,589 against 54,870, and with no coding 38,964
-    against 37,746, more, a kept answer's own part costing more there than a handler that
-    makes nothing and a body that is not compressed; the 2 bytes, which are not kept, 38,388
-    against 38,376 at the medians of five runs (38,264 to 38,842 and 38,319 to 38,812). A new
-    URL for every request took 170,490 against 154,551 with room and 157,703 against 154,535
-    in a full store. In a build that does not compress, which kept no body then, the JSON took
-    48,925 against 48,877 and the 2 bytes 35,518 against 35,481 at the medians of five
-    (48,911 to 49,891 and 48,860 to 49,882, 35,481 to 35,888 and 35,471 to 35,491), the 2
-    bytes' difference in two functions whose code the change does not touch, by their own
-    counts. The change as merged counts a run in a function of its own (`5112aa392`), and
-    came within 884 instructions either way of `69c8fb1bf` in eight of these cases, as two
-    runs of one build do.
-    The first form of this change kept every `Public` body, whatever its size and its build
-    (`8ef8ee2ad`, the benchmark's route marked as above, against main with nothing
-    compressed, in cycles on a cloud host as above): a kept JSON answer took 3.9% fewer at
-    the median of the pairs, with a one-sided 95% bound of 2.3%, under the 5% set before the
-    run, and a constant from a handler that makes nothing 13.8% more.
-    In cycles on such a host, the two builds each started six times and loaded in
-    turn for eight pairs of three seconds a start: the JSON of 500 URLs asked for unevenly
-    with a browser's codings took 48,290 cycles a request against 92,786 at the medians,
-    48.1% fewer within a pair at the median, fewer in all 48 and 47.2% to 48.7% fewer by
-    start, where the margin set before the run was 20%; with no coding 49,898 against
-    55,709, 10.3% fewer, fewer in all 48 and 8.3% to 12.2% by start; the 2,000 bytes 17.7%
-    fewer, fewer in all 48 and 16.7% to 20.4% by start, and with no coding 1.6% more, more
-    in 37 of 48 and from 2.5% fewer to 3.0% more by start. The 2 bytes took 1.0% fewer, 0.1%
-    to 3.3% fewer by start, where one build started twice differed by 0.3% at the median and
-    from 4.8% fewer to 2.3% more by start (and on the JSON by 1.1%, from 2.4% fewer to 1.9%
-    more), so no cost to a body that is not kept is shown. In the build that does not
-    compress the JSON took 1.7% fewer, 1.1% to 3.5% fewer by start, on the same user
-    instructions (35,462 against 35,414), which is not claimed as a gain, and the 2 bytes
-    0.1% fewer, from 2.7% fewer to 4.0% more by start. A new URL for every request in a
-    full store took 100,248 cycles against 95,372, 5.7% more, more in all 48 and 3.6% to
-    6.4% more by start: the ask and the mark for a URL the store then leaves to its
-    handler, as a page pays against the store off (5.2%, above). A route that counted these
-    toward its run would leave and be spared them, and would give up its kept bodies while
-    a crawler walks it, where a handler that waits loses more than the ask costs. With room
-    (a bound of 6 GiB, four pairs of two seconds a start) a new URL took 140,357 against
-    95,090, 47.3% more, more in all 24 and 41.2% to 60.5% more by start, 48,853 against
-    28,128 of it in the kernel: the first touch of the store's memory, as for a page above.
-    A body took about 5.3 KB of resident memory there (185 MB more at the end of each turn
-    of about 35,000 requests), so the default bound has room for about six thousand such
-    before it is full and the rule for a full store applies.
-    A kept file, with three file routes added to the catalog benchmark (`05ead69a7`, this
-    change's `8db0885c7` with them, against `73f38661f`, main's `e7e89add8` with them): a
-    sitemap of 500 URLs (44,497 bytes) its handler writes for each request, a CSV of 6,820
-    bytes the app holds and its handler hands over, and a PNG of 8,000 bytes it holds, which was
-    not kept then. Under callgrind (valgrind 3.19.0, rustc 1.99.1, release with line tables) with a
-    browser's request headers, as (instructions at 1,300 requests less those at 300) over
-    1,000: the sitemap took 46,438 instructions a request against 897,238 with a browser's four
-    codings, 45,834 against 1,436,298 with `gzip` alone and 41,732 against 577,195 with no
-    coding; the CSV 45,158 against 324,632, 44,684 against 905,697 and, with no coding, 40,348
-    against 39,349, more, as a kept body the handler made nothing for is above; the PNG 61,497
-    against 61,566, 60,910 against 61,024 and 37,493 against 37,712, the same within what two
-    builds differ by; each is one run at each count, with every answer's status, size and type
-    read. Under load on a quiet cloud host (Xeon Platinum 8280, Linux 6.12.117,
-    `wrk` 4.1.0 with 64 connections from two threads on two cores of their own, the app on one,
-    `perf stat` on the app's process; six starts of both builds, eight pairs of 3 s turns in
-    each with the order turned about), cycles a request, each build's at its median turn and
-    the change at the median of the 48 changes within a pair: the sitemap with four codings
-    53,074 against 346,018, 84.7% fewer (84.1% to 86.2% by pair, 84.5% to 84.8% by start; user
-    cycles 26,440 against 314,057, kernel 26,620 against 31,836), and with no coding 74,374
-    against 247,734, 70.0% fewer (67.8% to 73.0% by pair, 69.4% to 70.9% by start; user 23,470
-    against 194,555, kernel 51,114 against 53,081); the CSV with four codings 53,896 against
-    151,793, 64.5% fewer (60.5% to 68.7% by pair, 64.1% to 65.1% by start; user 26,059 against
-    121,217, kernel 27,708 against 30,545), each fewer in all 48 pairs; the CSV with no coding
-    52,600 against 51,332, 2.9% more (3.5% fewer to 18.2% more by pair, 0.0% to 4.3% by start,
-    more in 38 of 48; user 22,619 against 21,491, kernel 29,912 against 29,994), the price of a
-    kept answer where its handler makes nothing and nothing is compressed; the PNG 60,928
-    against 61,011 with four codings (+0.2%; -15.6% to +4.0% by pair, -2.1% to +1.2% by start)
-    and 49,172 against 48,783 with none (+0.5%; -8.3% to +11.8% by pair, -3.4% to +3.4% by
-    start), where the same build against itself gave +0.5% (-1.5% to +2.2% by start), so no
-    cost to a file that is not kept is shown. No request failed in the 672 turns. No smallest
-    worthwhile reduction was declared for a file before this run: the 20% set before the body's
-    run above is what a kept answer the app compresses was held to, and the least of the 144
-    changes within a pair in the three cases that gained is 60.5%. Perf's running percentage
-    and the user instruction-cache misses were not recorded, and `gzip` alone was counted and
-    not run under load. The app's
-    resident memory, about 10 MB, differed by at most 124 kB either way. A kept file is held as a copy
-    of its own, so bytes the app holds are held twice while the copy is kept, with each coded
-    form made of them.
-    A body kept whatever its type and its build, with five file routes added to the catalog
-    benchmark (`af70bde86`, this change's `86be6a024` with them, against `e133aae42`, main's
-    `090b3048e` with them): the CSV above and a PNG of 8,000 bytes, of 1,024 bytes and of
-    1 MiB, each held by the app and handed over by a handler that makes nothing, so what
-    keeping one saves here is the hash of its tag and nothing of a handler. Under callgrind
-    as above, three runs of each: the PNG of 8,000 bytes took 42,370 to 42,384 instructions a
-    request against 61,508 to 61,596 with a browser's four codings, and 38,473 to 38,690
-    against 37,576 to 37,598 with no coding; the 1,024 bytes 42,347 to 42,384 against 44,044
-    to 44,053, and with no coding 38,675 to 38,726 against 37,586 to 38,006; the 1 MiB, one
-    run, 42,591 against 2,663,170; the CSV, kept before and after, 45,231 to 45,260 against
-    45,186 to 45,228. In a build without `compress`: the PNG of 8,000 bytes 41,041 to 41,082
-    against 60,338 to 60,982, and with no coding 38,032 to 38,063 against 37,057 to 37,075;
-    the CSV 41,172 to 41,194 against 57,414 to 57,443, and with no coding 38,039 to 38,059
-    against 37,080 to 37,589. The hash is 2.5 instructions a byte between the two smaller
-    sizes and asking the store about 1,000 a request, so by these counts a body asked for
-    with a coding named gains from about 350 bytes. Under load as above, on two such hosts,
-    one for each build (six starts of both builds, eight pairs of 3 s turns in each with the
-    order turned about), cycles a request, each build's at its median turn and the change at
-    the median of the 48 changes within a pair. In a build that compresses: the PNG of 8,000
-    bytes with four codings 55,035 against 60,560, 8.9% fewer (23.0% fewer to 1.9% more by
-    pair, fewer in 47 of 48; 7.3% to 10.3% by start; user cycles 23,986 against 29,761,
-    kernel 31,042 against 30,773), and with no coding 51,289 against 48,653, 5.0% more (17.9%
-    fewer to 27.8% more by pair, more in 41 of 48; 3.4% to 9.2% by start; user 20,898 against
-    19,410, kernel 30,356 against 29,215); the 1,024 bytes with four codings 49,623 against
-    49,751, 0.6% fewer (16.7% fewer to 6.9% more by pair, fewer in 28 of 48; 1.8% fewer to
-    1.0% more by start), and with no coding 46,162 against 45,217, 1.5% more (9.9% fewer to
-    43.7% more by pair, more in 37 of 48; 0.0% to 3.6% by start); the 1 MiB with four codings
-    968,510 against 1,847,203, 47.7% fewer (46.6% to 49.5% by pair, 47.2% to 47.9% by start;
-    user 59,870 against 921,370, kernel 908,066 against 920,835, the copy to the socket);
-    the CSV, kept before and after, 53,475 against 53,919, 0.8% fewer (3.0% fewer to 1.6%
-    more by start); and the same build against itself 0.6% fewer (2.1% fewer to 1.8% more by
-    start). In a build without `compress`: the PNG of 8,000 bytes with four codings 53,830
-    against 59,461, 9.7% fewer (32.1% fewer to 17.7% more by pair, fewer in 47 of 48; 8.3% to
-    11.7% by start; user 22,796 against 28,467, kernel 30,930 against 30,892), and with no
-    coding 48,971 against 47,670, 2.6% more (9.3% fewer to 22.4% more by pair, more in 35 of
-    48; 0.1% to 5.5% by start); the CSV with four codings 53,100 against 57,908, 8.1% fewer
-    (17.5% fewer to 13.1% more by pair, fewer in 45 of 48; 6.2% to 9.4% by start; user 22,643
-    against 27,740, kernel 30,460 against 30,251), and with no coding 50,292 against 48,797,
-    3.8% more (5.7% fewer to 47.0% more by pair, more in 41 of 48; 1.4% to 4.8% by start;
-    user 20,252 against 19,185, kernel 30,125 against 29,626); and the same build against
-    itself 0.3% more (1.8% fewer to 2.9% more by start). No request failed in the 1,152
-    turns, and perf counted all of every turn. Set before any count or run of this build,
-    from one run of the rule's one line on `0b52cb4e2` (the PNG of 8,000 bytes 11.1% fewer
-    with four codings, 9.0% to 12.7% by start, and 2.3% more with none, 1.1% fewer to 7.1%
-    more by start): where a body newly kept is asked for with codings, at least 5% fewer
-    with every start fewer (20% for the 1 MiB); at 1,024 bytes not more than 1% more; the CSV
-    kept before within 2%; and with no coding not more than 3% more. Eight of the ten were
-    met. Two were not: the PNG of 8,000 bytes with no coding, 5.0% more, and the CSV with no
-    coding in a build without `compress`, 3.8% more. So the price of a kept body to a
-    request that names no coding, where its handler makes nothing, is not shown to be under
-    3%: it was 1.5% to 5.0% in these four cases and 2.3% in the run before. Not resolved: with
-    no coding a kept body took 927 to 1,095 more user instructions a request under load
-    whatever its size (24,667 against 23,725 for the PNG of 8,000 bytes and 24,670 against
-    23,743 for the 1,024; 24,033 against 22,980 and 24,037 against 22,942 without `compress`)
-    and 98 to 226 more user instruction-cache misses (2,529 against 2,303, 2,539 against
-    2,354, 2,403 against 2,305, 2,473 against 2,374), but 945 more cycles at 1,024 bytes
-    (user 20,466 against 19,684, kernel 25,619 against 25,471) and 2,637 more at 8,000, of
-    which 1,141 are the kernel's on 229 more of its instructions. A second
-    look at the kernel's part, on one host of the same kind (the same two builds, the PNG of
-    8,000 bytes and the one of 1,024, no coding; six pairs of turns for each count, two
-    sampled turns of each build; `strace` on one answer), found no other path through
-    the kernel: 2.02 system calls a request in both builds, one `writev` of the head and the
-    body in both (the kept answer's head is the 8 bytes of its `Age` longer), 1.001 packets
-    sent and received a request in both, kernel instructions 17,173 against 17,058 at 8,000
-    bytes and 15,764 against 15,744 at 1,024, and no kernel symbol whose cycles differ by
-    more than its own spread between two turns of one build (the copy to the socket, 979 and
-    1,376 cycles a request in the kept build's two turns, 1,057 and 1,238 in the other's).
-    The kernel's cycles were again more where kept, 31,367 against 30,518 at 8,000 bytes and
-    26,657 against 26,431 at 1,024. What differed: the data-cache misses, the user's 797
-    against 751 a request and the kernel's 1,123 against 1,102 at 8,000 bytes (793 against
-    754 and 730 against 727 at 1,024); and how often an answer woke a thread of the load
-    that slept, 0.92 against 0.89 and 0.92 against 0.86 of the requests in two starts at
-    8,000 bytes (0.92 against 0.95 at 1,024), where a turn with more of them took more
-    kernel cycles in either build. With the wake-ups held equal by least squares over each
-    start's twelve turns, 377 to 585 kernel cycles a request were left where kept. So the
-    kernel's part is the same work done slower, after an ask that touches more of the app's
-    own memory and, on this load, with more threads to wake; how much is each was not
-    separated, and why it showed more at 8,000 bytes than at 1,024 in the six starts above
-    was not found. It was taken to follow the ask, so that what cut the ask would cut it; the
-    cuts below took about 500 user instructions a request from a kept answer under load, and
-    the kernel's cycles did not follow them (below). The other splits: the 1,024 bytes
-    with four codings, user 23,550 against 23,655 and kernel 26,159 against 26,084; the CSV
-    kept before, user 25,785 against 26,090 and kernel 27,711 against 27,847; the PNG of
-    8,000 bytes with no coding without `compress`, user 19,694 against 18,665 and kernel
-    29,367 against 28,797. The rule stands
-    at that price, on the bet below that clients naming a coding are most of what asks for
-    an app's `Public` bodies. The app's resident memory, about 10 MB, was at most 352 kB more
-    with a body kept, and 1,270 kB more with the 1 MiB file kept, its second copy.
-    Two cuts to what a kept answer given again costs followed (`a0267d8a6`). The first: its
-    `Age` was made from the number, two allocations for every answer; it is a slice of a table of the
-    numbers under 10,000 in decimal, 38,890 bytes of the binary, and an older answer's is made
-    as before. Four digits, 2 hours 46 minutes, take in a lifetime of an hour, which is what
-    `seo` writes. The table's size was counted afterwards against three other forms
-    ([#1964 A kept answer's `Age` is read from a 38,890-byte table of four-digit numbers, chosen without measuring a 2,890-byte table or a form with no table and one allocation](https://github.com/corten-run/corten/issues/1964)),
-    each on `0a2dc9b32` with the benchmark's PNG of 8,000 bytes kept for four hours, so that
-    an answer could be counted at an age of one digit, of four and of five, each age reached
-    by waiting: the table of four digits itself (`48df6c67c`), a table of three
-    (`c25d263a9`), no table and the value made from the number (`77dde53d6`), and no table
-    and the digits written to a buffer and copied into a value (`09cddd7f1`). Callgrind
-    (valgrind 3.19.0) on one connection with a browser's twelve header lines and no coding
-    named, rustc 1.99.1, glibc's allocator, the catalog benchmark's app with its default
-    features, one build and one count of each form, where two counts of one build have
-    differed by 256 on this request, 178 of them the allocator's. Instructions a request
-    under ten seconds old, at 1,005 seconds and at 10,005, the allocations at each, and the
-    app's `.rodata`: the table of four digits 37,397, 37,491 and 38,435, with 25, 25 and 27
-    allocations, 1,132,672 bytes; the table of three, an older answer's made from the
-    number, 37,409 and 38,547 (not counted at 10,005), 25 and 27, 1,096,640 bytes; no table
-    and the number 38,512 and 38,450 (not counted at 10,005), 27 and 27, 1,093,760 bytes; no
-    table and the buffer 37,829, 37,892 and 38,022 (the last over 1,001 requests), 26 at
-    each, 1,093,824 bytes. The rule the issue set was that the smallest form within about
-    100 instructions of the table replaces it, and none is: the buffer is 432 over it under
-    ten seconds and 401 at 1,005, and the table of three, 12 from it under ten seconds,
-    which one count cannot tell from nothing, is 1,056 instructions and two allocations over
-    it at 1,005, for 36,032 fewer bytes of `.rodata` (the tables differ by 36,000). So the
-    table of four stays. An age of 1,000 to 9,999 seconds is one a lifetime of an hour
-    reaches, which `seo` writes and card-market's category page does, where its other
-    shared pages write a minute; how many answers an app in use gives at those ages is a
-    bet and not a count. Past the table the
-    number made into a value costs what it did before the cut, and an answer kept for a day
-    is past the table for 88% of its life. Writing an older answer's digits to a buffer, with
-    the writer a JSON number and a `Cache-Control` lifetime have, and copying them into a
-    value was counted and not made (`b0bc7ae32` against `9b0f2e6aa`, main's `fef1f83de` with
-    the file routes and the four-hour lifetime). Under callgrind as above the kept PNG at
-    10,005 seconds took 37,894 instructions where it took 38,364 and made 26 allocations
-    where it made 27, the allocator's count 5,755 where 6,289 and the rest 32,140 where
-    32,075, each rounded; under ten seconds it took 37,414 against 37,398, the PNG of 1,024
-    bytes 37,332 against 37,331 and a kept page 41,082 against 41,078, which is no change.
-    Under load the gain in user instructions was 27 to 51 a request where that count is 470,
-    and the cycles missed both margins set on the issue before any of them was read. On a
-    cloud host with a Xeon Platinum 8280 and Linux 6.12.117, the server on one CPU, `wrk`
-    4.1.0 with `-t2 -c64` and its three header lines on two others and `perf stat` on the
-    server's process, twelve starts of eight alternated pairs of three-second turns for each
-    comparison, every start's servers left running so that their answers aged, no request
-    failing and every counter running the whole of every turn: the answer past 10,000
-    seconds (10,005 to 11,702) took 0.21% fewer user instructions at the median of the
-    pairs, with a bound of -0.00% (the builds' own medians, 24,470 a request against
-    24,497.5, are 0.11% apart; an answer under half an hour old takes 24,208), and its
-    cycles, user and kernel together, held to a median at or under zero and a one-sided 95%
-    bound under 1% (the sign test's order statistic over the 96 pairs), read +1.56% and
-    +2.45% (user +2.44%, kernel +1.19%; 2,530 user instruction-cache misses a request against
-    2,405.5). The answer under half an hour old (0 to 1,696 seconds), which that build does
-    not alter (-0.04% in instructions) and which was held to a bound under 1%, read +1.60%
-    and +2.16% (2,467 misses against 2,400.5). In the same run the base against a second
-    copy of its own file read -0.85% with a bound of +0.29% and -1.18% with a bound of
-    +0.02%, and its twelve starts' medians ran from -7.43% to +6.79% and from -7.30% to
-    +6.38%, where the build's ran from -2.73% to +5.52% and from -1.57% to +6.68%. The build
-    read the same 1.6% on the answer whose code it changed and on the one whose code it left
-    alone, and identical bytes moved further from one start to the next than the two builds
-    differ: the run does not tell where the build's code sat from what its digits cost, and
-    the readings stand as measured. A touched request is held to 1% with no allowance for
-    placement ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2;
-    [#1965 The cycle gate reads one build, and one build's placement moves a touched request's cycles by up to 4% either way, so a change of a few hundred instructions passes or misses +1% by where its code landed](https://github.com/corten-run/corten/issues/1965)
-    is about what such a reading can decide), so the form is not made; what it was counted
-    to save is one allocation and 0.1% to 0.2% of the user instructions of an answer more
-    than 2 hours 46 minutes old.
-    It was read again once [design Choice 72](#choice-placement-runs) gave a reading that tells
-    a build's placement from what a change costs
-    ([#1983 An older kept answer's Age written to a buffer missed the cycle margins on single builds; read it across placements](https://github.com/corten-run/corten/issues/1983)):
-    the form was written again on main `14126d2a8` (`8d02090bf`) and read in a run whose plan
-    was posted on the issue before it (tag `evidence/ca2af2ab`; the results are tag
-    `evidence/0c0c599c`), and it is still not made. The misses above stand as they were read: a
-    placement run declared after a single-build miss does not clear it
-    ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2). The plan read this run as a
-    change of its own, on a later main, which this Choice's Revisit entry and the issue asked
-    for, and left it to a reviewer to hold otherwise; since the run did not pass, whether a pass
-    could have made the form against that sentence was not decided, and a plan for another
-    reading puts it to its reviewer first. Under callgrind as above (one build and one count of
-    each, where two counts of one build have differed by 256 on this request), on that main
-    with the file routes and the four-hour lifetime (`a03547c3c`) and with the buffer on it
-    (`149e0f5b4`), the kept PNG at 10,005 seconds took 37,908 instructions where it took 38,396
-    and made 26 allocations where it made 27, the allocator's count 5,765 where 6,322 and the
-    rest 32,143 where 32,075, each rounded; under ten seconds it took 37,371 against 37,379,
-    the PNG of 1,024 bytes 37,293 against 37,316 and a kept page 41,050 against 41,050. Across
-    placements, on a c-8 with a Xeon Platinum 8280 and Linux 6.12.117, the first placement
-    run's probe program with a route for that PNG, jemalloc as there, 30 placements of 8
-    recorded pairs for each comparison and every turn on a freshly started build: a start keeps
-    the answer with its first request, and for the answer past the table a preloaded library
-    then moves the start's monotonic clock on by 10,005 seconds, so that each of the 1,080
-    starts of those two comparisons sent an `Age` of 10005 before its turn and 10010 after it,
-    its handler run once, where each of the 1,080 starts of the other two sent 0 before and 3
-    after. No placement failed, every counter ran the whole of every turn and no request
-    failed. On the answer past the table the base against itself read -0.44% in cycles with a
-    bound of +0.79%, and +0.45% with a bound of +1.03% with its lists' labels swapped, so the
-    run does not resolve +1% there, and the buffer read +0.40% with a bound of +1.10% (user
-    +0.74%, kernel +0.39%; 2,213.1 user instruction-cache misses a request against 2,196.5,
-    each build's median over its 240 recorded turns), which does not pass, and would have
-    missed had the base's reading resolved. Its user instructions read +0.04%, with both
-    one-sided bounds at +0.04% and 22,591 a request against 22,582 at those medians, where the
-    base against itself read +0.00%: with jemalloc and 64 connections the buffer ran no fewer
-    instructions. Callgrind's 488 fewer are 557 fewer in glibc's allocator, with one `malloc`
-    fewer, and 68 more outside it (each rounded, so the parts come to one more), on one
-    connection; the single-build run above, of the benchmark's program with glibc's allocator
-    and 64 connections, read 27 to 51 fewer. So neither count under load found what callgrind
-    counts, with either allocator, and what the load, the allocator, the program and the
-    compiler (rustc 1.99.1 under callgrind, 1.100.0 across placements) each take from it was
-    not separated. On the answer in the table, which takes 22,381 instructions at
-    those medians and whose `Age` the buffer does not make, the base against itself read +0.46%
-    with a bound of +0.85%, and -0.45% with a bound of +0.14% swapped, which resolves, and the
-    buffer read +0.03% with a bound of +0.65%, which meets +1%. The plan made the form only if
-    both answers met +1%, each with its base's reading resolved, and callgrind counted at least
-    100 instructions and one allocation fewer at 10,005 seconds with the answer under ten
-    seconds within 16; the last held and the first did not, so it is not made. The base's
-    placement medians spread 1.97% past the table where they spread 1.17% on the answer in the
-    table, with pairs spreading the same; at 1.97% an A/A of 30 placements fails one of its two
-    readings more often than not, by the model [design Choice 72](#choice-placement-runs) works
-    out, and why they spread further there was not separated (that Choice lists what could do
-    it). The run's limits: a clock
-    moved on is not an answer that has sat in memory for 2 hours
-    46 minutes; every reading of the clock by either build went through the library; Corten's
-    connection watch, whose own coarse clock a step leaves behind until its next tick, closed
-    connections opened in the first second after a step in the kit's container test, so a turn
-    began 2 s after it; and the host was logged into for a line of status about once a minute
-    for the run's first 70 minutes and every five after, which the kit asks a run to do without.
-    The second cut: the answer carried the cache's mark as an extension of its own beside the
-    one for what was kept, an allocation and a place in the map; the mark is read from what
-    was kept, which is a second lookup among the extensions for an answer that has some and
-    carries neither mark (the one answer counted that carries neither, a page that is not
-    `Public`, took 62,514 instructions where it took 62,582, the allocator's part with it, so
-    that lookup has no number of its own). A kept PNG given again makes 25 allocations
-    where it made 28 (its handler's answer makes 31). Under callgrind on one connection, with a browser's twelve header lines
-    and no coding named, a kept PNG of 8,000 bytes took 37,412 instructions a request where it
-    took 38,736, one of 1,024 bytes 37,412 where 38,766 and a kept page 41,235 where 42,542;
-    the PNG's URL with a session's cookie, which its handler answers, 38,881 where 38,873. A
-    page asked for with the runtime's header, which the store does not answer either, counted
-    67,787 where 67,050, all of it the allocator's (58,515 against 58,509 outside it), whose
-    own count moves by that much between builds that allocate alike, with the state its bins
-    are left in. With the three headers the load sends, the kept PNG of 8,000 bytes took
-    25,603 where main's took 26,148 and its handler 25,633. A third cut was counted and not
-    made: finding `Authorization`, the cookie and the runtime's header in the one pass over
-    the headers, where each is a lookup by its name before the pass. For `Authorization` it
-    spared every other request 41 to 157 instructions in the cases counted (89 and 112 for
-    the kept PNGs, 83 for the kept page) and cost a request that carries one
-    after a browser's headers 611 (its asking 926 where 315), since that request no longer
-    leaves before the pass, and the same holds for the other two; the three lookups stay.
-    In cycles the cuts are not shown to be a gain, and of the eight margins set before their
-    first run two were missed at the median and five at the one-sided 95% bound (below), two
-    of those five against main, on requests the cuts touch, which the rule for a pull
-    request holds to 1% with no allowance for where the code sits
-    ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2); the second run below
-    explains them and does not clear them. That run was of three builds (main's `7a275ef15`, the cuts, and
-    the cuts with no body kept, so its handler answers), six starts of eight pairs of turns,
-    those with `compress` on a c-8 with a Xeon Platinum 8358 and those without on one with a
-    Xeon Platinum 8280. Against its handler, held to 3% more: a kept PNG of 8,000 bytes 39,690
-    cycles a request against 38,694, 2.7% more (2.1% to 3.1% by start), and one of 1,024 bytes
-    38,686 against 35,911, 6.0% more (0.9% to 11.5%), which missed; without `compress` the PNG
-    of 8,000 bytes 48,559 against 48,012, 0.0% (0.7% fewer to 2.6% more), and the CSV 49,745
-    against 48,990, 2.5% more (0.4% to 4.9%). Against main, held to 1% more: the kept PNG of
-    8,000 bytes 39,757 against 39,721, 0.3% more (0.8% fewer to 2.6% more), and a kept page
-    43,903 against 42,792, 3.2% more (1.2% to 4.1%, more in 39 of 48 pairs), which missed;
-    without `compress` 48,260 against 48,864, 1.3% fewer (3.5% fewer to 1.4% more), and
-    49,877 against 51,556, 2.9% fewer (9.5% to 1.1% fewer). The same build against itself,
-    five of its six starts having finished: 0.1% more (1.7% fewer to 1.7% more by start) and
-    1.6% fewer (2.3% fewer to 2.1% more). The margins were set at the median. By the one-sided
-    95% bound on the median of the 48 pairs, the 31st of them sorted, the four against the
-    handler were 3.38%, 7.43%, 0.95% and 3.56%, three over the 3%, and the four against main
-    1.07%, 3.74%, 0.26% fewer and 1.97% fewer, two over the 1%: the kept page, and the kept
-    PNG of 8,000 bytes by 0.07 of a point. The
-    cuts ran 496 to 968 fewer user instructions a request than main in all four. The binaries
-    with `compress`, on another c-8 with the 8280 (three starts of eight pairs): the kept page
-    0.4% more than main (bound 1.65%) and the PNG of 1,024 bytes 2.1% more than its handler
-    (2.82%), both of which missed on the first host; the kept PNG of 8,000 bytes 2.9% more
-    than main (more in 22 of 24 pairs, bound 3.83%), which the first host had at 0.3%; and
-    the kept PNG of 1,024 bytes 0.2% fewer than main (0.69%). No request failed in
-    the 1,231 turns, and perf counted all of every turn. The table is read-only data, which
-    the linker puts before the code: the code of the cuts' binary starts 38,336 bytes after
-    main's, and every function in it moved. So the three were each built again with a block of
-    bytes no request runs in the crate's code, of 40, 1,000, 3,100, 12,000 and 40,000 bytes,
-    and run on one host of each CPU, one start of eight pairs for each comparison, with how it
-    would be read set out after the first run and before any of this one: the cuts dearer than
-    main at nine of a case's ten with a mean over 1% would be the cuts' cost, a sign that
-    changes across the ten or a mean within the spread of main against main would be where the
-    code sits; and the price against the handler would be the mean of a case's ten, held to
-    the same 3% (this last added when two placements of the cuts against main had been read,
-    before any of its own was run). Each of a case's ten is one start, so where the code sits
-    and how the process started are not told apart in it: in the first run six starts of one
-    pair of binaries ran from 0.9% to 11.5%. The cuts against main, the
-    mean of the ten: a kept page 1.3% fewer cycles (5.1% fewer to 3.3% more, more in 2 of the
-    10), the PNG of 1,024 bytes 0.9% fewer (3.7% fewer to 0.8% more, more in 3) and the one of
-    8,000 bytes 0.3% fewer (6.8% fewer to 3.8% more, more in 5), on 477, 524 and 522 fewer
-    user instructions and 31, 75 and 69 fewer user instruction-cache misses a request, and
-    with the kernel's cycles 4 fewer, 107 fewer and 124 more. Main with a block of each other
-    size against main with the 40, eight
-    for each case: 0.1% more (1.6% fewer to 2.2% more), 0.4% more (2.7% fewer to 4.0% more)
-    and 1.3% fewer (4.5% fewer to 0.6% more), on user instructions within 65 of each other at
-    the mean. So a pair of builds differs by where its code sits and how it started by as much
-    as these cuts are worth. The misses above are not shown to be the cuts', and stand as
-    measured; neither is a gain in cycles shown: what is shown is the instructions. A kept
-    body against its handler, in a build with `compress`,
-    the mean of the ten: the PNG of 8,000 bytes 1.3% more (1.2% fewer to 4.0% more, more in 9
-    of the 10; user cycles 237 more and kernel 301 more, on 334 more user instructions and 20
-    more of the kernel's, with 49 fewer user instruction-cache misses), which met the 3%; the
-    one of 1,024 bytes 3.0% more (0.3%
-    fewer to 7.8% more, more in 9; 3.6% on the 8358 and 2.5% on the 8280; user cycles 809 more
-    and kernel 355 more, on 424 and 55 more instructions, with 49 more misses), over the 3% by
-    0.02 of a point, which ten such values do not resolve, and so missed by the rule set. That
-    is the price of a kept body to a request that names no coding as it stands. The 1.5% to
-    5.0% above were each one build of each and its starts, as were the 0.0% to 6.0% of this
-    change's first run. The kernel's part goes with the placement and the start as the
-    user's does, from 261 fewer cycles a request to 1,447 more at 1,024 bytes (316 fewer to
-    848 more at 8,000); where it was most, 1,447 and 1,397 more on the 8358, it ran 170 and
-    229 more of its instructions. No request failed in the 1,184 turns, and perf
-    counted all of every turn. A profile of cycles by symbol on the 8280 (the PNG of 1,024
-    bytes, three sampled turns of each build) put about 1,300 cycles a request in the ask and
-    what it adds (402 finding the answer and making its head, 212 reading the request, 155
-    reading `Accept`, 131 the URL's hash) against about as many in what the handler and its
-    answer would have taken, and the rest in no one place.
-    What a kept answer holds beside its body was cut next (`23a98a7e9` against main's
-    `a02c81e86`), after
-    [#1824 A `Public` page asked for once costs 44% more cycles than the same page not kept](https://github.com/corten-run/corten/issues/1824)
-    found a page kept with room paying about 0.95 kernel cycles a byte of new memory under
-    jemalloc. Counted by an allocator that records what each request leaves allocated, under
-    jemalloc 5.3.0 with each size as `malloc_usable_size` gives it, a page of 6,124 bytes kept
-    with room held 7,648 bytes in 11 allocations: the body 6,144, its entry 640 (520 asked), a
-    copy of the header map 576 (its slots 448 and its index 128), a 96-byte buffer behind
-    `Cache-Control`, the key 48, the URL's list of copies 32, the header values' shared counts
-    96 and the shell's key 16. Its head is now kept as a slice of its lines (320 for four), the
-    entry fits jemalloc's class of 448 (a test holds it there on 64-bit targets),
-    `Cache-Control` is written at its own length (32) and a URL's list starts with room for one
-    copy (8): 7,112 bytes in 10, 536 fewer, and 2,824 against 3,232 for a JSON body of 1,999
-    bytes, 408 fewer. A request that keeps a page makes 39 calls to the allocator against 40,
-    and one given a kept page 22 in both. Over 40,000 such pages in one process its resident
-    memory grew 7,267 to 7,269 bytes a page against 7,812 to 7,814, with 1.791 minor faults a
-    page against 1.925, and 2,971 to 2,972 bytes a JSON body against 3,384. Under callgrind as
-    above (rustc 1.100.0, jemalloc preloaded, three rounds of each, the order alternated; the
-    median, the rounds within 75 of it but one of the JSON body's on the change, 145 under), at
-    `4e53ff290` against main's `04530f7e0` (whose runtime is `a02c81e86`'s), a page made and
-    kept with room ran 48,028 instructions a request against 48,515, the JSON body 53,016
-    against 53,452, a kept page given again 17,843 against 17,875, a page not `Public` 33,876
-    against 33,876, and the store off 37,264 against 37,326. A kept answer given again copies its head out of the slice into a map with
-    room for its names (counted once each when it was kept) and those the stages add, as it
-    copied it out of the map, and sends the same lines in the same order. A head of more than
-    1,024 names is not kept, so that map with the stages' names stays far below the 24,576
-    `http` 1.5 holds, past which making or filling one panics, and an answer given again has the
-    room its handler's had. At 0.95 kernel cycles a byte the bytes saved would be worth about 509
-    kernel cycles a page kept with room and 388 a JSON body, an estimate from that rate, not a
-    saving the run below verified. Their cycles were measured on
-    2026-11-23 (run b21, kept under the tag `evidence/611749e1`): `d3bb2e0e4` against main's
-    `04530f7e0`, rustc 1.100.0 with jemalloc 5.3.0 preloaded, on a cloud host with eight
-    dedicated CPUs (Xeon Platinum 8280, Debian 13, Linux 6.12.117) that ran nothing else, 100
-    alternated pairs of 3-second `wrk` turns for each of four workloads, each turn on a fresh
-    start, held to a margin set before the run: the one-sided 95% bound on the median per-pair
-    change in user and kernel cycles a request strictly under 1% more. All four met it, the
-    median and the bound: a page kept with room 1.98% fewer (1.30% fewer), a kept page given
-    again 2.71% fewer (1.96%), a page not `Public` 1.94% fewer (1.59%) and the JSON body kept
-    with room 1.45% fewer (0.99%), on 0.51%, 0.13%, 0.00% and 0.36% fewer user instructions.
-    The kernel ran 478 fewer cycles a page kept with room (bound 309) against the 509 expected,
-    and 201 fewer a JSON body (bound 12) against 388, with resident memory 543 and 420 bytes
-    fewer a request. Those are differences between these two binaries on that host, not a
-    saving in cycles shown to be the cut's: the page not `Public` keeps nothing and ran the
-    same instructions, yet 1.94% fewer cycles, as much as the kept pages moved, so one build of
-    each side differs by about what is measured (as where the code sits did above), though the
-    run does not show that placement caused it either. What it shows is that on that host,
-    for these two binaries, all four one-sided bounds met the +1% margin set before the run.
-    How much more a `Public` page's first ask costs than the
-    same page not kept, which the issue asks, stays open: the cut takes 536 of the bytes it
-    holds, not that cost.
-    Not measured: a file kept for a handler that reads it from a disk, a database or a store
-    of objects, where the read is what a kept file saves; a body between 1,024 and 8,000
-    bytes in cycles against its handler (the 1,999-byte JSON body above was measured in cycles
-    only against main, for the cut of what it holds), under 1,024 or over 1 MiB; a head of many names or many values of one name (a page
-    with dozens of `Link`s), whose map a kept answer given again makes with room for its names,
-    beside the four lines measured; a store that kept pictures or downloads fill, where
-    pages are turned out for them; a picture asked for with `gzip` alone; a request with a
-    cookie for a body route in a build without `compress`, which now passes the stage that
-    asks; the kernel's part of the price with no coding on a load whose threads do not sleep;
-    the cuts of `a0267d8a6` in cycles apart from where a build's code sits, a pair of builds
-    having differed by more than they are worth, and at more than one placement without
-    `compress`; a kept answer older than 9,999 seconds other than the PNG of 8,000 bytes; the
-    smaller forms of `Age` under load or in cycles, each counted once under callgrind on one
-    connection, where the one form taken to load showed about a tenth of its count with glibc's
-    allocator and none of it with jemalloc; the
-    table of three digits and no table with the number at 10,005 seconds, and any form at
-    an age of two or three digits;
-    a browser's twelve header lines under load, which sends three; a new URL for every request for a
-    file, which takes the path a body's does above; a body kept for a handler that waits on a database or another service,
-    where the wait and not the compression is what a kept body saves (the benchmark's handler
-    reads memory, and the rule for bodies is drawn from it); a route of a few large bodies
-    among many small, in cycles (how often it leaves the store out is reasoned from the run's
-    length); how the URLs of an app in use are spread,
-    so how often one first asked for in a full store is asked for again (the simulation's
-    spreads are a law, not a log); whether any of the 0.9% to 1.6% more cycles for a
-    kept page in those rounds is the rule, two builds of the same code having differed by
-    more from one start to the next; a miss kept with room in memory the store has used
-    before (room made by a write or by a page's lifetime ending), in cycles; the cuts of
-    `1f248f657` and `eb20c55bb` in cycles under glibc;
-    pages of more than 8 KiB, whose copy callgrind counts a byte at a time (glibc's `memcpy` uses
-    `rep movsb` there), and from 16 KiB, where
-    jemalloc's classes are whole pages and a shrink need not move the page; a store read
-    from more
-    than one core; and the
-    tables that index the pages, which do not shrink when pages go, 8 bytes a slot and a map entry a
-    URL, about 3 MB at most beside a 32 MiB bound by their sizes); platform (a shared cache may keep
+    Stands on: measured (giving back the catalog page rather than running its handler saved
+    14.5% of cycles without compression and 46.3% with compression, the medians within 12
+    alternating pairs for each. Both were lower in every pair; the one-sided 95% bounds were
+    12.7% and 43.2% fewer. Bodies matched; the headers differed in `Age` and, with compression,
+    the tag. This was `44323327e` against `60a77b231`,
+    one server CPU, 64 connections, 500 unevenly requested URLs. It does not establish a gain
+    on private requests. Reading the headers in one pass and reserving room in the copied
+    response head together cost 44,221 rather than
+    45,170 instructions per hit in the catalog probe, `a383ca3d8` against `13b1252a9`
+    under callgrind, 1,300 requests less 300);
+    measured (admission changes when the store fills. On a dedicated Xeon 8280, four starts
+    of ten alternating pairs, checking for a second request to a new URL cost 17.1% fewer
+    cycles than keeping every answer when each URL was requested once, but 11.2% more when
+    each was requested twice, `89ca521ca` against `ab2082b3b`. There is no measured
+    distribution for apps in use. In the simulation at `16f2f5480`, with 4,000 popular URLs
+    and three requests in ten from a crawler visiting new URLs once, the rule copied 2.1%
+    of answers instead of 38.7%; when every URL was requested twice together, it ran the
+    handler for 96.9% rather than 50.0%. The size of the first-visit penalty with room is
+    not settled. At the keep-every-answer baseline, before the cuts to a miss, a new URL cost
+    108,731 cycles against 68,006 with the store off (30 pairs). Fault counts suggest first
+    touches of memory contribute; they do not isolate their cost);
+    measured (the byte bound covers the accounted bytes of kept entries and their coded
+    forms, not the index tables or process RSS. Three passes
+    over 40,000 catalog URLs with a 32 MiB bound settled 57.8 MiB above baseline with glibc
+    and 35.2 MiB with jemalloc. For a 6,124-byte page, keeping a compact head, entry and key
+    held 7,112 bytes in ten allocations rather than 7,648 in eleven under jemalloc 5.3.0
+    at `23a98a7e9` against `a02c81e86`. All four +1% cycle bounds passed on the dedicated
+    Xeon 8280, 100 fresh-start pairs each, `d3bb2e0e4` against `04530f7e0`; even a private
+    control with unchanged instructions ran 1.94% fewer cycles, so the cut earns no claim
+    of a cycle saving. Copying the page to length remains preferable to shrinking its buffer:
+    jemalloc at `bfb957ebb` spent 497 to 665 extra instructions at seven of nine lengths,
+    where shrinking moved the allocation. Larger pages and multi-core contention remain unmeasured);
+    measured (without a route that can keep a page, no write needs a count: 15,787.4
+    instructions with the store on or off in four paired in-process callgrind rounds at
+    `6984b2ac4`; on the Xeon 8358, 140 pairs against `fc86d8eff` ran 2.8% fewer cycles.
+    Even with a public route, delaying per-path counts until an answer can be kept saved
+    979 instructions on a write to the 13-byte path when the only public body was too small,
+    at `aa34d8d78` against `1091ae766` (three callgrind rounds). Once a page was kept a
+    write cost 20 more instructions and a hit five more; no cycle difference is established);
+    measured (for bodies, the 1,024-byte floor avoids storing cheap constants; it is not a
+    measured crossover for every handler. Keeping all bodies with compression off saved
+    3.9% of cycles for generated JSON but cost 13.8% for a constant at `8ef8ee2ad`.
+    With a browser's codings, keeping the catalog JSON saved 48.1% versus its handler at
+    `69c8fb1bf` against `c26cbdb5a` (Xeon 8280, six starts of eight pairs); a generated
+    sitemap saved 84.7% at `05ead69a7` against `73f38661f` on the same protocol. The body
+    need not compress to benefit: reusing the tag of an in-memory PNG with four codings
+    offered saved 8.9% at 8,000 bytes and 47.7% at 1 MiB; at the floor the 0.6% difference
+    matched the same-build control, so no gain was resolved
+    (`af70bde86` against `e133aae42`, six starts of eight pairs per case). With no coding,
+    the 8,000-byte PNG cost 5.0% more; a CSV without the compression feature cost 3.8% more,
+    both outside the declared 3% margin. After reducing the work per hit, the identity PNG
+    against its handler still cost 1.3% more at 8,000 bytes and missed the 3% margin by
+    0.02 points at 1,024 (five placements on each of the Xeon 8358 and 8280,
+    `evidence/cheaper-ask-1925`). Shorter bodies, handlers waiting for storage, cookie
+    traffic, and files competing with pages for space could change the tradeoff);
+    measured (on a hit, reusing the cache mark and writing a small `Age` without allocating
+    took the 8,000-byte PNG from 28 allocations to 25 and from 38,736 instructions to 37,412
+    on one connection with browser headers, `0a2dc9b32` against `7794749ad`. Placement and
+    process starts varied by as much as the cycle differences. The four-digit decimal table
+    is 38,890 bytes. At age 1,005 it saved 1,056 instructions and two allocations over a
+    three-digit table for 36,032 extra bytes of read-only data (`48df6c67c` and `c25d263a9`,
+    glibc, one callgrind count per age and form). The smaller forms did not meet the target
+    of about 100 instructions from the table. Past its end, a proposed buffer saved an
+    allocation but did not pass its cycle gate: on the Xeon 8280 with jemalloc, 30 placements
+    of eight pairs, the upper bound at 10,005 seconds was +1.10% and the control itself did
+    not resolve +1% (`8d02090bf` against `14126d2a8`). The buffer did not ship.
+    The [full measurements and their limits](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9125-L9928)
+    record the controls, code placements and allocator results; the evidence tags and
+    dated protocols are under Last checked); platform (a shared cache may keep
     an answer for `s-maxage` and else `max-age`, sends its `Age`, and invalidates the target and the
     `Location` of a write that did not fail: RFC 9111 sections 4.2.1, 5.1 and 4.4; a recipient
     counts an answer's lifetime less its `Age`, section 4.2.3; for HTTP/1.1 an absolute-form target
@@ -10012,9 +9307,10 @@ rules something out.
     glibc's allocator. So what would have it read again is now an app found giving answers that
     old, with a count under its own load and allocator that shows the buffer saving what
     callgrind counts. A reading after that would take more placements than the 30 that did not
-    resolve that answer ([design Choice 72](#choice-placement-runs) says how many, and on what
-    assumption), and its plan puts to its reviewer first whether a pass can make the form
-    against the sentence that a placement run declared after a single-build miss does not
+    resolve that answer ([Pull requests, item 2](../CONTRIBUTING.md#pull-requests) gives the sizing
+    rule and [design Choice 72](#choice-placement-runs) its assumptions), and its plan puts to
+    its reviewer first whether a pass can make the form against the sentence that a placement
+    run declared after a single-build miss does not
     clear it.
 
     Last checked: 2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
@@ -10106,13 +9402,15 @@ rules something out.
     connections on two other CPUs, the order of the two turned about from each pair to the next,
     the app's cycles counted by `perf stat` over each turn and divided by the requests answered; 2026-11-21, a
     page made and kept with room at `df1856704` under glibc, and at `92a745a63`, `bfb957ebb`, `1f248f657`, `3278beb10`, `09170f7ec` and `eb20c55bb` under
-    glibc and under jemalloc, for pages of 5,208 to 7,979 bytes, under callgrind as above in
+    glibc and under jemalloc, for pages of 5,208 to 7,979 bytes, with the
+    [kept-with-room callgrind protocol](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9200-L9206) in
     `rust:1-trixie`, with the faults counted from `/proc/self/stat` over 5,000 requests and the
     calls to the allocator from callgrind's call counts; 2026-11-21, a page and a JSON body made
-    and kept with room at `b573520d1` against `04c209fca` under glibc and under jemalloc, as
-    above, the JSON in a build with the `json` and `compress` features; 2026-11-22, the same at
+    and kept with room at `b573520d1` against `04c209fca` under glibc and under jemalloc with
+    that kept-with-room protocol, the JSON in a build with the `json` and `compress` features; 2026-11-22, the same at
     `63ec8bd65` against `a0eeeacca`; 2026-11-22, the cycles of a page and a JSON body at `30ff52ca0`
-    against `e7e89add8` on the quiet host above, with Debian's libjemalloc2 5.3.0 preloaded; 2026-11-22,
+    against `e7e89add8` on the dedicated Xeon Platinum 8280 with jemalloc 5.3.0
+    ([host and protocol](https://github.com/corten-run/corten/blob/160e1bf8c8c1ba83b6c644f038cee5b195dc7b2a/docs/design.md#L9273-L9286)); 2026-11-22,
     the cycles of the same at `4e87017b9` against `a0eeeacca` on a second such host (Xeon
     Platinum 8358, Linux 6.12.117, rustc 1.100.0), once with each build started once and once,
     for a kept page and a page not `Public`, with every turn on a newly started build; 2026-11-21, the
@@ -10170,9 +9468,9 @@ rules something out.
     instructions, since a change to the data a request reads, its allocation, the kernel's work or
     its waiting can cost cycles on the same instructions; so does a workload not named before the
     run, and the affected-route, memory and waiting measurements are required as before. All of
-    this is said of a change Pull requests (item 2) has measured, the only kind the gate reads
-    since [design Choice 76](#choice-counted-or-measured): a counted change has no workload
-    held to +1% in cycles, and that Choice says what is given up by it. This
+    this is said of a change Pull requests (item 2) has measured: a counted pull request has
+    no workload held to +1% in cycles on its own, and
+    [design Choice 76](#choice-counted-or-measured) says what is given up by it. This
     answers
     [#1923 Control workloads with flat instructions miss the +1% cycle margin by up to 2.8% of user cycles, so the gate blocks changes it cannot attribute](https://github.com/corten-run/corten/issues/1923),
     whose pull requests missed by bounds of +1.13% to +1.67% on controls whose reported user
@@ -10364,179 +9662,49 @@ rules something out.
     and versions, but not the droplet size and region, which come from the account that made it and
     which a later calibration records with the rest.
 
-72. <a id="choice-placement-runs"></a>**A touched workload may be read across placements the run's
-    plan declares, each side compiled once and relinked with a never-called pad of a declared size
-    first in its code, and must be when a single build's distance from its threshold lands inside the placement
-    spread recorded for its setup or, with none recorded, the widest of the recorded spreads.** The
-    paired-cycle gate reads one build of each side
-    ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2), and builds of one commit whose code sits at
-    different places have differed in a touched request's cycles by more than its +1% margin:
-    [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)
-    removed about 500 user instructions a kept request and missed +1% on one build, while builds of
-    each side with a block of 40 to 40,000 bytes no request runs, ten placements a case on two
-    hosts, each one start, put it at 1.3% fewer cycles on a kept page at the mean (from 5.1% fewer
-    to 3.3% more by placement) and 0.9% and 0.3% fewer on two kept files (to 6.8% fewer and 3.8%
-    more), and main against main with those blocks ran from 4.5% fewer to 4.0% more
-    ([design Choice 70](#choice-kept-pages), tag `evidence/cheaper-ask-1925`); each of those was
-    one start, so they are differences observed, not what placement alone moves; the A/As below,
-    every turn a fresh start, give the spreads observed under that protocol, which still hold some
-    of a start's own variation. A change of a few
-    hundred instructions on a touched request passes or misses by where its code landed, and a floor
-    ([design Choice 71](#choice-layout-floor)) is not the answer there, for that Choice's reason: a
-    touched workload can cost cycles on flat instructions. So a run's plan may declare, before the
-    run, that a touched workload is read across placements, and the gate then reads it as Pull
-    requests says: each side compiled once; K placements of it from its captured final link run
-    again with one more object, a function of p bytes that nothing calls, placed first in `.text`
-    by `-Wl,--symbol-ordering-file`, so every other function moves by p in the default order with
-    its neighbours (in a build with no code aligned beyond 16 bytes; one with such code is taken
-    up below), the sizes listed in the plan and spread across the phases of a 64-byte line and
-    a 4 KiB page up to about 40,000 bytes, as #1955's blocks were; base with pad p_i against head
-    with pad p_i; R recorded pairs per placement after one that is not, every turn on a fresh
-    start; per placement the median of its per-pair changes in user plus kernel cycles per
-    request; across placements the median of the K medians and its distribution-free one-sided
-    95% upper bound, the j-th smallest with j the smallest rank whose binomial tail is at most 5%
-    (the 20th of 30); and, as what the run can resolve, an A/A of the change's base against itself
-    with the change comparison's build, probe and load inputs, as
-    [design Choice 71](#choice-layout-floor)'s same-run control is built: base with pad p_i
-    against base with pad q_i from a second list, read the same way and again with the two lists'
-    labels swapped. The bound's 95% is nominal: the order statistic's
-    coverage holds for independent placement medians with a common median under no change, and
-    the pads are a declared, phase-balanced set, not a random draw of the placements builds land
-    in, so the bound speaks for those placements. A bound under +1% with a resolved A/A meets the margin;
-    an A/A whose bound is at or above +1% in either reading is not resolved, which does not pass.
-    The two readings use the same pairs, so the second costs no turns: nothing makes the
-    placements of one list as fast as those of the other, and a list that ran faster would make
-    one reading's bound look resolved while raising the other's. The benefit side may use the
-    protocol when the plan declares it and its smallest worthwhile reduction before the run.
+72. <a id="choice-placement-runs"></a>**A measured pull request may read a touched workload
+    across declared placements, and must do so when the single-build bound's distance from
+    its threshold lands inside the applicable placement spread or the default band.** See
+    [Pull requests, item 2](../CONTRIBUTING.md#pull-requests) for the placement-run gate and
+    procedure. [Choice 76](#choice-counted-or-measured) decides which changes owe a measured
+    reading. The separate [Choice 78](#choice-own-http1) reading before `App::own_http1` becomes
+    the default is decided across placements alone.
 
-    Balanced-phase blocks. An eligible ordinary pilot can size no K when the workload's cost
-    follows where its code lands in a 64-byte line. Keep all four line phases rather than choose
-    fast pads or subtract a fitted correction. A block reads the change's cost with the four
-    sampled placements on each side weighted equally by phase, not its cost in one linked
-    binary. The change and the same-run A/A use the same pad pairs and order: each side visits
-    all four phases per block, and each block visits all four page-difference quarters. In pad-list
-    order, each four-block rotation covers all 16 ordered phase pairs and each 64-block cycle
-    uses all 256 aligned differences once. These are not guarantees about prefixes of the seeded
-    execution order. Average each side's four per-request costs for each repetition before taking the
-    ratio, then take the median of the R ratios. Block medians replace placement medians for
-    eligibility, sizing and the gate, in both directions of the A/A. The +1% margin, models,
-    counts, ranks and K limit are unchanged. Phase readings are shown separately and decide
-    nothing. An incomplete block gives its comparison no bound; the run keeps going in the
-    declared order and does not rerun or replace a placement. A block spread is not an estimate
-    of the spread of single placements and cannot replace one recorded here or alter the band.
+    Relink the same objects with never-called pads rather than shuffle function order or compile
+    each placement afresh: the draw we want to vary is where the linker puts the code, not its
+    neighbours or what the compiler emits. The run's own A/A tests whether it can resolve
+    the margin. Reading the same pairs in both directions prevents a fast pad list from lending
+    the comparison apparent resolution. A [layout floor](#choice-layout-floor) is not the answer:
+    the changed code can cost cycles on flat instructions. An outside-band single-build result
+    remains binding by policy, not because the observed spread proves it immune to placement.
+    The default band is evidence from other setups, not a bound on an unmeasured setup.
 
-    The declaration is for a particular workload, not an alternative offered after seeing
-    which reading passes. Before the new plan's first pilot turn, cite the earlier ordinary pilot
-    and its diagnostic and record its SHA-256 in `phaseFrom`. The kit replays the named record
-    at resolution, matching setup, workload and R and checking that the complete ordinary pilot
-    was eligible but sized no K through 254. Only then does `report.mjs --phase-diagnostic` give
-    a phase score: each placement's median is predicted by the mean of the *other* medians in
-    its ordered pair of 64-byte pad phases. To admit a balanced plan, each of the 16 cells must
-    have at least three placements, and phase prediction must remove at least half the squared
-    error of predicting each median by the mean of all the other medians ignoring phase. This
-    is a descriptive screen, not a test of significance or causality. Chance or a schedule effect
-    that follows phase can pass it. The fresh predeclared pilot measures whether blocks reduce
-    spread; only a balanced pilot or an eligible A/A under that protocol may size blocks.
-    The report distinguishes admission as recorded at resolution from admission re-verified by
-    replay with the ordinary pilot record. Reviewers check the cited maintainer approval,
-    publication before the first turn and the absence of a prior binding miss. A prior gated
-    reading or binding single-build miss stands; never turn a candidate to choose the reading.
+    Balanced-phase blocks are for workloads where an ordinary pilot cannot size a run and
+    line phase predicts cost. Equal phase weights avoid choosing fast pads or fitting away their
+    effect. The block reading is not a single-placement spread, and the descriptive screen
+    does not establish causation. Code aligned beyond 16 bytes also limits what the reading
+    represents: a relink can vary data's place in a line without varying every function's place
+    there. The bounds describe the declared placements, not every layout a linker can produce.
 
-    The maintainer approved the protocol on 2026-11-28 in
-    [#2337 A Brotli answer's cycles spread 4.6% across placements on two CPU models, so no change to that path can be read under the placement rule](https://github.com/corten-run/corten/issues/2337).
-    The [four saved pilots](https://github.com/corten-run/corten/tree/evidence/placement-balanced-phase-2337/placement-balanced-phase-evidence)
-    read base `9fb04bdfa` against itself, 100 placements of R = 8 each. Their
-    [original collection manifests](https://github.com/corten-run/corten/tree/evidence/placement-balanced-phase-2337-manifests/placement-balanced-phase-evidence/original-manifests)
-    match the manifest SHA-256s in the saved record and all 1,642 entries in its published subset.
-    Both pilots of the
-    gzip/Brotli request served Brotli, not the proposed gzip encoder. Their placement medians
-    had sample standard deviations of 4.61% and 4.64%, and they sized no K. The phase predictor
-    removed 90.94% and 85.27% of held-out squared error, versus -13.99% and -3.35% on the sibling
-    zstd and plain pilots (which used separately built binaries, so this is not a coding-only
-    control). Regrouping each Brotli pilot offline by rotation and placement index, never by
-    cost, gave 24 disjoint complete blocks and block SDs of 1.11% and 1.19%. At 50 blocks the
-    unchanged models estimated 329 and 6,127 failures in the first pilot and 977 and 1,940 in the
-    second (normal and smoothed, each out of 200,000). Four unmatched pairs per pilot are omitted
-    from the look-back alone. These blocks were not declared or run together: the look-back
-    sizes nothing, records no spread, and clears no refusal.
+    For catalog `page` and `json`, no tool reads the image across placements. A matched probe
+    can read the changed request path, but the native counts still matter: that probe may miss
+    costs specific to the image, and a count that cannot distinguish a change from its own
+    noise does not decide. See the
+    [catalog substitution decision](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9869-L9941) and
+    [catalog A/A observations](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9943-L9991).
 
-    The [first predeclared balanced-phase pilot](https://github.com/corten-run/corten/issues/2337#issuecomment-7252636698)
-    read `gzbr` on a Xeon Platinum 8168 at R = 8, with 3 s turns, base `9fb04bdfa` against
-    itself. [The posted reading](https://github.com/corten-run/corten/issues/2337#issuecomment-7259647953)
-    is saved under `evidence/placement-balanced-phase-2337-pilot`: run
-    `4e471be2-f639-4787-b6e0-5eac02299275`, plan SHA-256
-    `3dbaf79d6725b5111f08a5043b9739c76f8be000d4748997bb336076ec763472`, inputs list SHA-256
-    `60981131ca4fc7fa4b221ebaca4d01c3cc85d53cbe22adeef812993ec8e2cc57`.
-    All 100 blocks were complete and the pilot was eligible. Averaging each side's four phases
-    suppressed enough phase dependence to size this workload on this setup: the block-median
-    cycles-per-request SD was 0.75%, against 4.64% across placement medians in the qualifying
-    ordinary pilot. Both models were kept and sized K = 16 blocks (64 placement pairs), with
-    4,759 normal and 5,948 smoothed failures of 200,000 draws each. This is one A/A on one
-    workload, CPU model and R. K is a model estimate, not a promise that a gated run's own A/A
-    will resolve. No gated run under the balanced-phase protocol has been read. The pilot reads
-    neither the candidate's cost nor the cost of one shipped binary, records no single-placement
-    spread, and clears no earlier gated reading or binding single-build miss.
+    **Release exclusions.** The unpadded release binary has a placement of its own. Its cost
+    is not measured by this gate: the unpadded comparisons were diagnostics only. This Choice
+    adds no release-against-release gate. That comparison includes every change since the
+    previous release and cannot attribute cost to one pull request. The
+    [release policy](../RELEASING.md#readiness-checkpoints) is separate; a trend row is not a
+    pull-request placement verdict.
 
-    K = 5 to 254 means 20 to 1,016 placement pairs per comparison. At the archived Brotli pilots'
-    measured median of 77 seconds per placement pair, 100 blocks take about 8.6 host-hours, and
-    254 about 21.7 for a pilot, or 43.5 for a gated part and its A/A, estimated before links and
-    verification. Set a practical time budget before the pilot; if a sized run will not fit,
-    decline it rather than take a smaller K. The cap is unchanged.
-
-    Which changes it reads. This Choice was written when every change around the handler was
-    asked for cycles a request. Pull requests (item 2) now asks them only of a change it has
-    measured: one of a kind a count cannot judge, one whose count is over its budget, or one
-    whose reason is a win in cycles, time or requests a second
-    ([design Choice 76](#choice-counted-or-measured)). A counted change has no cycles reading,
-    on one build or across placements, and nothing here is asked of it. What this Choice says
-    of a touched workload, it says of a measured change's, with no word of the reading changed.
-
-    When it is required. A placement run costs hours where a single build costs minutes, so it is
-    asked only where one build cannot decide. A placement of 8 recorded pairs took 62 s of turns
-    on the third run's API host and 101 s in the fourth, whose workload waits 2 s at each start. At
-    those rates a setup with no eligible A/A reads a pilot of 100 placements in about 1.7 to 2.8
-    hours, and then a change and its A/A in about 2.4 to 3.9 hours at the 69 placements the fourth
-    run's medians size, or 3.5 to 5.6 at the 100 it ran: about 4.1 to 8.4 hours of turns for one
-    workload, estimated, with builds and setup beside, where a single-build comparison of 100
-    pairs took about 12 minutes ([design Choice 71](#choice-layout-floor)'s runs). The first two
-    runs' 30 placements (164 minutes for the second's four comparisons) are not a size to assume
-    (How many placements, below). A placement run's A/A records the workload's
-    placement spread here, its lowest and highest placement median, only if its plan declares
-    before the run that it records one (asked of plans declared once this sentence is on `main`:
-    the three spreads below were recorded before it, the third run's plan declared that it
-    recorded none and the fourth's that it measured the apparatus). One test decides:
-    a single-build bound's distance from its threshold (the bound less +1% for the margin, the
-    bound plus the smallest worthwhile reduction for a CPU-cost win) is inside the spread when it is
-    at or above its lowest and at or below its highest. Inside does not decide the workload, a pass
-    as much as a miss and a win no more than a loss, since the build's own placement could account
-    for the whole distance either way; the pull request reads that workload across placements,
-    under a plan written before that run. Outside, the single-build bound is the reading, and a
-    placement run declared after it does not clear its miss. With no recorded spread for the
-    run's setup, the same test is made against the default band (below).
-    Item 2's other requirements, user L1 instruction-cache misses when a change adds or moves code
-    among them, apply to a run read across placements as to any other. So a change whose
-    single-build reading this rule leaves decided keeps the cheaper run. That is a rule, not a
-    proof: the spread is the lowest and highest of 30 noisy placement medians on one host and one
-    commit, and pads may understate what real changes do (Stands on, bet), so a bound outside it
-    is binding by policy, not shown immune to placement. A recorded spread is read to its two
-    printed decimals, either end inside, and applies only to a run that matches the setup it was
-    measured on in each of: the probe program and its features; the workload's request and the
-    configuration it is sent to; the allocator, its settings and any other library preloaded
-    beside it; the turn protocol (every turn on a
-    freshly started build, the server, load and `perf` each pinned apart, `wrk -t2 -c64` and 3 s
-    turns); and the CPU model. A run that differs in any, such as `plain` or `kept` on a c-8 with
-    a Xeon Platinum 8168 or 8280, which [design Choice 71](#choice-layout-floor) records c-8s
-    have also had, has no
-    recorded spread, so its single-build bound is tested against the default band, until a
-    placement run on its setup
-    records one. These are what decide which code a request runs, what else runs with it and what a
-    placement costs on the CPU's caches and predictors; the kernel and toolchain are not among
-    them, as a policy choice (Stands on, bet). Only a complete, resolved A/A (both readings, below) records a
-    spread or replaces one, by a pull request that changes this Choice, and a run reads the spread
-    recorded here on `main` when its plan is declared, so a wider spread recorded after a miss
-    does not reopen it. The first run's spreads are recorded although its A/A was on main, not the
-    change's base (an exception, stated below). Recorded spreads: `plain` -2.42% to +2.92% and
-    `kept` -2.98% to +3.33% (the first run's A/As below: main `a02c81e86`, 2026-11-23, tag
+    **Recorded spreads.** The default band is -2.98% to +3.33% (both ends from `kept`).
+    The first run's historical A/A was on main, not the change's base; its spreads remain
+    recorded for these setups:
+    `plain` -2.42% to +2.92% and
+    `kept` -2.98% to +3.33% (the first run's A/As: main `a02c81e86`, 2026-11-23, tag
     `evidence/ee7b0b41`), for the probe program in that tag (the one
     [#1829 Run a kept page's handler once for requests that miss its copy together](https://github.com/corten-run/corten/pull/1829)
     was measured with, features `json` and `compress`); `plain` a `GET /private` to its `plain`
@@ -10545,7 +9713,7 @@ rules something out.
     `MALLOC_CONF=background_thread:true,tcache_max:65536`; every turn on a freshly started build,
     the server on one CPU, the load on two others and the driver and `perf` on a fourth,
     `wrk -t2 -c64` and 3 s turns; and a Xeon Platinum 8358. The second run recorded one more
-    (below: main `14126d2a8`, 2026-11-23, tag `evidence/0c0c599c`): `young` -2.26% to +2.22%,
+    (main `14126d2a8`, 2026-11-23, tag `evidence/0c0c599c`): `young` -2.26% to +2.22%,
     for that tag's probe program (the first run's with a route for a PNG of 8,000 bytes kept for
     four hours, features `json` and `compress`); a `GET /picture.png` with
     `Accept-Encoding: identity` and `Accept: */*` to the probe's configuration named `old`
@@ -10556,1078 +9724,60 @@ rules something out.
     8280. Its A/A on that request with the answer 10,005 seconds old did not resolve, so it
     records none.
 
-    The default band. One build whose distance from its threshold is inside the range placement
-    alone has been seen to move a reading says where the code landed, not what the change costs,
-    whether or not its own setup has been read. So where no recorded spread applies, the one
-    test above is made against the widest of them, the default band: from the lowest low end to
-    the highest high end of the spreads recorded above, each end
-    as printed and the two not always one spread's: -2.98% to +3.33% today, both `kept`'s. It
-    reads no other A/A reported here, and so less than this Choice has seen: the third run's
-    three A/As resolved and ran from -1.96% to +2.10%, -3.64% to +3.04% and -5.47% to +4.15%
-    (recomputed from the counts under the tag `evidence/stage-header-checks-2002`), and its plan
-    recorded no spread. It is
-    read as a spread is, either end inside, from this Choice on `main` when the plan is
-    declared: a pull request that records or replaces a spread restates the band here and in
-    Pull requests, a band that moves after a reading does not reopen it, and a plan declared
-    before `main` gave a band is read without one, so nobody is held to a rule `main` did not
-    show them and no reading changes what it decided. The band is the same whatever reads the
-    workload, the catalog count (`bench/fullstack/count-pairs.mjs`) or a probe, so nothing is gained against it by
-    choosing one (but for the catalog's two targets, below). The test gives what it gives with a
-    spread of the setup's own. A negative
-    control keeps [design Choice 71](#choice-layout-floor)'s rule. Each threshold a plan
-    declared for a workload, its margin and a reduction, is tested on its own distance: one
-    outside stays as one build read it, whatever a placement run then reads, and one inside is
-    not decided and is read
-    across placements with the dead ends that reading already has: an A/A that does not resolve
-    does not pass, a side or a pull request the plan's fifth point leaves with no reading across
-    placements does not pass (Code aligned beyond 16 bytes, below), and a workload no K the pads
-    allow can size is not read across placements,
-    so its reading inside the band does not pass (How many placements, below). For the margin
-    the band holds every bound from -1.98% to +4.33%, so a workload the change leaves about as
-    fast as it was is read across placements on any setup, as it already was where a spread
-    applies; one build decides it only when it reads clearly faster or slower. That reading
-    needs what Pull requests' plan lists: each side's final link captured and run again with
-    pads, the unpadded link's map recorded, each placement checked, K sized from a pilot or an eligible A/A, and the change and
-    its A/A under the turn protocol. The rule does not wait on a kit for it: each run below
-    adapted the kit before it, under its evidence tag; on 2026-11-24 no script under `bench/`
-    did any of it (`df9242b56`); `bench/placement` now does, for a probe a plan file names, and
-    the first run read from it is the trend's of 2026-11-26, which gates no change
-    ([design Choice 76](#choice-counted-or-measured)); and no run has read the image
-    `count.mjs` starts across placements, which that kit does not read either, so a catalog
-    target the band leaves not
-    decided has that to build, unless its plan names a probe workload for it that is read
-    across placements (The catalog's `page` and `json`, below). The
-    band is a default by policy, not a bound on what placement moves on a setup nobody has read
-    (Stands on, bet).
+    The [original source-pad measurements](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9633-L9647)
+    and [first four run records](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L10054-L10290)
+    retain the build identities, response checks, per-workload results, diagnostics and
+    timings. See also the
+    [aligned-code experiments](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L10291-L10616),
+    [sizing experiments and model counts](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L10014-L10052),
+    [balanced-phase pilots and their limitations](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9706-L9745),
+    and [rejected alternatives](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L10618-L10734).
+    The [full historical entry](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9628-L11071)
+    includes the original premises and evidence limits.
 
-    The catalog's `page` and `json`. When this case was decided, Pull requests (item 2.1) had a
-    change that the catalog's item page or item JSON exercises counted with
-    `bench/fullstack/count.mjs`, targets `page` and `json`: one build of each side, in the image
-    that script starts, with no A/A of the count's own and a bound outside the band binding by
-    itself. It is now counted with `bench/fullstack/count-pairs.mjs`, which runs that script on
-    one build of each side beside an A/A of its own, and binds only where that A/A resolves (The
-    count's own A/A, below). Under the default band
-    a count whose bound's distance from its threshold is inside the band is not decided, does
-    not pass and is to be read across placements, and nothing reads that image across
-    placements: `bench/placement` reads a probe Cargo builds, and nothing else in the tree
-    gives a linker the ordering file a placement is made with. A change that touches every
-    request is exercised by both targets. As the rule stood it could meet the margin on them
-    only with a bound under -1.98% on one build of each side, which a change that leaves a
-    request as fast as it was does not reach by what it costs, and nothing else it could run
-    would decide them. The
-    maintainer decided the case on 2026-11-25 (UTC) for the four pull requests then open that
-    touch every request, none merged when this was written
-    ([#2029 Keep one deadline timer for a connection's requests](https://github.com/corten-run/corten/pull/2029),
-    [#2037 Answer 400 to a request HTTP/1.1 does not allow: no Host, two Host lines, a Host that is no host](https://github.com/corten-run/corten/pull/2037),
-    [#2066 Poll a connection's wait for shutdown only when the wait was woken, not at every wake of its task](https://github.com/corten-run/corten/pull/2066)
-    and
-    [#2067 Give an answer that brings none of its scope's header lines all of them in one pass](https://github.com/corten-run/corten/pull/2067);
-    the decision is
-    [a comment on the third](https://github.com/corten-run/corten/pull/2066#issuecomment-7173404420),
-    posted in the same words on the other three), and Pull requests states it as the rule for a
-    plan declared once it is on `main`. The probe decides: the workloads a plan reads across
-    placements on a probe are the reading this Choice takes for a change's cost on a touched
-    workload, each side at K placements with an A/A that says what the run resolves. A count on
-    one build of each side inside the band says where the image's
-    code landed, not what the change costs (The default band, above), and it had no reading
-    across placements to go to. Which plans the case covers, what is still counted and when it
-    is declared, what binds, what a count inside the band is reported as and where a failed
-    count goes are in
-    [Pull requests](../CONTRIBUTING.md#pull-requests) (item 2, with the default band) and are
-    not said again here; these are the reasons. The plan names, for each target the change
-    exercises, the probe workload that runs the changed code that target's request runs, with a
-    reason the review accepts, as a negative control's is. The decision's "on the path the
-    change touches" would by itself be met by a workload that reaches the changed code on
-    another branch than the target's request takes, or runs it once where the request runs it
-    many times, and such a workload says little of what the change costs the target. A workload
-    on that path may be read across placements for the case whatever a single build of it read.
-    The rule leaves a placement run only the thresholds one build read inside, so a change
-    whose probe workloads one build each read outside its spread or the band would have no
-    reading across placements, and its counts inside the band could not pass though nothing
-    about them differs. What that build read still binds, so the reading made for the case
-    decides nothing for the workload (read the other way, it is one of this Choice's
-    Revisit-when conditions). The maintainer decided both, the match and the reading made
-    whatever one build read, on the first review of
-    [#2109 Let a probe read across placements decide a change's cycles, and count the catalog's page and JSON once under such a plan](https://github.com/corten-run/corten/pull/2109),
-    whose description records the answers
-    ([a comment on it](https://github.com/corten-run/corten/pull/2109#issuecomment-7177590888)
-    of 2026-11-25 (UTC), recorded by that pull request's coordinator, who put each question to
-    the maintainer and decided none, gives both as the maintainer's choices in the words
-    chosen, and three further points as ones the maintainer stated no preference on, the
-    stricter reading standing).
-    Three sentences of item 2 beside them are that pull
-    request's reading and not the maintainer's wording. A workload named for a target brings it
-    under the case only if its A/A resolves and its bound is under +1%, because that reading is
-    what stands in for the image; the pull request's second review finds the condition implied
-    by item 2's rule for any reading across placements. A target with no named workload waits
-    for a plan of the pull request that names one. And a workload named for a target is not
-    replaced after it is read, since a pull request that named workloads until one met the
-    margin would gain by choosing what reads a workload, which the rule that a declaration is
-    never added or changed after a run to clear its result already bars. The count is kept for
-    what a probe is not: it
-    is the only reading of the change in the catalog's own image, and outside the band it binds
-    for the margin as it did, whatever the probe read, where the count's own A/A resolves (The
-    count's own A/A, below). It is declared before the plan's first
-    turn and before it is taken, so it is not chosen by its result, and a count an earlier plan
-    of the pull request took is a later plan's too, since a second count could not clear the
-    first and could leave the pull request two binding readings of one target that disagree.
-    A count is not taken again for its result, since one taken until it lands outside the band
-    would be chosen by its result, as a placement run again for its result would be.
-
-    The count's own A/A. The count of
-    [#2066 Poll a connection's wait for shutdown only when the wait was woken, not at every wake of its task](https://github.com/corten-run/corten/pull/2066)
-    read `json` above the band, bound +7.28%; the same count with the base's image on both
-    sides, on the same host, kit and arrangement, read `json`'s bound at +9.85%, outside the
-    band, and `page`'s at +1.34% and +2.74% with its labels swapped
-    ([a comment on it](https://github.com/corten-run/corten/pull/2066#issuecomment-7193964698),
-    under a rule [posted before it started](https://github.com/corten-run/corten/pull/2066#issuecomment-7187315828)).
-    A reading that misses with nothing changed can hold a pull request for nothing, and one that
-    can do that can clear one for nothing too. So the count carries an A/A of its own in every
-    run (`bench/fullstack/count-pairs.mjs`): the base's image against itself under the two side
-    names the change uses, pair for pair beside the change's pairs, read as recorded and with its
-    labels swapped, as a placement run's A/A is. It resolves when both of its bounds, less +1%,
-    are inside the default band, the test a change's count is read by; until then the count
-    neither holds nor clears. An A/A that is complete, with both bounds, and does not resolve
-    leaves the change "not decided", outside the band or in, read as one inside the band is.
-    That changes what passes: before it, a count above the band held its pull request; now a miss
-    whose run's A/A does not resolve no longer holds by itself, and is reported as not decided,
-    since that run did not show it could tell a change from nothing. An A/A with no bound (an
-    invocation that failed, pair 0's included, too few pairs) is a failed count, as a change with no bound is: it
-    returns to the maintainer and does not pass until the maintainer decides, since a run that
-    did not take its own A/A has not shown what it can read. A plan declared before this rule
-    was on `main` is read by the rule as it then stood. That
-    asks no more of the A/A than to read nothing for nothing where the change is read, so an A/A
-    that resolves near an end of the band leaves a change just past that end decided by a
-    margin its own noise could reach (Stands on, bet). It doubles a run's time, 808 invocations
-    for both targets where the change's are 404. What spreads the count's pairs on that host is
-    not known. One image's 200 recorded A/A values of a target ran up to 1.78 (`json`) and 1.68
-    (`page`) times their least, with user instructions a request within 0.8% as the kit's
-    reports posted them (kernel work is not ruled out), and nothing in the count or its kit
-    differs by a side's name. Swapping each recorded A/A pair's labels at random (100,000 seeded
-    draws) and reading each draw by this rule, 49% of `json`'s draws and 20% of `page`'s do not
-    resolve: that host did not reliably resolve the band (the method, the other statistics and
-    what one run would locate are in [bench/fullstack](../bench/fullstack/README.md#the-catalog-count-and-its-aa);
-    [#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)
-    asks for the cause).
-
-    The limit of that case: the catalog's image is never read across placements. A cost that
-    only that image shows, or that it shows more of than the workload named for the target
-    does, and that leaves the count's distance inside the band (for the margin, a bound up to
-    +4.33% today), is seen by no reading, and the change passes with it (Stands on, bet). A cost
-    whose miss is not decided because its run's own A/A did not resolve goes undetected too: the
-    count reads it as one inside the band, however far above the band its bound is, and the
-    change passes with it. The
-    case is no wider than its words: the two targets alone; the default band, no spread being
-    recorded for that image; and a target for which the plan names a probe workload read across
-    placements. A change to code that only the catalog's image runs has no such workload until
-    a probe has a request that runs it, and the reading across placements its targets would go
-    to is still to build. A plan declared before the case was on `main` is read by the rule as it
-    then stood; the four pull requests' plans go by the decision as it was posted.
-
-    How many placements. A plan declares each workload's K before the run, for at most a 5% chance
-    that an A/A of a commit against itself fails one of its two readings, sized from an eligible
-    A/A on the run's setup (each item a recorded spread must match, above), workload and R, the
-    last because R sets what a placement median is. An A/A is eligible when every placement its
-    plan declared was read with all R pairs; its placements ran in an order drawn from a seed its
-    plan declared and saved with its results, so that run order is time; and the diagnostics the
-    kit's `report.mjs` (tag `evidence/placement-sizing-1999`) prints for it do not reject what the
-    models below take: medians independent and alike over time (neither lag-1 autocorrelation nor
-    Spearman's correlation with run order at p < 0.05, each by permutation) and centred on zero
-    (zero inside the two-sided order-statistic interval of its K medians from the (K + 1 - j)-th
-    to the j-th smallest, j the gate's upper rank: the 42nd to the 59th of 100). Whether it
-    resolved +1% does not matter to sizing. The kit's `size.mjs` gives the chance at any K under
-    the normal model (normal medians with a common median of zero at the A/A's standard deviation)
-    and under a smoothed resample of the A/A's own medians, each reading centred on its median.
-    If Shapiro-Wilk or Anderson-Darling rejects normality at 5%, only the smoothed resample is
-    kept; otherwise both are. The K the plan declares is then checked at that K itself: under each
-    model kept, for each workload it covers, the chance is at most 5%, read in the kit's `kit/`
-    with `sizePilot(readPilot(dir), { K: [K], draws: 200000, seed: 1983 })` from `size.mjs`, as
-    each kept model's count of failing draws in `rows` (`Math.round(rate * draws)`) against 5%,
-    at most 10,000. The one-decimal rates it prints and its "K for at most 5%"
-    line illustrate and do not decide, and the rate is a model estimate, not a calibration shown
-    on a run. Neither a model's smallest
-    such K rounded up nor the largest of several workloads' smallest will do, since the bound is an
-    order statistic whose rank moves in steps, so a larger K can fail more often than a smaller
-    one: from the fourth run's medians below, as a model calculation with `size.mjs` (200,000
-    seeded draws each, not a run), the normal model fails in 9,037 of 200,000 draws (4.5185%) at 91
-    (the 54th of 91) and 10,823 (5.4115%) at 92 (the 55th), and the smoothed resample in 9,996
-    (4.998%) at 69 and 12,134 (6.067%) at 70. A plan may instead
-    declare a separate K for each workload. The K must also admit the two lists of pads the
-    protocol asks for, 2K distinct multiples of 16 up to about 40,000 bytes whose q_i - p_i mod
-    4096 take K distinct values: no K over 256 does, since 16-byte steps take 256 values mod 4096,
-    and the kit's `pads.mjs` builds lists for K up to 254. A plan never takes a smaller K than the
-    models ask: if no K the pads allow meets the target, it declares none, the workload is not read
-    across placements on that setup at that R (a single-build reading the spread test leaves
-    inside then does not pass), and only a new eligible A/A at another R or on another setup can
-    size an ordinary run. An eligible ordinary pilot's sizing refusal may support a new
-    balanced-phase plan under the conditions above, but does not size it.
-
-    Where no eligible A/A has been read on the setup, workload and R, none at all or none that
-    meets every condition above, the plan first reads a pilot: an A/A as this Choice reads one,
-    under a plan of its own declared before it, with the gated run's setup, workload and R, its
-    run order seeded and saved, and a K its plan chooses without sizing: 100, as the fourth run
-    took, unless the plan says why another of at least 30 that the pads allow serves. It is read
-    only for the spread of its placement medians and never with a change's comparison, and its
-    turns and placements are no part of the run it sizes; it decides nothing about a change, and
-    the gated run reads its own A/A as before. A pilot that does not resolve +1% still sizes K if
-    it is eligible, since it is not the gate's A/A. One that is not eligible sizes nothing, and
-    the plan may read another under a new plan, at a larger K or with what made it ineligible
-    changed; one whose models ask for more placements than the pads allow sizes none either, as
-    above. Until a pilot sizes K, the workload is not read across placements on that setup at
-    that R. A K sized this way is a model's estimate, not a promise: the run's own A/A decides
-    what the run resolves, and one that does not resolve does not pass. K = 30, the first two
-    runs' size, is not to be used by default: on the normal model it fails more than
-    5% at four of the five spreads worked out so far, in 18.1% and 20.8% of draws at the first
-    run's 1.44% and 1.48%, 55.5% at `old`'s 1.97% in the second run and 60.64% at the fourth run's
-    2.05%, and 4.6% only at `young`'s 1.17%, so a setup that spreads as `young` did may size 30
-    when an eligible A/A and every model kept agree. The fourth run's A/A, for example, gives an
-    estimated 69 placements for at most 5% by the smoothed resample, normality rejected, where
-    the normal model says 91; the run itself took the 100 its plan declared. That is a size for
-    `old` on that setup at that spread and R, not one for another setup or workload.
-
-    What ships is one placement. A release binary is one draw of where the linker put the code, and
-    the next change to anything before a function moves it again, so the placement a change lands in
-    is not the change's to choose or keep; a gate that charged the change for that draw would be
-    measuring the draw. Read across placements, the gate measures the change, and what the binary
-    that ships pays for its placement stays a cost no check here measures:
-    [design Choice 71](#choice-layout-floor) says so for its controls, and this Choice does not add
-    a release-against-release check, which would need its own A/A across placements of two releases
-    and is a separate question. Base and head with one pad are not one layout: they hold different
-    code, so the same pad is the same offset applied to each side's own default layout, which is
-    what a pull request's two builds are, and the A/A's two lists of sizes give its two sides
-    placement differences of the same kind. The first two runs each also read an unpadded build (main's,
-    then the change's base's) against eight of its padded ones, the same eight sizes both times, a
-    diagnostic of where the build that ships sits among them; the fourth run, below, read four
-    unpadded builds that way.
-
-    The kit for the first run, with its `margin.md`, scripts, sources and results, is tag
-    `evidence/ee7b0b41`. Before any turn its `build.sh` stops unless each side's captured link run
-    again without a pad is byte-identical to cargo's binary, every placement has the same set of
-    function names as that binary (names once ThinLTO's suffixes are stripped) and the pad, the
-    pad at the start of `.text`, and every function whose name occurs once in both binaries moved,
-    each pair of neighbours of those at distinct addresses still next to each other in order, one pad relinked twice is one
-    binary and every binary has a SHA-256 of its own; its `verify.sh` then compares every
-    placement's answers to `GET /private` and the kept `GET /page` with its unpadded binary's.
-    That comparison is weaker than Pull requests now asks, as
-    [design Choice 71](#choice-layout-floor)'s receipt's was: it removed carriage returns, dropped
-    every line beginning `Date:` in any case, and applied the kit's `mask.sed` to the whole
-    `curl -i` output, body included, which turns a line that is exactly an `age:` of digits or a
-    weak `etag:` into fixed text; so it accepted any `Age`, and the answers it saved are the
-    normalized ones. It is accepted for this receipt alone: each placement relinks the same objects
-    with one function nothing calls, so no path that writes an answer changed; each of the 1,026
-    saved answers has a body of 6,125 bytes against a `content-length` of 6,124, ending in
-    `</html>` and one line feed the line-based pipeline adds, though the raw answers were not saved
-    to show no line was dropped; none carried an `ETag`; and every one of the 1,360 starts in the three `kept` comparisons logged
-    the page kept by its warm-up at an `Age` of 0. A later plan masks no part of the body, masks
-    only header values it names, and checks a value the workload depends on, such as `Age`,
-    separately ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2).
-
-    The tag keeps the run's results but not `build.sh`'s output, so the measured claims here are
-    what those results hold. On a c-8 (Intel Xeon Platinum 8358, Debian 13, Linux 6.12.117,
-    2026-11-23), K = 30 and R = 8: the 120 placements' layouts have every function `layout.mjs` compares (a function symbol with
-    one name in both binaries once ThinLTO's suffixes are stripped) moved by exactly its pad
-    (408,360 of 408,360), every such pair of neighbours kept (400,080 of 400,080), the pad first
-    in `.text` and the sections after it (`.data`, `.got`, `.bss` and the rest) moved by the pad
-    as well; the 123 binaries have 123 distinct SHA-256s; all 120 placements answered as their
-    unpadded binary, as that comparison read; and every one of the 1,772 turns had its counters at
-    100% and no `wrk` error. The local container dry run before it, at `a02c81e86` with rustc
-    1.100.0 and LLD 23.1.5 and no counters, relinked and checked 20 placements in 24 seconds and
-    verified them in 18, as the tag's `margin.md` records; its other output is not in the tag.
-    Main against main on `plain`: median of placement medians +0.23%,
-    bound +0.92%, placement medians from -2.42% to +2.92%, t bound +0.61%, their standard deviation
-    1.48% against 1.34% that a median of 8 pairs would have by the normal formula from the
-    pairs' own spread (3.03%) alone; on `kept`: -0.49%, bound +0.02%, -2.98% to +3.33%, t bound +0.05%, 1.44% against 1.26%
-    (2.85%). Both resolve +1%, and still do read with the lists' labels swapped, as the rule now
-    asks: bounds of +0.38% on `plain` and +0.90% on `kept` (recomputed from the tag's CSVs; as recorded, 18 and
-    11 of 30 placement medians above zero, 12 and 19 with the labels swapped, two-sided sign tests
-    p = 0.362 and 0.200).
-    [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)
-    on `kept`: -0.07%, bound +0.28%, placement medians from
-    -3.06% to +3.49%, user instructions -1.52% (placement medians -1.53% to -1.52%), a bound under +1% read across
-    placements, where its single-build run missed. That is a historical reading, not a pass under
-    the rule as it now stands: the run's A/A was not on the change's base, it did not count user
-    instruction-cache misses, and its plan gated no pull request. Main's unpadded build against eight padded ones
-    on `kept`: the padded ones cost a median 2.14% fewer cycles (-3.19% to +0.19%; 7 of 8 fewer,
-    two-sided sign test p = 0.070), which eight placements do not resolve either way; it was near
-    the Revisit-when then written on the unpadded build, so a later run reads more of them, as the
-    second did. The three
-    comparisons' turns took 99 minutes and the diagnostic's about 9 more.
-    Two limits of this run against the rule as now written: its A/As were main `a02c81e86` against
-    itself, not the change's base `bd6b7741f`, so they calibrate the protocol on another commit
-    than the one the change comparison built; and it counted no user L1 instruction-cache misses,
-    which item 2 asks for when a change adds or moves code, as that pull request's does.
-
-    The second run
-    ([#1983 An older kept answer's Age written to a buffer missed the cycle margins on single builds; read it across placements](https://github.com/corten-run/corten/issues/1983),
-    whose change [design Choice 70](#choice-kept-pages) records; plan tag `evidence/ca2af2ab`,
-    results tag `evidence/0c0c599c`) is the first under the rule as written: its A/As are the
-    change's base `14126d2a8` against itself, it counted user instruction-cache misses, it
-    compared answers as received (the status, every header line but `Date` and the body's 8,000
-    bytes, the `Age`'s value alone set aside and checked against a range for every start), and
-    its plan gated a change. On a c-8 (Intel Xeon Platinum 8280, Debian 13, Linux 6.12.117,
-    2026-11-23), K = 30 and R = 8, four comparisons interleaved by placement: the 90 placements'
-    layouts have every function moved by exactly its pad (307,800 of 307,800) and every pair of
-    neighbours kept (301,590 of 301,590), the 92 binaries have 92 distinct SHA-256s, all 90
-    placements answered as their unpadded binary, and each of the 2,304 starts had its counters
-    at 100%, no `wrk` error and an `Age` in its range before and after its turn. Base against
-    base on `young`, a kept PNG 0 to 3 seconds old: median of placement medians +0.46%, bound
-    +0.85%, placement medians from -2.26% to +2.22%, t bound +0.78%, their standard deviation
-    1.17% against 1.86% that a median of 8 pairs would have by the normal formula from the
-    pairs' own spread (4.19%) alone; with the labels swapped a bound of +0.14%, so it resolves +1% (19 of 30 placement
-    medians above zero, two-sided sign test p = 0.200). On `old`, the same answer 10,005 seconds
-    old: -0.44%, bound +0.79%, -3.63% to +4.38%, t bound +0.75%, 1.97% against 1.80% (4.06%);
-    with the labels swapped a bound of +1.03%, so it does not resolve +1%, the first A/A at
-    K = 30 the second reading turns away (14 of 30 above zero, p = 0.856). The pairs' own spread
-    is 4.1% to 4.2% here where the first run's was 2.9% to 3.0%, on another request and another
-    CPU model, and the pairs' spread does not say how far a workload's placement medians
-    spread: the four A/As read so far have medians spreading 1.44% (`kept`) and 1.48% (`plain`)
-    with the narrower pairs, 1.17% (`young`) and 1.97% (`old`) with the wider. The figure given
-    beside each above is the normal formula's, which overstates what these pairs give a median
-    of 8: `young`'s medians spread 1.17% where it gives 1.86%, and the pairs are long-tailed
-    (about their placement's median, 1.4826 times the median absolute deviation is 2.6% to 2.9%
-    in this run's A/As where the standard deviation is 3.9% to 4.0%, single pairs out to 21%).
-    `old`'s medians spread 1.68 times as far as `young`'s, a ratio that 1.6% of 200,000
-    permutations of the 60 medians, each centred on its own A/A's, reach either way, in a
-    comparison chosen after the readings. Why one workload's medians spread further than
-    another's was not separated: the placements its two lists of pads give, which an A/A is
-    there to show, the answer's path, the clock's step and the 2 s wait after it, or chance.
-    What a spread of placement medians costs a run, on a model no run had tested by then (the
-    fourth run, below, tested it on `old`, whose medians rejected normality): of 200,000
-    seeded draws of K normal medians with a common median of zero, an A/A fails one of its two
-    readings (at K = 30 the 20th smallest at or over +1%, or the 11th at or under -1%) in 55.5%
-    at `old`'s 1.97%, in 4.6% at `young`'s 1.17% and in 18.1% and 20.8% at the first run's 1.44%
-    and 1.48%; at 1.97%, 60 placements fail in 15.4% and 100 in 2.0%, and each figure is for a
-    standard deviation taken from 30 medians and a median of exactly zero. So K = 30 is the
-    first run's size and not one to assume. More placements generally narrow the bound
-    wherever the spread comes from, though not at every step of K (the bound is an order
-    statistic), where more pairs narrow only the part the pairs give; and a setup has no
-    figure for its medians' spread before an A/A has been read on it and on its workload. The
-    scripts for both calculations, `resolve-sim.mjs` and `spread.mjs`, are under the tag
-    `evidence/c448780e` with what they print. The change on `young`: +0.03%, bound
-    +0.65%, which meets +1%; on `old`: +0.40%, bound +1.10%, not resolved, which does not pass. The base's unpadded build against
-    eight padded ones on `old`: the padded ones cost a median 1.30% fewer cycles (-1.88% to
-    -0.13%; 8 of 8 fewer, two-sided sign test p = 0.008) and missed the instruction cache 2.11%
-    more. With the first run's 7 of 8 that is 15 of 16 padded builds under their unpadded one,
-    the same eight pad sizes both times, on two mains, two requests and two CPU models. Each
-    diagnostic's eight signs share one unpadded binary and its own placement, so they are not
-    sixteen independent signs and the sign tests given for them, which take them as
-    independent, overstate: were the unpadded build one of nine alike, it would be the dearest
-    one time in nine, as in this run, and the dearest or second dearest two in nine, as in the
-    first. It met the Revisit-when on the unpadded build as it was first written;
-    [#1996 Padded placements cost fewer cycles than the unpadded build in 15 of 16 read so far, so a pad may move cost as well as spread it](https://github.com/corten-run/corten/issues/1996)
-    asks what the pad itself changes, which the fourth run, below, read in part without settling.
-    The Choice stands through it on this: the gate reads a
-    change as the difference of two builds with one pad, so what a pad takes from both alike
-    leaves that reading where it was. That it is alike on a base and its head was not measured
-    by these two runs, since both diagnostics read one side alone, and is among the bets below;
-    the fourth run read both sides, without showing that a pad takes the same from each. The four
-    comparisons' turns took 164 minutes and the diagnostic's 13 more. Two limits of this run: the
-    clock library every server was started with, which a run preloads too if it is to match the
-    spread recorded from it; and the logins for a line of status while it ran, about once a
-    minute for its first 70 minutes and every five after.
-
-    A third run,
-    [#2002 Compare the header lines most requests carry before searching or parsing them](https://github.com/corten-run/corten/pull/2002)'s
-    on 2026-11-23 and 24 (base `6f1bbf055`, head `66fa66c49`; three c-8s, a Xeon Platinum 8280
-    each, one workload a host; a probe with a page and a mounted API, which is not the first
-    two runs' program; jemalloc with `background_thread:true,tcache_max:524288`), was the first
-    at K = 60, with R = 8, and the first to read a declared reduction. Its three A/As resolved:
-    bounds +0.28% and +0.24% on a 6 KB page with no header of its own, +0.27% and +0.23% on
-    that page with a browser's headers, and +0.57% and +0.11% on a mounted API's `GET`, their
-    placement medians' standard deviations 0.96%, 1.07% and 2.02%. The change read -0.97%
-    (bound -0.73%), -1.66% (-1.36%) and -4.16% (-3.94%), and the 1% reduction its plan declared
-    for the third alone was established, that A/A's lower bounds -0.11% and -0.56%. All 360
-    placements ran, each function moved by exactly its pad, and no start had a counter under
-    100%. It read no unpadded build, so it adds nothing to what
-    [#1996 Padded placements cost fewer cycles than the unpadded build in 15 of 16 read so far, so a pad may move cost as well as spread it](https://github.com/corten-run/corten/issues/1996)
-    asks. The API host's A/A spread about as `old`'s 30 medians did and resolved at 60: one
-    run, which does not test the model above. The kit, the plan and the results are under the
-    tag `evidence/stage-header-checks-2002`.
-
-    A fourth run measured the apparatus and gated no change, for
-    [#1999 A placement run's A/A at K = 30 failed to resolve on one workload, and nothing tells a plan what K its setup needs before it runs](https://github.com/corten-run/corten/issues/1999)
-    and
-    [#1996 Padded placements cost fewer cycles than the unpadded build in 15 of 16 read so far, so a pad may move cost as well as spread it](https://github.com/corten-run/corten/issues/1996),
-    on 2026-11-24 (run 8068ffb8-4604-431d-af08-717236923d24, one c-8 with a Xeon Platinum 8280,
-    Debian 13, Linux 6.12.117, rustc 1.100.0 with LLD 23.1.5; the plan, the kit and every result
-    under the tag `evidence/placement-sizing-1999`). It read the second run's base `14126d2a8`
-    against itself on `old` at K = 100 and R = 8, with that run's probe, clock library, turn
-    protocol and answer checks; its first 30 pad pairs were that run's, and its 100 placements ran
-    in a seeded random order, so run order is time. All 100 were read and none retried, and each of
-    the 1,800 starts had its `Age` in 10,005 to 10,010. It resolves +1%: median of placement
-    medians +0.18%, bound +0.38% (the 59th of 100); with the labels swapped -0.18%, bound +0.14%.
-    Its placement medians ran from -3.98% to +13.10%, the next highest +3.89%, with a standard
-    deviation of 2.05% (1.96% with the labels swapped), descriptively close to the second run's
-    1.97% from 30 medians on the same CPU model. The kit printed two diagnostics beside them that
-    depend on a model: a 95% chi-square interval for the standard deviation, 1.80% to 2.38%, which
-    holds 1.97%, and a two-sided F test of the two variances, p = 0.831. Both take the medians as
-    normal, which these reject (below); the two runs share 30 pad pairs, so their medians are not
-    independent samples; and one CPU model does not make two hosts, or two base binaries that are
-    not byte-identical, interchangeable. So they are not calibrated evidence that the second run's
-    spread on `old` was usual for the setup. Its plan declared it a measurement of the apparatus,
-    not a spread to record, and this record enters none, so `old` still has no recorded spread.
-    The normal model does not fit these medians: Shapiro-Wilk (W = 0.8340, p = 3.2e-9) and
-    Anderson-Darling (A*2 = 1.673, p = 2.7e-4) reject normality. No test detected dependence or
-    drift in run order (lag-1 r1 = 0.061, permutation p = 0.440; Spearman's rho with run order
-    0.089, p = 0.375), and a common median of zero is not rejected (49 of 100 below zero, sign test
-    p = 0.920; zero inside the interval -0.14% to +0.38%, ranks 42 and 59, 91.14%). On the normal
-    model at 2.05% the two-reading A/A fails in 60.64% of draws at K = 30, 19.25% at K = 60 and
-    3.10% at K = 100, and needs an estimated 91 placements for at most 5%; resampling the 100
-    medians, smoothed, it fails in 0.95% at K = 100 and needs an estimated 69, the model the rule
-    above keeps, normality being rejected. From the spread of the pairs within each placement,
-    eight pairs alone are estimated to give a placement median a standard deviation of about 1.69%
-    (leave-one-out residuals rescaled, between 1.39% and 1.73%), where the normal formula gives
-    3.66%; if that part and placement's are independent and add in variance, about 1.17% of the
-    2.05% is left for placement. That is an estimate under the decomposition, not placement
-    isolated by a control: the part that would have read one pad list against itself was cut for
-    time before the run. Between the two runs' medians on their 30 shared pad pairs, Spearman's rho
-    is 0.180 and Pearson's r 0.098, one-sided permutation p = 0.169: the test did not detect a
-    pad pair's median carrying over, which does not show that none does, from 30 pairs, another
-    host and a base binary not byte-identical to the second run's. What sets one workload's spread
-    wider than another's, that issue's third question, is still open: that cut part was to
-    separate the pad lists' placements from the rest, and no run has stepped the clock without the
-    old answer's path.
-
-    Its part C read four unpadded builds, each against padded builds at the first eight pad sizes,
-    8 pairs each after one unrecorded: base's and head `8d02090bf`'s against their own, and two of
-    nearby commits, `92bc32678` and `705d14045`, against base's. Those two are not base's code:
-    each differs from it on `old`'s path in a small way, and their user instructions a request
-    were -0.07% and +0.23% from base's padded builds, within the 0.5% the plan took as compiling
-    that path nearly as base, so they are near-base builds, not more builds of base. The padded
-    builds' median offsets from their unpadded one, with order-statistic intervals of 92.97%
-    nominal coverage: base -0.56% (-1.13% to +1.90%, 5 of 8 cheaper, sign test p = 0.727),
-    `92bc32678` +0.86% (-0.82% to +1.32%, 3 of 8, p = 0.727), `705d14045` -0.59% (-1.08% to
-    +1.59%, 6 of 8, p = 0.289) and head -0.58% (-1.84% to -0.29%, 7 of 8, p = 0.070). Ranked
-    among the A/A's 200 padded placements of base's code, base's unpadded build costs 46,096
-    cycles a request with 98 of 200 cheaper (one-sided p = 0.512), `92bc32678`'s 45,780 with 50
-    (p = 0.751) and `705d14045`'s 46,551 with 159 (p = 0.209); head's 46,825 with 172 (p = 0.144)
-    mixes its code with its layout, so says nothing of a pad on its own; and no drift of the padded
-    costs in run order was detected (Spearman's rho -0.067, p = 0.335), which does not show there
-    was none. Those rank and drift p-values are exploratory, not calibrated tests:
-    each rank sets an unpadded build's median of eight turns among single placements' costs, and
-    the drift shuffle takes the 200 costs as independent where each placement's two share one
-    place in the run order. So for one exact base build and two near-base builds this run did not reproduce the
-    earlier pattern, padded builds under their unpadded one: none of the three offsets' intervals
-    excludes zero, and each unpadded build sits among the 200 padded placements, though two of the
-    three offsets (base's and `705d14045`'s) still point the earlier way and one the other. Head against its own pads is the exception: 7 of 8 cheaper
-    and an interval wholly below zero. Head's offset less base's, pad by pad, is -0.38% (-2.90% to
-    +0.55%; mean -0.93%, 90% t interval -2.17% to +0.31%), zero inside, which establishes neither
-    that a pad takes more from a change's head than from its base nor that it takes the same. For
-    [#1996 Padded placements cost fewer cycles than the unpadded build in 15 of 16 read so far, so a pad may move cost as well as spread it](https://github.com/corten-run/corten/issues/1996)
-    this run adds three unpadded builds whose offsets do not repeat that pattern, one (head's)
-    that does, and a first paired reading of head against base that is inconclusive. It leaves
-    open why the first two runs' unpadded builds sat above their padded ones; the controls that
-    issue asks for, the unpadded build against every placement of both lists, a pad of 16 bytes
-    first in `.text` and each pad last in `.text`, none of which ran (ranks against 200 padded
-    placements measured apart are not those paired controls); and whether any of it holds on a
-    workload with a recorded spread, which `old` is not. The issue stays open.
-
-    Code aligned beyond 16 bytes. That a pad moves every function by exactly its size is a
-    property of rustc's code, not of the protocol. LLD lays `.text`'s input sections in order,
-    each at the first multiple of its own alignment at or after the end of the one before it.
-    rustc's function sections are aligned to 16 bytes or less, so a pad of a multiple of 16 moves
-    each by the pad. A section aligned to 32 or 64 bytes moves only by a multiple of that: by the
-    shift of the section before it less that shift's remainder on division by the alignment,
-    when the gap the unpadded link left before the section is at least the remainder, and by
-    one alignment more when it is not. A section aligned to 16 or less laid after it moves as
-    it did. So no shift is further from the pad than the largest alignment so far: each lies
-    from the pad rounded down to the pad rounded up to a multiple of it. C code is where this
-    arises.
-    [#1971 Compress a request's small body with gzip by libdeflate for a client without zstd](https://github.com/corten-run/corten/pull/1971),
-    not merged when this was written, links libdeflate (`libdeflate-sys` 1.26.1), and the gcc
-    its run built with (Debian's 14.2.0-19) aligns code inside libdeflate's functions to 64
-    bytes. In the link of its head
-    (`498291116`) 13 of `.text`'s 3,483 input sections are aligned to 64 bytes and 5 to 32 (3,238
-    to 16, 23 to 8, 42 to 4 and 162 to 1), where the 3,442 of its base (`14126d2a8`) are all at 16
-    or less. The first of the 18 is libdeflate's second function, after 3,443 sections that hold
-    every function of Corten's and the probe's; the 40 from it on are 38 of libdeflate's and two
-    of the compiler's built-ins (`__udivti3` and `round`). Where the alignment comes from was
-    read on one file, `deflate_compress.c`, compiled by hand with that gcc under eleven sets of
-    flags, not the crate's build's, which were not read: at `-O3` and at `-O2` its sections
-    aligned to 64 bytes stayed under every alignment flag tried, and at `-Os` it has none
-    (`results/align-flags.txt` under the tag below). No other compiler or version was tried.
-
-    That pull request's placement run (2026-11-23, tag `evidence/request-gzip-1971-placed`)
-    recorded how far every function moved, and the shifts are that rule: each of the 1,290
-    shifts of the 43 function symbols from libdeflate's first on lies from the pad rounded down
-    to the pad rounded up to a multiple of 64 (`results/model.txt` under the tag below). The kit was
-    built again four times on 2026-11-24 (a Debian 13 container, rustc 1.100.0 with LLD 23.1.5
-    and gcc 14.2.0 as the run had; the four builds' binaries have the same SHA-256s and are
-    not byte-identical to the run's, their `.text` 528 and 512 bytes further on, but each of
-    the 180 layout files, two a placement, is the run's but for addresses) and each of its 92
-    links run again with LLD's map, byte-identical to the link without it. Section by section,
-    in all 90 placements `.text` held the pad's section and then the unpadded link's in its
-    order with their sizes and alignments, and every section in both links began at the first
-    multiple of its alignment at or after the end of the one before: 206,520 of 206,520
-    sections in the base's 60 placements and the 103,290 before the first such section in the
-    head's 30 moved by exactly the pad, and so did every symbol the maps list in them (210,840
-    of 210,840 and 105,450 of 105,450), each as far from its section's start as in the
-    unpadded link; the 1,200 shifts of the head's 40 sections from the first such one on were
-    the pad (341), 16 bytes more (304), 16 less (296) and 32 less (259). The two sections whose
-    predecessor's shift was not already a multiple of their alignment went the way their gaps
-    say: one with 60 bytes before it down by 32 in 15 placements, one with 5 up by 16 in 15.
-    The output sections after `.text`, the data among them, moved by one multiple of 64 bytes
-    in each of the head's placements: the pad in 8, 16 bytes less in 8, 32 less in 7 and 16
-    more in 7. The script that checks this, `replay.mjs`, what it printed, the two unpadded
-    links' maps (the 90 placements' are 319 MB and are not kept; their SHA-256s are), and
-    seven things it refuses (`results/negative.txt`: a function written 16 bytes further into
-    a section that is in its place, and one of a side's own crates after the first such
-    section or in `.init`, among them) are under the tag
-    `evidence/placement-aligned-code-4`. `synthetic.sh` there runs the checks with
-    node alone, on placements written by LLD's rule from the two unpadded maps, which are
-    line for line the maps LLD made for the twelve placements compared. That run has no
-    bound, under the rule as it then stood or under this point: a side with such code cannot
-    pass the check it was held to (below), its plan predates the point, and it recorded no
-    map or fact from the builds it measured. The layouts above are a
-    historical reading, of builds made again, and not a pass.
-
-    So a run with such a section on either side is checked against LLD's rule and not against
-    the pad ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2, the plan's fifth
-    point), on both sides: after the first pad's, the same input sections in the same order
-    with the same sizes and alignments, each at the first multiple of its alignment at or
-    after the end of the one before, and every function in its section as far from the
-    section's start as it was.
-    The first two conditions admit one layout, the unpadded link's with the pad first, so
-    every section before the first one aligned beyond 16 bytes moved by exactly the pad (the
-    point does not ask it apart; the check under the tag counts it), and with the third so
-    did every function before that first section, each of Corten's and the program's among
-    them. On a side with no such section that is every section and "every function moved by
-    exactly the pad", said of sections as well. The check it stands in for never asked where a
-    section was. It asked how far each function with a name of its own had moved. This one
-    asks both, because a check of sections alone passed a map in which a function sat 16
-    bytes further into a section that had not moved. The map it reads is the measured
-    binary's own. A link with `-Wl,-Map` was byte for byte the link without it in all 182
-    compared (the kit's 92 and the 90 with a second pad, below), and the first point's check
-    that the unpadded link run again is the build's own binary is made, in every run, on the
-    link that writes its map. So the rule asks no second link of each placement.
-
-    What the run records, and what no plan states. Two things are read from a build: the sections
-    of `.text` aligned beyond 16 bytes, in order, and the symbols the map lists in `.text` from
-    the first of them on, which the point calls functions, a map giving a symbol no type. The
-    run records them from the map of each build's unpadded link before anything is measured, as
-    the first point's checks are made, and the pull request reports them with the run. No plan
-    states them, and none says in advance that its sides have no such section: the record shows
-    it. A function is listed by its symbol, the archive the map names and its member there, or
-    by its object file where it is in no archive, since an archive can hold one name in two
-    members, the files as the map names them, less directories. `replay.mjs --stated` under the
-    tag prints the sections, the first of them and the list as one line; it also drops the
-    hashes in the files' names, which a run's record keeps, since two versions of one crate
-    differ only there. Both unpadded maps are kept with the run's results (303 and 306 KB for
-    that base and head, compressed), since where a listed function lies in a line, and behind
-    which alignment, is in the map and not in the list. A run with no record
-    has no reading across placements, as a comparison with a placement that fails a check has no
-    bound, and the record is asked of every run, since only the map shows that a side has no such
-    section. A placement run whose plan was declared before the point was on `main` is read by the
-    rule as it then stood: the first point's check, which a side with no such code can pass and a
-    side with it cannot (above). A later head's build is recorded as any build is, and the second
-    pads' sizes are found again for it (below). Beyond the condition below, on the first plan
-    of a pull request whose placement runs predate it, this point has no rule of its own on
-    how many plans a pull request has. Item 2 says that "no placement is rerun, replaced or
-    dropped for its result", and, where it speaks of a negative control and of the margin
-    declared before a run, that "a declaration is never added or changed after a run to clear
-    its result" ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2); this Choice reads
-    the second of no more than that.
-
-    Which code may not lie behind an aligned section is one test on the map, with no list of
-    crates to judge: a `.text*` input section whose name ends in a Rust-mangled symbol, `_R...`,
-    or `_ZN...17h<hash>E` under the legacy scheme. Exactly, as the point words it and
-    `rust-names.mjs` (below) applies it: the name begins `.text.` and matches
-    `\.(_R[A-Za-z0-9_.$]+|_ZN[A-Za-z0-9_.$]*17h[0-9a-f]{16}E(\.llvm\.\d+)?)$`, so a legacy name
-    is taken with `.llvm.<digits>` after it or without. rustc names each function's section so
-    (3,438 of that head's 3,483 input sections of `.text`, 3,188 as `.text._R...` and 250 as
-    `.text.unlikely._R...`), where the map prints the symbols themselves demangled, and it
-    names sections of data for their symbols too, which the test leaves out. Rust code is what
-    pull requests resize, a dependency's as the workspace's: laid behind an aligned section it
-    would keep one place in a line under the pads and take another when the next change links
-    one more function before it, which is the draw this Choice reads across. On that head none
-    of the 40 sections from
-    the first aligned one on is so named, and on neither side is one outside `.text`
-    (`results/base.map.gz` and `results/head.map.gz` under the tag, read by name): the
-    program's 3,440 sections, in 41 objects of one code unit each under thin LTO, all lie
-    before libdeflate's. A build without LTO can lay the crates a C library's crate depends on
-    behind its archive (worked out from the link order, not linked), and then has no reading.
-    `rust-names.mjs` under the tag `evidence/placement-aligned-code-6` applies the test to a
-    map, and was run on both and on five written cases; `replay.mjs` tests less, the crates it
-    is given by name. The test does not see Rust code in a section not named for a
-    mangled symbol (`#[no_mangle]`, `#[export_name]`, `#[link_section]`). The compiler's
-    built-ins are such code: `__udivti3` and `round` are compiled from Rust under C names, so
-    they are not refused, stay on that head's list and are under the limit below. The list
-    holds every symbol from the first such section on, and that is what it is for.
-
-    A pull request with such code on either side whose placement runs predate this point got no
-    bound from them: the check they were held to cannot hold for a build with such code. Its
-    first placement plan after the point is on `main` is read only if it changes, from the plan
-    before it, only what this point or a rule merged since asks, and is declared before any
-    further turn that counts cycles on a padded placement of the pull request, a pilot's turns
-    included, on whichever head: a new head commit starts nothing again. So nothing in that
-    plan is chosen by the
-    results of the turns already counted, which give no bound under it either. The condition
-    is met or missed once a pull request, by that plan: missed, the pull request has no
-    reading across placements; met, the plan's run is read as any run is, and so is what
-    follows it, but for a workload its pilot did not size (below). Where the sizing rule merged
-    since asks a new K, that plan is one plan in two parts, declared whole before the pilot's
-    first turn. Its first part is the pilot, read at that rule's 100, and is the plan of its
-    own that rule asks of a pilot. Its second is the gated run, with each workload's K given
-    by rule and not by number, the smallest at which that rule's check passes for it from
-    that pilot, and its pad lists those `pads.mjs` under the tag
-    `evidence/placement-sizing-1999` gives for that K. That script's first 30 pairs are the
-    lists of the first runs' generator (`pads.mjs` under `evidence/ee7b0b41`, the same file under
-    `evidence/request-gzip-1971-placed`), and it meets the fourth point's rule at every K
-    from 31 to 254, where that generator, run on past 30, meets it at 31 and 32 alone. The
-    K's and their pad lists are published before any turn of the gated run. So the pilot is
-    part of that plan and not a plan before it, its turns are not turns counted before the
-    plan, and nothing is chosen after a result. Where the pilot is not eligible, or no K the
-    pads allow passes the check for a workload, the sizing rule's own words hold: "Until a
-    pilot sizes K, the workload is not read across placements on that setup at that R" (How
-    many placements, above). That rule lets a plan "read another under a new plan, at a larger
-    K or with what made it ineligible changed"; the condition does not, since such a plan
-    would be chosen with the first pilot's results in hand, so that workload has no reading
-    across placements for the pull request. The condition is no leave to choose pads, K or
-    workloads otherwise, and none against the rule
-    that a single build's miss stays binding and that a placement run declared after it does
-    not clear it ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2). A plan declared
-    before the point with no such turn counted yet is not under it: the point asks nothing of a
-    plan's text.
-
-    Three kinds of side have no reading, for any workload, since what fails is the placement.
-    One with a section aligned beyond 64 bytes: that
-    limit is where the readings stop, since none has been linked or read, not a finding about
-    such builds, and a pull request that reads one moves it. One with a `.text*` section named
-    for a Rust-mangled symbol from the first such section on, or in another output section
-    (above): behind such a section Rust code keeps a place the next change moves, and in
-    another output section it would pass "same input section, as far from its start" and move
-    with the data. One where none of the four second-pad sizes puts
-    a placement's data where the rule says (below). A side whose largest alignment is 32
-    bytes is under the
-    same rule as one with 64: a first pad moves its data by a multiple of 32, and the second
-    pad's size is found for each placement from its own map, whatever the first pad did.
-    None has been linked, so the check on the first such run is the first test of it. A plan
-    may not build the C code with flags that leave no such section, to be read under the
-    first point alone: that is a binary no app builds, turned down below with the other
-    builds that pin placement. A probe built without the feature that links the C code is a
-    binary apps do build, so a plan may declare it as it declares any probe. It is then
-    another program: it reads nothing of a request that needs the feature, and cannot stand in
-    for one whose path changes when the feature is compiled in, which item 2 asks measured on
-    the affected route; and no spread recorded with the feature applies to it, the probe and
-    its features being part of a spread's setup.
-
-    The pads, and what they vary in the code. The plan lists pads for such a side as for any
-    other, in steps of 16 bytes, and reads the phases its first and fourth points ask for
-    from the pads' sizes. In that run every section before the first one aligned beyond 16
-    bytes moved by the pad (above), so the code in them took each pad's place in a line and a
-    page, as in any run. From the first section aligned to 64 bytes
-    on, 39 function symbols (37 in `.text`, and `_init` and `_fini` after it) kept one place
-    in a 64-byte line in all 30 placements, and the three between the first section aligned
-    to 32 and that one took two of the four. The 39's page offsets, 29 distinct in the 30
-    placements, and the three's, all 30 distinct, fell 8, 7, 8 and 7 in the four quarters of
-    a page, as the pads do, each within 64 bytes of the pad's own. An app's builds put such
-    code in the same places: a section aligned to
-    64 bytes begins a line in every build, what follows keeps its distance from it until the
-    code between changes, and a change to the code before it moves all of it by a multiple
-    of 64. A pad that moved it by 16 would make a placement no build lands in. A section
-    aligned to 32 bytes laid before any aligned to 64 begins at one of two places in a line
-    in every build, and the pads, which move it by multiples of 32, give it both.
-
-    So the pads vary the place in a line of a function on a side's list (a listed function) no
-    further than that, and the point states it as a limit of the reading and refuses no
-    workload for it. A listed function is read where the builds of its side have it, another
-    archive's function behind the aligned code as the library's own: on that head `__udivti3`
-    and `round`, of 198 and 102 bytes, are the last two sections of `.text`, behind libdeflate,
-    and lie 32 and 48 bytes into a line unpadded and in every placement
-    (`results/head.map.gz` and `results/model.txt` under the tag). A change that first links
-    such code, or that resizes what lies between a section
-    aligned to 64 bytes and a function behind it, is therefore read with those functions at
-    one new place and not across places. Later builds keep that place until the code between
-    changes again, so what it costs or saves a request is in the change's bound, and no
-    reading tells it apart from the rest of the change. What a place is worth has not been
-    measured (Stands on, bet). Which listed functions a request runs has not been measured
-    either, for that pull request's workloads or any other, and under the limit it decides
-    nothing. Each side's list in the pull request, with the two kept maps, shows which
-    functions the limit covers. No function in a section named for a Rust-mangled symbol is
-    among them: the second refusal above keeps every one before the first such section, where
-    the pads vary it.
-
-    The data is another matter. The output
-    sections after `.text` move as its end does, so with a section aligned to 64 bytes in
-    `.text` a pad moves them by a multiple of 64. In the links built again, the base's `.data`
-    begins 16 bytes into a 64-byte line unpadded and 0, 16, 32 and 48 bytes in across its
-    placements, and the head's 32 bytes in, unpadded and in all 30; `.data.rel.ro` 16 and then
-    each of the four against 24, `.got` 48 against 8, `.bss` 40 against 16. Linking such code
-    fixes the code's place in a line for the builds that follow, and not the data's: that is
-    set by where the code ends and by the sizes of the sections laid before the data, and a
-    change moves those. This one grew `.plt` from 48 bytes to 96, `.tdata` from
-    456 to 480, `.data.rel.ro` from 89,456 to 89,536, `.got` from 7,728 to 7,768 and `.data`
-    from 4,632 to 4,656. So on a side with such code the data's place in a line is one draw
-    of the kind this Choice reads across, and a first pad does not vary it: the data begins
-    at the same one of the four places in every placement, or, where the side's largest
-    alignment is 32 bytes, at no more than two of them across the placements. Where only the
-    head has such code, as in that run, a base whose data took four places is compared with
-    a head whose data kept one, and the A/A, the base against itself, has no build with such
-    code in it. Where both sides have it, as after such a change merges, neither side's data
-    moves in any placement, and both of the A/A's lists leave the base's data at its one
-    place. No reading of such a run sees that place, and what it is worth to a request's
-    cycles has not been measured.
-
-    A second pad in every placement gives the data its places back, so the rule does not
-    bet on what the data's place is worth. The second pad is a function nothing calls, in a section
-    of its own aligned to 16 bytes, that the
-    ordering file does not name, given last on the link line, which LLD lays last in
-    `.text`, after the C code: it moves the sections after `.text` and none of `.text`'s
-    code. One rule sizes it on both sides: `.data`'s offset in a 64-byte line is the
-    unpadded link's plus the first pad's size, mod 64, which is where a first pad
-    alone puts it on a side with no such code. Across a plan's pads the data then takes the
-    four places as often as the code before the first such section does, on both sides, and
-    the phases the first and fourth points ask of the pads' sizes are the data's phases in
-    a line again (in a page the two sides' data can lie 64 bytes apart, below). Both sides
-    carry it, the one with no such code too, and so do both lists of the
-    A/A: a second
-    pad on one side alone would put whatever a pad costs on that side, and
-    whether a pad costs something of its own is what
-    [#1996 Padded placements cost fewer cycles than the unpadded build in 15 of 16 read so far, so a pad may move cost as well as spread it](https://github.com/corten-run/corten/issues/1996)
-    asks. Where one side has no such code, its A/A does not test that the sides' second pads
-    cost alike: that base took one size in every placement, so both of its A/A's lists carry
-    the same second pad, and the bet below that a difference in size costs nothing is one
-    the run's own control cannot show.
-
-    It was tried on real links, with no cycle counted (`second-pad.sh` and what it printed,
-    under the tag). Every placement of that run's plan on both sides, the base's 60 and the
-    head's 30, was linked with second pads of 16, 32, 48 and 64 bytes, and the one that puts
-    `.data` where the rule says linked once more without the map, to the same bytes each time;
-    25 links of that head before them tried 13 sizes. Exactly one of the four sizes fitted
-    each of the 90. Each of those passed the check, with every other input section of `.text`
-    and its functions where the first pad alone has them, the 90 binaries have 90 SHA-256s,
-    and the check refused, on real links of each side, a second pad that puts the data
-    elsewhere, one the ordering file names, which LLD lays second and not last, and a
-    placement with none. On both builds a second pad of s bytes moved `.data` by s + 16 bytes
-    more than the first pad alone, so the base, whose first pad already moves the data by its
-    own size, took 48 bytes in all 60 placements, and the head took 48, 64, 16 and 32 for
-    first pads of 0, 16, 32 and 48 bytes mod 64 (8, 8, 7 and 7 placements). In all 90 every
-    output section from `.plt` to `.bss` moved as `.data` did, which the check does not ask.
-    The data's place in a page is not the same on the two sides throughout: in the 7
-    placements whose first pad is 32 mod 64 the sides' data sits at one offset in a line and
-    64 bytes apart in the page, against their unpadded links. The 450 links took 646 seconds
-    with their checks (measured, in a container).
-
-    The sizes are a build's and not the plan's: they follow where `.text` ends and what lies
-    between it and the data. So the rule states the place and no sizes, the run asks the
-    linker by trying the four and keeps the smallest that fits, and a later head's build takes
-    whatever sizes it takes. It records each placement's size and `.data`'s address, which the
-    unpadded maps do not give without the linker. Two limits are worked out by LLD's rule and
-    not linked. The four
-    sizes give the four places while the sections between `.text` and the data, and the data's
-    own, are aligned to 16 bytes or less and one of them to 16, as `.plt` and `.data` are
-    here; with none aligned to 16, as with no `.plt` and a `.data` aligned to 8, these builds'
-    data would move by the pad plus 8, none of the four would fit and the side would be
-    refused with nothing aligned beyond 16 bytes. And where one of those sections is aligned
-    beyond 16 bytes a placement may have no size that fits, and the side has no reading: that
-    refuses a build for its data's alignment, whatever the pull request did. None has been
-    linked (on both sides here every output section after `.text` is aligned to 16 bytes or
-    less), so a pull request that reads one moves the limit.
-
-    Whether the data's place costs a request anything is then no duty of a pull request:
-    the rule varies the place and reads across it, as it does the place of the code before
-    the first such section. What one place is
-    worth by itself is a question for that issue, whose own controls include a pad laid
-    last in `.text`. A plan with no such code is not asked where its data begins: its
-    first pad moves the end of `.text` by its own size, and the first point reads
-    functions. A data section aligned beyond 16 bytes in such a build would hold what
-    follows it at one place all the same, and none has been seen.
-
-    A recorded spread is read for a run with second pads as for any other. A spread passes
-    nothing: it sends a single-build reading that lands inside it to a placement run. One
-    wider than such a run's own would cost runs; one narrower would leave binding a reading
-    placement could account for. The spreads here were read with one pad, on builds with no
-    such code, and a run whose data a second pad moves as a first pad moved theirs is not
-    expected to spread further, which is a bet until an A/A with second pads is recorded
-    here. The pads are no part of a spread's setup either way, so one recorded with second
-    pads is read for a run without them on the same bet. A K sized from an eligible A/A
-    read with one pad is taken for a run with two on it as well, and that covers the pilot
-    of a head that first brings such code: a pilot is an A/A with a plan of its own, so the
-    point holds for it by what its own sides show, its sides are the base's, and where they
-    have no such section the point asks no second pad of it. The floor of
-    [design Choice 71](#choice-layout-floor) is not touched: its recorded floor is for its
-    receipt's crate versions, which a build with another dependency does not match, and a
-    same-run control's pads are in the source, where a change is.
-
-    Not chosen: a seeded shuffle of the function order (LLD's `--shuffle-sections`, this Choice's
-    first version), since in that plan's container dry run seed 1 on main moved all 3,404
-    functions to a new order and kept 5 of 3,335 pairs of neighbours next to each other (as the
-    tag's `margin.md` records): it replaces the default order no real build changes, could make
-    every placement slower than a real build in a way an A/A cannot see (both sides pay it), and
-    gives base and head with
-    one seed different permutations; placements from source pads, a block of declared sizes in the
-    source, as
-    [#1965 The cycle gate reads one build, and one build's placement moves a touched request's cycles by up to 4% either way](https://github.com/corten-run/corten/issues/1965)
-    proposed and that pull request's run did, since each pad is a separate compile of each side,
-    about two minutes a build where a relink and its checks take about a second, and a pad in the
-    source moves only what follows it, by an amount inlining and alignment decide, where one at the
-    start of `.text` moves each function by an amount the run checks is exactly its size; the protocol for every change, at
-    more than three times a single-build run's cost, for readings no placement could flip as well
-    as those it could, or for every one on a setup with no recorded spread, which would read
-    again a bound further from its threshold than any recorded spread reaches; a placement run
-    only after a single-build miss, which reads a
-    miss again and never a pass, though a lucky placement passes a real cost as easily as an
-    unlucky one blocks a free change; a setup with no recorded spread left its single-build bound
-    as the reading at any distance (this Choice as first written), which held the setups nobody
-    had read to less than the ones somebody had; a default band that also reads the A/As
-    reported here that recorded no spread, -5.47% to +13.10% as recorded, since the band reads
-    the spreads recorded here and those A/As did not resolve or their plans recorded none: its
-    high end is besides one placement of the fourth run's 100 (the next +3.89%), and a maximum
-    is the statistic one unlucky placement moves most, but its low end is not (two of the third
-    run's 60 placements on its API read under -5.3%), so there that is the only reason, a limit
-    of the band and not a finding that placement moves an unread setup less; the mean
-    across placements with a Student t bound as the
-    gate's statistic, which assumes the placement medians are near normal, which nothing measured
-    shows, and lets one unlucky placement move the bound as far as it is from the rest (reported
-    as a diagnostic); more pairs on one build, since more pairs narrow the bound around that
-    build's own placement offset, not toward the change
-    ([design Choice 71](#choice-layout-floor)'s measured +1.16% offset on an A/A); builds that pin
-    placement, by function alignment or a fixed link order, which gate a binary no app builds and
-    leave the change's cost at the pinned placement alone; gating the release binary instead,
-    against the previous release, which measures every change since that release together and
-    cannot attribute a cost to one pull request; a recorded A/A reused across runs, since the
-    run's own A/A is what says its host and protocol resolve +1%; the A/A read once, with its
-    lists as declared, since a list whose placements ran faster would make its bound look
-    resolved; a sign test on the A/A's placement medians instead of the second reading, which
-    counts their direction and not their size, so it turns away an A/A whose medians all lean a
-    hair one way and passes one with a few large leans; and the A/A run again with its lists
-    swapped, which measures the same pairs of binaries in the same alternating order and so adds
-    turns without adding a reading; a K fixed for every plan, such as the 69 the fourth run's A/A
-    gives or the 100 it ran,
-    since the K an A/A needs moves with the spread of its placement medians, which has differed by
-    setup and workload (standard deviations of 0.96% to 2.05% so far); the normal model alone for
-    sizing, since the fourth run's medians reject it; and a pilot read beside a change's comparison
-    or counted in the gated run, which would let a plan choose its K after a look at the change.
-    For code aligned beyond 16 bytes: pads that are all
-    multiples of the largest alignment, which move every section by exactly the pad and give up
-    three of the four places in a line for all of the code, 3,443 of that head's 3,483 sections
-    and everything of Corten's, to keep a check's wording for 40, leaving each side at its
-    unpadded build's place in a line, one draw of the kind this Choice reads across (they stay
-    in every plan as a quarter of its pads); the C code compiled
-    with its functions aligned to 16 bytes for the measurement, a binary no app builds, and
-    one that none of the alignment flags tried on one file gave (above; `-Os` did, which is
-    other code); the C code's sections placed last, where that head's are already but for two
-    functions, which changes neither their shifts nor the data's, and elsewhere would replace
-    the default order no real build changes, as the shuffle did; the set, order and sizes
-    checked and the shifts only reported, which passes a placement whose sections are not where
-    LLD's rule puts them, when checking the rule costs one map a link; the sections
-    checked and the functions not, which passed a function moved inside its section; the check
-    that
-    pull request's plan wrote for itself, the pad or a multiple of 32 bytes less than 64 from it
-    for everything from the first C function on, bounds fitted to one archive rather than
-    derived from its sections' alignments; the shift stated as the pad
-    rounded up to the function's own alignment, which
-    holds for 529 of that run's 1,290 shifts, all 344 where the pad is a multiple of 64 and 185
-    of the 946 where it is not, since a function aligned to 16 laid after one aligned to 64
-    moves with it, and LLD rounds down where the gap allows (a section aligned to 64
-    moved by less than the pad in 195 of its 390 shifts); the change's placements whose pad is
-    a multiple of the largest alignment reported apart from the rest as a reading of the
-    data's place, since the side with such code has its data at one place in all of
-    them, so they set nothing apart, and 8 of 30 placement medians do not resolve the margin
-    (in that run the 8 read 0.14% more against 0.47% fewer for the other 22 on its zstd
-    request, and 0.71% fewer against 0.02% more on its uncompressed one); such a side read
-    with its data at one place and a sentence beside each bound saying so, a bet stated in
-    every pull request where a second pad varies the place for four links a placement; the
-    data's place measured by the first pull request with such code, the head against itself
-    with its data moved 16, 32 and 48 bytes, and a second pad asked of later runs only if that
-    showed an effect, which charges about 3 hours 7 minutes of turns at 60 placements
-    (estimated from the third run's 124 minutes 46 seconds for two comparisons of 60) to the
-    pull request that brings the code in, for an answer four links a placement leave no need
-    of; a second pad on the side with such code alone, which puts a pad's own cost on one side
-    of the comparison; second-pad sizes listed in a plan, which are a build's and change when
-    `.text` ends elsewhere; the size worked out from the sizes and alignments of the sections
-    after `.text`, the linker's layout written a second time, where four links ask the linker;
-    a second pad of any size that fits, which passes one of 112 bytes behind a first of 320,
-    where it leaves that head's data in its place, though the bet on a second pad's cost is
-    stated for 16 to 64; a second link of each placement without the map, which 182
-    links showed to be the same binary; a second pad asked of a pilot by the run it sizes,
-    since a pilot's plan and sides are its own, and an A/A read without second pads would size
-    the run all the same once read; the second refusal for the functions of the workspace's
-    crates and the program's alone, which takes two lists of crates to judge and reads a
-    dependency's Rust code behind aligned code at one place, though pull requests resize it
-    as they do the workspace's; every section there from an object rustc compiled refused, by
-    its input file, which leaves no reading wherever the compiler's built-ins, Rust under C
-    names, are linked behind such code, as they are last in `.text` on both recorded sides;
-    and a workload refused its reading where its request runs a function the pads cannot vary,
-    which rests on a report of what a request runs that nothing a run keeps can verify: the
-    load, the host and the tool that decide it are an author's to choose with results in hand,
-    and the one answer that keeps a reading is a function reported as not run.
-    For the catalog's `page` and `json`: the rule left as it stood, under which a change that
-    touches every request meets the margin on them only where one build of each side reads
-    under the band, the draw this Choice does not gate on; one build of each side deciding the
-    two at any distance, which holds the catalog's image to less than a probe and lets a plan
-    gain by choosing what reads a workload; the two counts dropped under such a plan, which
-    leaves a cost on the catalog's image unread at any size, where a count outside the band
-    still binds; such a change held until a tool reads the image across placements, which
-    holds it for a tool and not for a cost, when a probe workload on its path is read across
-    placements under the rule as it is; the match left at the decision's "on the path the
-    change touches", which a workload that runs the changed code on another branch than the
-    target's request takes would meet; and the case kept from a change whose probe workloads
-    one build each read outside the band, which would hold back the changes whose probe
-    workloads read most clearly.
-
-    Stands on: measured (the five pad builds of each side of that pull request above and main
-    against main with the same pads, one run on two cloud machines, one start a placement, recorded
-    in [design Choice 70](#choice-kept-pages); the count of the base's image against itself
-    and against the head's on the host of the pull request named in The count's own A/A, above,
-    100 recorded pairs of each target each, as its kit's reports posted them; the first
-    placement run above, tag
-    `evidence/ee7b0b41`, its A/As on main rather than the change's base, its answers compared after
-    its kit's normalization, which this Choice accepts for that receipt alone, and its `kept`
-    spread both ends of the default band; and the second
-    above, tags `evidence/ca2af2ab` and `evidence/0c0c599c`, the first under the rule as written,
-    one of its two A/As resolved; the third above, tag `evidence/stage-header-checks-2002`,
-    its three A/As at 60 placements resolved; the fourth above, tag
-    `evidence/placement-sizing-1999`, an A/A of 100 placements on `old` that resolved, with
-    medians the normal model does not fit, and four unpadded builds read against padded ones;
-    and, for code aligned beyond 16 bytes, the layouts
-    of 90 placements two hosts built alike, tag `evidence/request-gzip-1971-placed`, and that
-    kit built again four times with every link read from its map, its head linked 25 times
-    with a second pad last, and each of its 90 placements linked with the second pad the
-    rule asks, tag `evidence/placement-aligned-code-4`: layouts alone, with no cycle counted
-    under that check or with a second pad; the four ordinary pilots above, with 100 placements
-    of eight pairs each, and the retrospective block estimates from the same records, tag
-    `evidence/placement-balanced-phase-2337`, not a run under the balanced-phase protocol; and
-    the first predeclared balanced-phase pilot above, which sized K after averaging the four
-    phases, tag `evidence/placement-balanced-phase-2337-pilot`);
-    platform (LLD
-    places the sections of the symbols an ordering file names
-    first in their output section and the rest in their default order, rustc 1.100.0 puts each
-    function in its own `.text` section, named for its symbol, aligns them to 16 bytes or less
-    (3,215 of one base's
-    3,442 sections to 16, the rest to 8, 4 and 1) and links through LLD 23 on Linux by default;
-    LLD lays each input section at the first multiple of its own alignment at or after the end
-    of the one before it, so a pad does not by itself move every function by exactly its size;
-    the run checks each function's shift rather than assuming it, and the first run measured
-    exactly the pad for every function it compared; gcc 14.2.0, at `-O2` and at `-O3`, aligned
-    code inside functions of one file of `libdeflate-sys` 1.26.1 to 64 bytes, and their
-    sections with it, which none of the alignment flags tried on it changed; said of that
-    compiler and that file, and of no other; LLD lays a function the ordering file does not
-    name, given last on the link line, last in `.text`, seen in every link made with one);
-    reasoned (equal phase weights remove differences due solely to unequal phase counts, and
-    averaging costs before dividing does not weight a slow phase by the reciprocal of a fast
-    paired denominator; a release binary's placement moves with every later change, so a change's cost is
-    read across placements, not at one; relinking the same objects with a pad changes placement
-    alone, as the answers, the unchanged symbol set and the kept neighbours check; a bound inside
-    the spread is one the build's own placement could account for, by the spread one run measured;
-    with no spread of the setup's own, a bound inside the widest recorded is one placement has
-    been seen to account for elsewhere, which is reason to read it across placements and no
-    measure of that setup;
-    the A/A read with its lists' labels swapped takes away any advantage one list's placements
-    gave its bound, since both readings use the same pairs; and the order statistic's coverage
-    holds for any distribution of placement medians that are
-    independent with a common median, which a declared set of pads assumes and does not show; a
-    section aligned to 64 bytes begins a line in every build, so pads that leave it there give
-    the placements its builds have, and the check by LLD's rule admits one layout, the
-    unpadded link's with the pad first; the data's place in a line is set by the sizes of the
-    sections before it, which later changes move, so on a side whose pads cannot move it that
-    place is one draw; a second pad sized by the first pad's size mod 64 gives the data, on
-    a side whose first pad cannot, the place a first pad gives it on any other side, so the
-    plan's phases are the data's again; a second pad on both sides of every comparison puts
-    whatever a pad costs on both; while the sections between `.text` and the data, and the
-    data's own, are aligned to 16 bytes or less, and one of them to 16, a second pad of a
-    multiple of 16, itself aligned to 16, moves the data by itself plus a constant of the
-    build, so four sizes give the four places; what the run records is copied from each
-    build's map and chooses nothing, so no plan states it; Rust code is what pull requests
-    resize, whichever crate it is from, so one test on section names keeps it from behind
-    aligned code and no list of crates is judged; and every pad moves a section
-    behind a largest alignment of A bytes by a multiple of A, so a listed function's places in
-    a line under the pads are its unpadded offset and each multiple of A from it, one behind
-    64 and two behind 32 alone, which are the places its side's builds give it until the code
-    between it and the aligned section before it changes, so what such a place costs or saves
-    a request belongs to the change that set it for as long as later builds keep it; a count of
-    one build of each side of the catalog's image inside the default band is a reading
-    placement has been seen to account for, as any single build's is, so it says where the
-    image's code landed, while the change read across placements on the probe workload its
-    plan names for the target is the reading this Choice takes for a change's cost; a workload
-    read across placements for that case after one build read it outside the band clears
-    nothing, that build's reading still binding; and a count declared before the
-    plan's first turn and before it is taken, and taken once for a pull request, is not chosen
-    by its result, nor is a workload named for a target before the run and not replaced after
-    it is read; and the gate reads the changes Pull requests has measured and no others, a
-    count deciding a change it can judge, which is
-    [design Choice 76](#choice-counted-or-measured)'s to stand on, with its bets, and takes no
-    reason from this Choice, whose reading is as it was for every change it still reads);
-    bet
-    (blocks suppress enough of the phase effect for an eligible pilot to size K on other
-    phase-sensitive workloads or setups, as they did on the one `gzbr` A/A above; the remaining
-    block medians behave sufficiently like independent draws with a common median for the nominal
-    bound and the existing models to be useful in gated runs. Rotations, page offsets, unrelated
-    layout effects or change-by-phase interactions can still move the reading; moving the whole
-    of the code by declared offsets varies placement about as much as real
-    changes do, though a real change moves only the code after it and by sizes no plan chose, so
-    two functions' distance apart, which a pad keeps, can change too; an A/A that resolves under
-    pads may understate a spread that comes from that; whatever a pad itself takes from a
-    build's cycles, it takes from both sides of a comparison alike (the first two runs read padded
-    builds under their unpadded one in 15 of 16, against two unpadded builds, each one side alone;
-    the fourth read one exact base and two near-base unpadded builds among their padded
-    placements and head's above its own, and head's offset less base's at -0.38%, zero inside an
-    interval that eight pads leave wide, which shows neither a difference nor its absence); on a
-    setup with no recorded spread, placement moves the single-build bound of 100 pairs of a
-    commit against itself outside the default band in fewer than one placement in 20, which no
-    run has read (the band is from three A/As of 30 placements on two CPU models, and in the
-    five A/As that record no spread 18 of 310 placement medians lie outside it: 3 of 30 on the
-    second run's `old`, 0, 1 and 8 of 60 in the third run's and 6 of 100 in the fourth's, one
-    at +13.10%, recomputed from the counts under their tags, each a median of 8 pairs, which
-    the pairs' own noise spreads further than a bound of 100); an
-    A/A sized by the rule above fails to resolve +1% no more often than it was sized for, which
-    takes the medians of the A/A it was sized from as independent and alike over time and the
-    setup's spread as holding from one run to the next
-    (in the fourth run's 100 medians no test detected drift or dependence, normality was
-    rejected, and the A/A resolved at the 100 its plan took; the first run read at a K the rule
-    gave is the trend's of 2026-11-26, tag `evidence/trend-2026-11-26`, which sized K = 60 on
-    `plain` and K = 28 on `unstaged` from pilots of 100 placements, and both A/As resolved, with
-    bounds of +0.62% as recorded and +0.31% with the labels swapped on `plain` and +0.47% and
-    +0.61% on `unstaged`. In `evidence/own-http1-cycles`, the eligible pilot for `own-http1-on`'s
-    `get` sized K = 30: 6,905 of 200,000 draws failed in the normal model and 7,995 of 200,000
-    in the smoothed model (3.45% and 4.00%). Its gated A/A read +1.01% as recorded and +0.66%
-    with the labels swapped. The gate turned the reading away as intended; no saving was
-    claimed and the part was not run again, by the [maintainer's ruling](https://github.com/corten-run/corten/pull/2133#issuecomment-7233143961).
-    The gated reports in these two tags give 12 pilot-sized workload A/As, 11 resolved and
-    one unresolved. The miss is one draw, possible under either model, not a test of the
-    failure rate. The reports do not establish how often the rule misses or whether a pilot's
-    spread holds across runs or setups); a spread measured on one setup holds
-    for another kernel or toolchain with the same CPU model, allocator and preloaded libraries,
-    protocol and code;
-    a second never-called function of 16 to 64 bytes laid last in `.text` costs a request
-    alike on both sides of a comparison, though the two sides' second pads can differ by up
-    to 48 bytes and their data can lie 64 bytes apart in the page, which no run has
-    measured and an A/A whose lists take one size cannot show; moving the data's place in a
-    line with a pad
-    stands in for the places a relink of other code would give it, as the first pad's
-    offsets stand in for real changes, though a real change also resizes the sections
-    between the code and the data, which a pad does not; a spread recorded with one pad,
-    and a K sized from an A/A read with one, hold for a run with two, and a spread recorded
-    with two for a run with one; where a listed function lies in a line, which the pads
-    leave at one place or at two 32 bytes apart, moves a request's cycles by little beside
-    +1%: no run has measured it; and a cost a change adds to the catalog's `page` or `json`
-    that leaves its count inside the default band is one the probe workload its plan names for
-    that target shows across placements too, the match resting on a reason a review read and
-    accepted and no run measured, so that what the catalog's image shows alone, or shows more
-    of than that workload, is small beside +1% or large enough to leave the band: nothing has
-    read a change on a probe and on that image side by side, and no tool reads the image across
-    placements; and a count's own A/A, run in the same run with the change's pairs interleaved,
-    resolves when the change's pairs could resolve too and not otherwise, though the two are
-    separate pairs and one A/A of 100 pairs is one draw of its bound: no run has yet read a
-    change's count beside an A/A of its own);
-    value
-    (Fast, and proven fast: a touched
-    request's cost is read from the change, not from where one build put it; Verified, not
-    assumed: the run's own A/A says whether it can resolve +1%, and a run that cannot does not
-    pass, README Values).
+    Stands on: measured (source pads on two hosts varied same-commit cycles from -4.5% to
+    +4.0%, one start per placement, which does not separate start from placement; the first
+    relink run took 99 minutes of turns plus two minutes of checks, excluding setup and
+    builds, and supplied the two 8358 spreads. Its weaker answer normalization is accepted
+    only for that receipt, and it did not measure user L1 instruction-cache misses. The
+    second run recorded `young`, but `old` did not resolve at K = 30. The third resolved
+    all three A/As at K = 60 and established the declared 1% reduction on the API; its
+    unrecorded A/A ranges were -1.96% to +2.10%, -3.64% to +3.04% and -5.47% to +4.15%.
+    The fourth, an apparatus run, resolved `old` at K = 100 and rejected normality; estimated
+    sizes were 69 under the smoothed model and 91 under the rejected normal model. Neither
+    estimated failure rate is calibrated. Of 12 pilot-sized trend and own-HTTP/1 A/As
+    reviewed later, 11 resolved; the remaining one read +1.01% and +0.66%, did not establish
+    a saving and was not rerun. The first predeclared balanced pilot sized 16 blocks; the
+    retrospective regroupings were not runs under that protocol and no gated block verdict
+    was measured here. Aligned-code relinks verified layouts, not the cycle cost of a second
+    pad. The catalog's base against itself read a +9.85% JSON bound in the motivating
+    observation); platform (rustc and LLD's section and alignment behavior, validated on the
+    recorded versions; the map checks layout rather than assuming every shift equals the
+    pad); reasoned (more pairs on one binary narrow the reading around that binary's own
+    offset; phase-balanced relinks and same-run A/A address different sources of variation);
+    bet (the pads represent relevant real builds even though they keep neighbours; pad costs
+    cancel between sides, including when their second pad sizes differ; line phase is enough
+    to vary the relevant data placement; one- and two-pad spreads and sizing transfer; the
+    old 15-of-16 unpadded diagnostic and later offset comparison did not settle pad bias;
+    a recorded spread still applies after a kernel or toolchain change on an otherwise
+    matching setup, an assumption not verified by those runs; the default band and sizing
+    models are useful across applicable runs; matched probes
+    and resolved catalog A/As stand in for what the image's change can resolve); value
+    (Fast, and proven fast; Verified, not assumed, README Values).
 
     Revisit when: a balanced-phase pilot shows dependence, drift or no eligible size, a gated
     A/A at a sized K fails to resolve, or a same-phase cost at or above +1% recurs in independent
     declared runs whose block verdict passes, reopening whether the equal-weight average
     represents the costs that ship; a run's A/A on a workload does not resolve +1% at a K sized
-    by the rule above (`size.mjs`, tag `evidence/placement-sizing-1999`), or, for a run planned before that rule,
+    by the procedure in Pull requests (`size.mjs`, tag `evidence/placement-sizing-1999`), or, for a
+    run planned before that rule,
     at one for which `resolve-sim.mjs` (tag `evidence/c448780e`) gives under 5% of draws at the
     standard deviation an earlier A/A on its setup and workload measured, which asks for another
     reading (this
     entry first named an A/A not resolving at K = 30, which asks for more placements or pairs;
     the second run's on `old` did not, its medians spreading 1.97%, where that calculation has
     30 fail more often than not, so the Choice stands on the rule turning away a run that does
-    not resolve and on the bet above that more placements resolve it); a placement run's
+    not resolve and on the bet that more placements resolve it); a placement run's
     change and a single-build run
     on the same commits disagree past their bounds often enough to show the pads' placements are not
     those real builds land in, or that two functions' distance apart matters; a pad is found to
@@ -11739,7 +9889,7 @@ rules something out.
     with node alone, by `rust-names.mjs` at `bc1d7dabc` (the tag above); 2026-11-24, the third
     run's time read from its
     log at `2fb31fbaa` (tag `evidence/stage-header-checks-2002`);
-    2026-11-24, the default band's two ends read from the spreads recorded above, and
+    2026-11-24, the default band's two ends read from the recorded spreads, and
     `bench/` searched for a script that relinks a build with a pad or sizes K, none found, at
     `df9242b56`; 2026-11-24, the third run's A/A ranges and the 18 of 310 placement medians
     outside the default band, recomputed from the counts under `evidence/0c0c599c`
@@ -11795,7 +9945,12 @@ rules something out.
     2026-11-29, reopened after reading the first predeclared balanced-phase pilot. Replayed its
     eligibility, 0.75% block-median SD and K = 16 from `evidence/placement-balanced-phase-2337-pilot`
     with the kit at `ac9317bcf3cca735e83aeb8eb9e206ed31b20a46`, re-verifying admission against the
-    qualifying ordinary pilot. The rule stands.
+    qualifying ordinary pilot. The rule stands;
+    2026-11-30, reopened by the change to [Choice 76](#choice-counted-or-measured) for code only
+    a server with `App::own_http1` on runs, and read against item 2 and 2.1 at `29060651c`:
+    each single-build test and binding here is a pull request's comparison's, and the reading
+    before that switch becomes the default is decided by its placement run alone. No run was
+    made for that reopening, and the measurements above keep their dates.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -12096,8 +10251,9 @@ rules something out.
     measured way is the reading in cycles that
     [design Choice 71](#choice-layout-floor) and
     [design Choice 72](#choice-placement-runs) give, unchanged in how it is made, and its list
-    is the kinds of change that can cost cycles on the same instructions, with a count over the
-    budget and any win claimed in cycles, time or requests a second. The trend, `main` across
+    names the kinds of change that can cost cycles on the same instructions, with a count over
+    the budget and any win claimed in cycles, time or requests a second. Code that runs only
+    with `App::own_http1` on has a temporary rule, below. The trend, `main` across
     placements against the last release, is the run
     [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)
     asks for: [`bench/placement`](../bench/placement/README.md#the-trend) has its plan, its
@@ -12185,16 +10341,16 @@ rules something out.
     [#2116 Name three ways a change around the handler is decided: counted, measured and the trend](https://github.com/corten-run/corten/pull/2116)
     records the decision.
 
-    What is given up: the counted way requires no cycles reading. The gate keeps +1% on a
-    workload the change touches however flat its instructions, "since a change to the data a
-    request reads, its allocation, the kernel's work or its waiting can cost cycles on the same
-    instructions" ([design Choice 71](#choice-layout-floor), which turned down an exception
-    for flat instructions for that reason), and still holds every workload it reads so. A
-    counted change is not read by it: a cost in cycles that leaves its count inside the budget
-    is seen by no required reading of its pull request, the catalog's `page` and `json` included,
-    which only the measured way counts. Two things guard that. The list sends to the measured way
-    the changes that sentence names, and the author says why a change is of none of its kinds,
-    which the review accepts, as a negative control's declaration is accepted. The trend reads
+    What is given up: the counted way requires no cycles reading of the pull request. The gate
+    keeps +1% on a workload the change touches however flat its instructions, "since a change
+    to the data a request reads, its allocation, the kernel's work or its waiting can cost cycles
+    on the same instructions" ([design Choice 71](#choice-layout-floor), which turned down an
+    exception for flat instructions for that reason), and still holds every workload it reads
+    so. A counted change is not read by it: a cost in cycles that leaves its count inside the
+    budget is seen by no required reading of its pull request, the catalog's `page` and `json`
+    included, which only the measured way counts. Two things guard that. The list sends changes
+    to the measured way, and the author says why the counted way applies, which the review
+    accepts, as a negative control's declaration is accepted. The trend reads
     what is left as it adds up (twenty costs at the budget are about 10% more instructions),
     one row a run, the first of 2026-11-26. A release takes the kit's counts of its candidate
     against
@@ -12216,17 +10372,43 @@ rules something out.
 
     A change to Corten's own HTTP/1.1 connection ([design Choice 78](#choice-own-http1)) was of
     the list's fifth kind whatever it changed, since no case of the kit turned `App::own_http1`
-    on. Asked whether such changes should be counted by cases that do, take cycles each, or
-    merge on counts as code an app opts into, the maintainer chose the first on 2026-11-27, with
-    the condition [Choice 78](#choice-own-http1) records for the switch's default. So the kit has cases with the
-    switch on (its page, The cases), and such a change is counted where they run its code and a
-    count can see what it changes. It is measured where they do not run it, by the fifth kind,
-    and where it is of another kind on the list: one that changes when the connection writes to
-    its socket, or what the kernel does or a request waits for. A count does not show a win in
-    cycles, so a saving from a count is claimed in instructions. The placement runs in
-    [Choice 78](#choice-own-http1) read a browser's request in cycles both with the switch on
-    against off and across the header-name change with the switch on in both builds. The latter
-    was run under the [maintainer's ruling of 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
+    on. On 2026-11-27 the maintainer chose to add switch-on cases and hold such changes to
+    the same list as other changes. Under that ruling a change was still measured where the
+    cases did not run its code or it was of another listed kind, such as a change to when the
+    connection writes to its socket.
+
+    The maintainer replaced that ruling for code only a server with the switch on runs, in the
+    [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
+    While the switch is off unless set, the `-own` cases count those changes under
+    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests). No app runs that code unless it
+    opts in. The request-body run's three workloads took 13 hours 33 minutes of a dedicated
+    host. In its three base-against-base pilots (K = 100, R = 8, under
+    `evidence/own-http1-bodies-2277`), the standard deviation of placement medians was 1.27%,
+    1.23% and 1.73% (`GET`, `POST`, sixteen pipelined requests), and a pair's change about its
+    own placement's median spread by 5.4%, 3.2% and 4.0% (the square root of the summed
+    squared differences over K × (R − 1)). For each R, the variance across placements of the
+    median of a fixed subset of R pair positions, averaged over every such subset, was fitted
+    as P + W/R by least squares with P held at or above 0. P, the part more pairs do not
+    remove, as an estimated share of the fitted variance at R = 8 on these pilots: 0% for the
+    bodyless `GET` over R = 1 to 8 and over R = 4 to 8; 23% and 24% for the fixed-length
+    `POST`; and for the sixteen pipelined requests 10% and 68%, which does not decide. These
+    are point estimates. The correction linked below also gave approximate 95% intervals from
+    a bootstrap whose seed was not kept; a reviewer's 2,500 resamples of whole placements put
+    the upper end for the `GET` over R = 1 to 8 near 24%, not about 20%, so no interval is
+    stated here and nothing rests on one. So, as
+    estimated, for the first two most of the spread is noise from turn to turn, which
+    [a correction to the decision record](https://github.com/corten-run/corten/issues/2361#issuecomment-7279563639)
+    states in place of its first reading. The trade-off is that a
+    regression the counts do not show can go unnoticed until the tree that makes the connection
+    the default is read across placements against the switch off ([Choice 78](#choice-own-http1)).
+    The counts from each pull request help narrow down where the regression came from. The
+    rule ends when the switch becomes the default. A count does not show a win in cycles, so
+    a saving from a count is claimed in instructions.
+
+    Earlier placement runs in [Choice 78](#choice-own-http1) read a browser's request in cycles
+    both with the switch on against off and across the header-name change with the switch on in
+    both builds. The latter was run under the
+    [maintainer's ruling of 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
     on that pull request, which says the comparison is not owed by the counted lane and gates
     nothing. It is evidence beside one counted change, not a reading the counted way asks for,
     and it makes no general exception: a counted change still has no required cycles reading,
@@ -12470,10 +10652,15 @@ rules something out.
     the path to it; the former resident-memory rule allowed four pages because a small RSS
     rise might reflect allocator placement, though no run established the cause. The
     live-byte rule keeps four pages as an initial tolerance, not as evidence that a live
-    allocation is only placement. For a change to Corten's own HTTP/1.1 connection that the
-    switch-on cases cover and that is none of the listed kinds, instructions stand in for
-    cycles. This is the counted way's untested premise, not a finding of the maintainer's
-    ruling or of the placement runs in [Choice 78](#choice-own-http1)); measured (one hosted
+    allocation is only placement); bet (the counts of individual changes to code that runs
+    only with `App::own_http1` on help find the cause of a regression that first shows up in
+    cycles before the default changes; the counts do not bound that cost); measured (the
+    request-body placement run took 13 hours 33 minutes of a dedicated host; in its
+    base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
+    standard deviation of 1.23% to 1.73%, and the fit above, a model of those pilots whose
+    shares are estimates, not measured causes, puts most of that in turn-to-turn noise for a
+    bodyless `GET` and a fixed-length `POST`, and leaves sixteen pipelined requests
+    undecided); measured (one hosted
     self-comparison on 2026-11-28: across six readings per case on one runner, live growth
     spanned 0, 0 and 2,048 bytes, all within 16,384 bytes; this does not bound variation on
     other runners; the kit's
@@ -12534,7 +10721,8 @@ rules something out.
     twice the four pages, so the floor still sees a field a connection keeps, which is
     arithmetic no run has read, resident memory moving by the allocator's size classes and
     not by a field's bytes; and a count attributes a cost to one pull request where a reading of `main` against
-    a release cannot, so the count gates and the trend reports);
+    a release cannot, so the count gates and the trend reports); reasoned (a server never runs
+    the code behind `App::own_http1` unless the app opts in while the switch is off by default);
     bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
     request whose only decided miss is an idle reading by resident growth, and whose live-byte
     medians are unchanged, would not miss the margin of a placement run); value (Fast, and proven
@@ -12603,9 +10791,13 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
-    or `App::own_http1` becomes the default, so the kit's cases without `-own` no longer count
-    the connection an app has unless it asks, or the kit's cases with the switch on are taken
-    out, so a change to that connection is of the fifth kind again; or a pull request counted
+    or `App::own_http1` becomes the default, ending the rule that counts changes to code only a
+    server with the switch on runs; the placement reading before the default misses a
+    threshold its plan declares on a workload, the +1% margin or a CPU-cost win, or leaves one
+    unresolved, so the rule is
+    reopened before the default changes and the counts of the pull requests counted under it
+    are where the cause is looked for; the kit's cases with the switch on are taken out, so a
+    change to that connection is of the fifth kind again; or a pull request counted
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
@@ -12702,7 +10894,13 @@ rules something out.
     then in force. And, apart from those, the
     [hosted count](https://github.com/corten-run/corten/actions/runs/46238816375/job/141270746227)
     of its later head against `371e7aea5`, whose six idle readings each had equal medians of
-    allocator live growth on the two sides.
+    allocator live growth on the two sides; 2026-11-30, the maintainer's decision for code
+    that runs only with the switch on, linked above, read against the rule at `c9f3d7c90`, and
+    the `own-http1-bodies` plan ([Choice 78](#choice-own-http1)): the per-pair counts of its
+    three pilots of its base, `ace12e5c2`, against itself (`own-http1-bodies-2277/own-http1-bodies/run/get-pilot`,
+    `post-pilot` and `pipeline-pilot` under `evidence/own-http1-bodies-2277`) read again for the
+    spread and the fit above, and its runner's `log/status` there for the duration, from
+    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run).
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -13450,6 +11648,26 @@ rules something out.
     other CPU models or the switch on against off. No workload of either plan asks to switch
     protocols, and cycles for switching protocols here are still owed.
 
+    On a Xeon Platinum 8168, the change that moved protocol switches here was compared with
+    `c9f3d7c90` in two placement runs, the switch on in both builds unless said
+    ([declared](https://github.com/corten-run/corten/pull/2394#issuecomment-7277896049),
+    [with the switch off](https://github.com/corten-run/corten/pull/2394#issuecomment-7277896899),
+    [the rerun declared](https://github.com/corten-run/corten/pull/2394#issuecomment-7302643486)).
+    At `66beb9449` the bodyless `get` read +0.38%, bound +0.71%, at K = 51; `post` +0.40%, bound
+    +0.81%, at K = 49; and `get` with the switch off -0.36%, bound +0.14%, at K = 44: all three
+    meet +1%. Sixteen pipelined `GET`s (`pipeline`) read +1.55%, bound +1.98%, at K = 42, a miss,
+    with user instructions 0.39% fewer and user cycles 2.40% more: forcing `head::build` inline
+    had grown the serving loop's poll from 14,451 to 24,282 bytes and its stack from 1,288 to
+    2,104 bytes (the release probe). Without the attribute, at `f370cc06f`, `pipeline` read
+    +1.20%, bound +1.69%, still a miss, now with user instructions 0.63% more and user L1
+    instruction-cache misses 10.06% more; `get` read +0.31%, bound +0.76%, and `post` -0.07%,
+    bound +0.25%, at the same K. Every A/A resolved. The maintainer
+    [accepted the `pipeline` miss on the pull request](https://github.com/corten-run/corten/pull/2394#issuecomment-7311858452)
+    on 2026-12-01, and
+    [#2557 Sixteen pipelined GETs cost about 1.2% more cycles on Corten's own connection since protocol switches moved there: win it back](https://github.com/corten-run/corten/issues/2557)
+    follows it. These workloads ask for no switch either: a switch itself is counted
+    (`switch-own`), not read in cycles. The records are under `evidence/own-http1-switches-2394`.
+
     **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
     request's head, calls the connection's service with it, writes the answer into one buffer and
     goes on to the next request. A head is read by `httparse`, the parser hyper reads requests
@@ -13480,6 +11698,39 @@ rules something out.
     Small, ready answers to a pipeline can share a write. Nothing looks at the input to decide whether
     to flush: hyper's experimental `pipeline_flush` reports a flush complete without writing
     whenever unread input is buffered, even if all it holds is an incomplete head.
+
+    An answer marked with a version HTTP/1.1 cannot say (`Version::HTTP_09`, `Version::HTTP_3`)
+    is marked HTTP/1.1 in one place both connections take every answer through, the future it
+    comes back by (`watch::Answer`), with a `debug!` as hyper's for HTTP/2: an answer's version
+    is a marker, and hyper's encoder writes one marked HTTP/2 as HTTP/1.1 and panics at any
+    version but HTTP/1.0 and HTTP/1.1. This only normalizes the marker before the answer is
+    encoded; the encoding that follows is the one an answer marked HTTP/1.1 gets on either
+    connection, which is not always HTTP/1.1: an answer to an HTTP/1.0 request is rewritten to
+    HTTP/1.0, and an informational status other than `101` is replaced with an empty HTTP/1.1
+    `500`, even to an HTTP/1.0 request, as both writers do for any answer. A `101` or a `2xx`
+    to `CONNECT` so marked is then held to what one marked HTTP/1.1 is: a switch that passes
+    the checks under Protocol switches below starts, and Corten's own connection still answers
+    a tunnel with its `501`.
+    Until then, to a request other than HTTP/1.0,
+    it panicked the task of a connection hyper served (the switch off, or a connection handed
+    to it); to an HTTP/1.0 request it did not, since hyper rewrites the version to HTTP/1.0
+    before the check that panics, but the answer lacked the `connection: keep-alive` hyper adds
+    for one marked HTTP/1.1 to a client that keeps its connection, which it now has. This
+    connection's head writer refused it to any request, closing the connection, only to do as
+    hyper did. Refusing it was tried and dropped: an error from the service makes hyper leave
+    its loop before that pass's flush and without shutting the transport down (no TLS
+    `close_notify`), where the answer marked HTTP/1.1 ends in a flush and an orderly shutdown
+    (the answers before it are already flushed in the bodyless pipeline the test sends); and an
+    empty `500` in its place leaves hyper's pending upgrade in place, so after a `101` or a
+    `2xx` to `CONNECT` the route can still be handed the socket when the connection ends, and
+    the `500` need not end a kept connection at once
+    ([#2391 A handler's answer marked with a version HTTP/1.1 cannot carry (HTTP/3, HTTP/0.9) panics hyper's connection task on the default connection, where Corten's own connection refuses it](https://github.com/corten-run/corten/issues/2391)).
+    `a_response_version_http1_cannot_say_is_written_as_http11` compares each case with the same
+    answer marked HTTP/1.1 on that connection. Ordinary replies and a `101` from Corten's
+    `Upgrade` helper run on both connections; a raw `101` runs only on hyper. A successful
+    `CONNECT` opens a tunnel on hyper and is replaced by a closing `501` on the own connection.
+    Coercion costs every answer one comparison of its version, which on this connection replaces
+    the same comparison in the head's writer.
 
     **How far handlers run ahead.** For requests without a body, hyper flushes each answer
     before it parses the next head, so it runs one handler beyond what its transport takes.
@@ -14767,20 +13018,37 @@ rules something out.
     request bodies are read on Corten's connection, which they now are (A request's body,
     above: this condition also allowed a handoff shown to cost a connection with bodies
     nothing in cycles and no more memory than hyper's own, but that handoff is gone);
-    a placement run, with bodies read here, reads a CPU-cost win on the requests without a
-    body and meets +1% on the others; a security review of the connection and the gate has
-    been made by someone who wrote neither, with nothing it found left open; the gate, or a
-    fixed test where the gate cannot, covers what it does not send today; the tree that makes
-    the connection the default passes the long run as described below, with no new class; and
-    cycles a request with a browser's header lines are read across placements, the switch on
-    against off, under a plan declared before the run ([Choice 72](#choice-placement-runs)).
-    The maintainer made that last a condition on 2026-11-27
-    ([Choice 76](#choice-counted-or-measured)). The plan posted on
+    the placement run below reads a CPU-cost win on the requests without a body and meets +1%
+    on the others; a security review of the connection and the gate has been made by someone
+    who wrote neither, with nothing it found left open; the gate, or a fixed test where the
+    gate cannot, covers what it does not send today; and the tree that makes the connection the
+    default passes the long run as described below, with no new class.
+
+    The placement run reads the tree that makes the connection the default, with bodies read
+    here, the switch on against off, under a plan declared before the run
+    ([Choice 72](#choice-placement-runs)), across placements, and only that run decides it: no
+    single-build reading decides or binds it. The plan declares its workloads before the run,
+    at least one for the requests without a body, read for the CPU-cost win above and held to
+    +1% (in the placement kit, `reads: ["margin", "reduction"]`), and at least one for
+    requests with a body, held to +1%, as are any others it reads (`reads: ["margin"]`, with
+    `reduction: null`). It says which
+    request kinds the `-own` cases of the request-cost kit count under the rule in
+    [Choice 76](#choice-counted-or-measured) each workload stands for (for example a bodyless
+    `GET`, a fixed-length or chunked `POST`, pipelined requests, a browser's header lines), and
+    names each such kind no workload stands for and says why it is left unread; the review of
+    the plan accepts the choice. The placement kit cannot time a protocol switch today, so this
+    reading has no workload for a switch's own cycles; the request-cost kit's
+    [`switch-own` case](../bench/request-cost/README.md#the-cases) counts a switch's
+    instructions. Whether the default waits for a way to time a switch, or goes ahead with that
+    count, is part of the default decision and is not decided here.
+
+    The maintainer first made a placement reading of a request with a browser's header lines
+    a condition on 2026-11-27 ([Choice 76](#choice-counted-or-measured)). The plan posted on
     [#2133 Answer an HTTP/1.1 connection's requests without a body on Corten's own connection when an app asks (App::own_http1, off unless set)](https://github.com/corten-run/corten/pull/2133)
     sent no browser header lines, so at that time a saving on a browser's request was claimed
     in instructions alone.
 
-    That last condition has its reading. On a Xeon Platinum 8168, the plans
+    That earlier condition had its reading. On a Xeon Platinum 8168, the plans
     `own-http1-on-browser` and `own-http1-on-browser-2` compare `347015282` with the switch
     off against the same tree with it on (`9373ed7e7`, made for the reading alone). The
     [first plan's reading](https://github.com/corten-run/corten/issues/2361#issuecomment-7262046928)
@@ -14794,7 +13062,9 @@ rules something out.
     on one CPU model, not a reading of latency, throughput, memory or TLS. The readings predate
     Corten reading request bodies and switching protocols on its own connection; HTTP/1.0
     keep-alive is still hyper's.
-    This reads the browser-header cycles condition, not the others, and does not change the default.
+    This read the earlier browser-header condition, not the cycles condition now held on the
+    tree that makes the connection the default. The 2026-11-30 decision did not withdraw that
+    condition, so it stands, met by these readings, beside the reading before the default.
 
     The long run tests both connections on the tree as it stands, so a pass is evidence about
     that tree and not about each change in it: a difference one change brings and a later one
@@ -14814,7 +13084,9 @@ rules something out.
     send today, each named by a review: an answer whose body fails, has trailers, or is cut by
     its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests on both
     connections cover a failing and a panicking body, an error between the two flush thresholds,
-    short and overlong bodies, trailers, a `101` nobody asked for, and a head with invalid framing);
+    short and overlong bodies, trailers, a `101` nobody asked for, a head with invalid framing,
+    and an answer marked HTTP/0.9 or HTTP/3, to HTTP/1.1 alone and pipelined, to HTTP/1.0 with
+    and without `keep-alive`, and as a `101` or a `2xx` to `CONNECT` the route takes);
     a request with a body over a pipe that holds little, except to a handler that reads all of
     it, and none changed at random (above); a request that asks to switch in such a bodied
     stream; body-bearing committed switches or arbitrary upgraded traffic (the generated
@@ -15141,7 +13413,8 @@ rules something out.
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
     probes are not one program; a placement reading with the switch on against off, on the tree
     that makes the connection the default or on another CPU model, no longer meets the +1% margin
-    on one of the three workloads above;
+    on one of the three workloads above, or misses or leaves unresolved a threshold that
+    reading's plan declares on a workload, the +1% margin or a CPU-cost win;
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
     list; a browser sends a name on most requests that the list lacks, or no longer sends one
     it has; a front end named above changes the case it writes a name in; hyper is fixed
@@ -15279,7 +13552,18 @@ rules something out.
     and `own-http1-bodies` at `ace12e5c2` and `659be93f1`, records under
     `evidence/own-http1-bodies-2277`;
     2026-11-30, the placement plans `own-http1-ahead` and `own-http1-ahead-2` at `dfc2ea497`
-    and `91d438cab`, records under `evidence/own-http1-ahead-2387`.
+    and `91d438cab`, records under `evidence/own-http1-ahead-2387`; 2026-11-30, the default's
+    cycles conditions, the request-cost kit's switch count and the placement kit's switch
+    limit read at `c9f3d7c90` against the decision in
+    [Choice 76](#choice-counted-or-measured) (no new cycle reading); 2026-11-30, an answer
+    marked HTTP/0.9 or HTTP/3 by `a_response_version_http1_cannot_say_is_written_as_http11` on
+    both connections, failing with hyper's panic on `main` at `85fbfbac5` in its first case (a
+    lone HTTP/1.1 request; the test stops there, so the other cases were not run on `main`) and
+    passing in every case with the change at `2314d8da1`, against hyper 1.12.0's `role.rs`,
+    `conn.rs` and `dispatch.rs`;
+    2026-12-01, the protocol-switch placement runs, `66beb9449` and `f370cc06f` each against
+    `c9f3d7c90`, begun on 2026-11-30 and ended on 2026-12-01, with the maintainer's acceptance
+    of the `pipeline` miss that day, records under `evidence/own-http1-switches-2394`.
 
 ## Rules
 

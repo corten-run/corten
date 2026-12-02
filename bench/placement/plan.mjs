@@ -25,7 +25,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
-import { problems as maskProblems, sed } from "./mask.mjs";
+import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
 import { requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
 import { comparisons, lines, PARTS, schedule } from "./schedule.mjs";
@@ -303,7 +303,6 @@ async function main(argv) {
   writeFileSync(join(out, "schedule.txt"), lines(r.schedule));
   writeFileSync(join(out, "headers.txt"), w.request.headers.map((h) => `${h}\n`).join(""));
   writeFileSync(join(out, "mask.json"), JSON.stringify(w.mask) + "\n");
-  writeFileSync(join(out, "mask.sed"), sed(w.mask));
   writeFileSync(join(out, "request.lua"), src.script);
   if (src.expect) copyFileSync(src.expect, join(out, "expect.txt"));
   writeFileSync(join(out, "inputs.sha256"), list.text);

@@ -28,7 +28,7 @@ export function retainCell(store, app, index, cell) {
 // outcome inventory, not a second inline copy of all raw observations.
 export function cellReader(summary, reader) {
   assert.equal(summary.schema, recordSchema);
-  assert.ok(["native-browser-evidence/v3", "native-browser-evidence/v4"].includes(reader.manifest.schema));
+  assert.ok(["native-browser-evidence/v3", "native-browser-evidence/v4", "native-browser-evidence/v5"].includes(reader.manifest.schema));
   return (cell, app) => {
     if (cell.evidence === null) return cell;
     const index = summary.cells[app].indexOf(cell);

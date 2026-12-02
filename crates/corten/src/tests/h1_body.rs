@@ -845,6 +845,42 @@ async fn a_body_says_of_its_length_and_its_end_what_hypers_says() {
     }
 }
 
+/// A received body returned as the answer still streams, but its known length is logged.
+#[cfg(feature = "log")]
+#[tokio::test(start_paused = true)]
+async fn a_complete_buffered_body_returned_as_the_answer_logs_its_bytes() {
+    use crate::router::any;
+
+    let lines = Lines(Arc::new(Mutex::new(Vec::new())));
+    let _logging = log_to(&lines);
+    let stream = Stream {
+        index: 0,
+        writes: vec![b"POST /copy HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\n\r\nhello".to_vec()],
+        closes: false,
+        pipe: WIDE,
+    };
+    let mut results = Vec::new();
+    for own in [false, true] {
+        let copy = any(|req: Request<Body>| async move {
+            let body = req.into_body();
+            assert!(body.held().is_none(), "an incoming body is not an app-created whole answer");
+            body
+        });
+        let app = App::new(Routes::from(Table::new().route("/copy", copy))).access_log(true);
+        let connect = serve_app(app, own, HEAD);
+        let result = exchange(&connect, &stream).await;
+        assert_eq!(answers(&result.before.0)[0].status, 200);
+        assert!(result.before.0.ends_with(b"\r\n\r\nhello"), "{result:?}");
+        results.push(result);
+    }
+    assert_eq!(results[0], results[1]);
+    let log = lines.0.lock().unwrap();
+    let log = String::from_utf8_lossy(&log);
+    let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:") && line.contains("path=\"/copy\"")).collect();
+    assert_eq!(events.len(), 2, "{log}");
+    assert!(events.iter().all(|line| line.contains("status=200 bytes=5")), "{log}");
+}
+
 /// An app's limit on a body holds as it does with hyper: a length over it is a 413 before the
 /// body is read, a chunked body is a 413 where it passes it, a body under it is read, and one
 /// whose client closes its side before its end is a 400.

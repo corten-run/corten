@@ -103,8 +103,9 @@ Every archived file and every executable host input is checked against the commi
 a final host-input observation detects changes during collection.
 
 Actual DOM query results replay the unchanged native snapshot; exact public JSON
-response bytes replay record/state normalization. No expected markup or audit is
-generated. Qualification replays the filtered actual probe journal through the
+response bytes replay record/state normalization. Native forms replay from the public
+form descriptor and discovery receipt; the reader refuses a saved transport.
+No expected markup or audit is generated. Qualification replays the filtered actual probe journal through the
 contract for its recorded profile. Historical `marketplace-production/v1` evidence
 keeps its original meaning; the verifier still enforces the requested commit's
 harness identity and does not translate old receipts into current qualifications.

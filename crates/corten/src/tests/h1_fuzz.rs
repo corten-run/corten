@@ -350,15 +350,23 @@ pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<Duplex
     observed_exchange(connect, stream).await.outcome
 }
 
-struct Exchange {
-    outcome: Outcome,
+struct Exchange<T = Outcome> {
+    outcome: T,
     submitted: Vec<u8>,
+}
+
+async fn observed_exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Exchange {
+    exchange_capturing(connect, stream, capture).await
 }
 
 /// Sends a stream to a server, each write once the server has done all it will with the one
 /// before, then the last request if the connection is still open and the client's side of it is.
 /// Keep the input the pipe accepted, not the planned writes after an error.
-async fn observed_exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Exchange {
+async fn exchange_capturing<T>(
+    connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
+    stream: &Stream,
+    capture: impl FnOnce(usize, &[u8], bool, bool) -> T,
+) -> Exchange<T> {
     async fn submit(client: &mut (impl tokio::io::AsyncWrite + Unpin), mut rest: &[u8], sent: &mut Vec<u8>) -> bool {
         while !rest.is_empty() {
             let Ok(n @ 1..) = client.write(rest).await else { return false };
@@ -3421,30 +3429,168 @@ async fn a_refusal_after_an_unused_upgrade_is_whole_on_the_own_connection() {
                   b;a\r\n012345689ab\r\n4\r\n0123\r\n2\r\n01\r\n6\r\n012345\r\nC\r\n012345689abc\r\nC\r\n012345689abc\r\n0\r\n\r\n";
     let (hyper, own) = (serve(false, 700), serve(true, 700));
     let whole = |outcome: &Outcome| outcome.before.0.ends_with(b"content-length: 0\r\ndate: -\r\n\r\n");
-    for (name, before) in
-        [("no request before", ""), ("two without bodies", &*format!("{get}{get}")), ("two with bodies", bodies)]
-    {
+    for (name, before, has_bodies) in [
+        ("no request before", "", false),
+        ("two without bodies", &*format!("{get}{get}"), false),
+        ("two with bodies", bodies, true),
+    ] {
         let mut cut = 0;
+        let mut saw_dated_cut = false;
         for pipe in (64..1200).step_by(3) {
             let bytes = format!("{before}{switch}{wrong}").into_bytes();
             let stream = Stream { index: 0, writes: vec![bytes], closes: false, pipe };
-            let (theirs, ours) = (exchange(&hyper, &stream).await, exchange(&own, &stream).await);
+            let (theirs, date) = exchange_capturing(&hyper, &stream, capture_refusal).await.outcome;
+            let ours = exchange(&own, &stream).await;
             assert!(theirs.closed && ours.closed, "{name}, a pipe of {pipe}: hyper's {theirs:?}\nown: {ours:?}");
             assert!(whole(&ours), "{name}, a pipe of {pipe}: {ours:?}");
-            cut += usize::from(!whole(&theirs));
-            // What each sent, to its end, or to its last `Date` where it ends inside that line's
-            // value, which is compared nowhere.
-            let sent = |outcome: &Outcome| {
-                let sent = outcome.before.0.clone();
-                match sent.windows(6).rposition(|part| part == b"date: ") {
-                    Some(at) if !sent[at..].contains(&b'\n') => sent[..at + 6].to_vec(),
-                    _ => sent,
-                }
-            };
-            let (theirs, ours) = (sent(&theirs), sent(&ours));
-            assert!(ours.starts_with(&theirs), "a pipe of {pipe}: hyper's {:?}\nown: {:?}", Sent(theirs), Sent(ours));
+            if has_bodies {
+                assert!(find(&ours.before.0, b"read 47").is_some(), "a pipe of {pipe}: {ours:?}");
+            }
+            if whole(&theirs) {
+                assert_eq!(theirs, ours, "{name}, a pipe of {pipe}");
+            } else {
+                cut += 1;
+                saw_dated_cut |= date.is_some();
+                assert!(
+                    fixed_refusal_starts_with(&ours.before.0, &theirs.before.0, date),
+                    "{name}, a pipe of {pipe}: hyper's {theirs:?}\nown: {ours:?}"
+                );
+            }
         }
         println!("{name}: hyper's refusal cut short at {cut} of 379 sizes of pipe; the own connection sent it whole");
         assert!(cut > 0, "{name}: hyper's connection sent its refusal whole at every size");
+        assert!(has_bodies || saw_dated_cut, "{name}: hyper never cut a refusal inside a corroborated Date");
     }
+}
+
+fn canonical_refusal_date(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|date| httpdate::parse_http_date(date).ok())
+        .is_some_and(|date| httpdate::fmt_http_date(date).as_bytes() == bytes)
+}
+
+/// Only the Date at the end of this exact refusal can differ with the clock. A complete
+/// canonical value is sufficient even when the writer ticked since its previous response.
+/// For an incomplete value require that writer's preceding complete Date. Keep the cut
+/// length: stopping one byte later is a real difference.
+fn cut_refusal_date(wire: &[u8]) -> Option<usize> {
+    let last = wire.windows(9).rposition(|s| s == b"HTTP/1.1 ")?;
+    let (earlier, refusal) = wire.split_at(last);
+    let tail = refusal.strip_prefix(b"HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: ")?;
+    if let Some((value, end)) = tail.split_at_checked(29) {
+        return (matches!(end, b"" | b"\r") && canonical_refusal_date(value)).then_some(tail.len());
+    }
+    if tail.is_empty() {
+        return None;
+    }
+    // Only a field of the preceding complete head can witness the date; never its body.
+    let prev = &earlier[earlier.windows(9).rposition(|s| s == b"HTTP/1.1 ")?..];
+    let head = &prev[..find(prev, b"\r\n\r\n")? + 2];
+    let at = find(head, b"\r\ndate: ")? + 8;
+    let date = head.get(at..at + 31)?;
+    (date.ends_with(b"\r\n") && canonical_refusal_date(&date[..29]) && date.starts_with(tail)).then_some(tail.len())
+}
+
+fn capture_refusal(cut: usize, wire: &[u8], closed: bool, closed_after: bool) -> (Outcome, Option<usize>) {
+    let date = if closed && closed_after && cut == wire.len() { cut_refusal_date(wire) } else { None };
+    (capture(cut, wire, closed, closed_after), date)
+}
+
+/// Only mask a cut through the refusal's Date if `capture_refusal` corroborated it.
+fn fixed_refusal_starts_with(whole: &[u8], cut: &[u8], date: Option<usize>) -> bool {
+    match refusal_prefix(cut) {
+        Some(Cow::Borrowed(prefix)) => whole.starts_with(prefix),
+        Some(Cow::Owned(prefix)) => date.is_some() && whole.starts_with(&prefix),
+        None => false,
+    }
+}
+
+#[test]
+fn a_fixed_refusal_prefix_only_masks_a_corroborated_date_cut() {
+    let first = "Mon, 30 Nov 2026 18:52:52 GMT";
+    let wire = |tail: &str| {
+        format!("HTTP/1.1 200 OK\r\ndate: {first}\r\n\r\nHTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: {tail}")
+    };
+    let whole = undated(wire("Mon, 30 Nov 2026 18:52:53 GMT\r\n\r\n").as_bytes());
+    let compares = |tail| {
+        let cut = wire(tail);
+        let (cut, date) = capture_refusal(cut.len(), cut.as_bytes(), true, true);
+        fixed_refusal_starts_with(&whole, &cut.before.0, date)
+    };
+    assert!(compares(""), "a cut before the value needs no masking");
+    assert!(compares("Mon, 30"), "the same writer's preceding Date corroborates the cut");
+    assert!(compares("Mon, 30 Nov 2026 18:52:53 GMT\r"), "a canonical complete value needs no preceding witness");
+    assert!(!compares("Mon, 99"), "the right shape is not a witness");
+    assert!(!compares("Mon, 29"), "the cut must match the writer's preceding Date");
+    assert!(!compares("-"), "a raw dash is not a normalized Date");
+}
+
+fn same_dated_cut(a: &Outcome, a_date: Option<usize>, b: &Outcome, b_date: Option<usize>) -> bool {
+    a_date.zip(b_date).is_some_and(|(n, m)| n == m && a.before.0[..a.before.0.len() - n] == b.before.0[..b.before.0.len() - m])
+}
+
+#[test]
+fn only_equal_cuts_inside_each_writers_own_date_compare_alike() {
+    let wire = |witness, cut: &str| {
+        format!("HTTP/1.1 200 OK\r\ndate: {witness}\r\n\r\nHTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: {cut}")
+    };
+    let first = "Mon, 30 Nov 2026 18:52:52 GMT";
+    let next = "Mon, 30 Nov 2026 18:52:53 GMT";
+    let a = wire(first, &first[..27]);
+    let b = wire(next, &next[..27]);
+    let (original, x) = capture_refusal(a.len(), a.as_bytes(), true, true);
+    let compare = |s: &str, cut, closed, after| {
+        let (candidate, y) = capture_refusal(cut, s.as_bytes(), closed, after);
+        same_dated_cut(&original, x, &candidate, y)
+    };
+    assert_ne!(original, capture(b.len(), b.as_bytes(), true, true));
+    assert!(compare(&b, b.len(), true, true));
+    for different in [
+        wire(next, &next[..26]),
+        wire(first, &next[..27]),
+        b.replace("0\r\ndate:", "1\r\ndate:"),
+        b.replace("400 Bad Request", "404 Not Found"),
+        b.replace("connection: close", "connection: keep-alive"),
+        b.replacen("OK\r\ndate:", "OK\r\n\r\ndate:", 1),
+    ] {
+        assert!(!compare(&different, different.len(), true, true));
+    }
+    assert!(!compare(&b, b.len() - 1, true, true));
+    assert!(!compare(&b, b.len(), false, true));
+    assert!(!compare(&b, b.len(), true, false));
+}
+
+#[test]
+fn equal_cuts_after_a_complete_refusal_date_survive_a_clock_tick() {
+    let first = "Mon, 30 Nov 2026 18:52:52 GMT";
+    let next = "Mon, 30 Nov 2026 18:52:53 GMT";
+    let wire = |tail: &str| {
+        format!("HTTP/1.1 200 OK\r\ndate: {first}\r\n\r\nHTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: {tail}")
+    };
+    for end in ["", "\r"] {
+        let left = wire(&format!("{first}{end}"));
+        let right = wire(&format!("{next}{end}"));
+        let (original, x) = capture_refusal(left.len(), left.as_bytes(), true, true);
+        let compare = |candidate: &str, closed| {
+            let (reply, y) = capture_refusal(candidate.len(), candidate.as_bytes(), closed, true);
+            same_dated_cut(&original, x, &reply, y)
+        };
+        assert!(compare(&right, true), "the complete date is its own witness");
+        assert!(!compare(&right, false));
+        assert!(!compare(&wire(&next[..28]), true));
+        assert!(!compare(&wire(&next.replace("Mon", "Sun")), true));
+        assert!(!compare(&wire(&format!("{next}!")), true));
+        assert!(!compare(&right.replace("content-length: 0", "content-length: 1"), true));
+    }
+    let capture = |wire: &str| capture_refusal(wire.len(), wire.as_bytes(), true, true);
+    let (original, x) = capture(&wire(first));
+    let (longer, y) = capture(&wire(&format!("{next}\r")));
+    assert_eq!((x, y), (Some(29), Some(30)));
+    assert!(!same_dated_cut(&original, x, &longer, y));
+    let (changed, y) = capture(&wire(next).replacen("200 OK", "202 OK", 1));
+    assert_eq!(y, x);
+    assert!(!same_dated_cut(&original, x, &changed, y));
+    let partial = wire(&next[..28]);
+    assert_eq!(cut_refusal_date(partial.as_bytes()), None, "a partial value still needs an earlier witness");
 }

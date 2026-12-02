@@ -838,6 +838,36 @@ test("catalog verifier passes a pin refusal through with its hint and keeps ever
 });
 
 const boundaryFile = "fixture/corten/checker.json";
+test("catalog command refusals name the Docker field but keep both saved values private", () => {
+  const f = failedFixture(), original = f.reader.readJson(boundaryFile);
+  const argv = ["/usr/local/bin/receipt-canary", "--mode=fixture", "first line\nRECEIPTCANARYSECOND"];
+  const check = (proof) => verifyCheckBoundary(proof, f.summary, "corten", "fixture", true);
+  check(original);
+  for (const [field, change, message] of [
+    ["Config.Entrypoint", (p) => { p.upstream.Config.Entrypoint = argv; }, "container entrypoint differs from inspected image"],
+    ["Config.Cmd", (p) => { p.upstream.Config.Cmd = argv; }, "native command differs"],
+    ["Path", (p) => { p.upstream.Path = argv[0]; }, "container executable differs"],
+    ["Args", (p) => { p.upstream.Args = argv; }, "container executable arguments differ"],
+  ]) {
+    const proof = structuredClone(original);
+    change(proof);
+    assert.throws(() => check(proof), (e) => e.message === message
+      && !inspect(e).includes("receipt-canary") && !inspect(e).includes("RECEIPTCANARYSECOND"), field);
+  }
+  check(original);
+  // On this check even the expected entrypoint comes from a saved image observation.
+  const image = f.summary.tools.upstream.execution;
+  image.Entrypoint = argv;
+  assert.throws(() => check(original), (e) => e.message === "container entrypoint differs from inspected image"
+    && !inspect(e).includes("receipt-canary") && !inspect(e).includes("RECEIPTCANARYSECOND"));
+  image.Entrypoint = original.upstream.Config.Entrypoint;
+  image.RECEIPTCANARYSECOND = argv;
+  assert.throws(() => check(original), (e) => e.message === "image execution observation has a missing or unexpected field"
+    && !inspect(e).includes("RECEIPTCANARYSECOND"));
+  delete image.RECEIPTCANARYSECOND;
+  check(original);
+});
+
 test("catalog lean profile is bound to the saved runtime without relabeling historical boundaries", () => {
   const f = failedFixture();
   const original = JSON.parse(f.files.get(boundaryFile));

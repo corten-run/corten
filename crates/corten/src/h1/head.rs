@@ -119,6 +119,8 @@ pub(crate) struct Said {
     pub framing: Framing,
     /// The last `Expect` line says `100-continue`. Only an HTTP/1.1 client is told to send.
     pub expects: bool,
+    /// A `CONNECT` or a request with an `Upgrade` line stays on the normal body reader.
+    pub switches: bool,
 }
 
 /// Where a header's name and value are in the head's bytes.
@@ -334,16 +336,17 @@ pub(crate) fn build(
         Some(length) if length > 0 => Framing::Length(length),
         _ => Framing::None,
     };
+    let switches = upgrade || method == Method::CONNECT;
     // A client that expects to be told, with no body to send, is told nothing.
     if framing != Framing::None {
-        *body = Some(Said { framing, expects });
+        *body = Some(Said { framing, expects, switches });
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
     parts.method = method;
     parts.uri = uri;
     parts.version = if http11 { Version::HTTP_11 } else { Version::HTTP_10 };
     parts.headers = headers;
-    if upgrade || parts.method == Method::CONNECT {
+    if switches {
         *switch = switch_request(&mut parts, expects && framing != Framing::None);
     }
     Ok(Head { parts, keep_alive })
@@ -431,8 +434,9 @@ pub(crate) struct Asked {
     pub keep_alive: bool,
 }
 
-/// A head that cannot be sent (a `Content-Length` that is not a number, a version HTTP/1.1 cannot
-/// say): nothing of it is written and the connection closes, as with hyper.
+/// A head with invalid framing (a `Content-Length` that is not a number, two that disagree, one
+/// beside a `Transfer-Encoding`): nothing of it is written and the connection closes, as with
+/// hyper.
 #[derive(Debug)]
 pub(crate) struct Unsendable;
 
@@ -450,12 +454,10 @@ pub(crate) fn write(
     body: Known,
     asked: Asked,
 ) -> Result<(Coding, bool), Unsendable> {
-    // hyper writes HTTP/1.1 for an answer that says HTTP/2 and panics for any other.
-    if !matches!(version, Version::HTTP_10 | Version::HTTP_11 | Version::HTTP_2) {
-        return Err(Unsendable);
-    }
     let start = out.len();
     let mut keep_alive = asked.keep_alive;
+    // HTTP/1.0, HTTP/1.1 or HTTP/2, which is written as HTTP/1.1: an answer marked with another
+    // version is marked HTTP/1.1 before here (`crate::watch::Answer`).
     let mut version = version;
     // What hyper's `enforce_version` does to the head before it is written.
     if !asked.http11 {
