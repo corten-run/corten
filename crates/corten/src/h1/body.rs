@@ -23,16 +23,26 @@
 //! answer the one after it in its place. Here the body fails at the LF, and its connection ends
 //! with the answer.
 //!
-//! What hyper does not refuse is not refused here either, each because no reader could take the
-//! body to end somewhere else by it: spaces and tabs between a size and its line's end or `;`,
-//! any byte but CR and LF in an extension, a size with any number of zeros before it, and a
-//! trailer of any name (trailers are a frame of their own behind the body's bytes and are never
-//! made headers of the request, so `Content-Length` there frames nothing). So a size line has no
-//! limit of its own on either, beyond its extensions' and a size that fits 64 bits: the zeros
-//! before a size and the spaces and tabs behind it are not counted. They are not kept either, so
-//! they make the server hold nothing; a client that sends them without end is sending a body
-//! that does not end, and is cut where that one is: by the app's deadline
-//! ([`crate::App::deadline`]), where it has one.
+//! A size line is also held to RFC 9112 7.1.1, where hyper takes more: **a size line is the size
+//! and the extensions the grammar has, and nothing else** (`chunk-size *( BWS ";" BWS
+//! chunk-ext-name [ BWS "=" BWS chunk-ext-val ] ) CRLF`, a name a token and a value a token or a
+//! quoted string). So spaces and tabs are taken before a `;` and around a `=`, and refused before
+//! the line's CR with no extension behind them (`5 `), behind a name with no `=` behind them, and
+//! behind a value with no `;`; a `;` with no name behind it (`5;`), a byte no token holds in a
+//! name or a value (`5;bad[=x`), and a control byte (`5;` NUL `ext`) are refused too. hyper takes
+//! each, reading any byte but CR and LF behind a `;` as an extension's. RFC 9112 7.1 has a
+//! recipient parse the chunked coding by that grammar, and a proxy in front that reads such a line
+//! otherwise could frame the body otherwise; the connection ends with the answer, as for any body
+//! that is not framed as its head said.
+//!
+//! What hyper does not refuse and the grammar has is not refused here either: a size with any
+//! number of zeros before it, and a trailer of any name (trailers are a frame of their own behind
+//! the body's bytes and are never made headers of the request, so `Content-Length` there frames
+//! nothing). A size line has no limit of its own on hyper's connection beyond its extensions' and
+//! a size that fits 64 bits. Here the zeros before a size's first other digit and the spaces and
+//! tabs before a `;` are counted with the extensions' bytes, against the same 16 KiB a body, so
+//! a client cannot send framing that brings no byte of the body without end; nothing of them is
+//! kept.
 //!
 //! **Nothing is read ahead of the app.** The connection reads the socket for a body only when the
 //! app has asked the body for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it
@@ -56,7 +66,8 @@ use http_body::{Frame, SizeHint};
 use super::Inbox;
 
 /// How many bytes of chunk extensions a body may have in all, as hyper's
-/// (`CHUNKED_EXTENSIONS_LIMIT`): they are counted and not kept.
+/// (`CHUNKED_EXTENSIONS_LIMIT`): they are counted and not kept. The zeros before a size's first
+/// other digit and the spaces and tabs before a `;` are counted with them (the module's comment).
 pub(crate) const EXTENSIONS: u32 = 16 * 1024;
 /// How many trailers a body may have, as hyper's (`DEFAULT_MAX_HEADERS`). How many bytes they may
 /// be is the app's limit on a head ([`crate::App::max_request_head`]), as it is hyper's on a
@@ -71,17 +82,36 @@ std::thread_local! {
     /// How many bodies of this thread's connections were refused for an LF with no CR before it
     /// among their trailers, which hyper takes: the gate lists a stream that has one.
     pub(crate) static BARE_LFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many bodies of this thread's connections were refused for a size line RFC 9112 does
+    /// not have and hyper takes: the gate lists a stream that has one.
+    pub(crate) static SIZE_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Where a chunked body's reader is, as hyper's `ChunkedState`.
+/// Where a chunked body's reader is: hyper's `ChunkedState`, with its one state for an extension
+/// made the places RFC 9112 7.1.1's grammar has in one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum State {
     /// A size line begins: its first byte is a hexadecimal digit.
     Start,
     Size,
-    /// Spaces and tabs behind a size.
+    /// Spaces and tabs behind a size: a `;` must follow them.
     SizeLws,
-    Extension,
+    /// Behind a `;`: spaces and tabs, then a name.
+    ExtStart,
+    ExtName,
+    /// Spaces and tabs behind a name: a `=` or a `;` must follow them.
+    ExtNameWs,
+    /// Behind a `=`: spaces and tabs, then a value.
+    ExtValueStart,
+    /// A value that is a token.
+    ExtToken,
+    /// A value that is a quoted string, and a `\` in one.
+    ExtQuoted,
+    ExtEscape,
+    /// Behind a quoted string's closing quote.
+    ExtValueEnd,
+    /// Spaces and tabs behind a value: a `;` must follow them.
+    ExtValueWs,
     /// The LF that ends a size line.
     SizeLf,
     /// The chunk's bytes.
@@ -93,6 +123,57 @@ pub(crate) enum State {
     Trailer,
     TrailerLf,
     EndLf,
+}
+
+impl State {
+    /// Behind a size line's `;`, where hyper takes any byte but CR and LF.
+    fn in_extension(self) -> bool {
+        matches!(
+            self,
+            State::ExtStart
+                | State::ExtName
+                | State::ExtNameWs
+                | State::ExtValueStart
+                | State::ExtToken
+                | State::ExtQuoted
+                | State::ExtEscape
+                | State::ExtValueEnd
+                | State::ExtValueWs
+        )
+    }
+}
+
+/// Where a byte of an extension that is not CR or LF takes its reader, by RFC 9112 7.1.1
+/// (`*( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )`): `None` when the grammar has
+/// no place for it.
+#[cold]
+fn extension(state: State, byte: u8) -> Option<State> {
+    let blank = matches!(byte, b' ' | b'\t');
+    let token = is_tchar(byte);
+    Some(match state {
+        State::ExtStart if blank => State::ExtStart,
+        State::ExtStart | State::ExtName if token => State::ExtName,
+        State::ExtName | State::ExtNameWs if blank => State::ExtNameWs,
+        State::ExtName | State::ExtNameWs if byte == b'=' => State::ExtValueStart,
+        State::ExtValueStart if blank => State::ExtValueStart,
+        State::ExtValueStart if byte == b'"' => State::ExtQuoted,
+        State::ExtValueStart | State::ExtToken if token => State::ExtToken,
+        State::ExtToken | State::ExtValueEnd | State::ExtValueWs if blank => State::ExtValueWs,
+        State::ExtName | State::ExtNameWs | State::ExtToken | State::ExtValueEnd | State::ExtValueWs if byte == b';' => {
+            State::ExtStart
+        }
+        State::ExtQuoted if byte == b'"' => State::ExtValueEnd,
+        State::ExtQuoted if byte == b'\\' => State::ExtEscape,
+        // qdtext and a quoted pair's second byte: HTAB, SP, VCHAR and obs-text, but DQUOTE and
+        // `\` for qdtext (taken above), so no control byte and no DEL.
+        State::ExtQuoted | State::ExtEscape if blank || (byte >= 0x21 && byte != 0x7f) => State::ExtQuoted,
+        _ => return None,
+    })
+}
+
+/// A byte a token may hold (RFC 9110 5.6.2).
+pub(crate) fn is_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }
 
 /// Reads one body out of a connection's bytes.
@@ -173,6 +254,7 @@ impl Decoder {
                     // reads, but don't dispatch a state for each digit and each byte of CRLF.
                     if matches!(*state, State::Start | State::Size) {
                         let start = at;
+                        let zeros = *size == 0;
                         while let Some(digit) = inbox.data().get(at).and_then(|&b| (b as char).to_digit(16)) {
                             if *size > u64::MAX >> 4 {
                                 return Step::Wrong;
@@ -181,6 +263,17 @@ impl Decoder {
                             at += 1;
                         }
                         if at != start {
+                            // The zeros before the size's first other digit are counted with the
+                            // extensions (the module's comment); a size's own first digit is not.
+                            if zeros {
+                                let digits = u32::try_from(at - start).unwrap_or(u32::MAX);
+                                let significant = (67 - size.leading_zeros()) / 4;
+                                let read = digits.saturating_add(u32::from(*size != 0)) - significant;
+                                *extensions = extensions.saturating_add(read - u32::from(*state == State::Start));
+                                if *extensions >= EXTENSIONS {
+                                    return Step::Wrong;
+                                }
+                            }
                             *state = State::Size;
                         }
                         if *state == State::Size && inbox.data()[at..].starts_with(b"\r\n") {
@@ -206,16 +299,34 @@ impl Decoder {
                     };
                     at += 1;
                     *state = match (*state, byte) {
-                        (State::Size | State::SizeLws, b'\t' | b' ') => State::SizeLws,
-                        (State::Size | State::SizeLws, b';') => State::Extension,
-                        (State::Size | State::SizeLws | State::Extension, b'\r') => State::SizeLf,
-                        (State::Extension, b'\n') => return Step::Wrong,
-                        (State::Extension, _) => {
+                        (State::Size | State::SizeLws, b'\t' | b' ') => {
                             *extensions += 1;
                             if *extensions >= EXTENSIONS {
                                 return Step::Wrong;
                             }
-                            State::Extension
+                            State::SizeLws
+                        }
+                        (State::Size | State::SizeLws, b';') => State::ExtStart,
+                        (State::Size | State::ExtName | State::ExtToken | State::ExtValueEnd, b'\r') => State::SizeLf,
+                        (inside, _) if inside.in_extension() && byte != b'\r' && byte != b'\n' => {
+                            *extensions += 1;
+                            if *extensions >= EXTENSIONS {
+                                return Step::Wrong;
+                            }
+                            let Some(next) = extension(inside, byte) else {
+                                #[cfg(test)]
+                                SIZE_LINES.set(SIZE_LINES.get() + 1);
+                                return Step::Wrong;
+                            };
+                            next
+                        }
+                        // A size line's end where the grammar has none: hyper takes it.
+                        (State::SizeLws | State::ExtStart | State::ExtNameWs, b'\r')
+                        | (State::ExtValueStart | State::ExtQuoted | State::ExtEscape, b'\r')
+                        | (State::ExtValueWs, b'\r') => {
+                            #[cfg(test)]
+                            SIZE_LINES.set(SIZE_LINES.get() + 1);
+                            return Step::Wrong;
                         }
                         (State::SizeLf, b'\n') if *size == 0 => State::EndCr,
                         (State::SizeLf, b'\n') => State::Data,
@@ -613,11 +724,93 @@ mod tests {
         assert_eq!(chunks("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), Some(("hello world".to_owned(), 0)));
         assert_eq!(chunks("0\r\n\r\n"), Some((String::new(), 0)));
         assert_eq!(chunks("A\r\n0123456789\r\na\r\n0123456789\r\n00\r\n\r\n"), Some(("01234567890123456789".to_owned(), 0)));
-        // What hyper takes and the grammar does not: spaces behind a size, any byte in an
-        // extension, zeros before a size.
-        assert_eq!(chunks("5 \t\r\nhello\r\n0\r\n\r\n"), Some(("hello".to_owned(), 0)));
-        assert_eq!(chunks("5 ;a=\"b c\"\x01\r\nhello\r\n0;x\r\n\r\n"), Some(("hello".to_owned(), 0)));
+        // Extensions as RFC 9112 7.1.1 has them: spaces and tabs before a `;` and around a `=`, a
+        // value a token or a quoted string with quoted pairs and bytes past ASCII in it; and zeros
+        // before a size.
+        assert_eq!(chunks("5 \t;a=\"b c\"\r\nhello\r\n0;x\r\n\r\n"), Some(("hello".to_owned(), 0)));
+        assert_eq!(chunks("5;a = b ; c\t=\t\"\\\"d\\\\\u{e9}\" ;e;f\r\nhello\r\n0 ;x\r\n\r\n"), Some(("hello".to_owned(), 0)));
+        assert_eq!(chunks("5;!#$%&'*+-.^_`|~09AZaz=!#$%&'*+-.^_`|~\r\nhello\r\n0\r\n\r\n"), Some(("hello".to_owned(), 0)));
         assert_eq!(chunks(&format!("{}5\r\nhello\r\n0\r\n\r\n", "0".repeat(40))), Some(("hello".to_owned(), 0)));
+    }
+
+    /// RFC 9112 7.1.1's size line, where hyper takes any byte but CR and LF behind a `;` and
+    /// spaces and tabs behind a size to the line's end: a line it does not have is refused here,
+    /// at the byte it has no place for.
+    #[test]
+    fn a_size_line_the_grammar_does_not_have_is_refused() {
+        let wrong = [
+            // A `;` with no name behind it, at the line's end and before another.
+            "5;",
+            "5; ",
+            "5;;a",
+            "5;a;",
+            "5;=b",
+            // A byte no token holds, in a name and in a value.
+            "5;bad[=x",
+            "5;a=b[",
+            "5;a=b=c",
+            "5;a/b",
+            "5;a=\u{e9}",
+            // A control byte, in a name, a value and a quoted string, and DEL.
+            "5;\0ext",
+            "5;a=\x01",
+            "5;a=\"b\x01\"",
+            "5;a=\"\x7f\"",
+            "5;a=\"\\\x01\"",
+            // Spaces and tabs before the line's end, where the grammar has them only before a
+            // `;` and around a `=`.
+            "5 ",
+            "5\t",
+            "5 \t",
+            "5;a ",
+            "5;a=b ",
+            "5;a=\"b\" ",
+            // A value that does not end, or is missing.
+            "5;a=",
+            "5;a= ",
+            "5;a=\"b",
+            "5;a=\"b\\",
+            "5;a=\"b\"c",
+        ];
+        for line in wrong {
+            let sent = format!("{line}\r\nhello\r\n0\r\n\r\n");
+            SIZE_LINES.set(0);
+            assert_eq!(chunks(&sent), None, "{line:?}");
+            assert_eq!(SIZE_LINES.get(), 1, "{line:?} is not counted as a line hyper takes");
+        }
+    }
+
+    /// The zeros before a size and the spaces and tabs before its `;` are counted with the
+    /// extensions, against the same 16 KiB a body, as whole and a byte at a time; a size's own
+    /// first digit is not, and neither is the `0` of the last chunk.
+    #[test]
+    fn padding_on_a_size_line_is_counted_with_the_extensions() {
+        let zeros = |count: usize| format!("{}5\r\nhello\r\n0\r\n\r\n", "0".repeat(count));
+        let spaces = |count: usize| format!("5{};a\r\nhello\r\n0\r\n\r\n", " ".repeat(count));
+        let limit = EXTENSIONS as usize;
+        let cases = [(zeros(limit - 1), true), (zeros(limit), false), (spaces(limit - 2), true), (spaces(limit - 1), false)];
+        for (sent, taken) in &cases {
+            assert_eq!(chunks(sent).is_some(), *taken, "{} bytes", sent.len());
+            let mut decoder = Decoder::chunked(LIMIT);
+            let ended = sent.bytes().try_fold((), |(), byte| {
+                let mut inbox = Inbox::holding(&[byte]);
+                loop {
+                    match decoder.step(&mut inbox) {
+                        Step::Piece(_) => {}
+                        Step::End(_) => return Ok(()),
+                        Step::More => return Ok(()),
+                        Step::Wrong => return Err(()),
+                    }
+                }
+            });
+            assert_eq!(ended.is_ok(), *taken, "{} bytes a byte at a time", sent.len());
+        }
+        // Counted through the body: a zero before each of many sizes adds up, where the sizes
+        // alone do not.
+        let many = |zero: &str, count: usize| format!("{}0\r\n\r\n", format!("{zero}1\r\nx\r\n").repeat(count));
+        assert!(chunks(&many("", limit + 10)).is_some());
+        assert!(chunks(&many("0", limit - 1)).is_some());
+        assert!(chunks(&many("0", limit)).is_none());
     }
 
     #[test]

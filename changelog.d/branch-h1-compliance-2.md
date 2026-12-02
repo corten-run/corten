@@ -1,0 +1,4 @@
+- With `own_http1` on, a chunk size line outside HTTP's grammar fails the body, padding on a size
+  line counts toward the 16 KiB extension limit, more than 32 bytes of empty lines before a request
+  are a `400`, and a method as long as `max_request_head` is a `501` (hyper's connection answers
+  `431`). See [Corten's own connection](docs/guide/app.md#cortens-own-connection).

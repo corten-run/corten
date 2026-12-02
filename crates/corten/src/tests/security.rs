@@ -145,8 +145,9 @@ async fn on_the_wire<M: crate::Middleware>(
 /// arrived, the connection ends after the answer. A request-target that names its own host is
 /// held to the same, by Corten's choice: its host and port are read where `Host` would be, and
 /// one with a user, a port that is no number or an address in brackets that is not IPv6 is
-/// refused. The rest of a request-target is let through as it was: one with a byte outside
-/// ASCII, and `*` with a method that is not `OPTIONS`, are answered by the routes.
+/// refused. Of the rest of a request-target, one with a byte outside ASCII and `*` with a method
+/// that is not `OPTIONS` are refused the same way (3.2, 3.2.4); `OPTIONS *` is answered for the
+/// server (`204`, with the methods it has), and a `CONNECT` to a host and port with a `501`.
 #[tokio::test]
 async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
     use std::sync::atomic::Ordering::Relaxed;
@@ -198,6 +199,15 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\n\r\n",
         // A body the server has read is left behind with its request.
         b"GET /spec HTTP/1.1\r\nHost: a, b\r\nContent-Length: 5\r\n\r\nhello",
+        // A target with a byte outside ASCII, in a path or a query, at a route through the
+        // stages and outside them, where no URI holds one.
+        b"GET /caf\xC3\xA9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+        b"GET /lane/caf\xC3\xA9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+        b"GET /spec?q=caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"GET /lane/spec?q=caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        // `*` with a method that is not `OPTIONS`.
+        b"GET * HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+        b"DELETE * HTTP/1.1\r\nHost: localhost\r\n\r\n",
     ];
     let mut wire = Wire::to(addr).await;
     for request in refused {
@@ -264,18 +274,18 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         (b"GET /spec HTTP/1.1\r\nHost: rebound.attacker.example:8080\r\n\r\n", 421, "Misdirected request."),
         (b"GET /lane/spec HTTP/1.1\r\nHost: rebound.attacker.example\r\n\r\n", 421, "Misdirected request."),
         (b"GET /spec HTTP/1.1\r\nHost: a.example,b.example\r\n\r\n", 421, "Misdirected request."),
-        // A path percent-encoded, as a browser sends one.
+        // A path percent-encoded, as a browser sends one, and a query.
         (b"GET /caf%C3%A9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "word caf\u{e9}"),
-        // And with its bytes as they are, in a path or a query: let through to the routes, as
-        // before, though no URI holds them.
-        (b"GET /caf\xC3\xA9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "word caf\u{e9}"),
-        (b"GET /lane/caf\xC3\xA9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "lane caf\u{e9}"),
-        (b"GET /spec?q=caf\xC3\xA9 HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "word spec"),
-        // `*` with any method, and `CONNECT`, are answered as they were: no route is at either.
-        (b"GET * HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 404, ""),
-        (b"DELETE * HTTP/1.1\r\nHost: localhost\r\n\r\n", 404, ""),
-        (b"OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 404, ""),
-        (b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", 421, "Misdirected request."),
+        (b"GET /lane/caf%C3%A9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 200, "lane caf\u{e9}"),
+        (b"GET /spec?q=caf%C3%A9 HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "word spec"),
+        // `OPTIONS *` asks what the server supports: no handler runs.
+        (b"OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 204, ""),
+        // A tunnel is not made, whatever host it names, nor is its `Host` held to the app's names.
+        (b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", 501, "Not implemented."),
+        (b"CONNECT 127.0.0.1:8080 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 501, "Not implemented."),
+        // A `CONNECT` to a path is a request as any other: no route in the app takes the method,
+        // so it is the router's `501`.
+        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, ""),
     ];
     let mut runs = 0;
     for (request, status, body) in answered {
@@ -288,6 +298,13 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         runs += usize::from(*status == 200);
         assert_eq!(WIRE_RUNS.load(Relaxed), runs, "{asked:?}");
     }
+    // `OPTIONS *` says the methods the app's routes have, and every app has `GET`, `HEAD` and
+    // `OPTIONS`; `*` with no `Host` is refused as any request with none is.
+    let (status, head, _) = wire.ask(b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+    assert_eq!(status, 204, "{head}");
+    assert!(head.contains("\r\nallow: GET,HEAD,") && head.contains("OPTIONS"), "{head}");
+    let (status, head, _) = wire.ask(b"OPTIONS * HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status, 400, "{head}");
     // HTTP/1.0 has no `Host` to send, and is answered as before, at both routes.
     for (request, body) in [(&b"GET /spec HTTP/1.0\r\n\r\n"[..], "word spec"), (b"GET /lane/spec HTTP/1.0\r\n\r\n", "lane spec")]
     {
@@ -324,6 +341,8 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\nHost: shop.example/x\r\n\r\n",
         b"GET http://shop.example:abc/spec HTTP/1.1\r\nHost: shop.example\r\n\r\n",
         b"GET http://[v1.x]/lane/spec HTTP/1.1\r\nHost: shop.example\r\n\r\n",
+        b"GET /lane/caf\xC3\xA9 HTTP/1.1\r\nHost: shop.example\r\n\r\n",
+        b"PUT * HTTP/1.1\r\nHost: shop.example\r\n\r\n",
     ] {
         let (status, head, body) = wire.ask(request).await;
         assert_eq!((status, body.as_str()), (400, "Bad request."), "{head}");
@@ -333,7 +352,7 @@ async fn a_request_http_does_not_allow_is_a_400_and_its_connection_goes_on() {
         (&b"GET /spec HTTP/1.1\r\nHost: shop.example:8443\r\n\r\n"[..], "word spec"),
         (b"GET /lane/spec HTTP/1.1\r\nHost: rebound.attacker.example\r\n\r\n", "lane spec"),
         (b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\nHost: other.example\r\n\r\n", "lane spec"),
-        (b"GET /lane/caf\xC3\xA9 HTTP/1.1\r\nHost: shop.example\r\n\r\n", "lane caf\u{e9}"),
+        (b"GET /lane/caf%C3%A9 HTTP/1.1\r\nHost: shop.example\r\n\r\n", "lane caf\u{e9}"),
     ] {
         let (status, head, text) = wire.ask(request).await;
         assert_eq!((status, text.as_str()), (200, body), "{head}");

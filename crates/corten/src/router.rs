@@ -523,6 +523,13 @@ impl Known {
     fn has(self, method: &Method) -> bool {
         self.every || slot_of(method).is_some_and(|at| self.slots & 1 << at != 0)
     }
+
+    /// The methods as an `Allow` says them, for `OPTIONS *` ([`Dispatch::unrouted`]).
+    fn allow(self) -> HeaderValue {
+        let names: Vec<&str> =
+            NAMES.iter().enumerate().filter(|&(at, _)| self.every || self.slots & 1 << at != 0).map(|(_, name)| *name).collect();
+        HeaderValue::from_str(&names.join(",")).expect("method names are header text")
+    }
 }
 
 /// What a route's `405` says it allows.
@@ -870,6 +877,9 @@ struct Dispatch {
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
+    /// `OPTIONS *`: `204`, with the methods some route has as its `Allow` ([`Dispatch::unrouted`]).
+    server_wide: Route,
+    allow: HeaderValue,
 }
 
 /// A path's handlers, ready to answer.
@@ -942,7 +952,9 @@ impl Router {
         let not_allowed: Route = Arc::new(Status(StatusCode::METHOD_NOT_ALLOWED));
         let not_implemented: Route = Arc::new(Unimplemented);
         let known = Known::of(routes.iter());
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_allowed, not_implemented, known };
+        let server_wide: Route = Arc::new(Status(StatusCode::NO_CONTENT));
+        let allow = known.allow();
+        let dispatch = Dispatch { paths, routes, stages, not_found, not_allowed, not_implemented, known, server_wide, allow };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
 
@@ -1027,7 +1039,10 @@ impl Dispatch {
                 };
                 (route, allow, entry.stages.as_ref(), Some(matched))
             }
-            Err(_) => (&self.not_found, None, self.stages.as_ref(), None),
+            Err(_) => {
+                let (route, allow) = self.unrouted(&req);
+                (route, allow, self.stages.as_ref(), None)
+            }
         };
         fix.allow = allow.cloned();
         if let Some(matched) = matched {
@@ -1038,6 +1053,20 @@ impl Dispatch {
             None => route.call(req),
         };
         RouterFuture { answering, fix: Some(fix) }
+    }
+
+    /// The answer to a target no route has: a `404`, but for `OPTIONS *`, which asks what the
+    /// server itself supports (RFC 9110 9.3.7) and is answered `204` with the methods some route
+    /// has a handler for as its `Allow` ([`Known`]). Not a `405`: no method is allowed at `*`,
+    /// so its `Allow` would be empty and say that `OPTIONS` is not allowed either. The host check
+    /// has refused `*` with any other method (`crate::security`).
+    #[cold]
+    fn unrouted(&self, req: &Request) -> (&Route, Option<&HeaderValue>) {
+        if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
+            (&self.server_wide, Some(&self.allow))
+        } else {
+            (&self.not_found, None)
+        }
     }
 
     /// The answer to a method the route has no handler for: its `405`, with its `Allow`, when some

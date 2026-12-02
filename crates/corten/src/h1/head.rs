@@ -81,6 +81,8 @@ pub(crate) enum Refusal {
     TooLarge,
     /// 414.
     UriTooLong,
+    /// 501: a method as long as the limit on a head, which no server implements (RFC 9112 3).
+    NotImplemented,
 }
 
 impl Refusal {
@@ -89,7 +91,22 @@ impl Refusal {
             Refusal::Bad => StatusCode::BAD_REQUEST,
             Refusal::TooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             Refusal::UriTooLong => StatusCode::URI_TOO_LONG,
+            Refusal::NotImplemented => StatusCode::NOT_IMPLEMENTED,
         }
+    }
+}
+
+/// Why a head that reaches `limit` is refused: a method that has not ended within it is one no
+/// server implements, which RFC 9112 3 answers with a 501 ("a method longer than any that it
+/// implements"); anything else is a head too large (431), as hyper answers both. Looked at only
+/// once the head is refused.
+#[cold]
+pub(crate) fn too_large(bytes: &[u8], limit: usize) -> Refusal {
+    let method = bytes.iter().take(limit).take_while(|&&byte| super::body::is_tchar(byte)).count();
+    if method >= limit {
+        Refusal::NotImplemented
+    } else {
+        Refusal::TooLarge
     }
 }
 
@@ -178,7 +195,7 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
         Err(_) => return Err(Refusal::Bad),
     };
     if len > limit {
-        return Err(Refusal::TooLarge);
+        return Err(too_large(bytes, limit));
     }
     let (Some(method), Some(target), Some(version)) = (req.method, req.path, req.version) else {
         return Err(Refusal::Bad);

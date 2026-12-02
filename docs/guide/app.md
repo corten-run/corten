@@ -52,8 +52,10 @@ idle limits there are the route's
 ([design Limit 13](../design.md#limit-protocol-switch)). It counts against `App::max_connections`
 while it is open, so a route that accepts them ends idle ones (closing one that has sent no frame
 for a set time, and pinging one that only listens so its pongs count) and bounds how many it
-keeps, or idle sockets take the cap from every other request. A refused `CONNECT` is an answer
-like any other. Only hyper opens a tunnel for a `2xx` to `CONNECT`, without a body,
+keeps, or idle sockets take the cap from every other request. A `CONNECT` to a host and port,
+as a client asks for a tunnel, reaches no route on either connection: it is answered `501 Not
+Implemented` before routing ([Host names](#host-names)). A `CONNECT` to a path is routed, and a
+refused one is an answer like any other. Only hyper opens a tunnel for a `2xx` to it, without a body,
 `Content-Length` or `Transfer-Encoding` (RFC 9110 9.3.6). The own connection sends `501 Not
 Implemented` and closes instead. A clock of
 the server's own checks the header timeout a few times a
@@ -238,8 +240,9 @@ two lengths that differ, a length that is anything but digits (a sign, a space, 
 coding that does not end in `chunked`, any `Transfer-Encoding` on HTTP/1.0, or both a
 `Content-Length` and a `Transfer-Encoding`, which hyper reads as chunks (item 13 below).
 A body that is not framed as its head said (a chunk size that is not hexadecimal or does not
-fit 64 bits, a line that does not end in CR and LF, extensions of 16 KiB or more together,
-trailers as long together as `max_request_head` or more than 100 of them), or whose client
+fit 64 bits, a size line that is not HTTP's grammar (item 16), a line that does not end in CR
+and LF, extensions of 16 KiB or more together, trailers as long together as `max_request_head`
+or more than 100 of them), or whose client
 closes its side before its end, fails where the handler reads it, and the connection is closed
 behind that request's answer. What the answer is then is the reader's, as with hyper: `Json`,
 `Form`, `String` and `Bytes` answer 400. A client that sent `Expect: 100-continue` is told to
@@ -361,8 +364,8 @@ answers any other ([below](#host-names)). What differs:
    closed behind its answer. hyper takes that line feed for a byte of a trailer and goes on
    reading trailers, through whatever the client sends next, to the next empty line that ends
    in CR and LF: the request sent behind the body is read as trailers and never answered. This
-   is one of the two places where Corten's connection is stricter than hyper's in what it takes
-   for a body (the other is item 13), and it is so on purpose. A proxy in front that takes a
+   is one of the places where Corten's connection is stricter than hyper's in what it takes
+   for a request (the others are items 13, 16, 17 and 18), and it is so on purpose. A proxy in front that takes a
    bare line feed for a line's
    end, as many parsers do, sees the body end where hyper does not, and would send another
    client's request where hyper is still reading trailers. No client that follows HTTP sends
@@ -412,6 +415,22 @@ answers any other ([below](#host-names)). What differs:
     request's end on the own connection. It does not echo a request's `close` option into a
     committed 101, and it refuses `CONNECT` tunnels. See the switch rules below for the exact
     differences and their HTTP requirements.
+16. A chunk's size line that is not HTTP's grammar for one (RFC 9112 7.1.1): spaces or tabs
+    before the line's end with no extension behind them (`5 `), a `;` with no name behind it
+    (`5;`), a byte that no token holds in an extension's name or value (`5;bad[=x`), a control
+    byte (`5;` then NUL), a value missing or a quoted one that does not end. Corten's connection
+    fails the body at that byte, so the handler's read fails and the connection is closed
+    behind its answer; hyper takes any byte but CR and LF behind a `;`, and spaces and tabs to
+    the line's end. Spaces and tabs before a `;` and around a `=` are taken by both. And the
+    zeros before a size and the spaces before its `;` count with the extensions toward their
+    16 KiB here, where hyper takes any number of them.
+17. More than 32 bytes of empty lines before a request line (sixteen CRLFs). Corten's connection
+    refuses the request with 400 and closes the connection; hyper reads them up to
+    `max_request_head`. Up to the cap they are dropped as they come, so a client that sends them
+    a byte at a time does not make the connection read them again with each byte, as hyper does.
+18. A method as long as `max_request_head`. Corten's connection answers 501, as HTTP asks of a
+    method longer than any the server implements; hyper answers 431, as it does any head too
+    large. A head too large for any other reason is 431 on both.
 
 In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
 the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`
@@ -515,7 +534,7 @@ rather than a setting to remember.
 
 The same check answers `400 Bad Request` to a request HTTP does not allow, whatever names the
 app has and with `Policy::any_host()` too, and nothing of the app runs for it either. The
-first two are what HTTP requires, and the third is Corten's choice where HTTP leaves one:
+first two are what HTTP requires, and the last two are Corten's choice where HTTP leaves one:
 
 1. an HTTP/1.1 request with no `Host` line, or a request with more than one, the same value or
    not, which [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112#section-3.2) (3.2) requires;
@@ -539,13 +558,21 @@ first two are what HTTP requires, and the third is Corten's choice where HTTP le
    a server should treat as an error, a port that is no number (`http://shop.example:abc/`),
    or an address in brackets that is not IPv6 or has a zone (`http://[v1.fe80]/`,
    `http://[fe80::1%25eth0]/`). The target's host is the one the request asks for, so the
-   check reads it where it would read `Host`, and by the same rule.
+   check reads it where it would read `Host`, and by the same rule;
+4. by Corten's choice too, of the rest of a request-target, which HTTP says a server should
+   answer with a `400` or a redirect when it is invalid: a byte outside ASCII in its path or
+   query (`/café` from a client that sends it as typed; a browser sends `/caf%C3%A9`, which is
+   answered), which no URI holds, and `*` with any method but `OPTIONS`, the one it is for
+   ([RFC 9112](https://www.rfc-editor.org/rfc/rfc9112#section-3.2.4), 3.2.4).
 
-Nothing else in a request-target is refused: the check reads none of its path or query, and
-whatever the parse lets through there is routed as before, though HTTP says a server should
-answer an invalid request-line with a `400` or a redirect. That is a byte outside ASCII (`/café`
-from a client that sends it as typed, where a browser sends `/caf%C3%A9`), a `|` or a `%` before
-no hex digits, `*` with any method, and a host alone with a method other than `CONNECT`.
+`OPTIONS *` asks what the server supports, and is answered `204 No Content` with an `Allow`
+that lists the methods some route has a handler for, and `GET`, `HEAD` and `OPTIONS`, which
+every app has; no handler runs, and the app's middleware sees it as it sees a `404`. A `CONNECT`
+to a host and port (`CONNECT shop.example:443`), which asks for a tunnel, is answered
+`501 Not Implemented` before either host is checked: Corten makes no tunnels, and no route can
+take such a target. A `CONNECT` to a path is routed as any request is. Of what else the parse
+lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone with a
+method other than `CONNECT`, nothing is refused.
 
 The connection stays open after it, as after the `421`: the server knows where the request
 ends, so the next one on the connection is answered (one whose body had not all arrived is
@@ -3000,11 +3027,15 @@ These 400s are for a switch that is otherwise valid: a 101 that does not carry t
 `Switch` is the 500 whatever the request's body or `Expect`. Without content framing, or with `Content-Length: 0`, the switch proceeds without a 100 as
 on hyper's connection (RFC 9110, 10.1.1). Replacement responses are private and not cacheable.
 
-A `CONNECT` on the own connection never opens a tunnel. If the app would send a `2xx` (or 101,
-whatever it carries), Corten sends an empty, non-cacheable `501 Not Implemented` and closes. The access log, when
+A `CONNECT` to a host and port (an authority-form target, as a client asks for a tunnel) is
+answered `501 Not Implemented` by the host check on either connection, before routing and
+whatever host it names ([Host names](#host-names)), and the connection goes on. A `CONNECT` to a
+path reaches its route. On the own connection it never opens a tunnel: if the app would send a
+`2xx` (or 101, whatever it carries), Corten sends an empty, non-cacheable `501 Not Implemented`
+and closes. The access log, when
 enabled, records the selected wire status for both CONNECT and switch replacements. Without
 an access event, unsupported tunnels and invalid 101s produce a `corten::h1` warning.
-Other responses, including a route's refusal and the 404 for an authority-form target, are
+Other responses, including a route's refusal, are
 ordinary HTTP. Apps using `hyper::upgrade::on` directly must leave `own_http1` off for
 `CONNECT` tunnels or raw hyper upgrades; the raw hyper API is unchanged.
 

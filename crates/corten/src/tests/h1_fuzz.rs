@@ -302,7 +302,7 @@ impl From<&str> for Sent {
 }
 
 /// What a server did with a stream.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub(super) struct Outcome {
     /// What it sent before the last request.
     pub(super) before: Sent,
@@ -660,76 +660,157 @@ const BARE_LF: &str = "a body with a bare LF among its trailers: refused by own,
 /// `Transfer-Encoding` together, whose body hyper's reads by its chunks.
 const BOTH_FRAMINGS: &str = "a head with a length and chunks: refused by own, read by its chunks by hyper";
 
-/// Whether a chunked body at the start of `body` has an LF with no CR before it among its
-/// trailers, read as [`chunked`] reads the chunks before them.
-fn bare_lf_among_trailers(body: &[u8]) -> bool {
+/// The fourth: Corten's connection refused a body for a size line RFC 9112 7.1.1 does not have
+/// (spaces before its end, a `;` with no name, a byte no token holds), which hyper's takes.
+const CHUNK_LINE: &str = "a body with a size line the grammar does not have: refused by own, read by hyper";
+
+/// The fifth: Corten's connection refused a head behind more than 32 bytes of empty lines, which
+/// hyper's takes up to its limit on a head.
+const EMPTY_LINES: &str = "a head behind more than 32 bytes of empty lines: refused by own, read by hyper";
+
+/// Which stricter class, [`BARE_LF`] or [`CHUNK_LINE`], a chunked body at the start of `body`
+/// falls in, read as [`chunked`] reads it: the first size line that hyper takes and RFC 9112
+/// 7.1.1 does not have, or an LF with no CR before it among its trailers.
+fn refused_body(body: &[u8]) -> Option<&'static str> {
     let mut at = 0;
     loop {
-        let Some(line) = find(&body[at..], b"\n").map(|end| at + end + 1) else { return false };
+        let line = find(&body[at..], b"\n").map(|end| at + end + 1)?;
         let digits = body[at..line].iter().take_while(|byte| byte.is_ascii_hexdigit()).count();
-        let Some(size) = std::str::from_utf8(&body[at..at + digits]).ok().and_then(|hex| usize::from_str_radix(hex, 16).ok())
-        else {
-            return false;
-        };
+        let size = std::str::from_utf8(&body[at..at + digits]).ok().and_then(|hex| usize::from_str_radix(hex, 16).ok())?;
+        if outside_the_grammar(&body[at + digits..line]) {
+            return Some(CHUNK_LINE);
+        }
         at = line;
         if size == 0 {
             loop {
-                let Some(end) = find(&body[at..], b"\n").map(|end| at + end) else { return false };
+                let end = find(&body[at..], b"\n").map(|end| at + end)?;
                 if end == at || body[end - 1] != b'\r' {
-                    return true;
+                    return Some(BARE_LF);
                 }
                 if end == at + 1 {
-                    return false;
+                    return None;
                 }
                 at = end + 1;
             }
         }
-        let Some(next) = at.checked_add(size).filter(|next| body.get(*next..).is_some_and(|rest| rest.starts_with(b"\r\n")))
-        else {
-            return false;
-        };
+        let next = at.checked_add(size).filter(|next| body.get(*next..).is_some_and(|rest| rest.starts_with(b"\r\n")))?;
         at = next + 2;
+    }
+}
+
+/// Whether what follows a chunk's size to its line's LF is what hyper takes (spaces and tabs,
+/// then the line's end or a `;` and any bytes but CR and LF, then CRLF) and RFC 9112 7.1.1's
+/// `*( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )` is not. Written here from the
+/// grammar, apart from the connection's reader.
+fn outside_the_grammar(line: &[u8]) -> bool {
+    let Some(rest) = line.strip_suffix(b"\r\n") else { return false };
+    let blank = |mut at: usize| {
+        while matches!(rest.get(at), Some(b' ' | b'\t')) {
+            at += 1;
+        }
+        at
+    };
+    let lead = blank(0);
+    let hyper = !rest.contains(&b'\r') && (lead == rest.len() || rest[lead] == b';');
+    hyper && !in_the_grammar(rest, blank)
+}
+
+fn in_the_grammar(rest: &[u8], blank: impl Fn(usize) -> usize) -> bool {
+    let tchar = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
+    let token = |from: usize| {
+        let end = from + rest[from.min(rest.len())..].iter().take_while(|&&byte| tchar(byte)).count();
+        (end > from).then_some(end)
+    };
+    let quoted = |mut at: usize| loop {
+        match *rest.get(at)? {
+            b'"' => return Some(at + 1),
+            b'\\' => {
+                let escaped = *rest.get(at + 1)?;
+                (matches!(escaped, b'\t' | b' ') || (escaped >= 0x21 && escaped != 0x7f)).then_some(())?;
+                at += 2;
+            }
+            byte if matches!(byte, b'\t' | b' ' | 0x21 | 0x23..=0x5b | 0x5d..=0x7e | 0x80..=0xff) => at += 1,
+            _ => return None,
+        }
+    };
+    let mut at = 0;
+    while at < rest.len() {
+        let semicolon = blank(at);
+        if rest.get(semicolon) != Some(&b';') {
+            return false;
+        }
+        let Some(name) = token(blank(semicolon + 1)) else { return false };
+        at = name;
+        let equals = blank(at);
+        if rest.get(equals) == Some(&b'=') {
+            let value = blank(equals + 1);
+            let end = if rest.get(value) == Some(&b'"') { quoted(value + 1) } else { token(value) };
+            let Some(end) = end else { return false };
+            at = end;
+        }
+    }
+    true
+}
+
+/// How many bytes of empty lines (CRLF, or a bare LF) begin `bytes`.
+fn empty_lines(bytes: &[u8]) -> usize {
+    let mut at = 0;
+    loop {
+        match bytes[at..] {
+            [b'\n', ..] => at += 1,
+            [b'\r', b'\n', ..] => at += 2,
+            _ => return at,
+        }
     }
 }
 
 /// Whether the request behind the first `answered` of `sent` ([`unanswered_from`]) has a head
 /// with a `Content-Length` line and a `Transfer-Encoding` line, and, for a head with the second
-/// alone, whether its chunked body has a bare LF among its trailers; and whether it is a `HEAD`.
-fn framings_of(sent: &[u8], answered: usize) -> Option<(bool, bool, bool)> {
+/// alone, the stricter class its chunked body falls in ([`refused_body`]); and whether it is a
+/// `HEAD`.
+fn framings_of(sent: &[u8], answered: usize) -> Option<(bool, Option<&'static str>, bool)> {
     let from = unanswered_from(sent, answered)?;
     let mut headers = [httparse::EMPTY_HEADER; 100];
     let mut request = httparse::Request::new(&mut headers);
     let httparse::Status::Complete(head) = request.parse(&sent[from..]).ok()? else { return None };
     let named = |name: &str| request.headers.iter().any(|header| header.name.eq_ignore_ascii_case(name));
     let (length, chunks) = (named("content-length"), named("transfer-encoding"));
-    Some((length && chunks, !length && chunks && bare_lf_among_trailers(&sent[from + head..]), request.method == Some("HEAD")))
+    let body = if !length && chunks { refused_body(&sent[from + head..]) } else { None };
+    Some((length && chunks, body, request.method == Some("HEAD")))
 }
 
 /// A stricter class, the index of the request refused by it, and whether that request is a `HEAD`.
 type Refused = (&'static str, usize, bool);
 
-/// The stricter class, [`BARE_LF`] or [`BOTH_FRAMINGS`], that the bytes of the request Corten's
-/// connection refused describe, where they describe one: that request is found behind the ones
-/// before it as both servers frame them ([`unanswered_from`]), and its own head and body are read
-/// for what the class says, not for what the connection under test counted. Both framings: it is
-/// the request answered last, with a 400 of the connection's own, and its head has a line of each
-/// name. A bare LF: it is the request answered last, or the one behind it where the connection
-/// sent no answer to it, and its head is chunked, with no length, and its trailers have one.
+/// The stricter class, [`BARE_LF`], [`BOTH_FRAMINGS`], [`CHUNK_LINE`] or [`EMPTY_LINES`], that the
+/// bytes of the request Corten's connection refused describe, where they describe one: that
+/// request is found behind the ones before it as both servers frame them ([`unanswered_from`]),
+/// and its own head and body are read for what the class says, not for what the connection under
+/// test counted. Both framings: it is the request answered last, with a 400 of the connection's
+/// own, and its head has a line of each name. Empty lines: the same, and more than 32 bytes of
+/// them are before its request line. A bare LF or a size line: it is the request answered last,
+/// or the one behind it where the connection sent no answer to it, and its head is chunked, with
+/// no length, and its body has one ([`refused_body`]).
 /// The result includes the refused request's index, which is the number of answers before it,
 /// and whether it is a `HEAD`, whose answer has no body whatever its head says.
 fn class_by_bytes(sent: &[u8], own: &Outcome) -> Option<Refused> {
     let ours = all(own);
     if let Some(last) = ours.len().checked_sub(1) {
-        if let Some((both, bare_lf, head)) = framings_of(sent, last) {
-            if both && ours[last] == (Answer { status: 400, apps: false }) {
+        let refused = ours[last] == (Answer { status: 400, apps: false });
+        if refused && unanswered_from(sent, last).is_some_and(|from| empty_lines(&sent[from..]) > 32) {
+            return Some((EMPTY_LINES, last, false));
+        }
+        if let Some((both, body, head)) = framings_of(sent, last) {
+            if both && refused {
                 return Some((BOTH_FRAMINGS, last, head));
             }
-            if bare_lf {
-                return Some((BARE_LF, last, head));
+            if let Some(class) = body {
+                return Some((class, last, head));
             }
         }
     }
-    framings_of(sent, ours.len()).filter(|&(_, bare_lf, _)| bare_lf).map(|(_, _, head)| (BARE_LF, ours.len(), head))
+    let (_, body, head) = framings_of(sent, ours.len())?;
+    body.map(|class| (class, ours.len(), head))
 }
 
 /// Every answer a server sent, to the stream and to the last request.
@@ -834,8 +915,8 @@ fn judge(hyper: &Outcome, own: &Outcome, long_and_malformed: bool, stricter: Opt
             }
             let reply = &ours[earlier.len()..];
             let end = match class {
-                BOTH_FRAMINGS => empty_refusal(reply, 400).then_some(reply.len()),
-                BARE_LF => bare_lf_reply(reply, head),
+                BOTH_FRAMINGS | EMPTY_LINES => empty_refusal(reply, 400).then_some(reply.len()),
+                BARE_LF | CHUNK_LINE => bare_lf_reply(reply, head),
                 _ => unreachable!("not a stricter class: {class}"),
             };
             let Some(end) = end else { return Verdict::Unlisted("the refused answer is incomplete or misframed") };
@@ -1700,6 +1781,8 @@ struct Found {
     listed: usize,
     bare_lfs: usize,
     both_framings: usize,
+    chunk_lines: usize,
+    empty_lines: usize,
     unused_upgrades: usize,
     /// Cut refusals whose status code was confirmed by replay rather than seen in the first run.
     replayed_refusals: usize,
@@ -1710,6 +1793,8 @@ struct Found {
     first_listed: Option<String>,
     first_bare_lf: Option<String>,
     first_both: Option<String>,
+    first_chunk_line: Option<String>,
+    first_empty_lines: Option<String>,
     first_unused_upgrade: Option<String>,
     first_connect: Option<String>,
     failures: Vec<String>,
@@ -1750,17 +1835,24 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             }
         }
         // Both servers are on this thread, and only Corten's connection counts here.
-        let counts = || (crate::h1::body::BARE_LFS.get(), crate::h1::head::BOTH_FRAMINGS.get());
-        let (bare_lfs, both) = counts();
+        let counts = || {
+            [
+                crate::h1::body::BARE_LFS.get(),
+                crate::h1::head::BOTH_FRAMINGS.get(),
+                crate::h1::body::SIZE_LINES.get(),
+                crate::h1::EMPTIED.get(),
+            ]
+        };
+        let before = counts();
         let theirs = observed_exchange(hyper, &stream).await;
         let ours = observed_exchange(own, &stream).await;
         let (hyper_sent, own_sent) = (&theirs.submitted[..], &ours.submitted[..]);
         let (theirs, ours) = (theirs.outcome, ours.outcome);
-        let counted = match counts() {
-            (now, _) if now != bare_lfs => Some(BARE_LF),
-            (_, now) if now != both => Some(BOTH_FRAMINGS),
-            _ => None,
-        };
+        let counted = counts()
+            .into_iter()
+            .zip(before)
+            .zip([BARE_LF, BOTH_FRAMINGS, CHUNK_LINE, EMPTY_LINES])
+            .find_map(|((now, then), class)| (now != then).then_some(class));
         found.streams += 1;
         found.last_replied += usize::from(!ours.after.0.is_empty());
         let mut sent = stream.bytes();
@@ -1828,6 +1920,16 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                 found.both_framings += 1;
                 found.first_both.get_or_insert_with(|| describe(class));
             }
+            Verdict::Listed(class) if class == CHUNK_LINE => {
+                found.listed += 1;
+                found.chunk_lines += 1;
+                found.first_chunk_line.get_or_insert_with(|| describe(class));
+            }
+            Verdict::Listed(class) if class == EMPTY_LINES => {
+                found.listed += 1;
+                found.empty_lines += 1;
+                found.first_empty_lines.get_or_insert_with(|| describe(class));
+            }
             Verdict::Listed(class) if class == UNUSED_UPGRADE => {
                 found.listed += 1;
                 found.unused_upgrades += 1;
@@ -1894,6 +1996,8 @@ where
         all.listed += found.listed;
         all.bare_lfs += found.bare_lfs;
         all.both_framings += found.both_framings;
+        all.chunk_lines += found.chunk_lines;
+        all.empty_lines += found.empty_lines;
         all.unused_upgrades += found.unused_upgrades;
         all.replayed_refusals += found.replayed_refusals;
         all.replayed_limits += found.replayed_limits;
@@ -1901,6 +2005,8 @@ where
         all.first_listed = all.first_listed.or(found.first_listed);
         all.first_bare_lf = all.first_bare_lf.or(found.first_bare_lf);
         all.first_both = all.first_both.or(found.first_both);
+        all.first_chunk_line = all.first_chunk_line.or(found.first_chunk_line);
+        all.first_empty_lines = all.first_empty_lines.or(found.first_empty_lines);
         all.first_unused_upgrade = all.first_unused_upgrade.or(found.first_unused_upgrade);
         all.first_connect = all.first_connect.or(found.first_connect);
         all.failures.extend(found.failures);
@@ -1918,6 +2024,8 @@ fn report(seed: u64, found: &Found) {
         listed,
         bare_lfs,
         both_framings,
+        chunk_lines,
+        empty_lines,
         unused_upgrades,
         replayed_refusals,
         replayed_limits,
@@ -1925,16 +2033,20 @@ fn report(seed: u64, found: &Found) {
         first_listed,
         first_bare_lf,
         first_both,
+        first_chunk_line,
+        first_empty_lines,
         first_unused_upgrade,
         first_connect,
         failures,
     } = found;
-    let limit_or_grammar = listed - bare_lfs - both_framings - unused_upgrades - connects;
+    let limit_or_grammar = listed - bare_lfs - both_framings - chunk_lines - empty_lines - unused_upgrades - connects;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
         failures.len()
     );
-    for first in [first_listed, first_bare_lf, first_both, first_unused_upgrade, first_connect].into_iter().flatten() {
+    let firsts =
+        [first_listed, first_bare_lf, first_both, first_chunk_line, first_empty_lines, first_unused_upgrade, first_connect];
+    for first in firsts.into_iter().flatten() {
         eprintln!("the first listed difference of its class: {first}");
     }
     for failure in failures.iter().take(20) {
@@ -2029,11 +2141,13 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
 /// As on the switches branch before the merge, the head-limit and switch classes together
 /// occur in fewer than one stream in 200, and each stricter class in fewer than one in 2,000.
 fn bounded(found: &Found) {
-    let limits_and_switches = found.listed - found.bare_lfs - found.both_framings;
+    let limits_and_switches = found.listed - found.bare_lfs - found.both_framings - found.chunk_lines - found.empty_lines;
     let classes = [
         ("head at the limit, cut refusal or CONNECT refusal", limits_and_switches, 200),
         (BARE_LF, found.bare_lfs, 2_000),
         (BOTH_FRAMINGS, found.both_framings, 2_000),
+        (CHUNK_LINE, found.chunk_lines, 2_000),
+        (EMPTY_LINES, found.empty_lines, 2_000),
     ];
     for (class, listed, one_in) in classes {
         assert!(listed * one_in < found.streams, "{listed} of {} streams differ by {class:?}", found.streams);
@@ -2405,10 +2519,15 @@ fn the_judge_names_each_kind_of_difference() {
     ];
     // The third: Corten's connection refused a head with a length and chunks, and closed, where
     // hyper's answered it (and closed, as it does behind such a request).
-    let listed = listed.into_iter().map(|(hyper, own, index)| (hyper, own, BARE_LF, index)).chain([
-        (outcome(&one, true, ""), outcome(&refusal, true, ""), BOTH_FRAMINGS, 0),
-        (outcome(&two, true, ""), outcome(&(one.clone() + &refusal), true, ""), BOTH_FRAMINGS, 1),
-    ]);
+    // The fourth is judged as the second, and the fifth as the third.
+    let listed = listed.clone().into_iter().map(|(hyper, own, index)| (hyper, own, BARE_LF, index)).chain(
+        listed.into_iter().map(|(hyper, own, index)| (hyper, own, CHUNK_LINE, index)).chain([
+            (outcome(&one, true, ""), outcome(&refusal, true, ""), BOTH_FRAMINGS, 0),
+            (outcome(&two, true, ""), outcome(&(one.clone() + &refusal), true, ""), BOTH_FRAMINGS, 1),
+            (outcome(&one, true, ""), outcome(&refusal, true, ""), EMPTY_LINES, 0),
+            (outcome(&two, true, ""), outcome(&(one.clone() + &refusal), true, ""), EMPTY_LINES, 1),
+        ]),
+    );
     for (hyper, own, class, index) in listed {
         assert_eq!(stricter(&hyper, &own, Some((class, index, false))), Verdict::Listed(class), "{hyper:?} against {own:?}");
         // Not of a stream in which no request was refused for one.
@@ -2416,7 +2535,7 @@ fn the_judge_names_each_kind_of_difference() {
     }
     // Not where Corten's connection is the laxer, kept its connection, or answered a request
     // before that one otherwise than hyper's; and the same is the same.
-    for name in [BARE_LF, BOTH_FRAMINGS] {
+    for name in [BARE_LF, BOTH_FRAMINGS, CHUNK_LINE, EMPTY_LINES] {
         let class = Some((name, 0, false));
         assert!(matches!(stricter(&outcome(&one, true, ""), &outcome(&two, true, ""), class), Verdict::Laxer(_)));
         assert!(matches!(stricter(&outcome(&refusal, true, ""), &outcome(&one, true, ""), class), Verdict::Laxer(_)));
@@ -2644,10 +2763,41 @@ fn a_stricter_class_is_read_from_the_bytes_of_the_refused_request() {
         (crlf.clone(), own(app), None),
         (crlf.replace("hello", "he\nlo"), own(app), None),
         (after(get, &crlf), own(app), None),
+        // A size line hyper takes and the grammar does not, read as a bare LF is; not one both
+        // take, nor one both refuse.
+        (crlf.replace("5\r\n", "5 \r\n"), own(app), Some((CHUNK_LINE, 0, false))),
+        (after(get, &crlf.replace("5\r\n", "5;\r\n")), own(app), Some((CHUNK_LINE, 1, false))),
+        (after(get, &crlf.replace("0\r\n", "0;e;\r\n")), own(&after(app, app)), Some((CHUNK_LINE, 1, false))),
+        (crlf.replace("5\r\n", "5 ;e = \"f\"\r\n"), own(app), None),
+        (crlf.replace("5\r\n", "5 x\r\n"), own(app), None),
+        // Empty lines past the cap before a head the connection refused itself.
+        (after(&"\r\n".repeat(17), get), own(refusal), Some((EMPTY_LINES, 0, false))),
+        (after(get, &after(&"\n".repeat(33), get)), own(&after(app, refusal)), Some((EMPTY_LINES, 1, false))),
+        (after(&"\r\n".repeat(16), get), own(refusal), None),
+        (after(&"\r\n".repeat(17), get), own(app), None),
     ];
     for (sent, own, class) in cases {
         assert_eq!(class_by_bytes(sent.as_bytes(), &own), class, "{sent:?} answered {own:?}");
     }
+}
+
+/// The fourth class's line, read from RFC 9112 7.1.1's grammar: what hyper takes behind a size
+/// and the grammar does not have, and not what both take or both refuse.
+#[test]
+fn a_size_line_outside_the_grammar_is_found_by_its_bytes() {
+    for line in ["\r\n", " ;e\r\n", ";e\r\n", "\t;a = b ; c=\"d\\\"\u{e9}\"\r\n", ";a;b=c\r\n", ";!#$%&'*+-.^_`|~=x\r\n"] {
+        assert!(!outside_the_grammar(line.as_bytes()), "{line:?}");
+    }
+    for line in [" \r\n", ";\r\n", ";bad[=x\r\n", ";\0ext\r\n", ";a \r\n", ";a=\r\n", ";a=\"b\r\n", ";;a\r\n", ";a=b;\r\n"] {
+        assert!(outside_the_grammar(line.as_bytes()), "{line:?}");
+    }
+    // Hyper refuses these too.
+    for line in [" x\r\n", "\n", ";a\rb\r\n", "x\r\n"] {
+        assert!(!outside_the_grammar(line.as_bytes()), "{line:?}");
+    }
+    assert_eq!(refused_body(b"5 \r\nhello\r\n0\r\n\r\n"), Some(CHUNK_LINE));
+    assert_eq!(refused_body(b"5\r\nhello\r\n0\r\na: b\n\r\n"), Some(BARE_LF));
+    assert_eq!(refused_body(b"5;a=\"b c\"\r\nhello\r\n0\r\n\r\n"), None);
 }
 
 /// The listed class is of the head that was refused, not of the stream: a refusal counts as one

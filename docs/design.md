@@ -12075,10 +12075,11 @@ rules something out.
     same states, so a body is read the same wherever a read ends
     (`a_body_is_read_the_same_a_byte_at_a_time`). A chunk's size is hexadecimal digits and
     begins with one: a sign, a space before it, `0x`, a letter that is no digit and an empty
-    line are refused, and so is a size that does not fit 64 bits. Behind the size come spaces
-    and tabs, then the line's end or `;` and an extension; a second number behind a space is
-    refused. An extension is any bytes but CR and LF, counted and not kept, and a body whose
-    extensions come to 16 KiB together is refused (hyper's `CHUNKED_EXTENSIONS_LIMIT`). A line
+    line are refused, and so is a size that does not fit 64 bits. To hyper, behind the size
+    come spaces and tabs, then the line's end or `;` and an extension of any bytes but CR and
+    LF; here the line is held to RFC 9112 7.1.1's grammar (the third rule below). Either way a
+    second number behind a space is refused, extensions are counted and not kept, and a body
+    whose extensions come to 16 KiB together is refused (hyper's `CHUNKED_EXTENSIONS_LIMIT`). A line
     ends in CR and then LF and in nothing else: an LF alone and a CR alone are each refused
     behind a size, in an extension and behind a chunk's bytes, an LF alone behind the last
     chunk's size, and a CR alone in a trailer and where the body's last line should be; a
@@ -12094,18 +12095,19 @@ rules something out.
     these to both, with each limit a byte under and at it, and the two sent the same bytes in
     all of them.
 
-    Some of what both take is more than RFC 9112 7.1 writes down. It is taken here because
-    hyper takes it and no reader could have the body end somewhere else by it: spaces and tabs
-    between a size and its line's end, any byte but CR and LF in an extension, zeros before a
-    size, and a trailer of any name. Trailers are given to the app as a frame of their own
+    Two things both take that the grammar has are taken here because hyper takes them: zeros
+    before a size, and a trailer of any name. Trailers are given to the app as a frame of their own
     behind the body's bytes and are never made headers of the request, so a trailer named
     `Content-Length`, `Transfer-Encoding` or `Host` frames nothing and routes nothing (a case
-    of that test). A size line has no limit of its own on either connection beyond its
-    extensions' and 64 bits: hyper does not count the zeros before a size or the spaces behind
-    it, and they are not counted here. They are not kept either, so a size line of 4 MiB holds
-    a read as any other bytes do (a case of the test of the bounds, below), and a client that
-    sends them without end is one whose body does not end, which the app's deadline cuts
-    where it has one. A `Transfer-Encoding` whose last coding is `chunked` behind others
+    of that test). A size line has no limit of its own on hyper's connection beyond its
+    extensions' and 64 bits: hyper counts neither the zeros before a size nor the spaces behind
+    it, so a client can send framing that brings no byte of the body without end, and only the
+    app's deadline, where it has one, cuts it. Here the zeros before a size's first other digit
+    and the spaces and tabs before its `;` are counted with the extensions' bytes, against the
+    same 16 KiB a body (`padding_on_a_size_line_is_counted_with_the_extensions`), so a size line
+    of 4 MiB is refused at its first 16 KiB (a case of the test of the bounds, below); neither
+    is kept. A body of many chunks pays nothing for this: a size's own first digit is not
+    counted, and neither is the last chunk's `0`. A `Transfer-Encoding` whose last coding is `chunked` behind others
     (`gzip, chunked`) is read by its chunks, as hyper reads it, with no 501 for the codings
     before it and nothing decoded: the app is given the bytes as they were sent.
 
@@ -12116,7 +12118,7 @@ rules something out.
     to come than is read past, ends the connection behind the answer without that head saying
     `Connection: close`: it was written before the connection knew, as hyper's was.
 
-    Two rules are stricter here than hyper's, on purpose. The first: **an LF with no CR before
+    Five rules are stricter here than hyper's, on purpose. The first: **an LF with no CR before
     it among a body's trailers fails the body.** hyper reads a trailer to the next CR, so an LF inside
     one is a byte of it, and hands what it gathered to `httparse`, which takes a bare LF for a
     line's end. So `0\r\na: b\n\r\n` is not a whole body to hyper: it reads on through
@@ -12166,6 +12168,54 @@ rules something out.
     with `Upgrade`, `CONNECT` and HTTP/1.0 keep-alive. A declined upgrade leaves the connection
     Corten's. Once an HTTP/1.0 keep-alive request has been handed to hyper, every request behind
     it is read by hyper's rules, as on a connection of an app that has not asked for the switch.
+
+    The third: **a chunk's size line is RFC 9112 7.1.1's grammar and nothing else**: the size,
+    then `*( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )`, then CRLF, a name a
+    token and a value a token or a quoted string (RFC 9110 5.6.2 and 5.6.4). BWS is where the
+    grammar has it and nowhere else: spaces and tabs are taken before a `;`, after it and around
+    a `=`, and refused before the line's CR with no extension behind them (`5 `), behind a name
+    with no `=` or `;` behind them (`5;a `) and behind a value with no `;` (`5;a=b `). A `;` with
+    no name behind it (`5;`, `5;;a`, `5;a=b;`), a byte no token holds in a name or a value
+    (`5;bad[=x`, a byte past ASCII outside quotes), a control byte or DEL anywhere (`5;` NUL
+    `ext`), a quoted string that does not end on its line and a value with nothing in it
+    (`5;a=`) are each refused. hyper takes every one: it reads spaces and tabs behind a size to
+    the line's end, and any byte but CR and LF behind a `;` as an extension's. RFC 9112 7.1 has a
+    recipient parse the chunked coding by that grammar, and a proxy in front that parses the line
+    otherwise (as the end of the size at the first byte that is no digit, or as an error) can take
+    the body to end elsewhere, which is the rule this change was given. The body fails at the
+    first byte the grammar has no place for, the app's read fails with hyper's words, and the
+    connection is closed behind its answer (`body::extension`, run only behind a `;`; the size
+    and its CRLF are read as before). Http11Probe's four chunk-line probes
+    (`SMUG-CHUNK-BARE-SEMICOLON`, `SMUG-CHUNK-EXT-INVALID-TOKEN`, `SMUG-CHUNK-EXT-CTRL`,
+    `SMUG-CHUNK-SIZE-TRAILING-OWS`) send four of these. Every extension the gate's grammar writes
+    (`;e`, `;e=1`, `;e="a;b"`, ` ;e`, `;a;b=c`) is in the grammar; the wild body `5 ` then CRLF
+    is not. `a_size_line_the_grammar_does_not_have_fails_the_body_where_hyper_reads_it` sends
+    seventeen such lines with a `GET` behind each, holding this connection to the refusal and
+    hyper's to the answer, and `a_size_line_the_grammar_does_not_have_is_refused` holds the
+    reader to each. It is the gate's fourth listed class (below). hyper's connection is not
+    changed: an app that has not asked for the switch takes these lines as before.
+
+    The fourth: **more than 32 bytes of empty lines before a request line are a 400**, and the
+    connection is closed (`Conn::drop_empty_lines`). RFC 9112 2.2 has a server ignore at least
+    one empty line there; hyper ignores as many as its limit on a head holds, and parses them
+    again with each read until the head's end comes, so a client that sends them a byte at a time
+    costs time in the square of their number (30,000 bytes so sent took 9.4 s on this connection
+    before this change and 14 s on hyper's, in a build without optimizations). Here
+    they are dropped from what was read as they come, a lone CR waiting for its LF, and so read
+    once; up to sixteen CRLFs are taken, and they count against the limit on a head as they do in
+    hyper's, which parses them with the head behind them. Beyond the cap the head is refused.
+    `a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_reads_on` sends both
+    to both connections. The gate writes two empty lines at the most, so it lists none; it is its
+    fifth class all the same, judged as the second (a 400 of the connection's own, then the close).
+
+    The fifth: **a method that alone reaches the limit on a head is a 501** (`head::too_large`),
+    where hyper answers 431 as for any head too large. RFC 9112 3 has a server that receives a
+    method longer than any it implements answer 501; a head that reaches the limit with no byte
+    but a token's in it, empty lines aside, is that, and is told from any other head too large by
+    looking at its bytes once it is refused. A method that ends before the limit leaves the 431 as
+    it was. Http11Probe's `MAL-LONG-METHOD` (100,000 bytes of method) asks for a 400 or a 501.
+    The gate cannot write such a head (its methods are a list), so it lists nothing for it; the
+    same test sends it to both connections.
 
     The app is given what hyper gives it (`body::Coming`, inside the `Body` a handler has
     today): the same pieces, a piece being what one read brought of the body up to its end or
@@ -12493,7 +12543,14 @@ rules something out.
     connections use the process-wide drain signal to tell switched work to stop without waiting
     for it ([Limit 13](#limit-protocol-switch)).
 
-    **CONNECT.** No tunnel helper is added. A route's non-switching refusal remains an ordinary
+    **CONNECT.** No tunnel helper is added. A `CONNECT` to a host and port (its target in
+    authority form, as a tunnel asks) never reaches a route on either connection: the host check
+    answers it `501 Not Implemented` before it reads either host (`security::targeted`), since
+    no route can take a target with no path, and the same request was a 404, a 421 or a 400 by
+    whose host it named before. The method is decided before the host, as a probe for tunnels
+    (Http11Probe's `COMP-METHOD-CONNECT`, with `Host: example.com:443`) asks, and the connection
+    is kept, as after the check's other answers. What follows is of a `CONNECT` to a path that a
+    route takes. A route's non-switching refusal remains an ordinary
     answer. A final `2xx` (or 101) becomes an empty `501 Not Implemented` and closes the connection.
     The method decides before anything the answer carries: a 101 with a helper's marker to a
     `CONNECT` is the 501 too, not the 500 of an invalid switch, since no tunnel is made here
@@ -12610,7 +12667,12 @@ rules something out.
     hyper refused), on a difference in any byte that is not on the list, on a panic and
     on a hang, which the test's own thread tells by the clock when no stream has finished in two
     minutes (time on a run's thread is paused, and a server that never stops working would keep
-    it from passing). The list has five classes. The fourth and fifth are the exact cut and
+    it from passing). The list has seven classes. The sixth and seventh are the third and fourth
+    stricter rules (above): a body refused for a size line the grammar does not have, read from the
+    stream's bytes by the grammar written out apart from the connection's reader
+    (`outside_the_grammar`) and judged as a bare LF is, and a head refused behind more than 32
+    bytes of empty lines, judged as both framings are; each needs the connection's own count of
+    its refusals as well. The fourth and fifth are the exact cut and
     tunnel refusal above; the bodies branch's later rules bind them where they are true of
     them (the close taken in the snapshot of the refusal's end, a complete CRLF head, nothing
     behind the final answer, which their exact comparisons already require), and a
@@ -12671,7 +12733,7 @@ rules something out.
     test with the fixed streams and 250,000 made at random. In that canonical run the test
     checks the seed, generated stream count and listed-difference total against its recorded
     expectations. The head-limit, cut-refusal and CONNECT classes together must be fewer than
-    one stream in 200, and each of the two stricter classes fewer than one in 2,000. A pull
+    one stream in 200, and each of the four stricter classes fewer than one in 2,000. A pull
     request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. Before protocol
     switches, the bodies branch's run at `17b71e898`, seed 20261124, sent 255,174 streams:
