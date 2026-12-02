@@ -465,7 +465,7 @@ async function again(beforeCleanup = []) {
 
 /** Whether the browser lets a navigation say when its address changes: the Navigation API with `precommitHandler`. */
 function precommits() {
-  return "navigation" in window && "NavigationPrecommitController" in window;
+  return !!window.navigation && "NavigationPrecommitController" in window;
 }
 
 /**

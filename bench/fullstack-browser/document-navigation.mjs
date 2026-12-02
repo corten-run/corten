@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
-import { reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
+import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 
@@ -11,6 +11,77 @@ const need = (ok, reason) => assert.ok(ok, reason);
 const same = (a, b, reason) => need(isDeepStrictEqual(a, b), reason);
 const ordered = (...times) => times.every((t, i) => Number.isFinite(t) && t >= 0 && (!i || t >= times[i - 1]));
 const sameScope = (a, b) => a?.realm === b?.realm && a?.scope === b?.scope;
+
+export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
+export const accountsForActionResources = (proof, action) => proof?.initialDocumentResources?.includes(action)
+  || proof?.cortenDocumentResources?.includes(action);
+
+function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop }, old, destroyedAt, start, offsetHigh, landing) {
+  const nativeStart = start / 1000 + offsetHigh;
+  return old && d.frame === old.frame && d.loader === old.loader && d.type === "Fetch" && d.method === "GET" && d.path === "/"
+    && d.urlSha256 === landing.urlSha256 && d.at >= nativeStart && r?.timing?.requestTime >= nativeStart
+    && d.sameDocumentOrigin === true && d.initiator?.type === "script" && d.redirectStatus === null && hop === 0 && body === null
+    && r?.status === 200 && t?.event === "Network.loadingFailed" && t.errorText === "net::ERR_ABORTED"
+    && t.canceled === true && t.blockedReason === null
+    && [d, r, t].every((row) => row.at <= row.receivedAt / 1000 + offsetHigh)
+    && ordered(start, d.receivedAt, r.receivedAt, t.receivedAt, destroyedAt);
+}
+
+// Native (zero-based) call sites of the stable registrations in this exact
+// Corten runtime body. A new body is unknown until its own sites are reviewed.
+const cortenRuntime = "19a43248ac957f76dd079890d9f32fe67960f5422217a9b6d4a1008f0953c22f";
+const cortenHoverClock = ([kind, , , target, line, column]) =>
+  kind === "timers" && target === "one-shot-clock" && line === 1 && column === 32344;
+export function cortenHoverReleaseAt(sample, receipt) {
+  if (receipt?.scriptSha256 === cortenRuntime && sample.unattributed.timers === 1
+    && receipt.registrations.filter(([kind]) => kind === "timers").length === 1
+    && receipt.registrations.some(cortenHoverClock)) return sample.at + 65;
+}
+const cortenSites = Object.entries({
+  document: [2162, 2796, 26170, 32289, 32387, 32448, 38174, 38174],
+  window: [39623, 45219, 45249],
+  navigation: [34257, 38009],
+  "document-element": [13610],
+}).flatMap(([target, columns]) => columns.map((column) => JSON.stringify([
+  target === "document-element" ? "subscriptions" : "listeners", target, 1, column,
+]))).sort();
+
+function verifyCortenLanding(journal, cleanup, { binding, native }, firstAfter = null) {
+  const r = cleanup.cortenRuntimeLanding, landing = cleanup.landingResources, terminal = cleanup.terminalResources;
+  need(r && Object.keys(r).sort().join(",") === "context,frame,loader,observedAt,observer,realm,registrations,scope,scriptSha256,uniqueId,urlSha256"
+    && typeof landing.observer === "string" && landing.observer && typeof terminal.observer === "string" && terminal.observer
+    && r.observer === landing.observer && r.observer !== terminal.observer && typeof r.scope === "string" && r.scope && r.scope === landing.scope
+    && r.realm === binding.realm && r.context === binding.context && r.uniqueId === binding.uniqueId
+    && r.frame === binding.frame && r.loader === binding.loader
+    && ordered(landing.at, r.observedAt, journal.boundaries.terminalStartedAt)
+    && journal.events.some((row) => row.event === "Target.getTargets" && row.phase === "terminal"
+      && row.observedContexts?.some((c) => c.default === true && c.context === r.context && c.uniqueId === r.uniqueId && c.frame === r.frame)),
+  "Corten landing registration receipt lacks the live native document binding");
+  const scripts = native.filter(({ dispatch }) => dispatch.type === "Script" && dispatch.urlSha256 === r.urlSha256);
+  need(r.scriptSha256 === cortenRuntime && scripts.length === 1 && scripts[0].body?.bodySha256 === r.scriptSha256,
+  "Corten landing registrations do not bind the measured runtime body");
+  need(Array.isArray(r.registrations) && r.registrations.length === cortenSites.length,
+    "Corten landing registration set is incomplete or changed");
+  const ids = new Set(), targets = new Map();
+  const sites = r.registrations.map((row) => {
+    need(Array.isArray(row) && row.length === 6, "Malformed Corten landing registration");
+    const [kind, registration, target, type, line, column] = row;
+    need(Number.isSafeInteger(registration) && registration > 0 && !ids.has(registration)
+      && Number.isSafeInteger(target) && target > 0 && (!targets.has(type) || targets.get(type) === target)
+      && (targets.has(type) || ![...targets.values()].includes(target)), "Unconfirmed Corten landing registration target");
+    ids.add(registration); targets.set(type, target);
+    return JSON.stringify([kind, type, line, column]);
+  });
+  same(sites.sort(), cortenSites, "Corten landing registration sites changed");
+  const counts = Object.fromEntries(keys.map((key) => [key, r.registrations.filter(([kind]) => kind === key).length]));
+  for (const sample of [landing, terminal, ...(firstAfter && !empty(firstAfter.unattributed) ? [firstAfter] : [])]) {
+    need(Array.isArray(sample.unattributedDetails), "Corten landing registration details unavailable");
+    same(sample.unattributedDetails.map(({ kind, documentTarget }) => [kind, documentTarget]),
+      r.registrations.map(([kind, registration, target, type]) => [kind, [registration, target, type]]),
+      "Corten landing registrations changed or have unknown targets");
+    same(sample.unattributed, counts, "Live JS landing retains resources or has unknown ownership");
+  }
+}
 
 function quiet(sample) {
   need(sample?.scriptExecutionEnabled === false && sample.realm && sample.scope && empty(sample.unattributed)
@@ -164,9 +235,119 @@ function initialDocumentResources(rows, actions) {
   if (accepted.length) return accepted;
 }
 
+// Each snapshot must agree with a CDP runtime call site on its exact live
+// document. A same-document Marketplace replacement is still checked for
+// resources on the retired root; this accounts only for the global ledger.
+export function replayCortenActionResources(journal, cleanup, rows, network, actions, actionTimeoutMs) {
+  if (rows.every((row) => !row.cortenRuntimeAtDOM && !row.cortenRuntimeResources)) return;
+  const observers = new Set(), seenRealms = new Set();
+  const positive = (n) => Number.isSafeInteger(n) && n > 0;
+  const details = (sample) => sample.unattributedDetails?.map(({ kind, documentTarget }) => [kind, documentTarget]);
+  let realm, staticRows, live, past, timeouts, targetKinds, historyIds, observedScopes;
+  const scopesAreClean = (sample) => {
+    const current = new Set();
+    if (!Array.isArray(sample.scopes)) return false;
+    for (const { scope, connected, owned } of sample.scopes) {
+      if (typeof scope !== "string" || !scope || current.has(scope)
+        || (scope === sample.scope ? connected !== true : connected !== false || !empty(owned))) return false;
+      current.add(scope);
+    }
+    if (!current.has(sample.scope) || [...observedScopes].some((scope) => !current.has(scope))) return false;
+    observedScopes = current;
+    return true;
+  };
+  try {
+    for (const [i, row] of rows.entries()) {
+      const dom = row.resourcesAtDOM, settled = row.resources, next = rows[i + 1]?.dispatchStartedAt ?? cleanup.before.at;
+      const a = row.cortenRuntimeAtDOM, b = row.cortenRuntimeResources;
+      const newRealm = realm !== settled.realm;
+      if (newRealm) {
+        need(!seenRealms.has(settled.realm) && (i === 0 || actions.includes(row.action.id)), "Unproved Corten document change");
+        realm = settled.realm; seenRealms.add(realm); staticRows = null;
+        live = new Map(); past = new Set(); timeouts = new Set(); targetKinds = new Map(); historyIds = new Map();
+        observedScopes = new Set();
+      }
+      const bindings = journal.realms.filter((r) => r.realm === realm);
+      const [binding] = bindings;
+      const docs = journal.documents.filter((d) => d.observer === row.dom?.observer);
+      const [doc] = docs;
+      need(bindings.length === 1 && docs.length === 1 && doc.realm === realm && doc.scope === settled.scope
+        && doc.frame === binding.frame && doc.loader === binding.loader && doc.identityObservation?.uniqueId === binding.uniqueId
+        && doc.path === row.action.path && sameScope(dom, settled)
+        && dom.document?.path === doc.path && isDeepStrictEqual(dom.document, settled.document)
+        && settled.at - row.dispatchStartedAt <= actionTimeoutMs
+        && ordered(row.dispatchStartedAt, dom.at, settled.at, doc.observedAt, doc.identityObservation.startedAt,
+          doc.identityObservation.finishedAt, journal.boundaries.terminalStartedAt), "Unmatched Corten action document");
+      const scripts = network.filter(({ dispatch: d }) => d.type === "Script" && d.frame === binding.frame
+        && d.loader === binding.loader && d.urlSha256 === a?.urlSha256);
+      need(scripts.length === 1 && scripts[0].dispatch.sameDocumentOrigin === true && scripts[0].terminal.event === "Network.loadingFinished"
+        && scripts[0].response?.status === 200 && scripts[0].body?.bodySha256 === cortenRuntime
+        && ordered(scripts[0].body.receivedAt, dom.at), "Unmatched Corten runtime response");
+      let domHistory;
+      for (const [sample, receipt, atDOM] of [[dom, a, true], [settled, b, false]]) {
+        need(receipt && Object.keys(receipt).sort().join(",") === "context,frame,loader,observedAt,observer,realm,registrations,scope,scriptSha256,uniqueId,urlSha256"
+          && receipt.scriptSha256 === cortenRuntime && receipt.urlSha256 === a.urlSha256
+          && ["frame", "loader", "context", "uniqueId", "realm"].every((key) => receipt[key] === binding[key])
+          && receipt.scope === sample.scope && receipt.observer === sample.observer && typeof sample.observer === "string"
+          && sample.observer && !observers.has(sample.observer) && sample.scriptExecutionEnabled === true
+          && ordered(binding.observedAt, sample.at, receipt.observedAt, next)
+          && sample.unsupported?.length === 0 && scopesAreClean(sample), "Unmatched Corten resource sample");
+        observers.add(sample.observer);
+        need(Array.isArray(receipt.registrations) && receipt.registrations.length <= cortenSites.length + 12, "Invalid Corten registration list");
+        const ids = new Set(), fixed = [], history = new Map(), historyTargets = new Set();
+        let timer = 0;
+        for (const entry of receipt.registrations) {
+          need(Array.isArray(entry) && entry.length === 6, "Malformed Corten action registration");
+          const [kind, id, target, type, line, column] = entry;
+          need(positive(id) && positive(target) && !ids.has(id)
+            && (!targetKinds.has(target) || targetKinds.get(target) === type), "Reused Corten registration identity");
+          ids.add(id); targetKinds.set(target, type);
+          if (type === "history-entry") {
+            need(kind === "listeners" && line === 1 && column === 19875 && !historyTargets.has(target)
+              && (!historyIds.has(target) || historyIds.get(target) === id), "Unmatched Corten history listener");
+            historyTargets.add(target); history.set(id, target); historyIds.set(target, id);
+          } else if (type === "one-shot-clock") {
+            need(atDOM && !newRealm && cortenHoverClock(entry) && ++timer === 1
+              && !past.has(id) && !timeouts.has(target), "Unmatched or retained Corten hover timer");
+            past.add(id); timeouts.add(target);
+          } else fixed.push(entry);
+        }
+        if (!staticRows) {
+          const types = new Map();
+          for (const [, , target, type] of fixed) {
+            need(types.has(type) ? types.get(type) === target : ![...types.values()].includes(target), "Unmatched Corten document target");
+            types.set(type, target);
+          }
+          same(fixed.map(([k, , , t, l, c]) => JSON.stringify([k, t, l, c])).sort(), cortenSites, "Corten action runtime sites changed");
+          staticRows = fixed;
+          for (const [, id] of fixed) past.add(id);
+        } else same(fixed, staticRows, "Corten document registration changed inside a realm");
+        if (atDOM) {
+          for (const [id, target] of history) {
+            need(past.has(id) ? live.get(id) === target : !newRealm, "Unmatched Corten live history identity");
+            past.add(id);
+          }
+          domHistory = history;
+        } else { same(history, domHistory, "Corten history changed between checkpoints"); live = history; }
+        same(sample.unattributed, { subscriptions: 1, connections: 0, listeners: 13 + history.size, timers: timer, pendingTasks: 0 },
+          "Other unattributed Corten resources remain");
+        same(details(sample), receipt.registrations.map(([k, i, t, v]) => [k, [i, t, v]]), "Corten action registration details differ");
+      }
+    }
+    const last = rows.at(-1).resources, before = cleanup.before;
+    need(sameScope(last, before) && isDeepStrictEqual(last.document, before.document) && before.scriptExecutionEnabled === true
+      && typeof before.observer === "string" && before.observer && !observers.has(before.observer)
+      && ordered(last.at, before.at, cleanup.navigation.at) && before.unsupported?.length === 0 && scopesAreClean(before), "Unmatched Corten pre-cleanup resources");
+    same(before.unattributed, last.unattributed, "Corten resources changed before cleanup");
+    same(details(before), details(last), "Corten registrations changed before cleanup");
+    return rows.map((row) => row.action.id);
+  } catch { /* Missing or mismatched coverage is not a resource proof. */ }
+}
+
 // JS actions may replace only a root or may replace the whole document. Do not
 // classify their requests with the no-JS rules or claim zeros for dead realms.
-export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, actionTimeoutMs }, { observedCleanupFailure = false } = {}) {
+export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, actionTimeoutMs },
+  { observedCleanupFailure = false, lateHome = null, observedLandingCancellation = false } = {}) {
   const unavailable = { outcome: "unknown", reason: null, actions: [], cleanup: false };
   try {
     const j = e.platformLifecycle, b = j?.boundaries, c = e.nativeCleanup, rows = e.steps;
@@ -174,16 +355,17 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       && rows.length > 0, "No complete JS journey with native context configuration");
     need(ordered(b.applicationStartedAt, b.terminalStartedAt, b.endedAt, e.requestLedgerEndedAt)
       && b.endedAt - b.terminalStartedAt >= observationMs, "JS replacement native observation is unbounded");
-    const network = reconcileNativeNetwork(e, false);
+    const network = lateHome?.network ?? reconcileNativeNetwork(e, false);
     need(network.outcome === "reconciled", network.reasons.join("; "));
-    const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers, network);
+    const workers = lateHome?.workers ?? replayWorkerAbsence(j), peer = lateHome?.peer ?? replayPeerApplicability(j, workers, network);
     need(workers.status === "verified" && peer.status === "verified" && peer.applicability === "empty-set",
       `JS replacement worker/long-lived peer absence unproved: ${peer.blocked.join("; ")}`);
-    function replacement({ before, after, observer, retirement, at, end, path, method, requests, statuses, landing = false }) {
+    let landingCancellation;
+    function replacement({ before, after, observer, retirement, at, end, path, method, requests, statuses, landing = false, cortenLanding = false }) {
       const actual = replacedRealm(before, after);
       need(actual && before.scriptExecutionEnabled === true && after.scriptExecutionEnabled === true, "JS replacement is not a new default realm");
       same(retirement, actual, "JS replacement reports unavailable old scope observations inconsistently");
-      const proof = validatePlatformRetirement(j, { realm: before.realm, retiredAt: at, observationMs });
+      const proof = validatePlatformRetirement(lateHome?.retirementJournal ?? j, { realm: before.realm, retiredAt: at, observationMs });
       const binding = proof.replacement?.binding, commit = proof.replacement?.commit;
       need(proof.outcome === "proved" && binding?.realm === after.realm && after.document?.path === path && commit?.path === path
         && ordered(before.at, at, proof.destruction?.receivedAt, commit.receivedAt, binding.observedAt, after.at, end, b.terminalStartedAt),
@@ -198,15 +380,35 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && docs[0]?.dispatch.method === method && final.terminal.event === "Network.loadingFinished"
         && statuses.includes(final.response?.status) && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
-      need(native.every((r) => r.dispatch.frame === binding.frame && r.dispatch.loader === binding.loader
+      let canceled;
+      if (observedLandingCancellation && cortenLanding && !lateHome) {
+        // The already reconciled network supplies exactly one sample at each
+        // end; require one offset that also proves the dispatch followed the click.
+        const clocks = j.events.filter((r) => r.event === "native-clock-sample"
+          && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+        const offsetHigh = Math.min(...clocks.map((r) => r.at - r.startedAt / 1000));
+        const offsetLow = Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000));
+        need(clocks.length === 2 && offsetLow <= offsetHigh, "Retired Corten Home cancellation lacks a common native clock");
+        const candidates = native.filter((r) =>
+          canceledHomeRequest(r, proof.binding, proof.destruction.receivedAt, at, offsetHigh, final.dispatch));
+        need(candidates.length === 1, "One exact retired Corten Home cancellation is required");
+        [canceled] = candidates;
+        const semantic = requests.filter((r) => isDeepStrictEqual(semanticRequestKey(r), canceled.phaseKey));
+        need(semantic.length === 1 && typeof semantic[0].id === "string" && semantic[0].id,
+          "Retired Corten Home cancellation lacks a unique cleanup request");
+        landingCancellation = semantic[0].id;
+      }
+      const current = native.filter((r) => r !== canceled);
+      need(current.every((r) => r.dispatch.frame === binding.frame && r.dispatch.loader === binding.loader
         && ordered(r.dispatch.receivedAt, r.terminal.receivedAt, r.body?.receivedAt ?? r.terminal.receivedAt, end)),
       "JS replacement work has unrelated ownership or did not finish within the boundary");
       same(native.map((r) => JSON.stringify(r.phaseKey)).sort(), requests.map((r) => JSON.stringify(semanticRequestKey(r))).sort(),
         "JS replacement native and semantic request assignments differ");
-      if (landing) need(docs.length === 1 && native.every((r) => r === final || ["Script", "Stylesheet", "Image"].includes(r.dispatch.type)
+      if (landing) need(docs.length === 1 && current.every((r) => r === final || ["Script", "Stylesheet", "Image"].includes(r.dispatch.type)
         && r.dispatch.method === "GET" && r.dispatch.sameDocumentOrigin === true && r.dispatch.initiator?.type === "parser"
         && r.dispatch.initiator.urlSha256 === final.dispatch.urlSha256 && r.response?.status >= 200 && r.response.status < 300),
       "JS landing has work other than the successful document and its ordinary parser assets");
+      return { binding, native: current };
     }
     const actions = [];
     for (const [i, row] of rows.entries()) {
@@ -235,19 +437,32 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       need(ordered(rows.at(-1).resources.at, c.before.at, c.navigation.at, c.after.at, c.landingSettledAt, c.landingResources.at, b.terminalStartedAt,
         b.endedAt, c.terminalResources.at, e.requestLedgerEndedAt) && c.landingResources.at - c.navigation.at <= maxCleanupMs,
       "JS cleanup landing/terminal observation is unbounded");
-      need(network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
+      need(lateHome || network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
         "Native request dispatched after JS cleanup landing settled");
-      for (const s of [c.landingResources, c.terminalResources])
-        need(s.scriptExecutionEnabled === true && s.document?.path === "/" && empty(s.unattributed) && s.unsupported?.length === 0
+      const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
+      const firstAfter = observedLandingCancellation || lateHome ? c.after : null;
+      if (firstAfter) {
+        const otherCheckpoints = [e.resourceBaseline, ...rows.flatMap((row) => [row.dom, row.document, row.resourcesAtDOM, row.resources]),
+          ...readbackEntries(e).map(([sample]) => sample), c.before, c.landingResources, c.terminalResources, ...(j.documents ?? [])];
+        need(typeof firstAfter.observer === "string" && firstAfter.observer
+          && !otherCheckpoints.some((sample) => sample?.observer === firstAfter.observer),
+        "JS cleanup lacks a distinct first live resource checkpoint");
+        if (empty(firstAfter.unattributed))
+          same(firstAfter.unattributedDetails, [], "First live JS landing has contradictory registration details");
+      }
+      for (const s of [c.landingResources, c.terminalResources, ...(firstAfter ? [firstAfter] : [])])
+        need(s.scriptExecutionEnabled === true && s.document?.path === "/" && (cortenLanding || empty(s.unattributed)) && s.unsupported?.length === 0
           && s.scopes?.length === 1 && s.scopes[0].scope === s.scope && s.scopes[0].connected === true && empty(s.scopes[0].owned),
         "Live JS landing retains resources or has unknown ownership");
-      replacement({ before: c.before, after: c.after, observer: c.landingResources.observer, retirement: c.retired,
-        at: c.navigation.at, end: c.landingSettledAt, path: "/", method: "GET", requests: c.requests, statuses: [200], landing: true });
+      const landing = replacement({ before: c.before, after: c.after, observer: c.landingResources.observer, retirement: c.retired,
+        at: c.navigation.at, end: c.landingSettledAt, path: "/", method: "GET", requests: c.requests, statuses: [200], landing: true, cortenLanding });
+      if (cortenLanding) verifyCortenLanding(j, c, landing, firstAfter);
     } else need(c?.outcome === "observed" || observedCleanupFailure && c?.outcome === "failed",
       "JS cleanup lacks a live same-document probe or a proved replacement");
     need(actions.length > 0 || cleanup, "No JS document replacement observed");
     const proof = { outcome: "proved", reason: null, actions, cleanup };
-    const assigned = reconcileRequests(e, null, proof);
+    need(!observedLandingCancellation || landingCancellation, "Retired Corten Home cancellation unproved");
+    const assigned = reconcileRequests(e, null, proof, lateHome?.rows, landingCancellation);
     need(assigned.outcome === "reconciled", assigned.reasons.join("; "));
     const upstream = reconcileUpstream(e.upstreamLedger, { source: profile.source, actions: profile.steps.map((s) => s.id), steps: rows, observationMs });
     need(upstream.outcome === "reconciled", upstream.reasons.join("; "));
@@ -255,6 +470,11 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       "Final upstream observation does not cover JS replacement");
     const initial = initialDocumentResources(rows, actions);
     if (initial) proof.initialDocumentResources = initial;
+    if (cleanup && e.architecture === "corten" && c.cortenRuntimeLanding) {
+      const covered = replayCortenActionResources(j, c, rows, network.requests, actions, actionTimeoutMs);
+      if (covered) proof.cortenDocumentResources = covered;
+    }
+    if (landingCancellation) proof.landingCancellation = landingCancellation;
     return proof;
   } catch (error) { return { ...unavailable, reason: error.message }; }
 }

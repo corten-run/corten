@@ -347,6 +347,22 @@ node --test bench/catalog/check.test.mjs
 node bench/catalog/run.mjs c1 --build --check-only
 ```
 
+For a standalone parity run, add `--runtime-versions` to `--check-only` to record app runtime
+observations in each app's `runtimeObservation` in `summary.json`. After fixture parity succeeds,
+the runner launches one version command in a new container, without networking, checkout mounts
+or image pulls. It disables image health checks and blanks Docker's standard proxy variables
+instead of inheriting the client's proxy configuration.
+It checks the acknowledged container ID, run label and image ID before recording the result.
+This checks what shipped in the image, not which executable the parity process loaded. Without
+`--build`, the observation describes the reused image, not the current recipe. A missing probe,
+failed parity, probe failure, or unknown output records a reason rather than substituting the host
+or a declared version. Output over 4 KiB is refused before parsing; no raw probe output is
+saved. Laravel reports PHP and FrankenPHP from the FrankenPHP binary, not PHP CLI. The .NET values
+are installed shared runtimes, not evidence of which version the host resolved. Phoenix reports
+Elixir, OTP major and ERTS, not OTP patch. Build-toolchain versions for native apps need separate
+evidence. The flag is not available on grouped or timed runs; these observations do not qualify
+a result.
+
 Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
 host for CI parity and diagnostics, not the host measured by a catalog round. Its job times
 are not benchmark results. Runner steps use the exact Node in `.node-version`. The harness's and
@@ -710,12 +726,17 @@ the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence withou
 rebuilding other adapters. The harness runs that test against real Docker on Linux.
 Shared Catalog source and other Catalog test files still select every adapter.
 
-The Leptos and Topcoat `Cargo.lock` files under `bench/live/apps` belong to separate
-Live builds. They do not select the Catalog harness, parity or JSON jobs; the scope
-job still runs. The corresponding locks under `bench/fullstack/apps` still select
-their adapters. Benchmark Evidence and the kernel checks still see the Live locks.
-Other files under `bench/live` use the shared-input rule except the Corten lock
-listed above.
+The Fullstack Browser guide and `native-responses.test.mjs` keep the Catalog harness,
+Corten parity and both JSON jobs. `native-browser-dom.mjs` additionally selects Next.js
+parity, which imports it. Benchmark Evidence and the kernel checks still run for all
+three paths. Other Fullstack Browser files use the shared-input rule.
+
+The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
+Laravel `composer.lock` under `bench/live/apps` belong to separate Live builds.
+They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
+The corresponding locks under `bench/fullstack/apps` still select their adapters.
+Benchmark Evidence and the kernel checks still see these files. Other files under
+`bench/live` use the shared-input rule except the Corten lock listed above.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute

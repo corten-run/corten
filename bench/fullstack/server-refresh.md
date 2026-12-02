@@ -191,6 +191,16 @@ all 13 catalog, marketplace and alert unit checks passed, as did the marketplace
 HTTP suite (three checks, including both fixture and HTTP sources). These are
 local build and behavior checks, not a new timed result.
 
+## Phoenix locale library refresh
+
+The standalone Phoenix item-page app moves from `ex_cldr` 2.47.5 to
+[2.47.6](https://hex.pm/api/packages/ex_cldr/releases/2.47.6). The
+[upstream patch](https://github.com/elixir-cldr/cldr/blob/v2.47.6/CHANGELOG.md)
+fixes parsing Maltese rule-based number formats with a grouping separator.
+Phoenix's Jason setting, other lock entries and the separate Live Phoenix app
+stay unchanged. This changes an input for new builds, not saved results; it does
+not imply a speedup.
+
 ## Python adapter refresh (2026-11-30)
 
 This slice of [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
@@ -242,6 +252,23 @@ This changes the dependency input for new builds, not the saved versions or resu
 Run the existing FastAPI native HTTP and Django Live ASGI checks before measuring those
 new builds. Do not infer a speedup for either adapter from the upstream release.
 
+## Laravel package refresh (2026-12-01)
+
+Both Laravel benchmark locks move to [Laravel 13.45.0](https://github.com/laravel/framework/releases/tag/v13.45.0),
+[Octane 2.26.0](https://github.com/laravel/octane/releases/tag/v2.26.0),
+[Reverb 1.14.0](https://github.com/laravel/reverb/releases/tag/v1.14.0),
+[Tinker 3.2.0](https://github.com/laravel/tinker/releases/tag/v3.2.0) and
+[Livewire 4.4.10](https://github.com/livewire/livewire/releases/tag/v4.4.10).
+Composer also updates HttpFoundation, HttpKernel, Mailer and Routing and adds
+the Symfony DeepClone polyfill. Neither recipe's base image, app code or
+JavaScript lock changes in this refresh.
+
+Reverb changes connection and channel accounting, and the Live app bundles
+the installed Livewire client. Verify the native socket limits and browser
+recovery as well as the HTTP parity checks before measuring these builds.
+Saved results remain on their original dependency inputs; these updates do
+not establish a speedup or full workload qualification.
+
 ## Rust pin-projection refresh
 
 The workspace and the two Leptos apps take `pin-project` and
@@ -252,3 +279,23 @@ recorded results. The locks that already used the new versions are unchanged.
 
 New builds from these locks have different dependency inputs. This refresh
 does not change workload definitions, update old results, or imply a speedup.
+
+## React Router and TanStack bot detection
+
+Both benchmark apps now lock [`isbot` 5.2.5](https://registry.npmjs.org/isbot/5.2.5).
+React Router's direct pin was 5.1.40; TanStack Start's transitive dependency
+resolved to 5.2.3. The framework versions, Node image, and launch commands stay
+the same. Keep saved results on the versions they recorded and verify adapter
+parity before measuring an image built with these locks. No speedup is implied.
+
+## Rails Puma refresh (2026-12-01)
+
+Fullstack Rails and Live Rails move from Puma 8.0.3 to
+[8.1.4](https://rubygems.org/gems/puma/versions/8.1.4). The [upstream release](https://github.com/puma/puma/releases/tag/v8.1.4)
+changes HTTP/1 request framing and connection handling. Bundler regenerated both locks with
+only the Puma version changed; the Ruby image, app sources, launch commands and workload
+definitions stay fixed.
+
+Compare later builds using their recorded lock and image. Saved results and reservations
+retain their original dependencies. Run the existing Rails conformance and parity checks
+before measuring the new builds. This refresh makes no performance claim.

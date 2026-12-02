@@ -512,11 +512,12 @@ page, form, request, status and retirement checks are unchanged. A command-prere
 is not production qualification.
 The typed DOM scan recognizes one canonical same-origin production script from the Laravel app's
 locked Livewire revision. The public version query must match the pinned
-[Livewire asset manifest](https://github.com/livewire/livewire/blob/8d7f8fc6138274a2f3384c9db354ca012215a259/dist/manifest.json),
+[Livewire 4.4.10 asset manifest](https://github.com/livewire/livewire/blob/33bd7d18b52d787b107bb7da9911be3c392b88c3/dist/manifest.json),
 and the script, module and update URLs must use the same installation prefix. The typed transcript
 does not record these attributes; the script's credential field is checked for reflection, never
 retained. Other URLs still go through the existing guard. This is not script or endpoint
 attestation, and does not change navigation, network accounting or measurement inputs.
+Replay older captures with their measured checkout and its exact accepted marker.
 Derived host subjects carry Node/browser identities and the actual replayed lock SHA, matched to
 the immutable canonical source. Missing or altered lock evidence cannot supply an OS handoff.
 The v2 CLI returns the replayed qualification's expected exit, exactly 0 or 1. Load readiness stays false.
@@ -618,6 +619,12 @@ stale outcomes, body-capture errors, unexplained failures and late requests bloc
 export, including when an earlier functional flag was positive. Network-observer and browser
 errors are retained through that final boundary. `harnessClosedRequestLedger` is separate;
 closing the context cannot supply native completion evidence.
+
+An exactly observed Corten Home cancellation remains a failed request, even when the
+replacement document loaded normally. The cell can report a complete failure only when its
+current native capture also shows unchanged request ledgers, no new browser or network errors
+through context close, and destruction of that exact browser target. Older captures without
+the close observation remain incomplete. This does not prove why the canceled body was abandoned.
 
 `upstreamLedger` retains actual numeric-source snapshots before/after the initial store read,
 every action, mutation probes and cleanup, plus a final snapshot after the terminal observation

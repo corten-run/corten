@@ -88,15 +88,15 @@ export class PlatformLifecycle {
       }
     }
   }
-  async inventory(phase) {
+  async inventory(phase, sink = this, timeoutMs = 1000) {
     const startedAt = performance.now();
     try {
       if (!this.discovery) throw new Error("Browser target discovery unavailable");
-      const { targetInfos } = await boundedSend(this.targets, "Target.getTargets");
-      this.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets: targetInfos.map(targetInfo),
+      const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
+      sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets: targetInfos.map(targetInfo),
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),
         contextInventoryBasis: "Runtime.enable enumeration and continuous created/destroyed/cleared events" });
-    } catch (error) { this.observationFailures.push({ phase, at: performance.now(), error: error.message }); }
+    } catch (error) { sink.observationFailures.push({ phase, at: performance.now(), error: error.message }); }
   }
   async enableDomains() {
     for (const domain of ["Runtime", "Page", "Network"]) {
@@ -109,15 +109,93 @@ export class PlatformLifecycle {
     await this.sampleNativeClock("initial");
     await this.inventory("initial"); this.boundaries.startedAt = performance.now();
   }
-  async sampleNativeClock(phase) {
+  async sampleNativeClock(phase, sink = this, timeoutMs = 1000) {
     const startedAt = performance.now();
     try {
-      const { metrics } = await boundedSend(this.cdp, "Performance.getMetrics");
+      const { metrics } = await boundedSend(this.cdp, "Performance.getMetrics", undefined, timeoutMs);
       const at = metrics.find((m) => m.name === "Timestamp")?.value ?? null;
-      this.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at });
-    } catch (error) { this.observationFailures.push({ phase: `${phase}-native-clock`, at: performance.now(), error: error.message }); }
+      sink.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at });
+    } catch (error) { sink.observationFailures.push({ phase: `${phase}-native-clock`, at: performance.now(), error: error.message }); }
+  }
+  async captureLateHomeAnchor(deadline, binding) {
+    // These samples are not part of either lifecycle journal or its cleanup window.
+    if (!Number.isFinite(deadline) || !this.target?.context) return;
+    const startedAt = performance.now(), eventCount = this.events.length, failureCount = this.observationFailures.length;
+    const terminalClock = this.events.findLast((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
+    const sink = { events: [], observationFailures: [] };
+    const remaining = () => Math.floor(Math.min(1000, deadline - performance.now()));
+    const clockBudget = remaining();
+    if (clockBudget < 1 || !Number.isFinite(terminalClock?.at)) return;
+    await this.sampleNativeClock("tail", sink, clockBudget);
+    const censusBudget = remaining(), [clock] = sink.events;
+    if (censusBudget < 1 || !Number.isFinite(clock?.at) || clock.at < terminalClock.at) return;
+    await this.inventory("tail", sink, censusBudget);
+    const sealedAt = performance.now(), census = sink.events[1];
+    if (sealedAt > deadline || sink.observationFailures.length || !census
+      || this.events.length !== eventCount || this.observationFailures.length !== failureCount) return;
+    const pages = census.targets.filter((t) => t.context === this.target.context && t.type === "page");
+    const contexts = census.observedContexts.filter((c) => c.frame === binding.frame && c.default);
+    if (pages.length !== 1 || pages[0].target !== this.target.target || pages[0].path !== "/"
+      || contexts.length !== 1 || contexts[0].uniqueId !== binding.uniqueId || contexts[0].context !== binding.context
+      || this.frames.get(binding.frame)?.loader !== binding.loader) return;
+    return { startedAt, sealedAt, deadline, eventCount, clock, census };
   }
   markApplicationStart() { this.boundaries.applicationStartedAt = performance.now(); }
+  async observeCortenRegistrations(source) {
+    this.cortenObserverHash = urlHash(source);
+    this.cortenRegistrations = new Map();
+    this.cortenScripts = new Map();
+    this.cdp.on("Runtime.executionContextsCleared", () => { this.cortenRegistrations.clear(); this.cortenScripts.clear(); });
+    this.cdp.on("Runtime.executionContextDestroyed", ({ executionContextId }) => {
+      this.cortenRegistrations.delete(executionContextId); this.cortenScripts.delete(executionContextId);
+    });
+    this.cdp.on("Debugger.scriptParsed", (script) => {
+      const id = script.executionContextId, context = this.contexts.get(id);
+      if (!context?.live || !context.default || context.frame !== this.target.target) return;
+      if (!this.cortenScripts.has(id)) this.cortenScripts.set(id, new Map());
+      const scripts = this.cortenScripts.get(id);
+      if (scripts.size <= 128) scripts.set(script.scriptId, script);
+    });
+    this.cdp.on("Runtime.consoleAPICalled", ({ type, args, executionContextId, stackTrace }) => {
+      const context = this.contexts.get(executionContextId);
+      if (type !== "debug" || args.length !== 4 || args[0]?.value !== "corten-resource-registration"
+        || !context?.live || !context.default || context.frame !== this.target.target) return;
+      const [, registration, target, kind] = args.map((arg) => arg.value);
+      if (![registration, target].every((n) => Number.isSafeInteger(n) && n > 0)
+        || !["document", "window", "navigation", "document-element", "history-entry", "one-shot-clock"].includes(kind)) return;
+      if (!this.cortenRegistrations.has(executionContextId)) this.cortenRegistrations.set(executionContextId, []);
+      const rows = this.cortenRegistrations.get(executionContextId);
+      if (rows.length <= 64) rows.push({ target: [registration, target, kind], frames: stackTrace?.callFrames?.slice(0, 3)
+        .map(({ scriptId, lineNumber, columnNumber }) => ({ scriptId, lineNumber, columnNumber })) ?? [] });
+    });
+    await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
+  }
+  async cortenResourceReceipt(sample) {
+    const binding = this.realms.get(sample.realm);
+    const traces = this.cortenRegistrations?.get(binding?.context);
+    const active = sample.unattributedDetails;
+    if (!traces?.length || traces.length > 64 || !Array.isArray(active) || !active.length || active.length > 64
+      || active.some((row) => !Array.isArray(row.documentTarget))) return null;
+    const wanted = active.map(({ documentTarget }) => traces.filter(({ target }) => target.every((v, i) => v === documentTarget[i])));
+    if (wanted.some((rows) => rows.length !== 1 || rows[0].frames.length !== 3)) return null;
+    const frames = wanted.map(([row]) => row.frames);
+    try {
+      // Enumerates existing scripts, including the init script and the module
+      // that called it, once. Later documents use the same native event stream.
+      this.cortenDebugger ??= boundedSend(this.cdp, "Debugger.enable");
+      await this.cortenDebugger;
+      const scripts = this.cortenScripts.get(binding.context);
+      if (!scripts || scripts.size > 128) return null;
+      const runtime = scripts.get(frames[0][2].scriptId);
+      if (!runtime?.isModule || runtime.hasSourceURL || runtime.executionContextId !== binding.context || !runtime.url
+        || frames.some(([entry, wrapper, caller]) => entry.scriptId !== wrapper.scriptId || caller.scriptId !== runtime.scriptId
+          || scripts.get(entry.scriptId)?.executionContextId !== binding.context || scripts.get(entry.scriptId)?.hash !== this.cortenObserverHash)) return null;
+      const context = this.contexts.get(binding.context);
+      if (!context?.live || context.uniqueId !== binding.uniqueId || this.frames.get(binding.frame)?.loader !== binding.loader) return null;
+      return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
+        urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };
+    } catch { return null; }
+  }
   recordDocument(dom, resources) {
     const binding = this.realms.get(resources?.realm);
     if (!binding || !dom?.observer || dom.scope !== resources.scope) return;
@@ -145,6 +223,7 @@ export class PlatformLifecycle {
     for (const realm of new Set(realms)) await this.probeRealm(realm);
     await this.sampleNativeClock("terminal");
     await this.inventory("terminal"); this.boundaries.endedAt = performance.now();
+    return this.snapshot();
   }
   async bindRealm(realm) {
     if (this.realms.has(realm)) return;

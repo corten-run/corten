@@ -2,11 +2,115 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chromium } from "@playwright/test";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { observeNetwork } from "./observe.mjs";
+
+test("Corten history listeners bind only to the exact live native entry", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext(); await context.addInitScript(installResourceObserver, true);
+    const page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => route.fulfill({ contentType: "text/html", body: "<article class=marketplace></article>" }));
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const read = () => page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+    await page.evaluate(() => {
+      history.pushState({}, "", "?before");
+      const entry = navigation.currentEntry;
+      const lookalike = new EventTarget();
+      Object.defineProperty(lookalike, "key", { value: entry.key });
+      window.historyControl = { entry, lookalike };
+      entry.addEventListener("dispose", () => {});
+      entry.addEventListener("other-event", () => {});
+      lookalike.addEventListener("dispose", () => {});
+    });
+    const first = await read();
+    assert.equal(first.unattributed.listeners, 3);
+    const targets = (s) => s.unattributedDetails.map((row) => row.documentTarget);
+    const [entry, unrelated, forged] = targets(first);
+    assert.equal(entry?.[2], "history-entry");
+    assert.equal(unrelated, undefined);
+    assert.equal(forged, undefined);
+    assert.equal(await page.evaluate(() => {
+      history.replaceState({}, "", "?after");
+      return navigation.entries().includes(window.historyControl.entry);
+    }), false);
+    const after = await read();
+    assert.equal(after.realm, first.realm);
+    assert.equal(after.unattributed.listeners, 3, "a strongly held retired entry is not erased");
+    assert.deepEqual(targets(after), [undefined, undefined, undefined]);
+  } finally { await browser.close(); }
+});
+
+test("Corten history receipts bind repeated checkpoints to the native executing module", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const script = `history.pushState({}, "", "?history");
+navigation.currentEntry.addEventListener("dispose", () => {});`;
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => new URL(route.request().url()).pathname === "/history.mjs"
+      ? route.fulfill({ contentType: "text/javascript", body: script })
+      : route.fulfill({ contentType: "text/html", body: '<article class=marketplace></article><script type=module src="/history.mjs"></script>' }));
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const first = await resources.checkpoint(), second = await resources.checkpoint();
+    const a = await lifecycle.cortenResourceReceipt(first), b = await lifecycle.cortenResourceReceipt(second);
+    assert.equal(a?.scriptSha256, createHash("sha256").update(script).digest("hex"));
+    assert.equal(a.registrations.length, 1);
+    assert.deepEqual(a.registrations[0].slice(3), ["history-entry", 1, 24]);
+    assert.deepEqual(a.registrations, b?.registrations);
+    assert.equal(a.observer, first.observer);
+    assert.equal(b.observer, second.observer);
+    assert.notEqual(a.observer, b.observer);
+    await page.evaluate(() => navigation.currentEntry.addEventListener("dispose", () => {}));
+    assert.equal(await lifecycle.cortenResourceReceipt(await resources.checkpoint()), null, "an unrelated executing script must not borrow the recorded module");
+  } finally { await browser.close(); }
+});
+
+test("Corten hover timer receipts bind a one-shot clock until it is released", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const script = `document.addEventListener("click", () => {
+  window.timer = setTimeout(() => {}, 65);
+  window.interval = setInterval(() => {}, 65);
+});`;
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => new URL(route.request().url()).pathname === "/timer.mjs"
+      ? route.fulfill({ contentType: "text/javascript", body: script })
+      : route.fulfill({ contentType: "text/html", body: '<article class=marketplace></article><script type=module src="/timer.mjs"></script>' }));
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const pair = await page.evaluate(() => {
+      document.dispatchEvent(new Event("click"));
+      const active = globalThis.__fullstackBrowserAudit.checkpoint();
+      clearTimeout(window.timer);
+      const intervalOnly = globalThis.__fullstackBrowserAudit.checkpoint();
+      clearInterval(window.interval);
+      return [active, intervalOnly];
+    });
+    const [active, intervalOnly] = pair;
+    assert.equal(active.unattributed.timers, 2);
+    assert.equal(intervalOnly.unattributed.timers, 1);
+    assert.deepEqual(active.unattributedDetails.filter((r) => r.kind === "timers").map((r) => r.documentTarget?.[2]),
+      ["one-shot-clock", undefined]);
+    assert.equal(intervalOnly.unattributedDetails.find((r) => r.kind === "timers").documentTarget, undefined);
+    await lifecycle.bindRealm(active.realm);
+    const sample = { ...active, observer: "fixture-active",
+      unattributedDetails: active.unattributedDetails.filter((r) => r.documentTarget) };
+    const receipt = await lifecycle.cortenResourceReceipt(sample);
+    assert.equal(receipt?.scriptSha256, createHash("sha256").update(script).digest("hex"));
+    assert.deepEqual(receipt.registrations.find((r) => r[0] === "timers").slice(3), ["one-shot-clock", 1, 17]);
+    assert.equal(await lifecycle.cortenResourceReceipt({ ...active, observer: "fixture-with-interval" }), null);
+  } finally { await browser.close(); }
+});
 
 test("only connected exact document targets carry identity at the next resource checkpoint", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
@@ -34,6 +138,130 @@ test("only connected exact document targets carry identity at the next resource 
     assert.notEqual(registration, first.unattributedDetails[0].documentTarget[0]);
     assert.notEqual(target, first.unattributedDetails[0].documentTarget[1]);
     assert.equal(kind, "document");
+  } finally { await browser.close(); }
+});
+
+test("shadow listeners bind only through their original light-document host outside Marketplace", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
+    const page = await context.newPage();
+    await page.goto("data:text/html,<header></header><article class=marketplace></article>");
+    const read = () => page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+    await page.evaluate(() => {
+      const article = document.querySelector("article"), shell = document.querySelector("header");
+      const element = (parent) => parent.appendChild(document.createElement("div"));
+      const host = element(document.documentElement), root = host.attachShadow({ mode: "closed" });
+      const other = element(document.documentElement).attachShadow({ mode: "open" });
+      const inside = element(article).attachShadow({ mode: "open" });
+      const nested = element(root).attachShadow({ mode: "open" });
+      const shadow = element(root), light = element(shell), detached = document.createElement("div");
+      for (const target of [shadow, light, element(inside), element(nested), detached])
+        target.addEventListener("ownership-control", () => {});
+      // Keep the exact objects alive when testing detachment and reattachment.
+      window.control = { article, shell, host, root, other, shadow, light, detached };
+    });
+    const first = await read();
+    assert.equal(first.unattributed.listeners, 5);
+    const tuples = (sample) => sample.unattributedDetails.map((d) => d.documentTarget);
+    const [shadow, light] = tuples(first);
+    assert.equal(shadow?.[2], "connected-element", "exact native shadow and light host should bind");
+    assert.equal(light?.[2], "connected-element");
+    assert.notEqual(shadow[1], light[1]);
+    const expectTargets = async (shadowTarget, lightTarget) => {
+      const sample = await read();
+      assert.equal(sample.realm, first.realm);
+      assert.equal(sample.unattributed.listeners, 5);
+      assert.deepEqual(tuples(sample), [shadowTarget, lightTarget, undefined, undefined, undefined]);
+      assert.ok(sample.scopes.every((scope) => scope.owned.listeners === 0), "no listener reclassified as case-owned");
+    };
+    await expectTargets(shadow, light);
+    await page.evaluate(() => {
+      const { other, root, shadow, light, detached } = window.control;
+      other.append(shadow); root.append(light, detached);
+    });
+    await expectTargets(undefined, undefined);
+    await page.evaluate(() => {
+      const { shell, shadow, light } = window.control;
+      shell.append(shadow, light);
+    });
+    await expectTargets(undefined, light);
+    await page.evaluate(() => {
+      const { root, shadow } = window.control;
+      root.append(shadow); shadow.remove();
+    });
+    await expectTargets(undefined, light);
+    await page.evaluate(() => {
+      const { host, root, shadow } = window.control;
+      root.append(shadow); host.remove();
+    });
+    await expectTargets(undefined, light);
+    await page.evaluate(() => {
+      const { article, host } = window.control;
+      const next = document.createElement("article"); next.className = "marketplace";
+      article.after(next); // Do not switch the current scope to the body fallback.
+      article.append(host); article.classList.remove("marketplace");
+    });
+    await expectTargets(undefined, light);
+    await page.evaluate(() => window.control.shell.append(window.control.host));
+    await expectTargets(undefined, light); // An ordinary ancestor could conceal a closed root.
+    assert.equal(await page.evaluate(() => {
+      const { shell, host } = window.control;
+      const root = shell.attachShadow({ mode: "closed", slotAssignment: "manual" });
+      const slot = root.appendChild(document.createElement("slot")); slot.assign(host);
+      return slot.assignedElements().includes(host) && host.assignedSlot === null;
+    }), true);
+    await expectTargets(undefined, light);
+    await page.evaluate(() => document.documentElement.append(window.control.host));
+    await expectTargets(shadow, light);
+    await page.evaluate(() => {
+      const { article } = window.control; // The original tracked article no longer has its class.
+      document.documentElement.append(article);
+      const target = article.attachShadow({ mode: "closed" }).appendChild(document.createElement("div"));
+      target.addEventListener("ownership-control", () => {});
+    });
+    const tracked = await read();
+    assert.equal(tracked.unattributed.listeners, 6);
+    assert.deepEqual(tuples(tracked), [shadow, light, undefined, undefined, undefined, undefined]);
+  } finally { await browser.close(); }
+});
+
+test("shadow listener receipts refuse open, closed, and declarative Marketplace slots", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
+    const page = await context.newPage();
+    await page.route("http://browser.test/marketplace", (route) => route.fulfill({ contentType: "text/html", body: `
+      <!doctype html><article class="marketplace"></article>
+      <div id="declarative"><template shadowrootmode="closed">
+        <article class="marketplace"><slot style="--slot-proof: present"></slot></article>
+      </template></div>` }));
+    await page.goto("http://browser.test/marketplace");
+    const assignments = await page.evaluate(() => {
+      const element = (parent, name = "div") => parent.appendChild(document.createElement(name));
+      const watch = (host) => element(host.attachShadow({ mode: "closed" })).addEventListener("ownership-control", () => {});
+      const addSlot = (root) => {
+        const article = element(root, "article"); article.className = "marketplace";
+        return element(article, "slot");
+      };
+      const open = element(document.body), closed = element(document.body);
+      const openSlot = addSlot(open.attachShadow({ mode: "open" }));
+      const closedSlot = addSlot(closed.attachShadow({ mode: "closed" }));
+      const openHost = element(open), closedHost = element(closed);
+      const declarative = element(document.querySelector("#declarative"));
+      const outerHost = element(document.documentElement), outerRoot = outerHost.attachShadow({ mode: "open" });
+      const wrapper = element(outerRoot), innerSlot = addSlot(wrapper.attachShadow({ mode: "closed" }));
+      const target = element(wrapper);
+      target.addEventListener("ownership-control", () => {});
+      watch(openHost); watch(closedHost); watch(declarative);
+      return [openHost.assignedSlot === openSlot, closedSlot.assignedNodes()[0] === closedHost,
+        closedHost.assignedSlot === null, innerSlot.assignedNodes()[0] === target, target.assignedSlot === null,
+        declarative.assignedSlot === null && getComputedStyle(declarative).getPropertyValue("--slot-proof").trim() === "present"];
+    });
+    assert.deepEqual(assignments, [true, true, true, true, true, true]);
+    const sample = await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+    assert.equal(sample.unattributed.listeners, 4, "the observer must keep the unsupported listeners in the ledger");
+    assert.deepEqual(sample.unattributedDetails.map((detail) => detail.documentTarget), Array(4).fill(undefined));
   } finally { await browser.close(); }
 });
 
