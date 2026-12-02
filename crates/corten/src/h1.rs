@@ -456,7 +456,8 @@ impl From<Refusal> for Instead {
 struct Conn<I> {
     io: I,
     inbox: Inbox,
-    /// How many bytes of an unfinished head have been scanned, or zero for a new head.
+    /// How many bytes of an unfinished head have been scanned, the empty lines dropped before it
+    /// included as hyper holds them, or zero for a new head.
     partial: usize,
     /// The read that brought the last of those bytes filled what it was offered and no read has
     /// waited since, so the bytes the next read brings came with them ([`Conn::parse`]).
@@ -483,6 +484,8 @@ struct Conn<I> {
     /// How many bytes of empty lines before the head being read were dropped
     /// ([`Conn::drop_empty_lines`]), up to [`EMPTY_LINES`].
     dropped: u8,
+    /// The last three of those bytes, for hyper's look through them ([`head::lines_end`]).
+    tail: [u8; 3],
     /// Bytes have gone to the IO, or an answer has ended, since its last flush completed.
     unflushed: bool,
     /// The last send waited for the IO to take more ([`Conn::poll_send`]).
@@ -561,6 +564,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             begun: 0,
             ahead: 0,
             dropped: 0,
+            tail: [0; 3],
             unflushed: false,
             stalled: false,
             left: false,
@@ -579,10 +583,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if bytes.is_empty() {
             return Ok(None);
         }
+        let mut ended = false;
         if matches!(bytes[0], b'\r' | b'\n') {
-            self.drop_empty_lines()?;
+            ended = self.drop_empty_lines()?;
             bytes = self.inbox.data();
             if bytes.is_empty() {
+                // hyper has parsed them and looks again from here, as for any unfinished head.
+                self.partial = usize::from(self.dropped);
+                self.together = self.inbox.filled;
                 return Ok(None);
             }
         }
@@ -590,13 +598,20 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         PARSED.set(PARSED.get() + 1);
         // The dropped lines count against the limit as they do in hyper, which parses them with
         // the head they are before.
-        let limit = self.limit.saturating_sub(usize::from(self.dropped));
+        let dropped = usize::from(self.dropped);
+        let limit = self.limit.saturating_sub(dropped);
         let found = match self.partial {
             // A head found unfinished is looked through again when its end may have come, as
             // hyper looks (`is_complete_fast`), so one sent a few bytes at a time is not parsed
-            // for each piece.
+            // for each piece. hyper's look takes in the empty lines it holds before the head,
+            // where a pair of them is an end ([`head::lines_end`]).
             0 => head::scan(bytes, limit, &mut self.indices)?,
-            had if head::may_be_whole(bytes, had) => head::scan(bytes, limit, &mut self.indices)?,
+            had if ended
+                || (dropped != 0 && head::lines_end(self.tail, dropped, &[], had))
+                || head::may_be_whole(bytes, had.saturating_sub(dropped)) =>
+            {
+                head::scan(bytes, limit, &mut self.indices)?
+            }
             // And once more without its end where hyper would have had these bytes in the read
             // that brought the ones before them: its first read is of `READ` bytes and this
             // connection's of `FIRST`, and what is wrong in a head is refused when a parse sees
@@ -606,9 +621,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             // bytes of a head that came at once is refused here as there. A head of that length
             // that is right is parsed once more than its end alone would have it parsed only if
             // it is longer than two reads.
-            had if self.together && had + usize::from(self.dropped) < READ => {
-                let read = READ - usize::from(self.dropped);
-                head::scan(&bytes[..bytes.len().min(read)], limit, &mut self.indices)?
+            had if self.together && had < READ => {
+                head::scan(&bytes[..bytes.len().min(READ - dropped)], limit, &mut self.indices)?
             }
             _ => None,
         };
@@ -617,7 +631,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             if bytes.len() >= limit {
                 return Err(head::too_large(bytes, limit).into());
             }
-            self.partial = bytes.len();
+            self.partial = dropped + bytes.len();
             self.together = self.inbox.filled;
             return Ok(None);
         };
@@ -645,10 +659,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// a server ignore, so a client that sends them a byte at a time does not have them parsed
     /// again with each byte; a CR that is the last byte read waits for what follows it. More
     /// than [`EMPTY_LINES`] bytes of them before one head are refused (400) and end the
-    /// connection, where hyper takes them up to the limit on a head.
+    /// connection, where hyper takes them up to the limit on a head. They are still hyper's
+    /// unread bytes, and its unfinished head's ([`Conn::nothing_unread`], `partial`). `true` where
+    /// hyper, looking again for the end of a head it found unfinished, finds one among them.
     #[cold]
     #[inline(never)]
-    fn drop_empty_lines(&mut self) -> Result<(), Refusal> {
+    fn drop_empty_lines(&mut self) -> Result<bool, Refusal> {
         let bytes = self.inbox.data();
         let mut at = 0;
         loop {
@@ -658,16 +674,29 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 _ => break,
             }
         }
-        let dropped = usize::from(self.dropped) + at;
+        let before = usize::from(self.dropped);
+        let dropped = before + at;
         if dropped > EMPTY_LINES {
             #[cfg(test)]
             EMPTIED.set(EMPTIED.get() + 1);
             return Err(Refusal::Bad);
         }
+        let ended = self.partial != 0 && head::lines_end(self.tail, before, &bytes[..at], self.partial);
+        self.tail = std::array::from_fn(|byte| match (dropped + byte).checked_sub(3) {
+            Some(place) if place >= before => bytes[place - before],
+            Some(place) => self.tail[place + 3 - before],
+            None => 0,
+        });
         self.dropped = dropped as u8;
-        self.partial = self.partial.saturating_sub(at);
         self.inbox.skip(at);
-        Ok(())
+        Ok(ended)
+    }
+
+    /// Nothing the client has sent waits to be read: the empty lines dropped before a head are
+    /// as unread as they are in hyper's buffer, where they wait for the head behind them.
+    #[inline]
+    fn nothing_unread(&self) -> bool {
+        self.inbox.is_empty() && self.dropped == 0
     }
 
     /// Writes everything written so far to the IO and flushes it. Pending: the IO has no room,
@@ -754,12 +783,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 return Poll::Ready(Err(error));
             }
         }
-        if closing.load(Relaxed) && (!first || self.inbox.is_empty()) {
+        if closing.load(Relaxed) && (!first || self.nothing_unread()) {
             return Poll::Ready(Ok(0));
         }
         // What is unread is part of a head, shorter than the limit (`parse`).
         let read = self.inbox.poll_fill(&mut self.io, cx, self.limit);
-        if self.stalled && self.inbox.is_empty() && matches!(read, Poll::Ready(Ok(0))) {
+        if self.stalled && self.nothing_unread() && matches!(read, Poll::Ready(Ok(0))) {
             self.left = true;
             return read;
         }
@@ -813,7 +842,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// could not be read to its end (`ends`): nothing more is read of that client, by hyper
     /// either, which so never learns that it left, and its request is answered.
     fn poll_left(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
-        if self.inbox.is_empty() && self.feed.is_none() && !self.ends {
+        if self.nothing_unread() && self.feed.is_none() && !self.ends {
             match self.inbox.poll_look(&mut self.io, cx) {
                 Poll::Ready(Ok(0)) => {
                     self.left = true;

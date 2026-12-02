@@ -104,6 +104,8 @@ impl Refusal {
 pub(crate) fn too_large(bytes: &[u8], limit: usize) -> Refusal {
     let method = bytes.iter().take(limit).take_while(|&&byte| super::body::is_tchar(byte)).count();
     if method >= limit {
+        #[cfg(test)]
+        LONG_METHODS.set(LONG_METHODS.get() + 1);
         Refusal::NotImplemented
     } else {
         Refusal::TooLarge
@@ -170,6 +172,18 @@ pub(crate) fn may_be_whole(bytes: &[u8], had: usize) -> bool {
         let rest = &bytes[at + 1..];
         rest.starts_with(b"\n") || rest.starts_with(b"\r\n")
     })
+}
+
+/// Whether hyper, looking again for the end of a head that was unfinished when it held `had`
+/// bytes (`is_complete_fast`, from three bytes before them), finds one among the empty lines
+/// before the request line: an LF followed by an LF or a CRLF, which is any LF but the last of
+/// them. The lines are the last three bytes of the `before` dropped earlier (`tail`), then
+/// `new`. What follows them begins with no empty line, so no end found there begins among them.
+#[cold]
+pub(crate) fn lines_end(tail: [u8; 3], before: usize, new: &[u8], had: usize) -> bool {
+    let end = before + new.len();
+    let byte = |at: usize| if at < before { tail[at + 3 - before] } else { new[at - before] };
+    (had.saturating_sub(3).max(before.saturating_sub(3))..end.saturating_sub(1)).any(|at| byte(at) == b'\n')
 }
 
 /// Whether `bytes`, without the line ends before them, begin with all of what a client opens an
@@ -420,6 +434,9 @@ std::thread_local! {
     /// How many heads of this thread's connections were refused for a `Content-Length` and a
     /// `Transfer-Encoding` together, which hyper takes: the gate lists a stream that has one.
     pub(crate) static BOTH_FRAMINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many heads of this thread's connections were refused with a 501 for a method that
+    /// reached the limit, which hyper refuses with a 431: the gate lists a stream that has one.
+    pub(crate) static LONG_METHODS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The refusal of a head that has both a `Content-Length` and a `Transfer-Encoding`.

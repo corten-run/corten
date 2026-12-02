@@ -2051,7 +2051,10 @@ fn ordinary(target: &[u8]) -> bool {
     let word = |eight: &[u8]| u64::from_ne_bytes(eight.try_into().expect("eight bytes"));
     let half = |four: &[u8]| u32::from_ne_bytes(four.try_into().expect("four bytes"));
     let high = match target.len() {
-        len @ 8.. => target.chunks_exact(8).fold(word(&target[len - 8..]), |seen, eight| seen | word(eight)) & HIGH,
+        len @ 8.. => {
+            target.as_chunks::<8>().0.iter().fold(word(&target[len - 8..]), |seen, eight| seen | u64::from_ne_bytes(*eight))
+                & HIGH
+        }
         len @ 4..8 => u64::from(half(&target[..4]) | half(&target[len - 4..])) & HIGH,
         _ => u64::from(target.iter().fold(0, |seen, &byte| seen | byte)) & HIGH,
     };

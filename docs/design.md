@@ -2941,7 +2941,7 @@ rules something out.
     Nor refusing anything else in a request-target (its path, its query, its form) but the two
     below, a byte outside ASCII and `*` with a method other than `OPTIONS`, which an earlier form
     of this change refused and this one left to the router, until it was reopened for them.
-    It was reopened when HttpArena's compliance suite (Http11Probe at `d50d818`) found both
+    It was reopened when HttpArena's compliance suite (Http11Probe at its commit d50d818) found both
     connections answering `GET /café` (`MAL-NON-ASCII-URL`) and `GET *` (`COMP-ASTERISK-WITH-GET`)
     with the router's `404`, where the probe requires a `400` (or a close) of each as a Must, and
     `OPTIONS *` (`COMP-OPTIONS-STAR`) with a `404` too, where RFC 9110 9.3.7 has it ask what the
@@ -2957,8 +2957,13 @@ rules something out.
     The cost is what was measured against it before (41 instructions in one profile of a 19-byte
     target, with `<[u8]>::is_ascii`), held lower: `security::ordinary` reads a target eight bytes
     at a time with the last eight read once more, overlapping, and a request whose target is not
-    `/`-led or not ASCII goes to a function held out of line (`security::unordinary`), counted at
-    COSTLINE. A `*` with any other method is the same `400`, and `OPTIONS *` is the router's
+    `/`-led or not ASCII goes to a function held out of line (`security::unordinary`). Measured
+    with `bench/request-cost` against `main` at `c610af4f6` (callgrind, three runs each, the
+    medians): 23 to 43 instructions a request more in each case whose target is a path, 0.01% to
+    0.45% of its request (the unstaged route 12,162 to 12,204, a page 32,655 to 32,678), and 63
+    for an absolute target (25,084 to 25,147), with no allocation more in any case. The bound
+    below moves by as many, to about 150 over 6,932 (estimated from those counts: the harness the
+    bound was counted on was not run). A `*` with any other method is the same `400`, and `OPTIONS *` is the router's
     `204` with an `Allow` of the methods the app's routes have (`Dispatch::unrouted`; not a
     `405`, whose `Allow` at `*` would be empty and say `OPTIONS` is not allowed either).
     `tests::security` holds each over a connection, and the guide's host names list them.
@@ -12197,7 +12202,11 @@ rules something out.
     the body to end elsewhere, which is the rule this change was given. The body fails at the
     first byte the grammar has no place for, the app's read fails with hyper's words, and the
     connection is closed behind its answer (`body::extension`, run only behind a `;`; the size
-    and its CRLF are read as before). Http11Probe's four chunk-line probes
+    and its CRLF are read as before, and the padding below is counted only on a line that begins
+    with a `0`). Measured with `bench/request-cost` against `main` at `c610af4f6` (callgrind,
+    three runs each, the medians): its chunked POST of 18 one-byte chunks on this connection
+    46,452 to 46,615 instructions a request (+163, 0.35%, with the host check's 37 or so), with no
+    allocation more. Http11Probe's four chunk-line probes
     (`SMUG-CHUNK-BARE-SEMICOLON`, `SMUG-CHUNK-EXT-INVALID-TOKEN`, `SMUG-CHUNK-EXT-CTRL`,
     `SMUG-CHUNK-SIZE-TRAILING-OWS`) send four of these. Every extension the gate's grammar writes
     (`;e`, `;e=1`, `;e="a;b"`, ` ;e`, `;a;b=c`) is in the grammar; the wild body `5 ` then CRLF
@@ -12216,6 +12225,13 @@ rules something out.
     they are dropped from what was read as they come, a lone CR waiting for its LF, and so read
     once; up to sixteen CRLFs are taken, and they count against the limit on a head as they do in
     hyper's, which parses them with the head behind them. Beyond the cap the head is refused.
+    Dropped, they are still what hyper holds unread: a client that closes its side behind them
+    while an answer waits is answered as with hyper (`Conn::nothing_unread`), and hyper's look for
+    the end of an unfinished head, which begins three bytes before where it stopped and so takes
+    them in (an LF with another line behind it is an end to it), is made over them as well
+    (`head::lines_end`, from their last three bytes), so a wrong line behind them is refused at
+    the read where hyper refuses it. The gate's first long run with this rule found five streams
+    that differed for want of each (`empty_lines_dropped_before_a_head_are_looked_through_as_hyper_holds_them`).
     `a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_reads_on` sends both
     to both connections. The gate writes two empty lines at the most, so it lists none; it is its
     seventh class all the same, judged as the second (a 400 of the connection's own, then the close).
@@ -12226,8 +12242,11 @@ rules something out.
     but a token's in it, empty lines aside, is that, and is told from any other head too large by
     looking at its bytes once it is refused. A method that ends before the limit leaves the 431 as
     it was. Http11Probe's `MAL-LONG-METHOD` (100,000 bytes of method) asks for a 400 or a 501.
-    The gate cannot write such a head (its methods are a list), so it lists nothing for it; the
-    same test sends it to both connections.
+    The same test sends it to both connections. The gate writes such heads where a stream's
+    bytes are a run of letters and digits as long as the limit, so it is the gate's eighth class:
+    a 501 of the connection's own where hyper sends its own 431, the bytes before both alike, the
+    refused request's method (behind its empty lines) as long as the rest of the limit, read from
+    the stream's bytes, and the connection's own count of these refusals (`LONG_METHOD`).
 
     The app is given what hyper gives it (`body::Coming`, inside the `Body` a handler has
     today): the same pieces, a piece being what one read brought of the body up to its end or
@@ -12679,11 +12698,12 @@ rules something out.
     hyper refused), on a difference in any byte that is not on the list, on a panic and
     on a hang, which the test's own thread tells by the clock when no stream has finished in two
     minutes (time on a run's thread is paused, and a server that never stops working would keep
-    it from passing). The list has seven classes. The sixth and seventh are the third and fourth
-    stricter rules (above): a body refused for a size line the grammar does not have, read from the
-    stream's bytes by the grammar written out apart from the connection's reader
-    (`outside_the_grammar`) and judged as a bare LF is, and a head refused behind more than 32
-    bytes of empty lines, judged as both framings are; each needs the connection's own count of
+    it from passing). The list has eight classes. The sixth, seventh and eighth are the third,
+    fourth and fifth stricter rules (above): a body refused for a size line the grammar does not
+    have, read from the stream's bytes by the grammar written out apart from the connection's
+    reader (`outside_the_grammar`) and judged as a bare LF is; a head refused behind more than 32
+    bytes of empty lines, judged as both framings are; and a method that reaches the limit, a 501
+    where hyper sends a 431, judged so too; each needs the connection's own count of
     its refusals as well. The fourth and fifth are the exact cut and
     tunnel refusal above; the bodies branch's later rules bind them where they are true of
     them (the close taken in the snapshot of the refusal's end, a complete CRLF head, nothing
@@ -12745,7 +12765,7 @@ rules something out.
     test with the fixed streams and 250,000 made at random. In that canonical run the test
     checks the seed, generated stream count and listed-difference total against its recorded
     expectations. The head-limit, cut-refusal and CONNECT classes together must be fewer than
-    one stream in 200, and each of the four stricter classes fewer than one in 2,000. A pull
+    one stream in 200, and each of the five stricter classes fewer than one in 2,000. A pull
     request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. Before protocol
     switches, the bodies branch's run at `17b71e898`, seed 20261124, sent 255,174 streams:
