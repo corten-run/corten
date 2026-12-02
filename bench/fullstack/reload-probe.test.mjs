@@ -44,23 +44,29 @@ test("paired reload refuses shared or unequal measurement slots before accessing
   }
 });
 
-test("paired reload cannot return partial samples after the second update fails", async (t) => {
+test("a stalled shelf read rejects the pair and restores both edited sources", { timeout: 2000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-paired-reload-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const lock = join(dir, ".stage");
   const originals = pair.map((input) => Buffer.from(input.anchor));
   const paths = pair.map((input) => join(dir, input.app));
   paths.forEach((path, i) => writeFileSync(path, originals[i]));
-  const failure = new Error("Next.js did not update its heading");
+  let didRead = false;
+  const stalled = { locator: () => ({ evaluateAll: () => {
+    didRead = true;
+    return new Promise(() => {});
+  } }) };
   await assert.rejects(withProbeLock(lock, async (owned) => {
     const [corten, next] = pair.map((input, i) => sourceEdit(input, originals[i], () => paths[i], owned));
     return withPairedSaves(corten, next, async () => {
       corten.save("First app update");
       next.save("Second app update");
       paths.forEach((path, i) => assert.notDeepEqual(readFileSync(path), originals[i]));
-      throw failure;
+      await verifyShelf(stalled, [], "Next.js", 25);
+      return [1, 2];
     });
-  }), (error) => error === failure);
+  }), { name: "TimeoutError", message: "Reading the Next.js fixture shelf timed out" });
+  assert.equal(didRead, true);
   paths.forEach((path, i) => assert.deepEqual(readFileSync(path), originals[i]));
   assert.equal(existsSync(lock), false);
 });
@@ -71,9 +77,9 @@ test("the matched shelf rejects a different fixture that still has Card Name 5",
   await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
     const expectedCard = '<a href="/items/item_5"><strong>Card Name 5</strong></a>';
     await page.setContent(`<main>${expectedCard}</main>`);
-    await verifyShelf(page, expected, "control");
+    await verifyShelf(page, expected, "control", 5000);
     await page.setContent(`<main>${expectedCard}<a href="/items/item_6"><strong>Extra item</strong></a></main>`);
-    await assert.rejects(verifyShelf(page, expected, "control"), /did not render the matched fixture shelf/);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000), /did not render the matched fixture shelf/);
   });
 });
 

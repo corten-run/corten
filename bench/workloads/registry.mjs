@@ -120,7 +120,7 @@ export const retainedFamilies = freeze([
   { id: "test-build-disk-core-scaling", entry: "bench/fullstack/build.mjs" },
   { id: "editor-diagnostics", entry: "bench/fullstack/rust-analyzer.mjs" },
   { id: "docker-rebuild", entry: "bench/fullstack/docker-rebuild.mjs" },
-  { id: "save-to-reload", status: "not-implemented", reason: "No grouped save-to-reload workload; see the standalone paired probe." },
+  { id: "save-to-reload", status: "not-implemented", reason: "No matched cross-framework save-to-reload harness exists; see the separate Watchlist diagnostic." },
   { id: "hardware-instructions", entry: "bench/fullstack/count.mjs" },
   { id: "client-runtime", entry: "bench/browser/README.md" },
   { id: "default-cost", entry: "bench/fullstack/cost-by-default.mjs", scope: "corten-only" },
@@ -132,7 +132,8 @@ export const retainedFamilies = freeze([
   { id: "distributed-failover", entry: "examples/listings-feed/bench/failover.mjs", scope: "corten-only" },
 ]);
 
-// Separate from retainedFamilies, which is serialized into official workload receipts.
+// Separate from retainedFamilies (including its historical wording), which is
+// serialized verbatim into official workload plans and receipts.
 export const standaloneDiagnostics = freeze([
   { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },
 ]);

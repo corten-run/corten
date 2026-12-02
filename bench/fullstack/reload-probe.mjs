@@ -137,7 +137,7 @@ export async function withProbeCleanup(run, cleanup, action) {
 }
 
 /** @template T @param {() => Promise<T>} run @param {number} timeoutMs @param {string} message */
-async function bounded(run, timeoutMs, message) {
+export async function bounded(run, timeoutMs, message) {
   let timer;
   const deadline = new Promise((_, reject) => {
     timer = setTimeout(() => reject(Object.assign(new Error(message), { name: "TimeoutError" })), timeoutMs);

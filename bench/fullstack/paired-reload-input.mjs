@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
+import { bounded, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
 
 // The smallest common edit on the two real home pages. The untimed first edit
 // makes both headings literals before any timed save, without changing the titles.
@@ -80,10 +80,12 @@ export function expectedShelf(fixture) {
     .map(([id, item]) => ({ href: `/items/${id}`, title: item.title }));
 }
 
-/** @param {import('@playwright/test').Page} page @param {ReturnType<typeof expectedShelf>} expected @param {string} app */
-export async function verifyShelf(page, expected, app) {
-  const rendered = await page.locator('main a[href^="/items/"]').evaluateAll((links) => links.map((link) =>
-    ({ href: link.getAttribute("href"), title: link.querySelector("strong")?.textContent })));
+/** @param {import('@playwright/test').Page} page @param {ReturnType<typeof expectedShelf>} expected
+ * @param {string} app @param {number} timeoutMs */
+export async function verifyShelf(page, expected, app, timeoutMs) {
+  const rendered = await bounded(() => page.locator('main a[href^="/items/"]').evaluateAll((links) => links.map((link) =>
+    ({ href: link.getAttribute("href"), title: link.querySelector("strong")?.textContent }))),
+  timeoutMs, `Reading the ${app} fixture shelf timed out`);
   if (rendered.length !== expected.length || rendered.some(({ href, title }, i) =>
     href !== expected[i].href || title !== expected[i].title)) {
     throw new Error(`${app} did not render the matched fixture shelf`);

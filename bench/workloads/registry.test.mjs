@@ -125,7 +125,9 @@ test("every auxiliary family remains backed by its original entry point", () => 
   const rust = retainedFamilies.find((f) => f.id === "render-allocation-and-json-cost");
   assert.equal(rust.kind, "ignored-rust-tests");
   assert.deepEqual(rust.tests, ["render_cost", "read_cost"]);
-  assert.match(retainedFamilies.find((f) => f.id === "save-to-reload").reason, /No grouped .*standalone paired probe/);
+  assert.equal(retainedFamilies.find((f) => f.id === "save-to-reload").reason,
+    "No matched cross-framework save-to-reload harness exists; see the separate Watchlist diagnostic.",
+    "preserve the serialized group receipt; standalone coverage is separate");
   const [paired] = standaloneDiagnostics;
   assert.equal(paired.id, "paired-save-to-reload");
   assert.deepEqual(paired.apps, ["corten", "nextjs"]);

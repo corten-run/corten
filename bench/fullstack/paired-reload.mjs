@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { expectedShelf, fixturePath, heading, pair, pairOrder, sourceEdit, verifyShelf, withPairedSaves } from "./paired-reload-input.mjs";
-import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, watchDevStream, withProbeBrowser, withProbeLock } from "./reload-probe.mjs";
+import { bounded, linkedProbeGit, observeSave, probeHeadings, probeSourcePath, watchDevStream, withProbeBrowser, withProbeLock } from "./reload-probe.mjs";
 
 const [cortenPort, nextPort, runsArg = "4", ...extra] = process.argv.slice(2);
 const isPort = (/** @type {string | undefined} */ arg) => /^\d{1,5}$/.test(arg ?? "") && Number(arg) > 0 && Number(arg) <= 65535;
@@ -62,12 +62,12 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
     for (const app of source) {
       const page = await open({ locale, serviceWorkers: "block" });
       // Keep fixture assets from either browser page from introducing external network work.
-      await page.route("**/*", (route) => new URL(route.request().url()).origin === app.url.slice(0, -1)
-        ? route.continue() : route.abort());
+      await bounded(() => page.route("**/*", (route) => new URL(route.request().url()).origin === app.url.slice(0, -1)
+        ? route.continue() : route.abort()), timeoutMs, "Installing the local network rule timed out");
       const stream = app.input.app === "corten" ? await watchDevStream(page, `${app.url}corten/dev`, timeoutMs) : undefined;
       const initial = await page.goto(app.url, { timeout: timeoutMs });
       if (initial?.status() !== 200 || page.url() !== app.url) throw new Error(`${app.input.app} did not load its home page`);
-      await verifyShelf(page, shelf, app.input.app);
+      await verifyShelf(page, shelf, app.input.app, timeoutMs);
       await stream?.readyInitial(heading, sampleHeading(0));
       sites.push({ ...app, page, stream, before: heading });
     }
@@ -82,7 +82,7 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
     const rows = [];
     return withPairedSaves(source[0], source[1], async () => {
       for (const site of sites) await measure(site, 0);
-      for (const site of sites) await verifyShelf(site.page, shelf, site.input.app);
+      for (const site of sites) await verifyShelf(site.page, shelf, site.input.app, timeoutMs);
       for (let run = 1; run <= Number(runsArg); run += 1) {
         for (const input of pairOrder(run)) {
           const site = sites.find((site) => site.input === input);
@@ -95,7 +95,7 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
           JSON.stringify(toolInputs()) !== JSON.stringify(tools)) {
         throw new Error("The checkout, fixture, or build inputs changed during the probe");
       }
-      for (const site of sites) await verifyShelf(site.page, shelf, site.input.app);
+      for (const site of sites) await verifyShelf(site.page, shelf, site.input.app, timeoutMs);
       return rows;
     });
   });
