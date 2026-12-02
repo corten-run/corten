@@ -12230,8 +12230,8 @@ rules something out.
     the end of an unfinished head, which begins three bytes before where it stopped and so takes
     them in (an LF with another line behind it is an end to it), is made over them as well
     (`head::lines_end`, from their last three bytes), so a wrong line behind them is refused at
-    the read where hyper refuses it. The gate's first long run with this rule found five streams
-    that differed for want of each (`empty_lines_dropped_before_a_head_are_looked_through_as_hyper_holds_them`).
+    the read where hyper refuses it. The gate's first long run with this rule found seven streams
+    that differed for want of one or the other (`empty_lines_dropped_before_a_head_are_looked_through_as_hyper_holds_them`).
     `a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_reads_on` sends both
     to both connections. The gate writes two empty lines at the most, so it lists none; it is its
     seventh class all the same, judged as the second (a 400 of the connection's own, then the close).
@@ -12798,7 +12798,14 @@ rules something out.
     or widened, and no bound changed. With the bodies branch's later judge changes merged
     (`7b2d1fbc9`: the bare-LF answer read by its framing, a cut kept in the shared start of the
     two limit statuses, no body behind an answer that has none), the run at `d10bc730f` gave
-    the same figures.
+    the same figures. With the stricter size lines, the cap on empty lines and the long method's
+    501 (above), the run at `0bd41ff24` (eight CPUs, as the pin was taken; a release build without
+    LTO) sent the same 255,174 streams: 254,404 alike, the app answering in 181,904, none failed,
+    973 switches committed alike and 34 refusals corroborated by replay. It listed 770: the 738
+    above, class for class, and 29 for a size line outside the grammar and 3 for a method at the
+    limit (streams 40363, 60053 and 248335); none for empty lines past the cap. Its first run, on
+    four CPUs, failed ten streams: seven were the empty lines that connection then dropped without
+    holding them as hyper does (above), and three the long method's 501, which had no class.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on

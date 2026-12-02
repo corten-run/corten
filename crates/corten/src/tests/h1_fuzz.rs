@@ -2173,10 +2173,11 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
     if ["H1_FUZZ_SEED", "H1_FUZZ_STREAMS", "H1_FUZZ_ONLY"].iter().all(|name| std::env::var_os(name).is_none()) {
         const EXPECTED_SEED: u64 = 20_261_124;
         const EXPECTED_GENERATED: usize = 250_000;
-        // Pinned at `621106262`: head at the limit, bare LF among trailers, length with chunks,
-        // a refusal behind an unused Upgrade and a refused CONNECT (229 + 8 + 58 + 327 + 116).
-        // Later runs: docs/design.md#choice-own-http1.
-        const EXPECTED_LISTED: usize = 738;
+        // Pinned at `0bd41ff24`: head at the limit, bare LF among trailers, length with chunks,
+        // a size line outside the grammar, empty lines past the cap, a method at the limit, a
+        // refusal behind an unused Upgrade and a refused CONNECT
+        // (229 + 8 + 58 + 29 + 0 + 3 + 327 + 116). Later runs: docs/design.md#choice-own-http1.
+        const EXPECTED_LISTED: usize = 770;
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
         assert_eq!(all.listed, EXPECTED_LISTED, "the canonical long run's listed-difference total");
