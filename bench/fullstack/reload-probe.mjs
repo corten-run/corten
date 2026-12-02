@@ -22,12 +22,15 @@ export function linkedProbeGit(root, env = process.env) {
 
 export const watchlistSource = "examples/watchlist/src/home.rs";
 
-/** @param {string} root */
-export function probeSourcePath(root) {
-  const file = join(realpathSync(root), watchlistSource);
+/** @param {string} root @param {string} [path] */
+export function probeSourcePath(root, path = watchlistSource) {
+  if (!path.split("/").every((part) => /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(part))) {
+    throw new Error("Use a repository-relative probe input path");
+  }
+  const file = join(realpathSync(root), path);
   const dir = dirname(file);
   if (realpathSync(dir) !== dir || !lstatSync(file).isFile()) {
-    throw new Error("The Watchlist source must be a regular file in the linked checkout, without redirected directories");
+    throw new Error("The probe input must be a regular file in the linked checkout, without redirected directories");
   }
   return file;
 }
@@ -153,8 +156,18 @@ async function bounded(run, timeoutMs, message) {
  * @param {(page: import('@playwright/test').Page) => Promise<T>} run
  */
 export async function withProbePage(browser, timeoutMs, run) {
+  return withProbeBrowser(browser, timeoutMs, (open) => open().then(run));
+}
+
+/**
+ * @template T
+ * @param {import('@playwright/test').Browser} browser
+ * @param {number} timeoutMs
+ * @param {(open: (options?: Parameters<typeof browser.newPage>[0]) => Promise<import('@playwright/test').Page>) => Promise<T>} run
+ */
+export async function withProbeBrowser(browser, timeoutMs, run) {
   return withProbeCleanup(
-    async () => run(await bounded(() => browser.newPage(), timeoutMs, "Opening the probe page timed out")),
+    () => run((options) => bounded(() => browser.newPage(options), timeoutMs, "Opening the probe page timed out")),
     () => bounded(() => browser.close(), timeoutMs, "Closing the probe browser timed out"),
     "closing the browser",
   );

@@ -7,9 +7,42 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
+import { fixturePath, heading, headingEdit, pair, pairOrder } from "./paired-reload-input.mjs";
 import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeCleanup, withProbeLock, withProbePage } from "./reload-probe.mjs";
+
+test("paired reload changes the same visible heading in each real home view and nothing else", () => {
+  const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url));
+  const [corten, next] = pair;
+  assert.equal(JSON.parse(read("examples/card-market/locales/en.json")).home.title, heading);
+  assert.equal(JSON.parse(read(fixturePath)).item_5.title, "Card Name 5");
+  for (const [input, literal] of [[corten, '"'], [next, ""]]) {
+    const before = read(input.path);
+    const sample = probeHeadings(heading)(0);
+    const saved = headingEdit(input, before)(sample);
+    const anchor = Buffer.from(input.anchor);
+    const replacement = Buffer.from(`<h1>${literal}${sample}${literal}</h1>`);
+    const at = before.indexOf(anchor);
+    assert.ok(at >= 0);
+    assert.deepEqual(saved, Buffer.concat([before.subarray(0, at), replacement, before.subarray(at + anchor.length)]));
+    assert.throws(() => headingEdit(input, Buffer.alloc(0)), /exactly one/);
+    assert.throws(() => headingEdit(input, Buffer.concat([before, anchor])), /exactly one/);
+    assert.throws(() => headingEdit(input, before)('Not <text>'), /plain ASCII/);
+  }
+  assert.deepEqual([1, 2, 3, 4].map((run) => pairOrder(run).map(({ app }) => app)), [
+    ["corten", "nextjs"], ["nextjs", "corten"], ["corten", "nextjs"], ["nextjs", "corten"],
+  ]);
+});
+
+test("paired reload refuses shared or unequal measurement slots before accessing the checkout", () => {
+  const script = new URL("./paired-reload.mjs", import.meta.url);
+  for (const args of [["1234", "01234"], ["1234", "65536"], ["1234", "5678", "3"], ["1234", "5678", "2", "extra"]]) {
+    assert.throws(() => execFileSync(process.execPath, [fileURLToPath(script), ...args], { timeout: 5000, stdio: "pipe" }),
+      /Usage: node bench\/fullstack\/paired-reload\.mjs/);
+  }
+});
 
 test("inherited Git selectors cannot present a primary checkout as a linked worktree", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-reload-git-"));
@@ -29,6 +62,9 @@ test("inherited Git selectors cannot present a primary checkout as a linked work
     git(["rev-parse", "--path-format=absolute", "--git-common-dir"], opts));
   assert.throws(() => linkedProbeGit(primary, poison), /inherited Git repository selectors/);
   assert.throws(() => linkedProbeGit(primary, env), /dedicated linked worktree/);
+  for (const path of ["../foreign.rs", "/etc/config", "C:/repo/source.rs", "inside\\source.rs"]) {
+    assert.throws(() => probeSourcePath(linked, path), /repository-relative/);
+  }
   assert.deepEqual(readdirSync(primary), [".git"], "verification must not create a source or lock");
 });
 
