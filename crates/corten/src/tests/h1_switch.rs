@@ -537,7 +537,11 @@ async fn a_request_close_option_does_not_stop_the_switch() {
             .unwrap();
         let switched = head(&mut client).await;
         assert!(switched.starts_with("HTTP/1.1 101 "), "own={own}: {switched}");
-        assert_eq!(switched.contains("connection: upgrade, close\r\n"), !own, "{switched}");
+        let connection = switched.lines().filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("connection").then_some(value.trim())
+        });
+        assert!(connection.eq(["upgrade"]), "own={own}: {switched}");
         assert_eq!(tail(&mut client).await, b"switched");
         server.stop().await;
     }

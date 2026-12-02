@@ -325,7 +325,7 @@ async fn staged_pipeline(
 
 #[tokio::test(start_paused = true)]
 async fn mixed_pipeline_ends_around_the_first_read_sizes() {
-    // Corten's FIRST and locked hyper 1.12.0's INIT_BUFFER_SIZE, respectively.
+    // Corten's FIRST and locked Hyper 1.13.0's INIT_BUFFER_SIZE, respectively.
     const CORTEN_READ: usize = 2_560;
     const HYPER_READ: usize = 8_192;
     let servers = Server::observed_pair(HEAD_LIMIT);

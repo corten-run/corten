@@ -639,36 +639,22 @@ async fn a_chunked_body_is_read_and_refused_as_hyper_does() {
     wrong.none();
 }
 
-/// The one rule on which the two differ: an LF with no CR before it among a body's trailers.
-/// hyper reads a trailer to the next CR and hands what it gathered to `httparse`, which takes a
-/// bare LF for a line end; so to hyper `0\r\na: b\n\r\n` is not a whole body, and it reads on
-/// through the next request, to that request's empty line, and gives the app the first trailer
-/// alone. The request behind the body is never answered: it was read as trailers. A proxy in
-/// front that takes a bare LF for a line end, as many parsers do, takes the body to end at that
-/// `\n\r\n` and sends the next client's request behind it; hyper would answer the one after that
-/// in its place. Corten's connection fails the body at the LF: the app's read fails, and the
-/// connection is closed behind its answer, with nothing behind the body read.
+/// A bare LF among trailers fails the body's read on both connections. Hyper through 1.12
+/// read on through the request behind it as though it were a trailer; neither does so now.
 #[tokio::test(start_paused = true)]
-async fn a_bare_lf_among_the_trailers_fails_the_body_where_hyper_reads_on() {
+async fn a_bare_lf_among_the_trailers_fails_the_body_on_both_connections() {
     let pair = pair();
     let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     for trailers in ["a: b\n\r\n", "\n", "a: b\nc: d\r\n\r\n", "a: b\r\n\n"] {
         let request = format!("{POST}{CHUNKED}\r\n5\r\nhello\r\n0\r\n{trailers}{get}");
         let (theirs, ours) = pair.send(&[&request], false).await;
-        // Corten's: the body fails, nothing behind it is answered, and the connection closes.
-        assert_eq!(did(&ours), Does::Fails.did(), "{trailers:?}: {ours:?}");
-        assert!(find(&ours.before.0, b"failed after 5").is_some(), "{trailers:?}: {ours:?}");
-        // hyper's: no answer to the `GET`, which it read as trailers: of the two requests sent,
-        // one is answered at the most.
-        let all = [&theirs.before.0[..], &theirs.after.0[..]].concat();
-        assert!(find(&all, b"\r\n\r\nhi").is_none(), "hyper's, {trailers:?}: {theirs:?}");
-        assert!(answers(&theirs.before.0).len() <= 1, "hyper's, {trailers:?}: {theirs:?}");
+        for (conn, outcome) in [("hyper", theirs), ("own", ours)] {
+            assert_eq!(did(&outcome), Does::Fails.did(), "{conn}, {trailers:?}: {outcome:?}");
+            assert!(find(&outcome.before.0, b"failed after 5").is_some(), "{conn}, {trailers:?}: {outcome:?}");
+            assert!(outcome.closed, "{conn}, {trailers:?}: {outcome:?}");
+            assert!(outcome.after.0.is_empty(), "{conn}, {trailers:?}: {outcome:?}");
+        }
     }
-    // What hyper makes of the first: one request, with one trailer, where two were sent.
-    let request = format!("{POST}{CHUNKED}\r\n5\r\nhello\r\n0\r\na: b\n\r\n{get}");
-    let (theirs, _) = pair.send(&[&request], false).await;
-    assert!(find(&theirs.before.0, b"body=5 trailers=[\"a=b\"]").is_some(), "{theirs:?}");
-    assert_eq!(did(&theirs), Does::Answers.did(), "{theirs:?}");
 }
 
 /// `Expect: 100-continue` (RFC 9110, section 10.1.1), as hyper's server does it: the client is

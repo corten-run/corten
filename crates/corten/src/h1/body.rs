@@ -2,7 +2,7 @@
 //! body the app is given ([`Coming`]) with the connection's end of it ([`Feed`]).
 //!
 //! **Where a body ends** is said by its head ([`super::head::Framing`]) and found here as hyper
-//! 1.12 finds it (`proto/h1/decode.rs`), state for state: a `Content-Length` is that many bytes; a
+//! 1.13 finds it (`proto/h1/decode.rs`), state for state: a `Content-Length` is that many bytes; a
 //! chunked body is chunks, each a size in hexadecimal on a line of its own, that many bytes and a
 //! CRLF, to a chunk of size zero, the trailers and an empty line. What is refused there is refused
 //! here at the same byte: a size line that does not begin with a hexadecimal digit (a sign, a
@@ -13,15 +13,8 @@
 //! ([`crate::App::max_request_head`]) or more than 100 of them, and a trailer `httparse` does
 //! not take for a header line.
 //!
-//! One thing is refused here that hyper takes: **an LF with no CR before it among the trailers**.
-//! hyper reads a trailer to the next CR, so an LF in one is a byte of it, and hands what it
-//! gathered to `httparse`, which takes a bare LF for a line end. So `0\r\na: b\n\r\n` is not a
-//! whole body to hyper: it reads on, through whatever the client sends next, to the next empty
-//! line that ends in CRLF, and gives the app the first trailer alone. A proxy in front that takes
-//! a bare LF for a line end, as many parsers do, has the body end at that `\n\r\n` and sends the
-//! next client's request behind it; hyper would read that request as trailers of this one and
-//! answer the one after it in its place. Here the body fails at the LF, and its connection ends
-//! with the answer.
+//! Both connections refuse an LF with no CR before it among the trailers. Hyper 1.12 read
+//! through the next request looking for the trailer's end; 1.13 fails the body as Corten does.
 //!
 //! What hyper does not refuse is not refused here either, each because no reader could take the
 //! body to end somewhere else by it: spaces and tabs between a size and its line's end or `;`,
@@ -68,9 +61,6 @@ const TRAILER_LINES: u8 = 100;
 std::thread_local! {
     /// The most bytes of trailers a connection of this thread has held, for a test of the bound.
     pub(crate) static TRAILED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many bodies of this thread's connections were refused for an LF with no CR before it
-    /// among their trailers, which hyper takes: the gate lists a stream that has one.
-    pub(crate) static BARE_LFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Where a chunked body's reader is, as hyper's `ChunkedState`.
@@ -221,13 +211,8 @@ impl Decoder {
                         (State::SizeLf, b'\n') => State::Data,
                         (State::DataCr, b'\r') => State::DataLf,
                         (State::DataLf, b'\n') => State::Start,
-                        // An LF with no CR before it ends no line here, and is no byte of a
-                        // trailer either (the module's comment): hyper takes it for one.
-                        (State::EndCr | State::Trailer, b'\n') => {
-                            #[cfg(test)]
-                            BARE_LFS.set(BARE_LFS.get() + 1);
-                            return Step::Wrong;
-                        }
+                        // A bare LF is neither a delimiter nor a trailer byte.
+                        (State::EndCr | State::Trailer, b'\n') => return Step::Wrong,
                         (State::EndCr, b'\r') => {
                             if !kept(trailers, byte, false, *limit) {
                                 return Step::Wrong;

@@ -267,7 +267,7 @@ A request's body is read as hyper reads one. A `Content-Length` is that many byt
 their trailers given to the handler as a frame of their own. A head is refused with 400 for
 two lengths that differ, a length that is anything but digits (a sign, a space, a list), a
 coding that does not end in `chunked`, any `Transfer-Encoding` on HTTP/1.0, or both a
-`Content-Length` and a `Transfer-Encoding`, which hyper reads as chunks (item 13 below).
+`Content-Length` and a `Transfer-Encoding`, which hyper reads as chunks (item 12 below).
 A body that is not framed as its head said (a chunk size that is not hexadecimal or does not
 fit 64 bits, a line that does not end in CR and LF, extensions of 16 KiB or more together,
 trailers as long together as `max_request_head` or more than 100 of them), or whose client
@@ -304,7 +304,9 @@ compares what comes back byte for byte, `Date` aside; what it sends and what it 
 the Choice. Every limit above holds as it
 does with hyper: the header and send timeouts, the size of a head and its 100 headers, the cap on
 connections, the deadline, and shutdown's grace. The host check answers these requests as it
-answers any other ([below](#host-names)). What differs:
+answers any other ([below](#host-names)). Corten's connection fails the body's read and closes
+if a trailer contains a line feed without a preceding carriage return. Hyper does the same
+when the app resolves Hyper 1.13 or later; the workspace is locked to 1.13. What differs:
 
 1. Small answers to requests that arrived together (a pipeline) can share one write, where hyper
    writes each as it is made. No answer waits for a request that has not come: the connection
@@ -385,39 +387,28 @@ answers any other ([below](#host-names)). What differs:
    the answer by then: of 41 MB in 20 KiB pieces a run read all from hyper and 2.6 MB from
    Corten's connection, and of 20 MB in 512-byte pieces 1.1 MB from hyper and 2.1 MB from
    Corten's.
-9. A chunked body with a line feed that has no carriage return before it among its trailers.
-   Corten's connection fails the body there, so the handler's read fails and the connection is
-   closed behind its answer. hyper takes that line feed for a byte of a trailer and goes on
-   reading trailers, through whatever the client sends next, to the next empty line that ends
-   in CR and LF: the request sent behind the body is read as trailers and never answered. This
-   is one of the two places where Corten's connection is stricter than hyper's in what it takes
-   for a body (the other is item 13), and it is so on purpose. A proxy in front that takes a
-   bare line feed for a line's
-   end, as many parsers do, sees the body end where hyper does not, and would send another
-   client's request where hyper is still reading trailers. No client that follows HTTP sends
-   such a body. Hyper's reading applies only with the switch off.
-10. How far ahead of the handler a body is read. hyper keeps one piece of a body ready beyond
+9. How far ahead of the handler a body is read. hyper keeps one piece of a body ready beyond
     what the handler has taken, read as soon as it arrives, unless the client waits to be told
     to send. Corten's connection reads when the handler asks. A handler sees the same bytes
     either way, in pieces that end where each connection's reads did, which no reader should
     count on with either.
-11. A body its handler holds and does not read while the rest of it arrives. By the time the
+10. A body its handler holds and does not read while the rest of it arrives. By the time the
     handler drops it hyper has read one piece of it ahead and Corten's connection none (item
-    10), so the two know different things then. Where the rest came in more than one write,
+    9), so the two know different things then. Where the rest came in more than one write,
     hyper finds a piece that is not the body's end and closes the connection behind the
     answer; Corten's connection finds all of it and keeps the connection. And where the client
     has closed its side by then, hyper, which has not read the body's end and so has not
     looked for its client's, sends the answer, and Corten's connection sends none to a client
     that has left. With either, a body is read to the end its framing gives it or its
     connection is closed.
-12. Where an answer is cut for a client that has left, over a socket that takes little. An
+11. Where an answer is cut for a client that has left, over a socket that takes little. An
     answer made from its request's body that waits behind another answer: hyper may have sent
     part of its head when it finds the client gone, and Corten's connection sends none of it.
     After a request with an unused `Upgrade`, or a `CONNECT` it did not tunnel, hyper can cut
     its refusal of the next head short under backpressure. The own connection never transfers
     the socket for that unused offer, so it flushes the refusal as it does for an ordinary
     request.
-13. A head with both a `Content-Length` and a `Transfer-Encoding` line. Corten's connection
+12. A head with both a `Content-Length` and a `Transfer-Encoding` line. Corten's connection
     refuses it with 400 and closes the connection, reading nothing behind the head. hyper reads
     the body by its chunks, takes the `Content-Length` out of the headers the handler is given
     and closes the connection behind the answer. HTTP allows either, and closing keeps a proxy
@@ -431,13 +422,18 @@ answers any other ([below](#host-names)). What differs:
     holds for a head that asks to switch protocols or is a `CONNECT`. HTTP/1.0 refuses any
     transfer coding. The same rules hold for later requests, including behind a declined
     `Upgrade` or a kept HTTP/1.0 request.
-14. A request without a body that Corten answers arrives with `Body::empty()`, where hyper gives
+13. A request without a body that Corten answers arrives with `Body::empty()`, where hyper gives
     the handler a body that has already ended. Both hold nothing and report that they have ended
     with length 0; only the body's `Debug` text differs for the handler.
-15. A [protocol switch](#websockets-and-relays) validates the final 101 and proves the
-    request's end on the own connection. It does not echo a request's `close` option into a
-    committed 101, and it refuses `CONNECT` tunnels. See the switch rules below for the exact
-    differences and their HTTP requirements.
+14. A [protocol switch](#websockets-and-relays) validates the final 101 and proves the
+    request's end on the own connection, which refuses `CONNECT` tunnels. Neither Corten's
+    connection nor Hyper 1.13 echoes the request's `close` option into a committed 101. See
+    the switch rules below for the exact differences and their HTTP requirements.
+15. With Hyper 1.13, an answer whose final frame ends short of its declared `Content-Length`
+    may be discarded if it has not flushed yet. Corten sends the short prefix without padding.
+    Neither handles the next request on that connection. If a route returns a `101` without
+    a switch offer and the request asked to close, Corten sends `Connection: close` and
+    Hyper 1.13 omits it; both close.
 
 In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
 the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`
@@ -3018,9 +3014,9 @@ cannot take it at once, so a switch that may come with a body reads it, or runs 
 `own_http1`.
 
 A request's `Connection: upgrade, close` can still switch on either connection. Its `close`
-ends HTTP persistence, not the switch at the interim 101. Unlike hyper, the own connection does
-not add `close` to the 101, since that would promise to close the transport after that message
-(RFC 9112, 9.6).
+ends HTTP persistence, not the switch at the interim 101. Neither the own connection nor
+hyper 1.13 automatically adds `close` to the 101. Hyper 1.12 added it, which would promise to
+close the transport after that message (RFC 9112, 9.6).
 
 If the handler read the body to its end, or the ordinary bounded discard proves its end, the
 first byte the stream reads is the first byte after that body. If the body cannot be proved
