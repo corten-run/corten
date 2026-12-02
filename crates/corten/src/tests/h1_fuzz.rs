@@ -789,7 +789,7 @@ async fn limit_and_grammar(
 /// connection had not yet accepted when it began a 431. With zero refusal bytes only the
 /// replay's 431 supplies a first write to check.
 fn cut_limit_witness(original: &Exchange, replay: &Exchange, limit: usize) -> bool {
-    if !refusal_with_code(&replay.outcome).is_some_and(|(_, status)| status == 431) {
+    if refusal_with_code(&replay.outcome).is_none_or(|(_, status)| status != 431) {
         return true;
     }
     let replay_wire = replay.outcome.wire();
@@ -1888,7 +1888,8 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         let (hyper, own) = &servers[index % 2];
         if index >= fixed && (index - fixed).is_multiple_of(257) {
             let (committed, opaque) = committed_stream(seed, index);
-            let (theirs, ours) = (exchange(hyper, &committed).await, exchange(own, &committed).await);
+            let theirs = observed_exchange(hyper, &committed).await.outcome;
+            let ours = observed_exchange(own, &committed).await.outcome;
             if theirs == ours
                 && ours.closed
                 && ours.after.0.is_empty()
@@ -2357,16 +2358,22 @@ async fn later_input_cannot_justify_the_start_of_a_431() {
         let split = prior.len() + if at_limit { LIMIT } else { 40 };
         let rest = sent.len() - split;
         let stream = Stream { index: 0, writes: vec![sent[..split].to_vec(), sent[split..].to_vec()], closes: false, pipe: WIDE };
-        let refuse = |long, finish, prefix: &'static [u8]| {
+        let refuse = |long, finish, prefix: &'static [u8], separate| {
             let (send, mut accept) = tokio::sync::mpsc::unbounded_channel::<ObservedIo>();
             tokio::spawn(async move {
                 let mut conn = accept.recv().await.unwrap();
                 conn.read_exact(&mut vec![0; split]).await.unwrap();
-                // One write ends the earlier answer and starts the refusal. The 431 code
-                // itself cannot be recognized until a later write, after the remaining input.
-                let parts = [IoSlice::new(PRIOR), IoSlice::new(prefix)];
-                assert_eq!(conn.write_vectored(&parts).await.unwrap(), PRIOR.len() + prefix.len());
-                conn.read_exact(&mut vec![0; rest]).await.unwrap();
+                if separate {
+                    conn.write_all(PRIOR).await.unwrap();
+                    conn.read_exact(&mut vec![0; rest]).await.unwrap();
+                    conn.write_all(prefix).await.unwrap();
+                } else {
+                    // One write ends the earlier answer and starts the refusal. The status
+                    // code cannot be recognized until after the remaining input.
+                    let parts = [IoSlice::new(PRIOR), IoSlice::new(prefix)];
+                    assert_eq!(conn.write_vectored(&parts).await.unwrap(), PRIOR.len() + prefix.len());
+                    conn.read_exact(&mut vec![0; rest]).await.unwrap();
+                }
                 if finish {
                     let status = if long { &LONG_HEAD[prefix.len()..] } else { &BAD_REQUEST[prefix.len()..] };
                     conn.write_all(format!("{status}{END}").as_bytes()).await.unwrap();
@@ -2374,8 +2381,8 @@ async fn later_input_cannot_justify_the_start_of_a_431() {
             });
             send
         };
-        let hyper = observed_exchange(&refuse(true, true, b"HTTP/"), &stream).await;
-        let own = observed_exchange(&refuse(false, true, b"HTTP/"), &stream).await;
+        let hyper = observed_exchange(&refuse(true, true, b"HTTP/", false), &stream).await;
+        let own = observed_exchange(&refuse(false, true, b"HTTP/", false), &stream).await;
         assert_eq!(hyper.submitted, sent);
         assert_eq!(own.submitted, sent);
         assert!(hyper.outcome.closed && own.outcome.closed);
@@ -2389,13 +2396,22 @@ async fn later_input_cannot_justify_the_start_of_a_431() {
         }
         let replay = replay.as_ref().unwrap();
         for prefix in [b"HTTP/".as_slice(), b""] {
-            let cut = observed_exchange(&refuse(true, false, prefix), &stream).await;
+            let cut = observed_exchange(&refuse(true, false, prefix, false), &stream).await;
             assert_eq!(cut.submitted, sent);
             let candidate = switch_difference(&sent, &cut.outcome, &own.outcome).unwrap();
             let evidence = limit_and_grammar(replay.evidence(), own.evidence(), LIMIT, &wide_hyper).await
                 && cut_limit_witness(&cut, replay, LIMIT);
             let listed = candidate.listed(&cut.outcome, Some(&replay.outcome), &own.outcome, evidence);
             assert_eq!(listed, (at_limit || prefix.is_empty()).then_some(LIMIT_OR_GRAMMAR));
+        }
+        if !at_limit {
+            // Removing the Date value shortens the prior reply. Using that shorter offset
+            // on the raw wire would incorrectly attribute the cut to the earlier write.
+            let cut = observed_exchange(&refuse(true, false, b"HTTP/", true), &stream).await;
+            let offset = undated(PRIOR).len();
+            assert_eq!(cut.wire.accepted_at(offset), Some(split));
+            assert_eq!(cut.wire.accepted_at_normalized_offset(offset), Some(sent.len()));
+            assert!(cut_limit_witness(&cut, replay, LIMIT));
         }
     }
 }
