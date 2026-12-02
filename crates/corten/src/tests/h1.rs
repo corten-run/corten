@@ -492,9 +492,10 @@ async fn a_head_over_a_limit_is_refused_as_hyper_refuses_it() {
 }
 
 /// Two places the connections differ before a request line (docs/design.md#choice-own-http1).
-/// A method that alone reaches the limit on a head, from the head's first byte, is one no server
-/// implements: Corten's own answers `501` (RFC 9112 3), where hyper's answers `431`, as for any
-/// head too large; behind empty lines, which count against the limit, it is the `431`. And more
+/// A method that alone reaches the limit on a head, from the head's first byte, and is longer than
+/// any HTTP knows is one no server implements: Corten's own answers `501` (RFC 9112 3), where
+/// hyper's answers `431`, as for any head too large; behind empty lines, which count against the
+/// limit, or under a limit a known method could fill, it is the `431`. And more
 /// than 32 bytes of empty lines before a request line are refused there (`400`, and the
 /// connection closed), where hyper's reads them up to its limit; to the cap they are dropped as
 /// they come, so a client that sends them a byte at a time does not have them read again with
@@ -524,6 +525,21 @@ async fn a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_re
         assert!(closed && statuses(&got).last() == Some(&theirs), "hyper's, {}: {got}", &request[..request.len().min(40)]);
         let (got, closed) = own.within(&request, SOON).await;
         assert!(closed && statuses(&got).last() == Some(&ours), "own, {}: {got}", &request[..request.len().min(40)]);
+    }
+    // Under a limit no longer than the longest method HTTP knows (`UPDATEREDIRECTREF`, 17 bytes),
+    // a method the limit cuts could be one: a head too large, as on hyper's. Past it, the 501.
+    for (limit, request, ours) in [
+        (3, GET.to_owned(), 431),
+        (17, format!("UPDATEREDIRECTREF / HTTP/1.1\r\n{HOST}\r\n"), 431),
+        (17, "A".repeat(30), 431),
+        (18, "A".repeat(30), 501),
+    ] {
+        for (own, status) in [(false, 431), (true, ours)] {
+            let served = Served::start(App::new(routes()).max_request_head(limit), own).await;
+            let (got, closed) = served.within(&request, SOON).await;
+            assert!(closed && statuses(&got) == [status], "own {own}, limit {limit}, {}: {got}", request.escape_debug());
+            served.stop().await;
+        }
     }
     // Behind a request, the empty lines are counted from its end.
     let got = own.closed(format!("{GET}{}{}", "\n".repeat(33), last())).await;
@@ -981,6 +997,8 @@ async fn a_client_that_does_not_send_a_request_gets_no_answer() {
         assert_eq!(got, "", "own: {own}");
         let got = served.closed("\r\n\r\nPRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await;
         assert_eq!(got, "", "own: {own}, behind empty lines");
+        let got = served.closed(format!("{}PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "\r\n".repeat(16))).await;
+        assert_eq!(got, "", "own: {own}, behind as many empty lines as are taken");
         let mut client = TcpStream::connect(served.addr).await.unwrap();
         client.write_all(b"GET / HTTP/1.1\r\nhost: loc").await.unwrap();
         client.shutdown().await.unwrap();

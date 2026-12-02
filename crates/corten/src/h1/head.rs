@@ -93,14 +93,21 @@ impl Refusal {
     }
 }
 
-/// Why a head that reaches `limit` is refused: a method that has not ended within it is one no
-/// server implements, which RFC 9112 3 answers with a 501 ("a method longer than any that it
-/// implements"); anything else is a head too large (431), as hyper answers both. Looked at only
-/// once the head is refused, and only of a head with no empty lines before it ([`behind_lines`]).
+/// The longest method in IANA's registry of HTTP methods, `UPDATEREDIRECTREF` (RFC 5323's
+/// `BASELINE-CONTROL` and the rest are shorter).
+const LONGEST_METHOD: usize = "UPDATEREDIRECTREF".len();
+
+/// Why a head that reaches `limit` is refused: a method that has not ended within it, and is
+/// longer than any method HTTP knows, is one no server implements, which RFC 9112 3 answers with
+/// a 501 ("a method longer than any that it implements"); anything else is a head too large
+/// (431), as hyper answers both. Under a limit of [`LONGEST_METHOD`] bytes or fewer, a method
+/// the limit cuts could be one HTTP knows (`GET` fills a limit of 3), so it is the 431. Looked
+/// at only once the head is refused, and only of a head with no empty lines before it
+/// ([`behind_lines`]).
 #[cold]
 pub(crate) fn too_large(bytes: &[u8], limit: usize) -> Refusal {
     let method = bytes.iter().take(limit).take_while(|&&byte| super::body::is_tchar(byte)).count();
-    if method >= limit {
+    if method >= limit && limit > LONGEST_METHOD {
         Refusal::NotImplemented
     } else {
         Refusal::TooLarge
@@ -201,9 +208,11 @@ pub(crate) fn lines_end(tail: [u8; 3], before: usize, new: &[u8], had: usize) ->
 
 /// Whether `bytes`, without the line ends before them, begin with all of what a client opens an
 /// HTTP/2 connection with (hyper's `consume_leading_lines` and `has_h2_prefix`): a refusal is not
-/// answered when what is unread begins so.
+/// answered when what is unread begins so. Line ends are looked at only as far as the cap on
+/// empty lines before a head ([`super::EMPTY_LINES`]), one byte past it: what the cap has refused
+/// is answered, and the buffer it left is not walked again.
 pub(crate) fn speaks_h2(bytes: &[u8]) -> bool {
-    let lines = bytes.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
+    let lines = bytes.iter().take(super::EMPTY_LINES + 1).take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
     bytes[lines..].starts_with(H2_PREFACE)
 }
 

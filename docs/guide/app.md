@@ -458,7 +458,9 @@ answers any other ([below](#host-names)). What differs:
 18. A method as long as `max_request_head`, from the head's first byte. Corten's connection
     answers 501, as HTTP asks of a method longer than any the server implements; hyper answers
     431, as it does any head too large. A head too large for any other reason, a long method
-    behind empty lines included, is 431 on both.
+    behind empty lines included, is 431 on both, and so is every head under a `max_request_head`
+    of 17 bytes or fewer (the longest registered method, `UPDATEREDIRECTREF`), where a method
+    that fills it may be one HTTP knows.
 
 In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
 the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`
@@ -601,7 +603,8 @@ is on that `204` alone: a refusal of the same request (the `421`, the `400`, a m
 `429`) has none. A `CONNECT`
 to a host and port (`CONNECT shop.example:443`), which asks for a tunnel, is held to the rules
 above for `Host` and a target's host (a missing or invalid `Host`, or a target that is no host
-and port, is the `400`) and then answered `501 Not Implemented`, whatever host it names: Corten makes no tunnels, and no
+and port, is the `400`), must name a port from 0 to 65535 (`CONNECT shop.example` and
+`CONNECT shop.example:` are the `400`, as RFC 9110 9.3.6 asks), and is then answered `501 Not Implemented`, whatever host it names: Corten makes no tunnels, and no
 route can take such a target. A `CONNECT` to a path is routed as any request is. Of what else the parse
 lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone with a
 method other than `CONNECT`, nothing is refused.
@@ -3065,8 +3068,8 @@ on hyper's connection (RFC 9110, 10.1.1). Replacement responses are private and 
 
 A `CONNECT` to a host and port (an authority-form target, as a client asks for a tunnel) is
 answered `501 Not Implemented` by the host check on either connection, before routing and
-whatever host it names, once its `Host` is valid (a `400` before that, [Host
-names](#host-names)), and the connection goes on. A `CONNECT` to a
+whatever host it names, once its `Host` is valid and its target names a port (a `400` before
+that, [Host names](#host-names)), and the connection goes on. A `CONNECT` to a
 path reaches its route. On the own connection it never opens a tunnel: if the app would send a
 `2xx` (or 101, whatever it carries), Corten sends an empty, non-cacheable `501 Not Implemented`
 and closes. The access log, when

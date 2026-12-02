@@ -799,7 +799,8 @@ type Refused = (&'static str, usize, bool);
 /// of the connection's own, and its head has a line of each name. Empty lines: the same, and more
 /// than 32 bytes of them are before its request line. A long method: it is the request answered
 /// last, with a 501 of the connection's own, and a method as long as the `limit` on a head begins
-/// it, with no empty line before it. A bare LF or a size line: it is the request
+/// it, with no empty line before it, under a limit longer than any method in IANA's registry
+/// (`UPDATEREDIRECTREF`). A bare LF or a size line: it is the request
 /// answered last, or the one behind it where the connection sent no answer to it, and its head is
 /// chunked, with no length, and its body has one ([`refused_body`]).
 /// The result includes the refused request's index, which is the number of answers before it,
@@ -812,6 +813,7 @@ fn class_by_bytes(sent: &[u8], own: &Outcome, limit: usize) -> Option<Refused> {
             return Some((EMPTY_LINES, last, false));
         }
         if ours[last] == (Answer { status: 501, apps: false })
+            && limit > "UPDATEREDIRECTREF".len()
             && unanswered_from(sent, last)
                 .is_some_and(|from| empty_lines(&sent[from..]) == 0 && method_length(&sent[from..]) >= limit)
         {
