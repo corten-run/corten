@@ -1063,13 +1063,32 @@ function assertRecipeRuns(name, r, dockerfile = readFileSync(join(repo, dockerfi
     const commands = stage.run.flatMap((c) => c.split(" && ").map((x) => x.trim()));
     for (const [index, command] of commands.entries()) {
       const recipeCommand = recipeCommandOf(name, command);
-      assert.ok(mine.includes(recipeCommand) || packaging.some((p) => p.test(command)) || postBuildPrune(commands, index, r.build), `${name}: its Dockerfile runs ${command}, which its recipe does not`);
+      const otpStamp = name === "phoenix" && index === commands.length - 1
+        && commands[index - 1] === "mix release" && command === phoenixOtpStamp;
+      assert.ok(mine.includes(recipeCommand) || packaging.some((p) => p.test(command)) || otpStamp || postBuildPrune(commands, index, r.build), `${name}: its Dockerfile runs ${command}, which its recipe does not`);
     }
     if (r.stage) assert.equal(stage.from, "tools", `${name}: its build stage starts from its tools stage`);
   }
   const run = stages.flatMap((s) => s.run).map((c) => recipeCommandOf(name, c)).join(" && ");
   for (const part of mine) assert.ok(run.includes(part), `${name}: its Dockerfile does not run ${part}`);
 }
+
+// The production image carries builder provenance alongside the already-built release.
+const phoenixOtpStamp = `elixir -e 'File.cp!(Path.join([to_string(:code.root_dir()), "releases", System.otp_release(), "OTP_VERSION"]), "_build/prod/rel/item_page/releases/OTP_VERSION")'`;
+
+test("the Phoenix image's exact post-release OTP stamp is not a timed build command", () => {
+  const text = readFileSync(join(repo, dockerfileOf("phoenix")), "utf8");
+  assert.ok(text.includes(phoenixOtpStamp));
+  assertRecipeRuns("phoenix", recipes.phoenix, text);
+  for (const changed of [
+    text.replace(phoenixOtpStamp, phoenixOtpStamp.replace("File.cp!", "File.write!")),
+    text.replace("mix release", "CORTEN_TEST_RELEASE").replace(phoenixOtpStamp, "mix release").replace("CORTEN_TEST_RELEASE", phoenixOtpStamp),
+    text.replace(phoenixOtpStamp, phoenixOtpStamp + " && mix release"),
+  ]) {
+    assert.notEqual(changed, text);
+    assert.throws(() => assertRecipeRuns("phoenix", recipes.phoenix, changed), /its Dockerfile runs .*which its recipe does not/);
+  }
+});
 
 test("Spring's image runs its recipe's Maven goals and arguments, past only the bound and -q", () => {
   const text = readFileSync(join(repo, dockerfileOf("spring")), "utf8").replace(/\r/g, "");
