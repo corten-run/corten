@@ -124,6 +124,59 @@ assert member['threads'] == [{'pid': row['pid'], 'startTicks': row['startTicks']
     assert.ifError(result.error); assert.equal(result.status, 0, result.stderr);
   });
 
+for (const mode of ["registered-listener", "foreign-listener", "different-start", "different-executable", "different-cgroup", "unwitnessed-listener", "no-stream"]) {
+  test(`bootstrap admission accounts for the exact monitored listener: ${mode}`, () => {
+    const program = `import sys, types
+ns = {'__name__':'fixture'}
+exec(compile(sys.stdin.read(), '<guardian>', 'exec'), ns)
+mode = sys.argv[1]
+host = {'bootId': 'test-boot'}
+cg = '0::/system.slice/ssh.service\\n'
+def row(pid, start, ppid, cgroup=cg, inode='101'):
+    return {'pid':pid, 'startTicks':start, 'ppid':ppid, 'cgroup':cgroup, 'executable':{'device':'1','inode':inode}, 'commandSha256':'cmd'}
+old, active = row(10, '100', 1), row(20, '200', 1)
+monitor = row(30, '300', 20, '0::/user.slice/session-1.scope\\n')
+listener = {k:v for k,v in active.items() if k != 'commandSha256'}
+registration = {'host':host,'listener':listener,'members':[monitor],'binding':{'token':'fixture'}}
+current = dict(active)
+if mode == 'different-start': current['startTicks'] = '999'
+if mode == 'different-executable': current['executable'] = {'device':'1','inode':'999'}
+if mode == 'different-cgroup': current['cgroup'] = cg.rstrip() + '/other\\n'
+rows = {20:current,30:monitor}
+if mode == 'foreign-listener': rows[10] = old
+invocations = [{'id':'a'*32}, {'id':'b'*32}]
+refs = [{'id':v['id'],'sha256':ns['sha'](ns['encoded'](v)[:-1])} for v in invocations]
+data = {'seal-bootstrap.json':{'ledger':refs,'final':refs[-1]['id']}}
+for v, record in zip(invocations, (old, old if mode == 'unwitnessed-listener' else active)):
+    data['request-' + v['id'] + '.json'] = {'invocation':v,'epoch':'bootstrap'}
+    data['receipt-' + v['id'] + '.json'] = {'invocation':v,'listener':record}
+if mode != 'no-stream': data['stream-registration.json'] = registration
+writes = []
+class Path:
+    def __init__(self, name=''): self.name = name
+    def __truediv__(self, name): return Path(name)
+    def exists(self): return self.name in data
+    def glob(self, pattern): return [Path(k) for k in data if k.startswith('request-')] if pattern == 'request-*.json' else []
+ns.update(load=lambda root,name:data[name], parent=lambda p:p['ppid'], watcher_terminal=lambda *args: {'closed':True},
+    inventory=lambda:rows, stream_member=lambda pid:dict(active) if pid == 20 else monitor, host=lambda:host,
+    root_for=lambda token:Path(), time=types.SimpleNamespace(monotonic_ns=lambda:100),
+    stream_load=lambda *args:{'expiresMonoNs':'1000'}, write=lambda p, value:writes.append(p.name))
+if mode == 'registered-listener':
+    proof = ns['inspect_epoch'](Path(), 'bootstrap')
+    assert proof['apparatus'] == registration and proof['apparatusSample']['listener'] == listener and not writes
+else:
+    try: ns['inspect_epoch'](Path(), 'bootstrap')
+    except AssertionError as err:
+        assert str(err) == 'unregistered SSH/login userspace remains', str(err)
+        assert writes == ['admission-blocked-bootstrap.json']
+    else: raise AssertionError('unverified SSH process admitted')
+`;
+    const result = spawnSync(process.platform === "win32" ? "python" : "python3", ["-I", "-c", program, mode],
+      { input: guardianSource, encoding: "utf8", timeout: 5000, maxBuffer: 65536, windowsHide: true });
+    assert.ifError(result.error); assert.equal(result.status, 0, result.stderr);
+  });
+}
+
 test("fixed watchdog rechecks its own affinity before every scan and rejects stale samples or an orphaned pipe", () => {
   // Execute the shipped loop with a synthetic clock, kernel and pipe; no host operations.
   const program = `import json, sys, types
