@@ -2798,6 +2798,7 @@ where
     T: 'static,
 {
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
+    const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
         self.public()?.ok()
