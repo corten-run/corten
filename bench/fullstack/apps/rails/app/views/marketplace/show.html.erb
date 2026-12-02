@@ -1,6 +1,6 @@
 <% content_for :title, @record.fetch("title") %>
 <% content_for :lang, @locale %>
-<% content_for :head do %><%= stylesheet_link_tag "marketplace", "data-turbo-track": "reload" %><% end %>
+<% content_for :head do %><%= stylesheet_link_tag "marketplace", "data-turbo-track": "dynamic" %><% end %>
 <article class="marketplace">
 <nav class="marketplace__categories"><% @record.fetch("categories").each do |category| %><%= link_to category.fetch("name"), marketplace_path(locale: @locale, id: "item_1") %><% end %></nav>
 <h1><%= @record.fetch("title") %></h1>
