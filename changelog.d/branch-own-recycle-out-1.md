@@ -1,0 +1,1 @@
+- Corten's opt-in HTTP/1.1 connection can reuse a closed connection's 1 KiB answer buffer instead of allocating a new one. Each thread keeps at most one, and never a buffer that grew. [Retire hyper in stages](https://github.com/corten-run/corten/issues/2361)

@@ -11725,10 +11725,13 @@ rules something out.
     **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
     request's head, calls the connection's service with it, writes the answer into one buffer and
     goes on to the next request. A head is read by `httparse`, the parser hyper reads requests
-    with, given the settings hyper's server gives it and made into the same `http` types by the
-    same constructors (but for the names a browser usually sends, taken as the value those
-    constructors make of them; below), so what it refuses is what hyper refuses at the same
-    byte. For an unfinished head, the connection searches for line feeds in the new bytes
+    with, given the settings hyper's server gives it and made into the same `http` values, so
+    what it refuses is what hyper refuses at the same byte. Three things are taken without the
+    general entry point, each as the value it makes: the field names a browser usually sends and
+    those that frame and type a body (below); the methods `GET` and `POST`, written exactly so, as `http`'s
+    constants; and a target in origin form longer than `/`, by `http::uri::PathAndQuery`, the
+    parser `http::Uri` itself gives such a target to (`build` in `crates/corten/src/h1/head.rs`;
+    a test compares each form of target with `Uri::from_maybe_shared`). For an unfinished head, the connection searches for line feeds in the new bytes
     and the last three it already had, so a line ending split across reads is seen. It parses
     the head again when its end may have come, as hyper does, and once more without its end
     where the bytes came with no wait between them, as far as hyper's first read
@@ -12792,9 +12795,11 @@ rules something out.
 
     The required `rust` check uses `rust-release` to run the ignored
     test with the fixed streams and 250,000 made at random. In that canonical run the test
-    checks the seed, generated stream count and listed-difference total against its recorded
-    expectations. The head-limit, cut-refusal and CONNECT classes together must be fewer than
-    one stream in 200, and each of the five stricter classes fewer than one in 2,000. A pull
+    checks the seed and generated stream count, and pins exactly, for the feature set it was
+    built with (below), the streams alike, the streams listed, each listed class, the refusals
+    a replay held whole and the limit refusals a replay held. The head-limit, cut-refusal and
+    CONNECT classes together must be fewer than one stream in 200, and each of the five
+    stricter classes fewer than one in 2,000. A pull
     request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. Before protocol
     switches, the bodies branch's run at `17b71e898`, seed 20261124, sent 255,174 streams:
@@ -12827,14 +12832,39 @@ rules something out.
     or widened, and no bound changed. With the bodies branch's later judge changes merged
     (`7b2d1fbc9`: the bare-LF answer read by its framing, a cut kept in the shared start of the
     two limit statuses, no body behind an answer that has none), the run at `d10bc730f` gave
-    the same figures. With the stricter size lines, the cap on empty lines and the long method's
-    501 (above), the run at `0bd41ff24` (eight CPUs, as the pin was taken; a release build without
-    LTO) sent the same 255,174 streams: 254,404 alike, the app answering in 181,904, none failed,
-    973 switches committed alike and 34 refusals corroborated by replay. It listed 770: the 738
-    above, class for class, and 29 for a size line outside the grammar and 3 for a method at the
-    limit (streams 40363, 60053 and 248335); none for empty lines past the cap. Its first run, on
-    four CPUs, failed ten streams: seven were the empty lines that connection then dropped without
-    holding them as hyper does (above), and three the long method's 501, which had no class.
+    the same figures. Those totals are exact for a build with `compress`, as `--all-features`
+    and the `rust-release` job build it, and the test pins a second set for a build without
+    it. Behind an unused `Upgrade` hyper drops the part of a parser refusal it has not flushed
+    when its connection ends, and how much that is depends on the bytes of the answers before
+    it, which `compress` changes (its `vary: accept-encoding` line). Measured on `c9c609f37`
+    with the stream trace the pin's change adds, a build with the default features, without
+    `compress`, lists 701: 229 for a head at the limit (one held by a replay), 8, 58, 290 for a
+    refusal behind an unused Upgrade and 116, with 254,473 alike and 41 refusals held by a
+    replay. Of the fourth class, 40 streams are cut with `compress` and whole without it, and
+    three the other way; the replays hold 32 refusals only with it and 39 only without it. No
+    stream of another class moves. Neither set moved with the CPUs a run had: with all features
+    one binary gave the same totals, and the same class, replay and cut stream by stream, in
+    Linux containers held to 2, 3, 4 and 8 CPUs and on four CPUs it shared with other builds,
+    and without `compress` held to 4 and 8; no other system was run. The judge is unchanged.
+    Counting a refusal hyper sent whole behind an unused `Upgrade` in the fourth class too
+    makes that class 6,088 in both builds, but lists 6,499 streams, far over the bound of one
+    in 200.
+
+    With the stricter size lines, the cap on empty lines and the long method's 501 (the third,
+    fourth and fifth stricter rules, above), the run at `0bd41ff24` with all features (eight CPUs;
+    a release build without LTO) sent the same 255,174 streams: 254,404 alike, the app answering
+    in 181,904, none failed, 973 switches committed alike and 34 refusals corroborated by replay.
+    It listed 770, 32 more than 738 and the 32 fewer alike: each of the five classes above as
+    before (229, one held by a replay, 8, 58, 327 and 116), and 29 for a size line outside the
+    grammar and 3 for a method at the limit (streams 40363, 60053 and 248335); none for empty
+    lines past the cap, which the gate does not write. Those 32 streams were alike before; none
+    moved from another class. Its first run, on four CPUs, failed ten streams: seven were the
+    empty lines that connection then dropped without holding them as hyper does (above), and
+    three the long method's 501, which had no class. With `main` merged at `31f71a87f` the test
+    pins the three new classes after the five, for each feature set: with `compress`, 254,404
+    alike and 770 listed (229, 8, 58, 327, 116, 29, 0, 3; 34 and 1 held by replays), and without
+    it 254,441 alike and 733 listed (229, 8, 58, 290, 116, 29, 0, 3; 41 and 1), the three new
+    classes the same in both builds.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -13683,12 +13713,26 @@ rules something out.
     that day, above;
     2026-11-30, at `157b5a63a` (`main` at `c9f3d7c90` merged): both test defaults, the public
     `shutdown` test, and the standard and long release gates with the totals of `2a533ef91`
-    class by class (14 and 738 listed, none failed), in a container with eight CPUs. In one
-    held to four CPUs and 6 GiB the long release gate listed 701 at `6b161ae5e` and at
-    `675f71469` alike (229, 1 of them held by a replay, 8, 58, 290 and 116; none failed; 41
-    refusals replayed where the canonical run has 34): 37 fewer in the class of a refusal
-    behind an unused Upgrade, so that class's total depends on the machine the run is on
-    ([#2450 The long differential gate's pinned totals differ between machines: 37 refusals behind an unused Upgrade are listed on one and alike on another](https://github.com/corten-run/corten/issues/2450));
+    class by class (14 and 738 listed, none failed), in a container with eight CPUs. A long
+    release gate run in a container held to four CPUs and 6 GiB listed 701 at `6b161ae5e` and
+    at `675f71469` alike (229, 1 of them held by a replay, 8, 58, 290 and 116; none failed; 41
+    refusals replayed where the canonical run has 34). That was first taken for a total that
+    depends on the machine
+    ([#2450 The long differential gate's pinned totals differ between machines: 37 refusals behind an unused Upgrade are listed on one and alike on another](https://github.com/corten-run/corten/issues/2450)).
+    It is the total of a build without `compress` in every container tested (the next
+    entry), and which features that run was built with was not recorded;
+    2026-12-01, on `c9c609f37` with the stream trace: the long release gate built with all
+    features and with the default ones, each in containers held to four and to eight CPUs
+    (with all features also to two and three, and to four CPUs shared with other builds),
+    738 and 701 listed and the same stream for stream on every machine, and the judge with
+    whole refusals counted in the fourth class (6,499 listed in both builds, not kept), and with
+    the pin per feature set, the long release gate built with all features, with the default
+    ones and with `compress` alone, each passing on four CPUs with 738, 701 and 738 listed;
+    2026-12-02, at `4c3a51571` (`main` at `9ca049d0e` merged, with its new body reader for the
+    own connection): the long release gate with the default features on four CPUs, 701 listed
+    as before (229, 1 of them held by a replay, 8, 58, 290 and 116; 41 refusals replayed), from
+    a tree that counted the limit refusals a replay held without pinning them: `712c1dda1` pins
+    the 1 it counted;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on

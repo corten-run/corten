@@ -330,6 +330,12 @@ The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/de
 after the release suite, with no path filter. It requires one passing test and its report of
 fixed and 250,000 seeded streams. A pull request that changes either connection reports the seed,
 stream counts and listed-difference totals from its candidate's CI log.
+The test pins those totals class by class, exactly, with the refusals a replay held, for each
+feature set: one for a build with `compress` (`--all-features`, as CI builds it) and one for a
+build without it, such as the default features. Behind an unused `Upgrade` hyper drops the part of
+a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
+builds list different totals. Neither moved with the CPUs of the Linux containers they were
+measured in, 2 to 8 ([the account](docs/design.md#choice-own-http1) says which).
 
 Hosted coverage starts when the change adding this step merges. The required `rust` check runs
 the gate on each pull request's candidate merge as of the run and again on tested `main` tips.
