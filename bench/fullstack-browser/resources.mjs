@@ -249,7 +249,18 @@ export function installResourceObserver(traceCortenLanding = false) {
     }
     return result;
   };
+  let astroAnnouncements, nextAstroAnnouncement = 0;
   Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: {
+    astroRoute() {
+      const announcer = doc.querySelector(".astro-route-announcer[aria-live=assertive]"), root = documentElement.call(doc);
+      if (!announcer || !root) return { realm, announcement: null, settled: false };
+      // Keep a primitive identity without giving the replaced body a new owner.
+      astroAnnouncements ??= new WeakMap();
+      if (!astroAnnouncements.has(announcer)) astroAnnouncements.set(announcer, ++nextAstroAnnouncement);
+      return { realm, announcement: astroAnnouncements.get(announcer), settled: Boolean(announcer.textContent.trim()
+        && CSS.supports("selector(:active-view-transition)") && !matches.call(root, ":active-view-transition")
+        && !root.hasAttribute("data-astro-transition") && !root.hasAttribute("data-astro-transition-fallback")) };
+    },
     checkpoint(allowRootNotReady = false) {
       const html = documentElement.call(doc);
       if (!html && allowRootNotReady) return { rootNotReady: { realm, url: location.href } };

@@ -552,6 +552,15 @@ The independent SSR parse also retains native markers, including bootstrap scrip
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.
 Unrecognized markers stay explicitly unverified.
 
+On Astro's JavaScript-enabled same-document actions, the settled sample waits for the
+new route announcer to contain text and the native view transition to end, within the
+existing action deadline. The visible-change timestamp is taken before this wait.
+The prior announcement and action dispatch share that deadline. Each poll reads
+the realm and announcement together without retaining the old node or taking a
+resource-ownership sample.
+No-JavaScript and document replacements keep their existing checks. This changes
+when the stable DOM is read, not request attribution, DOM mutation refusal or cleanup.
+
 `mutationProbes` captures separate real HTTP POSTs through the same cookie jar after the
 journey: a foreign Origin, cross-site Fetch Metadata, and a missing record. It discovers the
 ordinary native form action and preserves its native hidden fields/CSRF in memory. Every

@@ -1,0 +1,1 @@
+- Document Gin's multicore deployment candidate and FastAPI's worker topology limit for [#1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445). No benchmark defaults or results change.
