@@ -555,6 +555,24 @@ test("an approved sealed replay stays live past the old cutoff and stops at 90 m
   assert.equal(stops, 1);
 });
 
+test("a sealed replay with confirmed absence still stops at 45 minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.mock.method(performance, "now", () => 0);
+  let stops = 0, settle;
+  const pending = inspectCampaign({}, { sealedRecovery: true, confirmedAbsent: true, start: () => ({
+    result: new Promise((resolve) => { settle = resolve; }), stop: () => stops++,
+  }) });
+  const outcome = pending.then(() => null, (error) => error.controllerStage);
+  t.mock.timers.tick(45 * 60_000 - 1);
+  const stopsBeforeCutoff = stops;
+  t.mock.timers.tick(1);
+  settle({});
+  const stage = await outcome;
+  assert.equal(stopsBeforeCutoff, 0);
+  assert.equal(stops, 1);
+  assert.equal(stage, "collect-native-replay-deadline");
+});
+
 test("native replay startup, interruption and worker refusal have closed stages", async () => {
   const raw = Object.assign(new Error("PRIVATE_EVIDENCE_VALUE"), { controllerStage: "collect-native-replay-deadline" });
   const message = "native campaign validation unavailable or invalid; evidence/host preserved";

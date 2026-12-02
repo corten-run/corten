@@ -2548,9 +2548,11 @@ for `CHECKOUT`. The preview checks that it can capture the measured replay
 sources. A closed terminal seal and a successful saved exit marker are
 required. The approval names `collect-saved-sealed-archive-with-measured-replay`
 and binds the measured commit, reservation, host, archive, extraction and
-terminal seal. Each replay may take up to 90 minutes; the measured source
-snapshot and all archive and native checks are unchanged. The ordinary
-ownership, remote idle and archive checks still precede any DELETE. A timeout,
+terminal seal. Sealed replay may take up to 90 minutes; the combined sealed
+and confirmed-absence replay after a saved DELETE intent keeps its 45-minute
+limit. The measured source snapshot and all archive and native checks are
+unchanged. The ordinary ownership, remote idle and archive checks still precede
+any DELETE. A timeout,
 interruption or unverified replay does not authorize a DELETE. Once custody is
 clear, a retry after a recorded deletion intent confirms absence without
 sending another DELETE, unless it has proof that the earlier DELETE was never
