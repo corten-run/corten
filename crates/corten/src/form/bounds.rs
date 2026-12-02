@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn a_valid_ties_to_even_f32_prefill_keeps_its_spelling() {
-        for (step, value, expected) in [(0.1, 1_234_567.25_f32, "1234567.2"), (0.01, 335_545.125_f32, "335545.12")] {
+        for (step, value, expected) in [(0.1, 1_234_567.0_f32 + 0.25, "1234567.2"), (0.01, 335_545.0_f32 + 0.125, "335545.12")] {
             let bounds = Bounds::new(0.0f32, 2_000_000.0).step(step);
             assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
             let mut out = String::new();
