@@ -237,11 +237,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
-            return Err("rebuilt uses the default connection".into());
+            return Err("rebuilt is counted on hyper's connection alone".into());
         }
-        let listener = listen(port, "rebuilt", false)?;
-        let app = App::new(rebuilt::router()).middleware(Rebuild);
-        return Ok(corten::serve_on(vec![listener], app).await?);
+        // Select hyper before the middleware changes the app's type, as every other row does.
+        let (app, own) = switched(App::new(rebuilt::router()), false)?;
+        let listener = listen(port, "rebuilt", own)?;
+        return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api") => App::new(Routes::new()).api(url::api),
