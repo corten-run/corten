@@ -175,6 +175,66 @@ test("unknown/secret queries, hidden/meta values, wrong scope and caller-selecte
   const wrongForm = await f.read(); assert.equal(wrongForm.observation.failure, "native-dom-snapshot-failed");
   assert.equal(replayBrowserDOM(wrongForm.observation, expectation(wrongForm.observation)).extractionComplete, false);
 });
+test("the native alert form's hidden route fields are public only as an exact bound pair", async (t) => {
+  const f = await browserDOMFixture(t);
+  const page = referenceHtml(records().item_2, "en-US");
+  const fields = '<input name="tag" type="hidden" value="en-US"><input name="item_id" type="hidden" value="item_2">';
+  const alert = (input, action = "/marketplace/en-US/item_2?seller=&sort=asc") => {
+    const marker = '<form action="/marketplace/en-US/item_2" method="post">';
+    assert.ok(page.includes(marker));
+    return page.replace(marker, `<form action="${action}" method="post">${input}`);
+  };
+  f.setBody(alert(fields));
+  for (const observation of [(await f.read()).observation, await f.readInert()]) {
+    assert.equal(observation.failure, null);
+    comparePage(replayBrowserDOM(observation, expectation(observation)).page, records().item_2, "en-US");
+  }
+  await t.test("unrelated ID is not a duplicate name", async () => {
+    f.setBody(alert(fields + '<input id="tag" type="hidden" value="">'));
+    const { observation } = await f.read();
+    assert.equal(observation.failure, null);
+    comparePage(replayBrowserDOM(observation, expectation(observation)).page, records().item_2, "en-US");
+  });
+  await t.test("form-associated custom control counts without a form property", async () => {
+    f.setBody(alert(fields));
+    const { identity } = await f.read();
+    const count = await f.page.evaluate(() => {
+      class ExtraRouteField extends HTMLElement {
+        static formAssociated = true;
+        constructor() { super(); this.attachInternals().setFormValue("private-custom-control-canary"); }
+      }
+      customElements.define("extra-route-field", ExtraRouteField);
+      const extra = document.createElement("extra-route-field");
+      extra.setAttribute("name", "tag");
+      const form = document.querySelector(".marketplace__alert form");
+      form.append(extra);
+      return new FormData(form).getAll("tag").length;
+    });
+    assert.equal(count, 2);
+    const observation = await collectBrowserDOM(f.page, identity);
+    assert.equal(observation.failure, "credential-filter-blocked");
+    assert.deepEqual(observation.events, []);
+    assert.doesNotMatch(JSON.stringify(observation), /private-custom-control-canary/);
+  });
+  for (const [name, html] of [
+    ["wrong scope", page.replace("</body>", fields + "</body>")],
+    ["wrong action", alert(fields, "/marketplace/en-US/item_3")],
+    ["unpaired route field", alert(fields.split('<input name="item_id"')[0])],
+    ["duplicate route field", alert(fields + '<input name="item_id" type="hidden" value="item_2">')],
+    ["image submitter with duplicate name", alert(fields + '<label>Image submitter<input name="tag" type="image" alt="Submit"></label>')],
+    ["private duplicate outside alert form", alert(fields).replace("</body>", '<input name="csrf" type="hidden" value="item_2"></body>')],
+    ["private extra attribute", alert(fields.replace('name="tag"', 'data-extra="private-canary" name="tag"'))],
+    ["nonpublic submitted value", alert(fields.replace('value="item_2"', 'value="private-canary"'))
+      .replace(/<h1>[^<]*<\/h1>/, "<h1>private-canary</h1>")],
+  ]) await t.test(name, async () => {
+    f.setBody(html);
+    const { observation } = await f.read();
+    assert.equal(observation.failure, "credential-filter-blocked");
+    assert.deepEqual(observation.events, []);
+    assert.doesNotMatch(JSON.stringify(observation), /private-canary/);
+    assert.equal(replayBrowserDOM(observation, expectation(observation)).extractionComplete, false);
+  });
+});
 test("private source variants cannot leak through semantically unchanged strict snapshot guards", async (t) => {
   const f = await browserDOMFixture(t);
   for (const [name, source, live] of [
