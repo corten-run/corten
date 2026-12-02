@@ -63,12 +63,21 @@ export function replaceProbeSource(/** @type {ProbeLock} */ lock, /** @type {str
     }
   };
   try {
+    let failure;
     try {
       owned = fstatSync(fd, { bigint: true });
       checkStage();
       write(fd, next);
+    } catch (error) {
+      failure = { error };
+      throw error;
     } finally {
-      closeSync(fd);
+      try {
+        closeSync(fd);
+      } catch (error) {
+        if (failure) throw new AggregateError([failure.error, error], "The probe also failed while closing its staged source", { cause: failure.error });
+        throw error;
+      }
     }
     check();
     checkStage();

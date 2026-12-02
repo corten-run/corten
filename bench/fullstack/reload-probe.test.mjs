@@ -81,6 +81,26 @@ test("a restoration error remains visible when closing the browser also fails", 
       error.errors.length === 2 && error.errors[0] === restoration && error.errors[1] === closure);
 });
 
+function onStageClose(t, afterClose, run) {
+  let stageFd;
+  const close = fs.closeSync;
+  // Windows may refuse moving the directory or staged file until the writer closes it.
+  const hook = t.mock.method(fs, "closeSync", (fd) => {
+    close(fd);
+    if (fd === stageFd) {
+      stageFd = undefined;
+      afterClose();
+    }
+  });
+  syncBuiltinESMExports();
+  try {
+    return run((fd) => { stageFd = fd; });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
 test("staging preserves the live file on a partial write and does not replace an outside edit", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
   t.after(() => rmSync(dir, { recursive: true }));
@@ -106,6 +126,27 @@ test("staging preserves the live file on a partial write and does not replace an
     replaceProbeSource(lock, file, outside, edited);
     assert.deepEqual(readFileSync(file), edited);
   });
+});
+
+test("a failed close does not hide the staged write failure", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = join(dir, "source.txt"), lock = join(dir, ".stage");
+  const original = Buffer.from("Original"), edited = Buffer.from("Edited");
+  const writeFailure = new Error("write failed"), closeFailure = new Error("close failed");
+  writeFileSync(file, original);
+  await withProbeLock(lock, async (owned) => {
+    onStageClose(t, () => { throw closeFailure; }, (track) => {
+      assert.throws(() => replaceProbeSource(owned, file, original, edited, (fd) => {
+        track(fd);
+        writeFileSync(fd, "partial");
+        throw writeFailure;
+      }), (error) => error instanceof AggregateError && error.cause === writeFailure &&
+        error.errors[0] === writeFailure && error.errors[1] === closeFailure);
+    });
+    assert.deepEqual(readdirSync(lock), []);
+  });
+  assert.deepEqual(readFileSync(file), original);
 });
 
 test("a failed reload and an outside edit during restoration are both reported", async (t) => {
@@ -166,33 +207,46 @@ test("a stale holder cannot stage, publish or clean up through a replacement loc
         assert.deepEqual(readdirSync(lock), [], "the stale holder did not even stage a file");
         writeFileSync(staged, foreign);
       } else {
-        let stageFd;
-        const close = fs.closeSync;
-        // Windows may refuse moving the directory until the writer closes the staged file.
-        const hook = t.mock.method(fs, "closeSync", (fd) => {
-          close(fd);
-          if (fd === stageFd) {
-            stageFd = undefined;
-            replaceLock();
-            writeFileSync(staged, foreign);
-          }
-        });
-        syncBuiltinESMExports();
-        try {
+        onStageClose(t, () => {
+          replaceLock();
+          writeFileSync(staged, foreign);
+        }, (track) => {
           assert.throws(() => replaceProbeSource(owned, file, original, edited, (fd, bytes) => {
             writeFileSync(fd, bytes);
-            stageFd = fd;
+            track(fd);
           }), replaced);
-        } finally {
-          hook.mock.restore();
-          syncBuiltinESMExports();
-        }
+        });
       }
     }), replaced);
     assert.deepEqual(readFileSync(file), original);
     assert.deepEqual(readFileSync(staged), foreign);
     if (when === "during staging") assert.deepEqual(readFileSync(join(`${lock}.moved`, "next")), edited);
   }
+});
+
+test("a replaced staged file is left alone under the same lock", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = join(dir, "source.txt"), lock = join(dir, ".stage");
+  const staged = join(lock, "next"), moved = join(lock, "moved");
+  const original = Buffer.from("Original"), edited = Buffer.from("Edited"), foreign = Buffer.from("Replacement stage");
+  writeFileSync(file, original);
+  await withProbeLock(lock, async (owned) => {
+    onStageClose(t, () => {
+      renameSync(staged, moved);
+      writeFileSync(staged, foreign);
+    }, (track) => {
+      assert.throws(() => replaceProbeSource(owned, file, original, edited, (fd, bytes) => {
+        writeFileSync(fd, bytes);
+        track(fd);
+      }), { message: "The staged source was replaced; leaving it alone" });
+    });
+    assert.deepEqual(readFileSync(file), original);
+    assert.deepEqual(readFileSync(staged), foreign);
+    assert.deepEqual(readFileSync(moved), edited);
+    rmSync(staged);
+    rmSync(moved);
+  });
 });
 
 const fakePage = (waitFor) => ({
