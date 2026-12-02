@@ -28,7 +28,7 @@ jobs:
       PARITY_APPS: >-
         ["corten", "nextjs", "tanstack-start", "sveltekit", "react-router", "leptos",
         "django", "rails", "laravel", "aspnet", "spring", "phoenix", "astro", "nuxt",
-        "topcoat", "axum-maud", "gin", "drogon", "fastapi", "express"]
+        "topcoat", "axum-maud", "gin", "drogon", "fastapi", "express", "proa"]
     steps:
       - name: Stop a superseded main push
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
@@ -125,6 +125,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: node bench/catalog/fixtures.mjs
       - run: node bench/marketplace/fixtures.mjs
+        if: matrix.app != 'proa'
+        timeout-minutes: 1
       - name: Test the standalone Corten app
         if: matrix.app == 'corten'
         run: cargo test --manifest-path bench/catalog/corten/Cargo.toml --locked
@@ -203,6 +205,7 @@ jobs:
           node bench/fullstack/apps/fastapi/check-trace.mjs cb-catalog-fastapi after --regressions-only
       - name: Build and verify localized marketplace sources
         id: marketplace
+        if: matrix.app != 'proa'
         run: node bench/marketplace/run.mjs w1 --apps ${{ matrix.app }} --build --check-only
       # The gate's script-free phone alert cases, repeated in both sources with exact POST,
       # redirect, document and message checks (#1251). Its diagnostics upload with the results.
