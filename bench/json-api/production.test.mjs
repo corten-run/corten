@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { inspectJson, renderJson } from './report.mjs';
 import { descriptor, runtimeContext, loadConfig, deriveLoad, timingPlan, scheduledProducerSchema } from './contract.mjs';
@@ -23,6 +24,44 @@ test('production v2 dispatch retains missing matrix cells instead of rejecting t
   for (const rows of Object.values(report.apps)) for (const row of Object.values(rows)) {
     assert.equal(row.projection.cells.length, 1);
     assert.equal(row.projection.cells[0].phases.fixed.state, 'missing');
+  }
+});
+
+test('marked scheduled production replay requires app sysctls in cold and each timed bookend', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'json-scheduled-socket-replay-'));
+  t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
+  const group = descriptor(), app = group.apps[0], profile = group.cases.find(p => p.source === 'api');
+  const commit = execFileSync('git', ['--no-replace-objects', 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 }).trim();
+  const f = await productionFixture(folder, { scheduled: true, commit });
+  assert.deepEqual(f.summary.failures, []);
+  const entry = f.summary.apps[app], run = entry.runs[profile.key][0], native = f.load(entry.checks[profile.key].native);
+  const context = runtimeContext(f.summary, profile);
+  const replay = (pass) => replayTimedRun(pass, run.identity, f.summary.options, f.load, f.summary.tools, context, native);
+  const expected = { 'net.ipv4.ip_local_port_range': '1024 65535', 'net.ipv4.tcp_tw_reuse': '1' };
+  const receipts = [[['cold'], f.load(run.cold.raw).runtime]];
+  for (const [stage, saved] of [['warmup', run.warmup], ...Object.entries(run.phases)]) {
+    const raw = f.load(saved.raw);
+    for (const side of ['before', 'after']) receipts.push([[stage, side], raw[side].runtime]);
+  }
+  assert.equal(receipts.length, 9);
+  for (const [label, runtime] of receipts) assert.deepEqual(runtime.configuration.sysctls, expected, label.join('/'));
+  const out = replay(run);
+  assert.ok(out.window);
+  assert.deepEqual(Object.keys(out.phases), ['fixed', 'sat64', 'sat256']);
+  assert.ok(Object.values(out.phases).every(p => p.observationComplete && p.targetOutcome === 'passed'));
+  const report = inspectJson(f.summary, { load: f.load, commit });
+  assert.deepEqual(report.warnings, []);
+  assert.equal(report.attemptComplete, true);
+  assert.equal(report.baseline, true);
+  assert.equal(report.apps[app][profile.key].timedOutcome, 'passed');
+
+  for (const [[stage, side]] of receipts) {
+    const pass = structuredClone(run);
+    const saved = stage === 'cold' || stage === 'warmup' ? pass[stage] : pass.phases[stage];
+    const raw = f.load(saved.raw);
+    delete (side ? raw[side] : raw).runtime.configuration.sysctls;
+    saved.raw = f.put(raw);
+    assert.throws(() => replay(pass), /runtime app namespace sysctls differ/, [stage, side].filter(Boolean).join('/'));
   }
 });
 

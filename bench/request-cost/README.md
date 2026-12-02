@@ -35,8 +35,8 @@ item 2 asks for cycles under load as well, which this kit does not give.
 ## The cases
 
 Each case measures one request. The `api` and `pages` configurations keep every `App` default
-unless a case asks for the HTTP/1.1 switch: the former has an API and no pages; the latter has
-pages and no API. The `public-page` configuration serves the same document as `pages` at the
+unless a case asks for Corten's own connection or access logging. The former has an API and no
+pages; the latter has pages and no API. The `public-page` configuration serves the same document as `pages` at the
 same address, but the handler returns `Public<HtmlResult>` and `kept_answers(0)` disables the
 store. Each request therefore measures public-page handling, not a cache hit. All configurations answer
 to the names an app answers to by default (`localhost`, a name under it and IP addresses) but in
@@ -46,6 +46,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | Case | Configuration | Request | Answer |
 | --- | --- | --- | --- |
 | `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
+| `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
+| `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
+| `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
@@ -56,6 +59,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
+| `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
+| `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
+| `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `screen-json` | `screen` | `GET /listing` with `Accept: application/json`, to a typed route using `Req::screen` | 200, one `Content-Type: application/json`, exactly `{"title":"Listing","data":{"name":"Ashen"}}` |
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
 | `get-any`, `unstaged-any` | `api`, `HOSTS=*` | As `get` and `unstaged` | `3` |
@@ -67,7 +73,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
-| `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post`, which Corten's connection reads (before it read bodies, the POST handed the connection to hyper); bodiless `get` requests follow on the same connection | `3` |
+| `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
 an app has it unless it asks. All but `get-handed-own` repeat switch-off
@@ -75,17 +81,26 @@ requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
-of 2,560 bytes. Corten's connection reads request bodies too, so `post-own` and
-`post-chunked-own` count POSTs it reads; before it read them, the first warm-up POST handed the
-connection to hyper and the count was of later POSTs on hyper's. In `get-handed-own`, the
-initial POST's answer is checked before sending any GET, and the 240 warm-up requests and the
-counted window contain only bodiless GETs. No case ever counted a handoff itself. The probe is
+of 2,560 bytes. `get-10` and `get-10-own` count the staged GET on a kept HTTP/1.0 connection.
+Each adds one answer capture, three depth-one instruction windows and one allocation window per
+build, with no depth-16 or idle runs. `post-own` and `post-chunked-own` count POSTs on Corten's
+connection. In `get-handed-own`, the initial POST's answer is checked before sending any GET,
+and the 240 warm-up requests and the counted window contain only bodiless GETs. No case counted
+the old handoff itself, and no request hands off to hyper with the switch on now. The probe is
 started for the switch-on cases with
 `PROBE_OWN_HTTP1=1`, read once as it starts; every other case is started without it, whatever
 the environment the kit runs in holds, so the cases without `-own` count what they counted
 before the switch was a case. The probe's `READY` line says which mode it applied. A switch-on
 run requires `own_http1=on` on that line; a probe that omits the mode can only be used for
 switch-off runs.
+
+**The access-log cases.** `get-log` and `get-10-log-own` count producing the `corten::access`
+INFO event, not formatting it or writing it to a terminal. Only these cases start the probe with
+`PROBE_ACCESS_LOG=1`. The probe then installs an access-only tracing subscriber that discards
+accepted events and sets `App::access_log(true)`. The other cases leave the app's access log off
+and retain `serve_on`'s default subscriber. Each log case adds one answer capture, three depth-one
+instruction windows and one allocation window per build. The hosted job adds no depth-16 or idle
+runs for them.
 
 The split case sends one request at a time. Outside Valgrind, after each nonfinal write the
 client uses Linux `ss -ti` (iproute2) to check the probe's endpoint: it must have received
@@ -109,6 +124,12 @@ switch requested and a `without` build record. Any other stop before `READY` fai
 For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a figure, as
 `not run:` or, with `--json`, as the run's `unsupported`; `count.mjs --answers` writes it to
 `<case>.unsupported` in place of the answer. Each goes on to the next case and exits 0.
+
+The `answers` configuration has its own route tree so the new handlers do not change lookup in
+existing cases. It counts `Json<i64>` serialization and both the buffered and sized-stream `Media`
+constructors. Each adds one answer capture, three depth-one instruction windows and one allocation
+window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
+`--depth 16` run without `--cases` includes all three.
 
 The screen has its own route tree. Before saving its JSON answer, `--answers` requests the
 same listing without an `Accept` line and requires the HTML document with its title and name.
@@ -166,9 +187,10 @@ which are read in line. Every answer is checked
 against the table: the status, the encoding or none, and the response bytes, which for the page
 are the whole of it from its doctype to its last row. The compressed page is decompressed (with
 Node's own zstd) and checked as the page is. `count.mjs --depth 16` writes 16 requests at a time,
-as a client that pipelines does. Without `--cases`, depths above one omit split and turnover
-cases; explicitly naming one at those depths is an error. `idle.mjs` also refuses turnover cases. The rows read that way have been
-`pipeline`, `get`, `unstaged` and `text`, and are those four and `pipeline-own`.
+as a client that pipelines does. Without `--cases`, depths above one omit split, turnover and
+HTTP/1.0 cases; explicitly naming one at those depths is an error. `idle.mjs` also refuses
+turnover cases. The rows read at depth 16 have been `pipeline`, `get`, `unstaged` and `text`,
+and are those four and `pipeline-own`.
 
 ## Running it
 
@@ -512,8 +534,9 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
      with the same crates built one after the other in one directory gave the same binary, byte
      for byte. Build every commit of a comparison in one directory.
 2. Not time or cycles, and not the kernel's work: see the table above.
-3. Not HTTP/2, TLS, or a streamed or chunked HTTP answer: the client reads ordinary answers
-   by `Content-Length` even when the request is chunked. The switch reads the 101's head and
+3. Not HTTP/2, TLS, or chunked or unknown-length HTTP answers: the client reads ordinary
+   answers by `Content-Length`, including the sized stream, even when the request is chunked.
+   The switch reads the 101's head and
    post-upgrade bytes through EOF instead.
 4. Not an app's runtime. The probe serves on one thread; the app `corten new` writes runs a
    runtime of several. Even turnover counts, which include all probe threads, do not measure
@@ -925,11 +948,11 @@ for them.
 
 | File | What it holds |
 | --- | --- |
-| `requests.test.mjs` | Each case's request byte for byte, its `HOSTS` and whether it turns `App::own_http1` on, and the answer it must get, splitting a connection's bytes into answers, the masking |
+| `requests.test.mjs` | Each case's request byte for byte, its `HOSTS`, switch and access-log settings, and the answer it must get, splitting a connection's bytes into answers, the masking |
 | `figures.test.mjs` | The arithmetic of a count and of an idle reading, and when a window or a run is refused |
 | `allocations.test.mjs` | Reading a profile |
 | `probe.test.mjs` | The client against a stand-in server: every request sent, whole batches at a depth, an answer that is not the case's refused, an answer that never comes |
-| `run.test.mjs` | `count.mjs` and `idle.mjs` against the stand-ins: the counted window and thread, per-case `HOSTS` and `PROBE_OWN_HTTP1`, observer-on allocator readings, and refusals, including what a probe without the switch leaves |
+| `run.test.mjs` | `count.mjs` and `idle.mjs` against the stand-ins: the counted window and thread, per-case `HOSTS`, `PROBE_OWN_HTTP1` and `PROBE_ACCESS_LOG`, observer-on allocator readings, and refusals, including what a probe without the switch leaves |
 | `build.test.mjs` | `build.sh` with a stand-in Cargo: refused directories and lockfile versions, failure leaving neither binary nor capability record, and the diagnostic that permits `own-http1` to be disabled. Also pins the probe markup's source positions |
 | `compare.test.mjs` | `compare.mjs` against two builds' directories: budgets, the four-page idle floor and larger base spans, undecidable idle readings, malformed or missing evidence, build failures and timeouts, declarations and checksums, verified switch absence and invalid head evidence, and the separate allocator report |
 | `job.test.mjs` | `job.sh` with stand-ins in a checkout made for it: merge base, checksums and capability records, build failures and timeout statuses, reading retries and cutoffs, clearing reused evidence, and collecting separate allocator diagnostics |

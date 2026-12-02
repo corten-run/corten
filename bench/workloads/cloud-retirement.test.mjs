@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { bootstrapWorkspaceScript, fleetPlan, preloginUserData, reservation, selection } from "./cloud-contract.mjs";
 import { commit } from "./cloud-fixtures.mjs";
 import { controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
-import { failedNativeScript, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript, verifyUnusedEvidence } from "./cloud-retirement.mjs";
+import { failedNativeScript, setupEvidence, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { digest } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 
@@ -175,6 +175,23 @@ test("unused retirement replays legacy proofs and requires the key digest for a 
   assert.throws(() => verifyUnusedEvidence({ ...pinned, knownHostsSha256: "not-a-digest" }, state));
   delete pinned.knownHostsSha256;
   assert.throws(() => verifyUnusedEvidence(pinned, state));
+});
+
+test("only a retired unused proof may replay a prior guardian digest", () => {
+  const state = { ...reservation({ round: "r21", commit, token: "0123456789abcdef" }), id: "123", ip: "192.0.2.10", status: "preparing",
+    createIntentAt: "2026-11-18T00:00:00.000Z",
+    control: { helperSha256: guardianSha256, ledger: [], sealed: [], monitor: { phase: "pending" } } };
+  const at = 1000000, raw = JSON.stringify({ schema: "benchmark-unused-host/v1", hostId: state.id, unit: state.unit, observedAtMs: at, unused: true });
+  const record = unusedEvidence(raw, state, unusedHostScript(state, { bootstrap: true }), at, at, "e".repeat(64));
+  assert.equal(unusedBootstrap(state), true);
+  state.control.helperSha256 = "bef1442e38eac8fa4b65d503a7d334ca2a005559a44e8cd49801cbf6a25e0924";
+  assert.equal(unusedBootstrap(state), false);
+  const retired = { ...state, status: "retired", retirement: { kind: "unused" } };
+  assert.equal(unusedBootstrap(retired), true);
+  verifyUnusedEvidence(record, retired);
+  retired.control.helperSha256 = "f".repeat(64);
+  assert.equal(unusedBootstrap(retired), false);
+  assert.throws(() => verifyUnusedEvidence(record, retired));
 });
 
 // Execute the emitted drain function with bounded synthetic observations. The

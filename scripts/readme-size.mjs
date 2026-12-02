@@ -43,3 +43,16 @@ export function keep(readme, bytes, check) {
   if (check) return { error: `says "${said0}"; the runtime is "${phrase(bytes)}": run npm run build:js` };
   return { text: readme.replace(said0, phrase(bytes)) };
 }
+
+/** Keep the site's copy at the README's checked value, including its zlib rounding tolerance.
+ * @param {string} site @param {string} readme @param {boolean} check
+ * @returns {{ text?: string, error?: string }}
+ */
+export function keepSiteSize(site, readme, check) {
+  const sizes = [...readme.matchAll(said)];
+  const claims = [...site.matchAll(/Corten's runtime, \d+\.\d KB gzipped/g)];
+  if (sizes.length !== 1 || claims.length !== 1) return { error: "expected one runtime size in the README and one in the site" };
+  const want = `Corten's runtime, ${sizes[0][1]} KB gzipped`;
+  if (claims[0][0] === want) return { text: site };
+  return check ? { error: `expected "${want}": run npm run build:js` } : { text: site.replace(claims[0][0], want) };
+}

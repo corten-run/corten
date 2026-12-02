@@ -22,8 +22,10 @@ own-http1 = []
 
 # Features: the template's (the defaults and compress) and json.
 [dependencies]
+futures-util = { version = "0.3", default-features = false }
 corten = { package = "corten-run", path = "../work/crates/corten", features = ["json", "compress"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "time"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 # The repository's release profile.
 [profile.release]

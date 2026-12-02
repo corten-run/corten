@@ -4,12 +4,12 @@ import { createHash } from "node:crypto";
 import { lstatSync, opendirSync, readdirSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
+import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 import { bootstrapWorkspaceScript, portableEvidenceSegment, preloginUserData, savedLoadLayout, savedPlacement, stagedFleet } from "./cloud-contract.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
 import { quote } from "./cloud-transport.mjs";
-import { acknowledgedBootstrapSeal, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
+import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
 import { verifyControlSetupQuery } from "./cloud-control-session.mjs";
 import { verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
@@ -261,10 +261,18 @@ export function groupedPreplanFailure(local, state) {
 }
 
 export const handoffRetirementPolicy = "grouped-handoff-failure-existing-custody-only";
-export const failedExitOnePolicy = "r78-client-heavy-sealed-exit-one-retirement-only";
-export const failedExitOneScope = (s) => s?.round === "r78" && s.commit === "7c13920f87b6baa6c7f967027d2eff9358201e4c"
-  && s.group === "client-heavy" && stagedFleet(s.fleet) && s.fleet.single?.group === s.group && !s.fleet.single.offlineHandoff
-  && s.control?.monitor?.phase === "closed";
+export const failedExitOneAttempts = Object.freeze([
+  Object.freeze({ round: "r78", group: "client-heavy", commit: "7c13920f87b6baa6c7f967027d2eff9358201e4c",
+    policy: "r78-client-heavy-sealed-exit-one-retirement-only" }),
+  Object.freeze({ round: "r175", group: "fullstack-browser", commit: "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57",
+    policy: "r175-fullstack-browser-sealed-exit-one-retirement-only" }),
+]);
+export const isFailedExitOnePolicy = (policy) => failedExitOneAttempts.some((attempt) => attempt.policy === policy);
+export function failedExitOneScope(s) {
+  const attempt = failedExitOneAttempts.find(({ round, commit, group }) => s?.round === round && s.commit === commit && s.group === group);
+  if (attempt && stagedFleet(s.fleet) && s.fleet.single?.group === s.group && !s.fleet.single.offlineHandoff
+    && s.control?.monitor?.phase === "closed") return attempt;
+}
 export const failedExitOneCandidate = (local, s) => failedExitOneScope(s) && s.evidence !== undefined
   && regular(join(local, s.evidence, "exit-code"), 16).equals(Buffer.from("1\n"));
 
@@ -310,10 +318,10 @@ function exitOneLifetime(directory, state, grouped, campaign, binding, pid, comm
     for (const key of ["terminal", "code", "signal", "success", "cancelled", "forced", "error"])
       assert.ok(terminal.command[key] === command[key]);
 
-    const samples = regular(join(directory, "samples.jsonl")), records = new Map();
-    assert.ok(samples.at(-1) === 10 && Number.isSafeInteger(terminal.samples) && terminal.samples >= 3);
+    const records = new Map();
+    assert.ok(Number.isSafeInteger(terminal.samples) && terminal.samples >= 3);
     // The writer's lifetime budget counts samples and each process record once.
-    let remaining = hostObservationBytes - samples.length;
+    let remaining;
     function processRecord(key) {
       assert.ok(typeof key === "string" && key.length === 64 && /^[a-f0-9]{64}$/.test(key));
       if (!records.has(key)) {
@@ -329,14 +337,13 @@ function exitOneLifetime(directory, state, grouped, campaign, binding, pid, comm
       return records.get(key);
     }
     let observed = false, last = -1, count = 0;
-    for (let start = 0; start < samples.length;) {
-      const end = samples.indexOf(10, start);
+    scanEvidenceLines(join(directory, "samples.jsonl"), (line, bytes, final) => {
+      remaining ??= hostObservationBytes - bytes;
       assert.ok(++count <= terminal.samples);
-      const { at, groups, processes } = JSON.parse(samples.subarray(start, end));
-      start = end + 1;
+      const { at, groups, processes } = JSON.parse(line);
       assert.ok(Number.isSafeInteger(at) && at >= last && Array.isArray(groups) && Array.isArray(processes));
       last = at;
-      const boundary = count === 1 || start === samples.length, paths = new Set(), members = new Map();
+      const boundary = count === 1 || final, paths = new Set(), members = new Map();
       if (boundary) assert.ok(processes.length === 0);
       for (const group of groups) {
         const name = group.path, files = group.files;
@@ -363,14 +370,14 @@ function exitOneLifetime(directory, state, grouped, campaign, binding, pid, comm
         }
       }
       assert.ok(members.size === 0);
-    }
+    }, state.round === "r175" ? hostObservationBytes : undefined);
     assert.ok(count === terminal.samples && observed);
   } catch {
     throw new Error("sealed command lifetime identity or terminal membership differs");
   }
 }
 
-const exitOnePhase = "00-client-heavy-timing";
+const exitOnePhase = (state) => `00-${failedExitOneScope(state).group}-timing`;
 
 function exitOneCampaign(state, grouped, { extracted, folder, subtrees }, campaign, plan, result) {
   verifyNativeEntryLog(extracted, state, 1);
@@ -393,14 +400,14 @@ function exitOneCampaign(state, grouped, { extracted, folder, subtrees }, campai
   assert.ok(Array.isArray(entries) && entries.length <= evidenceEnvelope.nodes && deploymentSha256(entries) === sha256,
     "archived collection manifest differs");
   verifyExitOneManifest(dir, entries);
-  const phase = exitOnePhase;
+  const phase = exitOnePhase(state);
   const subtree = (root) => entries.filter(({ path }) => path === root || path.startsWith(root + "/"))
     .map(({ path, ...record }) => ({ path: path.slice(root.length + 1), ...record }));
   const native = `${phase}/native`, nativeManifest = JSON.parse(read(`${phase}/native-manifest.json`));
   const nativeEntries = subtree(native);
   assert.ok(isDeepStrictEqual(nativeEntries, nativeManifest.entries) && deploymentSha256(nativeEntries) === nativeManifest.sha256
     && nativeManifest.sha256 === status.outcomes[0].nativeManifestSha256, "archived native manifest differs");
-  // r78 has one supervised Client Heavy invocation. Replay its lifecycle,
+  // Each pinned attempt has one supervised invocation. Replay its lifecycle,
   // not its renderer proof or other native qualification evidence.
   try {
     const kinds = ["authorized", "control-admitted", "started", "native-output-reserved", "command-intent", "command-started",
@@ -432,6 +439,7 @@ function exitOneCampaign(state, grouped, { extracted, folder, subtrees }, campai
       && Number.isInteger(command.code) && command.code >= 0 && command.code <= 255
       && command.signal === null && command.error === null, "normal observed command exit required");
     assert.equal(command.success, command.code === 0, "command success contradicts exit code");
+    if (state.round === "r175") assert.equal(command.code, 1, "r175 requires the observed Browser exit one");
     for (const event of [reserved, sealed]) {
       for (const [key, value] of Object.entries(phaseBinding)) assert.equal(event[key], value);
       assert.equal(event.transferDestination, undefined);
@@ -464,11 +472,19 @@ function exitOneCampaign(state, grouped, { extracted, folder, subtrees }, campai
     wrapper: { runLog: fileHash(join(extracted, "run.log")), host: fileHash(join(extracted, "host.txt")) } };
 }
 
+// An existing intent permits receipt replay for absence reconciliation only.
+// A new retirement proof still requires the controller's current guardian.
+function retirementGuardian(state, kind) {
+  const helper = state.control?.helperSha256;
+  return helper === guardianSha256
+    || state.status === "retired" && state.retirement?.kind === kind && knownGuardianSource(helper);
+}
+
 export function verifyFailedExitOneCustody(local, state, { pin = false } = {}) {
-  assert.ok(failedExitOneScope(state), "only the source-bound monitored Client Heavy attempt can use exit-one retirement");
-  assert.equal(state.control.helperSha256, guardianSha256, "original control source changed");
+  assert.ok(failedExitOneScope(state), "only a pinned monitored attempt can use exit-one retirement");
+  assert.ok(retirementGuardian(state, "native-failed"), "original control source changed");
   assert.deepEqual(state.control.sealed, ["bootstrap"], "collection epoch is foreclosed");
-  assert.ok(acknowledgedBootstrapSeal(state.control.ledger.filter(({ request }) => request.epoch === "bootstrap")),
+  assert.ok(acknowledgedBootstrapSeal(state.control.ledger.filter(({ request }) => request.epoch === "bootstrap"), state.control.helperSha256),
     "original bootstrap seal was not acknowledged");
   assert.ok(state.bootstrapReady && state.id && state.ip && state.createIntentAt && state.fullGroupQualified === false
     && ["collectedAt", "validation", "evidenceOutcome", "exitCode", "preBootstrapTerminal", "mixedCancellation",
@@ -492,7 +508,7 @@ export function verifyFailedExitOneCustody(local, state, { pin = false } = {}) {
   assert.deepEqual(grouped.roots, ["/bench/campaign", `/bench/repo/${grouped.phases.timing}`]);
   grouped.roots.push("/bench/control");
   let tree;
-  const paths = ["campaign", `campaign/${grouped.terminal.campaign}/${exitOnePhase}/native`, "control"];
+  const paths = ["campaign", `campaign/${grouped.terminal.campaign}/${exitOnePhase(state)}/native`, "control"];
   const inspected = failedNativeArchiveEvidence(local, state, grouped, groupedFailure, (...args) => {
     tree = verifiedEvidenceTree(...args, paths);
     return tree.hashes;
@@ -565,7 +581,7 @@ function handoffPublications(local) {
 export function handoffCapture(local, state) {
   assert.ok(stagedFleet(state.fleet) && state.fleet.single?.group === state.group
     && state.control?.monitor?.phase === "closed", "closed single-group handoff required");
-  assert.equal(state.control.helperSha256, guardianSha256, "original handoff control source changed");
+  assert.ok(retirementGuardian(state, "native-failed"), "original handoff control source changed");
   assert.ok(!state.control.sealed.includes("collection"), "handoff collection is foreclosed");
   assert.ok(state.id && state.ip && state.createIntentAt && state.fullGroupQualified === false
     && ["collectedAt", "validation", "evidenceOutcome", "exitCode", "preBootstrapTerminal", "mixedCancellation"]
@@ -1320,7 +1336,7 @@ function unusedBootstrapState(state, interrupted = false) {
   // unmonitored no-op or settled prefix.
   const offline = interrupted && state.fleet?.single?.offlineHandoff === true
     && state.quietBootstrap === "prelogin" && c?.monitor === undefined;
-  return !!(state.id && state.ip && state.createIntentAt && c?.helperSha256 === guardianSha256
+  return !!(state.id && state.ip && state.createIntentAt && retirementGuardian(state, "unused")
     && (pending || offline || !interrupted && offlineNeverStarted(state)) && !c.sealed.length
     && (state.status === "preparing" ? !state.deletionIntentAt : state.status === "retired" && state.retirement?.kind === "unused")
     && ["bootstrapReady", "preBootstrapTerminal", "auditIntent", "auditIntents", "archiveSha256", "evidenceSha256", "extractionAttempts",
@@ -1580,7 +1596,7 @@ absent('/bench')
 ${interrupted ? refusedUploadProof : ""}${settledDrain(interrupted)}
 
 root = pathlib.Path('/run/corten-bench-control-${state.token}')
-binding = json.loads(${JSON.stringify(JSON.stringify({ round: state.round, commit: state.commit, token: state.token, helperSha256: guardianSha256 }))})
+binding = json.loads(${JSON.stringify(JSON.stringify({ round: state.round, commit: state.commit, token: state.token, helperSha256: state.control.helperSha256 }))})
 requests = json.loads(${JSON.stringify(JSON.stringify(state.control.ledger.map(({ request }) => request)))})
 with os.fdopen(os.open(root / 'helper.py', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as helper:
     source = helper.read(1048577)
@@ -1684,13 +1700,13 @@ export function setupWatcherFailures(state, local) {
 // The common tooling marker does not prove native entry. Retirement still
 // requires an absent or empty campaign, not a native benchmark result.
 function setupControlExpected(state, exitCode, sequence, failures = []) {
-  assert.equal(state.control.helperSha256, guardianSha256, "setup control source changed");
+  assert.ok(knownGuardianSource(state.control.helperSha256), "setup control source changed");
   assert.deepEqual(state.control.sealed, [], "sealed/native entry cannot use pre-entry retirement");
   assert.ok(Number.isSafeInteger(sequence) && sequence > 0 && sequence < 4096 && sequence <= state.control.ledger.length);
   const rows = state.control.ledger.slice(0, sequence);
   assert.ok(rows.every((row) => row.localTerminal && !row.request.seal), "unsettled control cannot retire");
   const files = Object.fromEntries(Object.entries(remoteFiles(state)).map(([name, content]) => [name, digest(content)]));
-  const expected = { binding: { round: state.round, commit: state.commit, token: state.token, helperSha256: guardianSha256 }, sequence,
+  const expected = { binding: { round: state.round, commit: state.commit, token: state.token, helperSha256: state.control.helperSha256 }, sequence,
     requests: rows.map((row) => row.request), queryArgv: ["/usr/bin/python3", "-", state.id, state.unit, JSON.stringify(files), String(exitCode)] };
   // Only an archived watcher failure adds this key, so every other query keeps its bytes.
   if (failures.length) expected.watcherFailures = failures.map(({ id, failureSha256 }) => {
@@ -1715,7 +1731,7 @@ export function terminalSetupScript(state, exitCode, sequence = state.control?.l
   // The drain proof is a separate fixed source, run after the guardian in its namespace.
   const drainHeader = drain ? `exec(compile(${JSON.stringify(setupDrainSource)}, '<fixed-setup-drain-source>', 'exec'), control_namespace)\n` : "";
   const controlHeader = expected ? `control_namespace = {'__name__': 'fixed_setup_control'}
-exec(compile(${JSON.stringify(guardianSource)}, '<fixed-control-source>', 'exec'), control_namespace)
+exec(compile(${JSON.stringify(savedGuardianSource(expected.binding.helperSha256))}, '<fixed-control-source>', 'exec'), control_namespace)
 ${drainHeader}control_expected = json.loads(${JSON.stringify(JSON.stringify(expected))})
 control_proof = control_namespace['${drain ? "setup_drain_query" : "setup_query"}'](control_namespace['root_for'](${quote(state.token)}), control_expected)
 ` : "";

@@ -53,8 +53,9 @@ idle limits there are the route's
 while it is open, so a route that accepts them ends idle ones (closing one that has sent no frame
 for a set time, and pinging one that only listens so its pongs count) and bounds how many it
 keeps, or idle sockets take the cap from every other request. A refused `CONNECT` is an answer
-like any other. A `2xx` to `CONNECT` goes out with no body, `Content-Length` or
-`Transfer-Encoding`, whatever its route set, since RFC 9110 9.3.6 forbids them there. A clock of
+like any other. Only hyper opens a tunnel for a `2xx` to `CONNECT`, without a body,
+`Content-Length` or `Transfer-Encoding` (RFC 9110 9.3.6). The own connection sends `501 Not
+Implemented` and closes instead. A clock of
 the server's own checks the header timeout a few times a
 second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
 every listener. `App::send_timeout` (60 seconds unless set, nginx's `send_timeout`) bounds what
@@ -105,6 +106,7 @@ included: one past it is answered `431 Request Header Fields Too Large` as soon 
 the HTTP server, with no body and none of the app's headers, and the connection closes (a client
 still sending the rest may see it reset instead). With the limit raised above 64 KiB, a URL over
 64 KiB gets 414. A request has at most 100 headers whatever the size.
+<a id="connection-budget"></a>
 `App::max_connections(n)` caps how many connections are open across the listeners (none unless
 set, [design Choice 19](../design.md#choice-head-size)). A switched connection, a WebSocket after
 its `101` or a tunnel after a `2xx` to `CONNECT`, counts until its route drops the socket
@@ -206,29 +208,59 @@ document, so the layout is never stale.
 
 ## Corten's own connection
 
-`corten::serve` reads and writes HTTP/1.1 with hyper. `.own_http1(true)` has Corten's own
-connection code read and answer a connection's requests, their bodies too, and leaves a switch
-of protocols to hyper ([design Choice 78](../design.md#choice-own-http1)). It is off unless the
-app sets it.
+`corten::serve` reads and writes HTTP/1.1 with hyper by default. `.own_http1(true)` has Corten's
+own connection read and answer requests, including their bodies and protocol switches
+([design Choice 78](../design.md#choice-own-http1)). It is off unless the app sets it.
 
 ```rust,ignore
 let app = App::new(url::router()).own_http1(true);
 ```
 
-A connection's requests are then read and answered by Corten up to the first one whose head has
-an `Upgrade` header (whatever the header says), or that is a `CONNECT`, or an HTTP/1.0 request
-that asks to keep its connection. The answers before that request are sent, and it and every
-request after it on the connection are hyper's, as all are with the switch off. So a WebSocket's
-handshake and a tunnel are hyper's either way: a route sees the same `Upgrade` and the same
-socket.
+No request or connection passes to hyper with the switch on. A WebSocket or relay handler
+uses the same `Upgrade`, `Switch` and `Stream` on either connection. See [WebSockets and
+relays](#websockets-and-relays) for the HTTP/1.1 switch checks and why Corten's connection does
+not open `CONNECT` tunnels.
+
+On Corten's connection, a reply that sends a body of exact size can carry no `Content-Length`
+but that size: one that says another, or is not a number, is refused with none of the reply
+sent and the connection closed, where hyper writes it as given and the bytes after the body
+would be read as the next answer. A `204` is sent without a `Content-Length`, which hyper
+writes if the reply has one.
+
+An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
+`keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
+with an unknown length ends at EOF, even if its `Connection` header says `keep-alive`. A
+fixed-length reply, `HEAD`, or a reply with no content can leave the connection open only if the
+reply also says `keep-alive` and does not say `close`. Corten adds the token to an app-authored
+HTTP/1.1 reply when the connection can still be kept; a reply authored with another version
+has to supply it. Before sending any of the head, Corten refuses a reply with a non-decimal
+`Content-Length`, and one that sends a length (it has content or answers `HEAD`) beside
+another length that disagrees or beside a `Transfer-Encoding`, in whichever order the fields
+come. A reply with no content to another method has its lengths and coding dropped, as hyper
+does. None of this applies when Corten replaces the reply and throws away its headers. Decimal
+lengths on `HEAD` and `304` describe the representation, not the bytes on the wire. Neither
+chunked coding nor trailers are sent on HTTP/1.0. `Host` may be absent, but is checked when
+supplied. A fixed-length request body is read normally and `Transfer-Encoding` is refused with
+400. `Expect: 100-continue` and `Upgrade` have no effect, and a final informational answer
+becomes an empty `500` that closes the connection. For a `101` it closes without waiting for
+the rest of an upload; for another status, as with hyper, an upload a task still reads is read
+to its end first. A parser refusal uses the last accepted request's version, or HTTP/1.1 if
+there has been none. A `CONNECT` answered with `2xx` or `101` is replaced by an HTTP/1.0
+`501`, not a tunnel.
+
+When a connection ends, its thread keeps at most one empty 1 KiB answer buffer for the next
+connection that needs to write. A buffer that grew beyond that size is not kept.
 
 An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the version it is
 marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
 `Version::HTTP_3`) is marked HTTP/1.1 before it is encoded, with the switch on or off, as hyper
-treats one marked HTTP/2, and is then written exactly as one marked HTTP/1.1: as HTTP/1.0 to an
-HTTP/1.0 request, and with an informational status other than `101` replaced by an empty
-HTTP/1.1 `500`, even to an HTTP/1.0 request. A `101` or a `2xx` to a `CONNECT` so marked
-switches as any other.
+treats one marked HTTP/2, and is then written exactly as one marked HTTP/1.1. An ordinary
+answer to an HTTP/1.0 request is written as HTTP/1.0. Both writers replace a final
+informational status other than `101` with an empty `500`: hyper writes the replacement as
+HTTP/1.1, and Corten's own connection uses the request's version. A `101` or a `2xx` to a
+`CONNECT` so marked is then treated as one marked HTTP/1.1: a switch that passes the checks in
+[WebSockets and relays](#websockets-and-relays) starts, and Corten's own connection still answers
+a tunnel with its `501`.
 
 A request's body is read as hyper reads one. A `Content-Length` is that many bytes, and a
 `Transfer-Encoding` that ends in `chunked` is chunks, with their extensions passed over and
@@ -241,7 +273,7 @@ fit 64 bits, a line that does not end in CR and LF, extensions of 16 KiB or more
 trailers as long together as `max_request_head` or more than 100 of them), or whose client
 closes its side before its end, fails where the handler reads it, and the connection is closed
 behind that request's answer. What the answer is then is the reader's, as with hyper: `Json`,
-`Form`, `String` and `Bytes` answer 400. A client that sent `Expect: 100-continue` is told to
+`Form`, `String` and `Bytes` answer 400. An HTTP/1.1 client that sent `Expect: 100-continue` is told to
 send when the handler first asks for the body, and is told nothing if the handler answers
 without asking. A handler is given a body that says the same of its length and its end, gives
 the same bytes and fails with the same error as hyper's, so `body_limit`, a reader's own limit,
@@ -333,12 +365,9 @@ answers any other ([below](#host-names)). What differs:
    bytes there) and on a few sockets more, with hyper too; this one comes back to each
    connection sooner and writes more of them. `max_connections` bounds how many connections hold
    one, and `send_timeout` how long a connection that takes nothing is kept. Behind a
-   proxy that does not pipeline to the app it does not arise. And a connection that has been
-   handed to hyper holds about 1.6 KiB more while it waits than one hyper served from the start
-   (10,082 bytes against 8,470, measured at `568aa8d1a`, when requests with a body were handed
-   over). Bodies are now read by Corten's connection, so that is a cost only of the requests
-   hyper still serves: a switch of protocols, a `CONNECT` and an HTTP/1.0 client that keeps
-   its connection.
+   proxy that does not pipeline to the app it does not arise. The former handoff to hyper
+   had a separate idle-memory cost (10,082 bytes against 8,470 at `568aa8d1a`, when requests
+   with a body handed off). That path no longer exists.
 7. A body type of the app's own that panics. A panic where a body is asked for its next piece
    ends its answer as a failure does (item 4), with either connection. A body that panics where
    it is asked how long it is or whether it has ended (`size_hint` and `is_end_stream` of
@@ -366,8 +395,7 @@ answers any other ([below](#host-names)). What differs:
    bare line feed for a line's
    end, as many parsers do, sees the body end where hyper does not, and would send another
    client's request where hyper is still reading trailers. No client that follows HTTP sends
-   such a body. On a connection already handed to hyper (item 13) the body is read as hyper
-   reads it.
+   such a body. Hyper's reading applies only with the switch off.
 10. How far ahead of the handler a body is read. hyper keeps one piece of a body ready beyond
     what the handler has taken, read as soon as it arrives, unless the client waits to be told
     to send. Corten's connection reads when the handler asks. A handler sees the same bytes
@@ -385,10 +413,10 @@ answers any other ([below](#host-names)). What differs:
 12. Where an answer is cut for a client that has left, over a socket that takes little. An
     answer made from its request's body that waits behind another answer: hyper may have sent
     part of its head when it finds the client gone, and Corten's connection sends none of it.
-    And behind a request that asked to switch protocols, which hyper answers with the switch
-    on or off, hyper may cut its refusal of the next head short, and at another byte where
-    requests with bodies were answered before it, since Corten's connection had sent those
-    answers sooner. What one sends is the beginning of what the other sends.
+    After a request with an unused `Upgrade`, or a `CONNECT` it did not tunnel, hyper can cut
+    its refusal of the next head short under backpressure. The own connection never transfers
+    the socket for that unused offer, so it flushes the refusal as it does for an ordinary
+    request.
 13. A head with both a `Content-Length` and a `Transfer-Encoding` line. Corten's connection
     refuses it with 400 and closes the connection, reading nothing behind the head. hyper reads
     the body by its chunks, takes the `Content-Length` out of the headers the handler is given
@@ -400,14 +428,16 @@ answers any other ([below](#host-names)). What differs:
     the first one posts. No client that follows HTTP sends both. So with the switch on, a
     client or proxy that does send both has its request refused with 400 before any handler is
     called, where with the switch off the handler is given the body its chunks frame. That
-    holds too for a head that asks to switch protocols or is a `CONNECT`, which Corten's
-    connection would hand to hyper: it is refused before it is handed over. A connection
-    already handed to hyper keeps hyper's rules, this item's and item 9's: behind a request
-    with an `Upgrade` line that was not answered with the switch, a head with both is read by
-    its chunks and a bare line feed among trailers is read on, as with the switch off.
+    holds for a head that asks to switch protocols or is a `CONNECT`. HTTP/1.0 refuses any
+    transfer coding. The same rules hold for later requests, including behind a declined
+    `Upgrade` or a kept HTTP/1.0 request.
 14. A request without a body that Corten answers arrives with `Body::empty()`, where hyper gives
     the handler a body that has already ended. Both hold nothing and report that they have ended
     with length 0; only the body's `Debug` text differs for the handler.
+15. A [protocol switch](#websockets-and-relays) validates the final 101 and proves the
+    request's end on the own connection. It does not echo a request's `close` option into a
+    committed 101, and it refuses `CONNECT` tunnels. See the switch rules below for the exact
+    differences and their HTTP requirements.
 
 In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
 the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`
@@ -431,7 +461,7 @@ which names it accepts or how an app reads them. With the switch on in both buil
 [`bench/request-cost`](../../bench/request-cost/README.md) measured `dfc2ea497` against
 `a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per request (5.64%
 fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from 211,055 to
-209,734 instructions (0.63% fewer) and 23 to 20 allocations. Requests handed to hyper do not
+209,734 instructions (0.63% fewer) and 23 to 20 allocations. The switch-off server does not
 use this path. The two earlier idle-memory misses stand as published in
 [Choice 78](../design.md#choice-own-http1); the current allocator live-byte medians were unchanged.
 The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
@@ -465,9 +495,12 @@ response is ready, including the error page's waits, not the time to transmit th
 `bytes` is the final body's known size, or the string `"stream"` when its size is unknown;
 logging never consumes a stream or waits for it to close. A connection rejected before it
 reaches the router, such as a head too large for the HTTP parser, has no access event.
-A final `100` or `103` from a handler or layer, which the HTTP/1 server cannot send as a final
-answer and replaces with an empty `500` before closing the connection, is logged as that `500`;
-a `101` is logged as itself.
+An informational status that the HTTP/1 server replaces with an empty `500` is logged as that
+`500`, with zero bytes. That includes a final `100`, `102`, or `103` on either connection, and a
+final `101` to an ordinary HTTP/1.0 request on Corten's connection. For a `101` to a switch
+request or a would-be `CONNECT` tunnel on Corten's connection, the connection writes the same
+access event once it knows the wire status, with zero body bytes. A `101` sent as such is
+logged as `101`.
 A response future dropped before its response is ready (a connection that ended, a timeout of
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.
@@ -1467,6 +1500,9 @@ the request with `req.into_parts()` and pass `Request::from_parts(parts, body)` 
 as [the auction's bid limit](../../examples/auction-room/src/app.rs) does. The original parts
 carry the request's extensions, including its cancellation signal and any caller lookup already
 made. Copying just the method, URI and headers into a new request does not carry those across.
+When that new request has no extensions, the selected handler is a plain zero-argument handler,
+and the app has no layout reads, Corten can skip preparing a replacement signal. This saves
+work on a rebuilt request; it does not restore the original extensions.
 
 Middleware that belongs to part of the app is given to that part, an area or an API, and runs for
 every request at its prefix, never by a path the middleware compares. A request anywhere else
@@ -2674,6 +2710,97 @@ a failure of its own adds it to its `default` response: JSON for a `JsonResponse
 `JsonResult` (its `JsonError::Own`), any content for a `Relay`. Two handlers with one name are named by route and method instead
 (`item_price_get`). A route added by hand (`Api::route`, an MCP endpoint) is not in it.
 
+For a custom media type, use `Operation::request_body` from the extractor's `Argument` impl
+and `Operation::response_body` from the answer's `Answers` impl. Give each an inline JSON
+Schema for its body and the concrete media type without parameters. The document keeps the
+supplied schema, including its local references, and writes the type and subtype in
+lowercase. The sample compares them without regard to case and rejects parameters rather
+than silently ignoring them. These calls only describe the operation: the adapter still
+reads and writes the bytes.
+
+A response body description needs a status that can carry a body and is not for a `HEAD`
+handler. For an explicit 4xx or 5xx, the document includes the answer's format and every format
+in the operation's `default` response, including the framework's failure format and any
+handler failure it already describes. If they can use the same media type, its schema allows
+either. The `default` still describes failures at unlisted statuses. To keep an error body
+sent with `Media::new` as written, send a nonempty body and a `Content-Type` whose value does
+not start with the exact lowercase prefix `text/plain`. The API renders those empty or
+prefix-matching errors in its own format.
+
+```rust
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# #[cfg(feature = "types")]
+# {
+use corten::{
+    answer::{AnyInputs, Format, NotAFeed},
+    extract::FromRequest,
+    http::{header::CONTENT_TYPE, Bytes, IntoResponse, Request, Response, StatusCode},
+    openapi::{Answers, Argument, Operation},
+    Answer, AnyAnswer, Media,
+};
+use serde_json::json;
+
+const PACKET: &str = "application/vnd.example.packet";
+const RECEIVED: StatusCode = StatusCode::ACCEPTED;
+struct Packet(Bytes);
+
+impl FromRequest<()> for Packet {
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &()) -> Result<Self, Response> {
+        let media = req.headers().get(CONTENT_TYPE).and_then(|value| value.to_str().ok());
+        if !media.is_some_and(|value| value.eq_ignore_ascii_case(PACKET)) {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+        }
+        // Forward the reader's rejection as an HTTP response, not as a new Error (500).
+        Bytes::from_request(req, state).await.map(Self).map_err(IntoResponse::into_response)
+    }
+}
+
+impl Argument for Packet {
+    fn describe(operation: &mut Operation<'_>) {
+        operation.request_body(PACKET, json!({})); // Opaque bytes in this example.
+    }
+}
+
+impl IntoResponse for Packet {
+    fn into_response(self) -> Response {
+        (RECEIVED, Media::new(PACKET, self.0)).into_response()
+    }
+}
+
+impl Answer for Packet {
+    const FORMAT: Format = Format::Json; // The route's failures are still JSON.
+    type Inputs = AnyInputs;
+    type Rows = NotAFeed;
+    type Kind = AnyAnswer;
+}
+
+impl Answers for Packet {
+    fn describe(operation: &mut Operation<'_>) {
+        operation.response_body(RECEIVED, "Packet accepted", PACKET, json!({}));
+    }
+}
+# #[corten::routes(api = Root, openapi = Doc)]
+# mod api {
+#     #[route("/api")]
+#     pub struct Root;
+#     #[route("/api/openapi.json")]
+#     pub struct Doc;
+#     #[route("/api/packets", post = receive)]
+#     pub struct Packets;
+# }
+# async fn receive(packet: Packet) -> Packet { packet }
+# let client = corten::App::new(corten::Routes::new()).api(|api| api::api(api).body_limit(4)).test();
+# let response = client.call(corten::http::Method::POST, &api::Packets).body("Application/Vnd.Example.Packet", "bytes").await;
+# assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+# assert_eq!(response.headers()[CONTENT_TYPE], "application/problem+json");
+# assert!(response.text().contains("length limit exceeded"));
+# }
+# }
+```
+
 The document is built once, when the router is, so a type in it with no JSON Schema fails then,
 naming the type, and serving it costs a clone of its bytes. Distinct Rust types with the same
 name, even the same printed path from two dependency versions, get separate component schemas
@@ -2815,11 +2942,23 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `Identify` (a request with `Origin` or `Sec-Fetch-Site`).
 2. A request that does not ask to switch gets a 400: the extractor serves tunnels too, so it
    cannot name a required protocol in the `Upgrade` header a 426 must carry. An HTTP/1.0
-   request does not ask, whatever its headers say, since HTTP/1.0 cannot switch (RFC 9110,
-   7.8). A WebSocket handshake with a version other than 13 gets a 426 with
+   request does not ask, whatever its headers say, since HTTP/1.0 cannot switch, nor does one
+   whose `Connection` named `upgrade` only once a layer added it: on either connection the
+   option must come over the wire, in any case and anywhere in its list. On either
+   connection, an offer with no protocol or an invalid protocol name or version gets a 400.
+   Corten ignores empty list items and reads all `Upgrade` lines in order (RFC 9110, 5.6.1.2).
+   `upgrade.protocol()` returns the first protocol, with its original case and optional version:
+   that is the client's first preference and the default for `upgrade.switch`. An app relaying
+   an upstream's 101 can instead supply the protocols the upstream actually selected. A WebSocket
+   handler calling `upgrade.websocket` accepts an unversioned `websocket` item anywhere in the
+   offer, case-insensitively (RFC 6455, 4.2.1). Its 101 sends only `Upgrade: websocket`: a 101
+   names the selected protocol, not the offer (RFC 9110, 7.8).
+
+   `websocket()` requires exactly one `Sec-WebSocket-Key`: the standard base64 of 16 bytes, with
+   padding and no nonzero padding bits. A missing, invalid or repeated key gets a 400. A
+   handshake without exactly one `Sec-WebSocket-Version: 13` gets a 426 with
    `Sec-WebSocket-Version: 13`, `Upgrade: websocket` and `Connection: upgrade`, kept on the
-   error page and JSON failures; one with no version is taken as one of another version, which
-   tells the client which to send. A handler that gives that error a 400 (`with_status`) keeps
+   error page and JSON failures. A handler that gives that error a 400 (`with_status`) keeps
    only `Sec-WebSocket-Version: 13`; any other status (a 404 that hides the socket) carries none
    of the three. A route that does not take `Upgrade` never switches: only an `Upgrade` makes
    the 101, so a socket opens only where a route declared one. A URL that is a socket and also
@@ -2844,6 +2983,63 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
 6. Only HTTP/1.1 connections served by `corten::serve` switch; an HTTP/2 request (no extended
    `CONNECT`) and a test's `app().test()` get a 400. A 400 needs no `Upgrade`, so it has none
    (nor `Connection`), and HTTP/2 forbids both headers anyway.
+
+On either connection, the final response after middleware must still carry this request's
+`Switch` and select exactly what the helper selected: `websocket` alone for `websocket()`, and
+for `switch()` the `Upgrade` the `Switch` has when it becomes a response (from its headers or
+`Switch::header`), in the same order, each protocol offered. A declined or replaced non-101
+answer stays HTTP and starts no work. A helper's 101 whose selection middleware changed, or
+with an unoffered protocol, no `Connection: upgrade` or a response `close` option, becomes an
+empty 500 and the connection closes (RFC 9110, 7.8; RFC 9112, 9.6). A WebSocket 101 must
+select only unversioned `websocket`, with a valid request handshake and exactly one matching
+`Sec-WebSocket-Accept` (RFC 6455, 4.1, 4.2.2 and 11.3.3). Its `Sec-WebSocket-Protocol`, if it
+has one, must be a single line holding exactly one of the values the client sent, compared in
+its case: a subprotocol the client did not offer, two of them, or one a layer added to the
+request is the same 500, since the client would end the connection (RFC 6455, 4.1). One with
+space around it is the same 500 by Corten's rule that the value the app set is exactly one
+offered value, not because a client must reject it (HTTP allows optional whitespace around a
+field value, RFC 9110, 5.5). It must also be the one the route selected (with `Switch::header`, or among a
+relay's headers), or none where the route selected none: a 101 whose subprotocol a layer
+replaced, removed or added is the same 500, so the work never runs for a subprotocol its route
+did not choose. `Sec-WebSocket-Extensions` is not checked. Nothing is started when the handler
+builds or converts the `Switch`, so a `Switch` dropped, replaced, or lost to an error or a
+panic starts nothing; the work begins only for the valid 101 the connection sends. A layer
+that builds a fresh 101 with the same lines and moves the response's extensions onto it keeps
+the switch; a 101 that carries another request's `Switch` is the 500 on either connection. A
+raw `hyper::upgrade::on` upgrade is not one of the helper's and is not checked. On the own
+connection a requested 101 with no matching `Switch` is also a 500. On HTTP/1.1, a bare 101
+with no `Switch` and no offer sends just a head and closes. On HTTP/1.0 a final 101 becomes an
+empty 500, as described above. Neither connection sends an HTTP body, `Content-Length` or
+`Transfer-Encoding` with a helper's switch, even if
+middleware added one (the own connection drops `Trailer` too, as it does from every answer),
+and the own connection flushes the head and previous replies before handing over the socket.
+hyper's connection does not wait for that flush after a request body the handler dropped that
+hyper could not drain in its one attempt (a chunked one, or one of a length whose bytes had not
+all come): the work can start before the client has the 101, which is lost if the socket
+cannot take it at once, so a switch that may come with a body reads it, or runs with
+`own_http1`.
+
+A request's `Connection: upgrade, close` can still switch on either connection. Its `close`
+ends HTTP persistence, not the switch at the interim 101. Unlike hyper, the own connection does
+not add `close` to the 101, since that would promise to close the transport after that message
+(RFC 9112, 9.6).
+
+If the handler read the body to its end, or the ordinary bounded discard proves its end, the
+first byte the stream reads is the first byte after that body. If the body cannot be proved
+complete, the own connection replaces the 101 with an empty 400 and closes. It also does so
+when the framing indicates content and `Expect: 100-continue` was not answered by ordinary
+body demand: RFC 9110, 7.8 requires the 100 before a 101. No late 100 is sent for a switch.
+These 400s are for a switch that is otherwise valid: a 101 that does not carry this request's
+`Switch` is the 500 whatever the request's body or `Expect`. Without content framing, or with `Content-Length: 0`, the switch proceeds without a 100 as
+on hyper's connection (RFC 9110, 10.1.1). Replacement responses are private and not cacheable.
+
+A `CONNECT` on the own connection never opens a tunnel. If the app would send a `2xx` (or 101,
+whatever it carries), Corten sends an empty, non-cacheable `501 Not Implemented` and closes. The access log, when
+enabled, records the selected wire status for both CONNECT and switch replacements. Without
+an access event, unsupported tunnels and invalid HTTP/1.1 switches produce a `corten::h1` warning.
+Other responses, including a route's refusal and the 404 for an authority-form target, are
+ordinary HTTP. Apps using `hyper::upgrade::on` directly must leave `own_http1` off for
+`CONNECT` tunnels or raw hyper upgrades; the raw hyper API is unchanged.
 
 `corten::Relay::new(status, headers, body)` is another server's answer passed on as it came, for a
 gateway or a backend for a frontend: its status, its headers less the hop-by-hop ones, and its body

@@ -38,6 +38,16 @@ holding the text the form sent, so a refused entry is shown back as typed, read 
 `t.parse_money(&input.price, USD)` in the page's locale into `Minor` units ([Views](views.md)).
 ui-gallery's listing has both.
 
+The step buttons and Page Up and Down can add trailing zeroes, but do not round
+away digits. For example, from a minimum of 0.5 with a step of 1, the increase
+button keeps the browser's 1.5 instead of rounding it to 2.
+Home keeps the exact minimum too: it goes to 0.5, not 1.
+
+The first render can use the minimum's extra decimal places when it finds a point
+within the drawn bounds that reads as the stored value. A field with minimum 0.5
+and step 1 can start at 1.5 and be submitted unchanged without JavaScript. Text
+from a rejected submission is still shown as sent.
+
 For an integer field, End goes to the last whole step from the minimum. On an integer
 grid whose step or either endpoint falls outside JavaScript's safe integer range,
 Home, End and the widget's step controls keep a whole value on its exact grid rather than rounding it through a JavaScript
@@ -45,6 +55,14 @@ Home, End and the widget's step controls keep a whole value on its exact grid ra
 rejects the target, the widget leaves the value alone and sends no change event.
 The input's own arrow keys and native validation still belong to the browser;
 the handler checks the submitted text with the same typed `Bounds` with or without script.
+
+For ordinary decimal steps, End picks the last step at or below the drawn maximum.
+For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5, it goes to
+0.75, not 0.9. If native validation refuses that step, End leaves the entry alone.
+The Increase button can still look enabled there: on a decimal grid it follows
+the drawn maximum, and a click does nothing when no higher native step fits.
+On very fine grids browsers can disagree with the handler; the HTML bounds do not
+change, and the handler still checks the result.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the

@@ -1499,7 +1499,7 @@ function replaceKeeping(root, fresh, sent, took, focus = true, within) {
     const file = f instanceof HTMLInputElement && field.type === "file";
     const to = now !== undefined && (now !== (sent?.has(f) ? sent.get(f) : stateOf(f, true)) || (file && !took)) && counterpart(root, fresh, f, true, ids);
     if (!to || localNameOf(to) !== localNameOf(f)) continue;
-    typedFields.add(to);
+    markTyped(to);
     // An input, as `f` is: the names are the same.
     if (file) files.push([/** @type {HTMLInputElement} */ (to), field.files]);
     else if (f instanceof HTMLSelectElement) {
@@ -1632,7 +1632,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     const key = navigation?.currentEntry?.key;
     if (key && drawnFor && (drawnFor !== key || traverse)) remember(drawnFor, main);
     if (key) drawnFor = key;
-    typedFields.clear();
+    typedFields = typedRefs = undefined;
     // Back or forward to an entry: what the user typed there and had not sent, put in before the
     // page joins, so a component that reads its fields as it connects reads them.
     const typed = traverse ? typedIn.get(key ?? "") : undefined;
@@ -2484,9 +2484,11 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   prefetched.delete(key);
   const fresh = hit && performance.now() - hit.at < PREFETCH_FRESH_MS;
   // A redirected visit has its answer already, so a prefetch of the same page goes unused.
-  if (!fresh || redirected) discard(hit);
   // A visit left before its prefetched answer is used stops that request too.
-  else signal.addEventListener("abort", () => discard(hit), { once: true });
+  const stopPrefetch = fresh && !redirected ? () => discard(hit) : undefined;
+  if (stopPrefetch && !signal.aborted) signal.addEventListener("abort", stopPrefetch, { once: true });
+  else discard(hit);
+  signal.throwIfAborted();
   // Marked busy as this visit's (past a form control named setAttribute): a newer visit's mark
   // is not cleared when this one ends. A form's navigation marks the form and the button that
   // sent it, one outside it (`form=`) too.
@@ -2494,8 +2496,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   const form = source instanceof HTMLButtonElement || source instanceof HTMLInputElement ? source.form : null;
   const busy = again ? [] : [document.querySelector("main"), form ?? source, form && source];
   for (const el of busy) if (el) busyBy.set(el, mine), formCall(el, "setAttribute", "aria-busy", "true");
-  // Cleared when the visit ends, or at once when it is abandoned: a prefetched answer it awaits
-  // is not cancelled with it.
+  // Cleared when the visit ends, or at once when it is abandoned.
   const idle = () => {
     for (const el of busy) if (el && busyBy.get(el) === mine) formCall(el, "removeAttribute", "aria-busy");
   };
@@ -2589,6 +2590,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew);
     if (swappedIn && !again) announce(notice);
   } finally {
+    if (stopPrefetch) signal.removeEventListener("abort", stopPrefetch);
     signal.removeEventListener("abort", idle);
     idle();
     if (fetching === going) fetching = null;
@@ -2997,8 +2999,10 @@ function interceptVisit(event, run, after, options, early = true) {
   // The commit's handler runs once the address is the page's; an abandoned navigation never gets
   // there, so its abort lets the visit stop waiting.
   const ready = new Promise((resolve) => {
-    committed = () => resolve(undefined);
-    event.signal.addEventListener("abort", committed, { once: true });
+    committed = () => {
+      event.signal.removeEventListener("abort", committed);
+      resolve(undefined);
+    };
   });
   /** @type {Promise<void>} */
   let visiting = Promise.resolve();
@@ -3023,17 +3027,27 @@ function interceptVisit(event, run, after, options, early = true) {
           await ready;
           return took;
         };
-        visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        try {
+          visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        } catch (error) {
+          committed();
+          throw error;
+        }
         // A visit that ends before its answer (a full load) lets the navigation end too. One left
         // for another (back, or a second link) ends quietly: the browser does not handle a
         // precommit handler's failure once its navigation is aborted, and would log it.
-        visiting.then(answered, (error) => (event.signal.aborted ? answered(undefined) : failed(error)));
+        visiting.then(answered, (error) => {
+          committed();
+          return event.signal.aborted ? answered(undefined) : failed(error);
+        });
       }),
     handler: () => {
       committed();
       return visiting.then(after);
     },
   });
+  if (event.signal.aborted) committed();
+  else event.signal.addEventListener("abort", committed, { once: true });
 }
 
 /**
@@ -3074,15 +3088,33 @@ navigation?.addEventListener("currententrychange", () => {
 });
 
 /**
- * The fields an `input` or `change` was seen on (the user's, or one a script dispatched) since
- * `<main>` was drawn, and those the runtime gave the user's state back to: the only ones
- * `remember` reads, so leaving a page of many fields costs nothing for those left as drawn. A
- * value a script sets fires neither unless the script dispatches them.
- * @type {Set<Element>}
+ * Fields edited since this draw, including those the runtime gave the user's state back to.
+ * A script's assignment only counts if it dispatches `input` or `change`. Keep identity without
+ * keeping fields alive. A short index skips a DOM query for sparse edits; on overflow (or
+ * without WeakRef), history capture walks the current controls instead.
+ * @type {WeakSet<Element> | undefined}
  */
-const typedFields = new Set();
-for (const type of ["input", "change"])
-  document.addEventListener(type, (event) => event.target instanceof Element && typedFields.add(event.target), { capture: true, passive: true });
+let typedFields;
+/** @type {WeakRef<Element>[] | undefined} */
+let typedRefs;
+
+/** @param {Element} field */
+function markTyped(field) {
+  if (!navigation) return;
+  if (!typedFields) {
+    typedFields = new WeakSet();
+    if (typeof WeakRef === "function") typedRefs = [];
+  }
+  if (typedRefs) {
+    if (typedFields.has(field)) return;
+    if (typedRefs.length < 64) typedRefs.push(new WeakRef(field));
+    else typedRefs = undefined;
+  }
+  typedFields.add(field);
+}
+
+if (navigation) for (const type of ["input", "change"])
+  document.addEventListener(type, (event) => event.target instanceof Element && markTyped(event.target), { capture: true, passive: true });
 
 /**
  * A field whose state the browser does not keep for its history entry: a password, a file, one with
@@ -3113,11 +3145,12 @@ const fieldDrawn = (f) => {
  * @param {string} key @param {Element} main
  */
 function remember(key, main) {
+  const candidates = typedRefs?.map((ref) => ref.deref()) ?? (typedFields ? queryAll(main, "input, textarea, select") : []);
   /** @type {[Element, string, string, string][]} */
   const fields = [];
-  for (const f of typedFields) {
+  for (const f of candidates) {
     // Through matchesOf: `f` is any target of an input or change event, a form among them.
-    if (!matchesOf(f, "input, textarea, select") || !main.contains(f) || unkept(f)) continue;
+    if (!f || (!typedRefs && !typedFields?.has(f)) || !matchesOf(f, "input, textarea, select") || !main.contains(f) || unkept(f)) continue;
     const now = stateOf(f);
     const name = f.getAttribute("name");
     const at = f.id ? `#${CSS.escape(f.id)}` : name ? named(f, name) : "";
@@ -3155,7 +3188,7 @@ function putTyped(content, typed) {
     if (f instanceof HTMLSelectElement) Array.from(f.options, (o, i) => (o.selected = state[i] === "1"));
     else if (/^(checkbox|radio)$/.test(/** @type {HTMLInputElement} */ (f).type)) /** @type {HTMLInputElement} */ (f).checked = state === "true";
     else /** @type {HTMLInputElement} */ (f).value = state;
-    typedFields.add(f);
+    markTyped(f);
   }
 }
 

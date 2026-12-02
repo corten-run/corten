@@ -108,6 +108,14 @@ try {
         await page.locator('.marketplace__contents a').first().click();
         await expect(page).toHaveURL(new RegExp(`/marketplace/${locale}/item_2`));
         assert.deepEqual(await read(), stored, 'Navigation leaves persistent state intact');
+        if (stack === 'rails' && !javaScriptEnabled) {
+          const missing = await page.goto(`${base}/marketplace/${locale}/item_missing`);
+          assert.equal(missing?.status(), 404);
+          assert.ok(await page.getByRole('heading', { level: 1, name: 'Not found', exact: true }).isVisible(),
+            'Missing item has a visible native not-found heading');
+          await expect(page.locator('article.marketplace')).toHaveCount(0);
+          console.log(`${stack} ${locale} JS=false: native missing-item status, heading and absence of a record passed`);
+        }
         console.log(`${stack} ${locale} JS=${javaScriptEnabled}: native submit/readback/rejection/order/concurrency/isolation/filter/sort/show-all/navigation passed`);
       } finally {
         await context.close();

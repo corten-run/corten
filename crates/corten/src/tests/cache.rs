@@ -2478,6 +2478,44 @@ impl crate::Middleware for Rebuilds {
     }
 }
 
+/// The end of the staged chain still prepares a rebuilt request for a custom extractor.
+/// In particular, the GET's zero-argument handler says nothing about the explicit HEAD.
+#[tokio::test]
+async fn rebuilt_requests_follow_the_selected_handler() {
+    struct RebuiltSignal;
+
+    impl crate::extract::FromRequestParts<()> for RebuiltSignal {
+        type Rejection = StatusCode;
+
+        async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
+            if parts.extensions.get::<crate::Signal>().is_some() || parts.extensions.get::<crate::signal::Detached>().is_none() {
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+            Ok(Self)
+        }
+    }
+
+    let routes = Table::new()
+        .route("/plain", crate::route::get(|| async { "plain" }).0)
+        .route("/extractor", crate::route::get(|_: RebuiltSignal| async { "extractor" }).0)
+        .route(
+            "/explicit",
+            crate::route::get(|| async { "get" }).0.merge(crate::router::head(|_: RebuiltSignal| async { StatusCode::ACCEPTED })),
+        );
+    let router = App::new(Routes::from(routes)).middleware(Rebuilds::Fresh).router();
+
+    for (uri, text) in [("/plain", "plain"), ("/extractor", "extractor"), ("/explicit", "get")] {
+        let (status, _, body) = fetch(&router, "GET", uri, &[]).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}");
+        assert_eq!(body, text, "GET {uri}");
+    }
+    for (uri, status) in [("/plain", StatusCode::OK), ("/extractor", StatusCode::OK), ("/explicit", StatusCode::ACCEPTED)] {
+        let (got, _, body) = fetch(&router, "HEAD", uri, &[]).await;
+        assert_eq!(got, status, "HEAD {uri}");
+        assert!(body.is_empty(), "HEAD {uri}");
+    }
+}
+
 /// Staged middleware that answers `/short` itself with an empty `404`, never running the route.
 struct AnswersShort;
 
@@ -9350,10 +9388,10 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
         ("assets.rs", "NO_FAVICON_CACHE)]).into_response()", 1, "no icon: one 404 for everyone, public for an hour"),
         (
             "h1/head.rs",
-            "let status = if failed { StatusCode::INTERNAL_SERVER_ERROR } else { status };",
+            "return StatusCode::INTERNAL_SERVER_ERROR;",
             1,
-            "the 500 Corten's own connection writes in place of an interim answer, as hyper's connection writes its own: \
-             every header of the answer is dropped first, so none is left to share it \
+            "final_status gives the encoder and access event the same replacement for an interim answer: \
+             the encoder clears every header first, so none is left to share it \
              (`the_500_in_place_of_an_interim_answer_has_none_of_the_answer_s_headers`)",
         ),
         ("lib.rs", "source: error.into(), corten: false }", 1, "Error::new: a handler's own failure"),

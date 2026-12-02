@@ -1,0 +1,1 @@
+- The Watchlist browser check now covers a whole page reading itself again even when the first client navigation outlasts the write lag. See [#2126 The smoke case for a page that reads itself again in place after a client navigation races the watchlist's 1.5 s write lag](https://github.com/corten-run/corten/issues/2126).

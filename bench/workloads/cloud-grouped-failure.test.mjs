@@ -31,12 +31,14 @@ const canonical = (value) => JSON.stringify(value, (_, v) => v && typeof v === "
   ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v);
 
 function fixture(t, group, flags = {}) {
-  const json = group === "json-api", { preplan, handoff, exitOne } = flags;
+  const json = group === "json-api", { preplan, handoff, exitOne, browserExitOne } = flags;
   const closed = json || handoff || exitOne, phase = closed ? "closed" : "invalid";
   const single = preplan || handoff || exitOne || flags.namedReplacement;
-  const measured = exitOne ? "7c13920f87b6baa6c7f967027d2eff9358201e4c" : commit;
-  const measuredRound = exitOne ? "r78" : round, campaignId = exitOne ? "r78-0123456789abcdef" : campaign;
-  const fleetGroup = single ? join(exitOne ? group : `${group}--${measuredRound}`, group) : flags.fleetLayout ? group : undefined;
+  const measured = flags.otherMeasuredCommit ?? (browserExitOne ? "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57"
+    : exitOne ? "7c13920f87b6baa6c7f967027d2eff9358201e4c" : commit);
+  const measuredRound = flags.otherMeasuredRound ?? (browserExitOne ? "r175" : exitOne ? "r78" : round);
+  const campaignId = exitOne ? `${measuredRound}-0123456789abcdef` : campaign;
+  const fleetGroup = single ? join(exitOne && !browserExitOne ? group : `${group}--${measuredRound}`, group) : flags.fleetLayout ? group : undefined;
   const h = harness(t, { ...flags, round: measuredRound, fleetGroup });
   if (fleetGroup) mkdirSync(h.base, { recursive: true });
   h.seed();
@@ -47,22 +49,31 @@ function fixture(t, group, flags = {}) {
   "2026-11-21T00:00:00.000Z", "sfo3", { stagedPlacement: !flags.fleetLayout || single,
     ...(single ? { single: { group, indexSha256: flags.indexSha256 ?? (exitOne ? digest("[]") : "b".repeat(64)), checkout: h.repo } } : {}) });
   if (exitOne) writeFileSync(join(dirname(root), "index.json"), "[]");
+  if (browserExitOne) {
+    const prior = join(dirname(root), group);
+    mkdirSync(prior);
+    const manifest = fleetPlan({ round: "r174", commit: "d".repeat(40), token: "e".repeat(16),
+      sshKey: "42", provider: child.provider, tokens: { [group]: "3".repeat(16) } },
+    "2026-11-20T00:00:00.000Z", "sfo3", { stagedPlacement: true, single: child.single });
+    writeFileSync(join(prior, "fleet-r174.json"), JSON.stringify(manifest));
+  }
   if (fleetGroup) writeFileSync(join(root, `fleet-${measuredRound}.json`), JSON.stringify(child));
   const token = child.jobs.find((j) => j.group === group).token;
   const saved = { ...h.saved(), ...reservation({ round: measuredRound, commit: measured, token, group, fleet: child,
     ...(!fleetGroup ? { remainingPlacement: { region, intentSha256: "a".repeat(64) } } : {}) }), provider: child.provider, status: "running",
     ...(!flags.legacyKey ? { launchHostKeySha256: digest(establishedKey) } : {}),
     ...(exitOne ? { bootstrapReady: { observedAt: "2026-11-21T00:00:00.000Z", sha256: digest("started") } } : {}) };
-  const binding = { round: measuredRound, commit: measured, token, helperSha256: guardianSha256 };
+  const helperSha256 = flags.helperSha256 ?? guardianSha256;
+  const binding = { round: measuredRound, commit: measured, token, helperSha256 };
   const reg = { ...structuredClone(registration), binding,
     host: { ...registration.host, hostname: flags.foreignHostname ? "different-host" : saved.name } };
-  const boot = { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: ["bootstrap"] };
+  const boot = { schema: "benchmark-control-ledger/v1", helperSha256, ledger: [], sealed: ["bootstrap"] };
   saved.control = { ...boot, monitor: { schema: "benchmark-supervised-control/v1", phase, id: reg.id,
     registrationSha256: digest(JSON.stringify(reg)) } };
   const intent = controlRequest(saved, "ssh", [`root@${saved.ip}`, `systemctl start ${saved.unit}`], 60000, "bootstrap");
-  saved.control.ledger.push({ request: intent, localTerminal: true, code: 0 });
+  saved.control.ledger.push({ request: { ...intent, helperSha256 }, localTerminal: true, code: 0 });
   const sealControl = controlRequest(saved, "ssh", [`root@${saved.ip}`, ":"], 60000, "bootstrap", [intent.invocation]);
-  saved.control.ledger.push({ request: sealControl, localTerminal: true, code: 0 });
+  saved.control.ledger.push({ request: { ...sealControl, helperSha256 }, localTerminal: true, code: 0 });
   h.change((s) => Object.assign(s, saved));
   h.hosts([{ ...h.host(), name: saved.name, tags: [...tags, saved.tag], size_slug: saved.host.size, region: { slug: saved.host.region } }]);
   const put = (name, value) => writeFileSync(join(h.local, name), JSON.stringify(value));
@@ -83,14 +94,15 @@ function fixture(t, group, flags = {}) {
   const sibling = join(h.base, "sibling.lock"); writeFileSync(sibling, "sibling stays locked");
   writeFileSync(join(h.local, "known_hosts"), flags.replaceKey ? "synthetic replacement\n" : establishedKey);
 
-  const mainRoot = json ? "bench/json-api/results/j75" : exitOne ? "bench/client-heavy/work/w78"
+  const nativeRound = "w" + measuredRound.slice(1);
+  const mainRoot = json ? "bench/json-api/results/j75" : exitOne ? `bench/${group}/work/${nativeRound}`
     : handoff ? `bench/marketplace/results/${round}` : "bench/fullstack-browser/work/w37";
   const outputRoots = json ? ["bench/json-api/results/j74", mainRoot] : [mainRoot];
   const plan = { schema: "benchmark-isolated-group-campaign/v1", round: measuredRound, commit: measured, order: [group],
-    bindings: [{ campaignMode: json && !single ? "dedicated-blr1" : "dedicated", request: { group, round: json ? "j75" : exitOne ? "w78" : handoff ? round : "w37", commit: measured },
+    bindings: [{ campaignMode: json && !single ? "dedicated-blr1" : "dedicated", request: { group, round: json ? "j75" : exitOne ? nativeRound : handoff ? round : "w37", commit: measured },
       validation: { artifactRoot: mainRoot },
       ...(exitOne ? { preparation: { fixtures: [] }, execution: { invocation: {
-        executable: "node", argv: ["bench/client-heavy/run.mjs", "--out", mainRoot], cwd: "repository-root", shell: false } } } : {}) }] };
+        executable: "node", argv: [`bench/${group}/run.mjs`, "--out", mainRoot], cwd: "repository-root", shell: false } } } : {}) }] };
   plan.campaignSha256 = deploymentSha256(plan);
   const nativePayload = "preserved raw failure output\n";
   const nativeEntries = [{ path: "", type: "directory" },
@@ -110,15 +122,16 @@ function fixture(t, group, flags = {}) {
     ...(closed ? [{ name: prefix + "control-stream-seal.json", body: seal }] : [])])];
   const wrapperFiles = metadata().map((e) => e.name === "exit-code" ? { ...e, body: exitOne ? `${flags.rawExit ?? 1}\n` : "2\n" } : e);
   if (exitOne) {
-    const phaseDir = "00-client-heavy-timing/", phaseBinding = { group, phase: "timing", artifactRoot: flags.foreignPath ?? mainRoot };
+    const phaseDir = `00-${flags.otherPhaseGroup ?? group}-timing/`, phaseBinding = { group, phase: "timing", artifactRoot: flags.foreignPath ?? mainRoot };
     const bootstrap = JSON.stringify({ binding, apparatus: reg });
-    const exit = { terminal: true, code: 1, signal: null, success: false, cancelled: false, forced: false, error: null };
+    const code = flags.commandExit ?? 1;
+    const exit = { terminal: true, code, signal: null, success: code === 0, cancelled: false, forced: false, error: null };
     const parent = "/system.slice/" + saved.unit, path = parent + "/native-0-" + "f".repeat(16);
     const ancestors = [parent, "/system.slice", "/"].map(path => ({ path }));
     const process = { stat: "2000 (node) S " + [...Array(18).fill("0"), "1234"].join(" "), cgroup: `0::${path}\n` };
     const processKey = processRecordKey(process);
     const host = {
-      "binding.json": { schema: "benchmark-isolated-host-lifetime/v1", campaign: campaignId, group, round: "w78", commit: measured,
+      "binding.json": { schema: "benchmark-isolated-host-lifetime/v1", campaign: campaignId, group, round: nativeRound, commit: measured,
         bindingSha256: deploymentSha256(plan.bindings[0]), invocation: plan.bindings[0].execution.invocation, bootId: reg.host.bootId,
         parent, path, command: 0, leaderPid: 2000, leaderIdentity: { pid: 2000, startTicks: "1234", comm: "node" }, ancestors },
       "terminal.json": { terminal: true, attached: true, empty: true, command: exit, bootId: reg.host.bootId, ancestors, samples: 3 },
@@ -662,7 +675,7 @@ for (const scenario of ["absent", "renamed replacement", "original missing", "or
 }
 
 async function handoffFixture(t, flags = {}) {
-  const f = flags.exitOne ? singleFixture(t, flags, "client-heavy")
+  const f = flags.exitOne ? singleFixture(t, flags, flags.browserExitOne ? "fullstack-browser" : "client-heavy")
     : singleFixture(t, { ...flags, handoff: true, lateSealFailure: true }, "localized-marketplace");
   const { measured: commit, measuredRound: round } = f;
   if (flags.exitOne) {
@@ -694,6 +707,7 @@ async function handoffFixture(t, flags = {}) {
           const [source, file] = name.split(":");
           assert.ok([commit, repairCommit].includes(source));
           let stdout = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+          if (source === commit && flags.measuredSource) stdout = flags.measuredSource(file, stdout);
           if (source === commit && file.endsWith("/registry.mjs") && knobs.sourceDrift) stdout += "\n// changed measured registry\n";
           if (source === repairCommit && knobs.lockedDrift && existsSync(join(h.local, "operation.lock"))) {
             knobs.lockedDrift = false;
@@ -850,6 +864,24 @@ test("exit-one custody retains the empty native directory digest", async (t) => 
   assertCustody();
 });
 
+test("exit-one retired custody replays the prior guardian but cannot authorize new custody", async (t) => {
+  const helperSha256 = "bef1442e38eac8fa4b65d503a7d334ca2a005559a44e8cd49801cbf6a25e0924";
+  const f = singleFixture(t, { exitOne: true, helperSha256 }, "client-heavy");
+  await f.preserveWrapper();
+  const { h } = f, state = h.saved();
+  assert.throws(() => verifyFailedExitOneCustody(h.local, state), /original control source changed/);
+  const retired = { ...state, status: "retired", deletionIntentAt: "2026-11-21T00:01:00.000Z",
+    retirement: { kind: "native-failed", evidenceSha256: digest("synthetic retirement") } };
+  const proof = verifyFailedExitOneCustody(h.local, retired, { pin: true });
+  proof.assertCustody();
+  assert.equal(proof.hashes.empty, false);
+  const mixed = structuredClone(retired);
+  mixed.control.ledger[0].request.helperSha256 = guardianSha256;
+  assert.throws(() => verifyFailedExitOneCustody(h.local, mixed), /original bootstrap seal was not acknowledged/);
+  retired.control.helperSha256 = "f".repeat(64);
+  assert.throws(() => verifyFailedExitOneCustody(h.local, retired), /original control source changed/);
+});
+
 test("bound exit one needs new approval, and continuation waits for exact absence", async (t) => {
   const python = process.platform === "win32" ? "python" : "python3";
   const available = spawnSync(python, ["--version"], { timeout: 3000, windowsHide: true }).status === 0;
@@ -907,6 +939,98 @@ test("bound exit one needs new approval, and continuation waits for exact absenc
   const after = await inspectContinuation(continuation, input);
   assert.ok(after.report.eligibleToRun.includes("client-heavy"));
   assert.equal(after.report.publishableBaseline, false);
+});
+
+const browserMeasuredSource = (file, current) => file !== "bench/workloads/registry.mjs" ? current : current
+  .replace("No matched cross-framework save-to-reload harness exists; see the separate Watchlist diagnostic.",
+    "No save-to-browser-reload harness exists; retained implementation requirement, not measured evidence.")
+  .replace('  { id: "watchlist-save-to-reload", entry: "bench/fullstack/watchlist-reload.mjs", scope: "corten-only" },\n', "")
+  .replace('// Separate from retainedFamilies (including its historical wording), which is\n'
+    + '// serialized verbatim into official workload plans and receipts.\n'
+    + 'export const standaloneDiagnostics = freeze([\n'
+    + '  { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },\n'
+    + ']);\n\n', "");
+
+test("r175 sealed Browser exit one retires without qualifying and is bound at continuation", async (t) => {
+  const { f, preview, retire, knobs, launched } = await handoffFixture(t, {
+    exitOne: true, browserExitOne: true, measuredSource: browserMeasuredSource, deleteLost: true,
+  });
+  const { h } = f, root = dirname(f.root), deps = { repo: h.repo, inspect: () => assert.fail("no native timing replay") };
+  const admit = (group) => continuationAdmission(root, group, deps);
+  const approval = await preview();
+  assert.equal(approval.recovery.policy, "r175-fullstack-browser-sealed-exit-one-retirement-only");
+  assert.equal(approval.recovery.intent.launch, digest(readFileSync(f.intentPath)));
+  assert.deepEqual(approval.recovery.roots, ["/bench/campaign", "/bench/repo/bench/fullstack-browser/work/w175", "/bench/control"]);
+  assert.deepEqual(launched, []);
+  await assert.rejects(admit("fullstack-browser"), /requires confirmed absence/);
+  await assert.rejects(retire(approval), /acknowledgement lost/);
+  assert.equal(h.saved().destroyedAt, undefined);
+  await assert.rejects(admit("mixed-production"), /requires confirmed absence/);
+  knobs.failExactRead = true;
+  const absence = await preview(), before = launched.length;
+  assert.equal(absence.recovery.operation, "reconcile-absence-only");
+  await assert.rejects(retire(absence), /exact host observation failed/);
+  assert.equal(h.saved().destroyedAt, undefined);
+  knobs.failExactRead = false;
+  assert.equal(await retire(await preview()), 1);
+  assert.ok(launched.slice(before).every(row => row[0] === "provider" && !row.includes("delete")));
+  const saved = h.saved();
+  assert.ok(saved.destroyedAt && saved.fullGroupQualified === false);
+  for (const key of ["validation", "exitCode", "collectedAt", "evidenceOutcome"]) assert.equal(saved[key], undefined);
+  assert.equal(h.deletes, 1); assert.equal(h.creates, 0);
+  assert.equal(f.probes, 2); assert.equal(f.downloads, 0);
+  assert.deepEqual(readFileSync(join(h.local, "results.tgz")), f.wrapper);
+  assert.equal((await verifyFleet({ root: f.root, round: f.measuredRound, commit: f.measured }, deps)).groups[0].outcome, "native-failed-retired");
+  const browser = await admit("fullstack-browser"), mixed = await admit("mixed-production");
+  assert.equal(browser.rows.find(r => r.group === "fullstack-browser").retryable, true);
+  assert.equal(mixed.subject.exitOneRetirements.length, 1);
+  assert.deepEqual(mixed.subject.exitOneRetirements, browser.subject.exitOneRetirements);
+});
+
+test("r175 sealed Browser refuses changed source, phase, exit or quiescence before DELETE", async (t) => {
+  for (const [name, flags, error] of [
+    ["unrelated registry change", { measuredSource: (file, source) => browserMeasuredSource(file, source)
+      + (file.endsWith("/registry.mjs") ? "// unrelated edit\n" : "") }, /measured group layout or remote job differs/],
+    ["changed job generator", { measuredSource: (file, source) => browserMeasuredSource(file, source)
+      + (file.endsWith("/cloud-remote.mjs") ? "// unrelated edit\n" : "") }, /measured group layout or remote job differs/],
+    ["wrong measured commit", { otherMeasuredCommit: "a".repeat(40) }, /measured group layout or remote job differs/],
+    ["wrong round", { otherMeasuredRound: "r176" }, /measured group layout or remote job differs/],
+    ["Client Heavy phase", { otherPhaseGroup: "client-heavy" }, /required evidence subtree missing/],
+    ["wrapper succeeded", { rawExit: 0 }, /measured group layout or remote job differs/],
+    ["Browser command succeeded", { commandExit: 0 }, /exit-one command journal/],
+    ["second host observation refuses", { activeProof: true }, null],
+  ]) await t.test(name, async (t) => {
+    const { f, preview, retire, launched } = await handoffFixture(t, {
+      exitOne: true, browserExitOne: true, measuredSource: browserMeasuredSource, ...flags,
+    });
+    if (error) {
+      await assert.rejects(preview(), error);
+      assert.deepEqual(launched, []);
+    } else {
+      await assert.rejects(retire(await preview()), /control process failed or uncertain; preserve state\/evidence\/host/);
+      assert.equal(f.probes, 2);
+    }
+    assert.equal(f.h.saved().deletionIntentAt, undefined);
+    assert.equal(f.h.deletes, 0);
+  });
+});
+
+test("r175 alone replays a sealed sample journal larger than the small-file limit", async (t) => {
+  for (const browserExitOne of [true, false]) await t.test(browserExitOne ? "r175" : "r78", async (t) => {
+    const { preview, launched } = await handoffFixture(t, {
+      exitOne: true, browserExitOne, ...(browserExitOne ? { measuredSource: browserMeasuredSource } : {}),
+      editHost(host) {
+        const [opening, live, closing] = host["samples.jsonl"];
+        const padding = "x".repeat(1024 * 1024);
+        host["samples.jsonl"] = [opening,
+          ...Array.from({ length: 17 }, (_, i) => ({ ...live, at: i + 1, padding })), { ...closing, at: 18 }];
+        host["terminal.json"].samples = host["samples.jsonl"].length;
+      },
+    });
+    if (browserExitOne) assert.equal((await preview()).recovery.operation, "observe-terminal-and-retire");
+    else await assert.rejects(preview(), /exit-one command journal/);
+    assert.deepEqual(launched, []);
+  });
 });
 
 test("exit-one preview refuses unsafe saved scopes before provider access", async (t) => {
@@ -1131,18 +1255,25 @@ test("a torn exit-one withdrawal of a positively unsent DELETE leaves its own st
 });
 
 test("the production child refuses changed exit-one custody after the successor fleet intent", async (t) => {
-  for (const changed of ["receipt", "retained lock", "receipt after child intent", "archive after child intent", "extraction after child intent",
-    "missing binding", "none"]) await t.test(changed, async (t) => {
-    const { f, preview, retire, deps } = await handoffFixture(t, { exitOne: true });
-    assert.equal(await retire(await preview()), 1);
-    const { h, repairCommit } = f, continuation = dirname(f.root), group = "client-heavy", round = "r79";
+  const r78Cases = ["receipt", "retained lock", "receipt after child intent", "archive after child intent",
+    "extraction after child intent", "missing binding", "none"];
+  for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none"]]])
+    for (const changed of cases) await t.test(`${browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
+    const { f, preview, retire, deps } = await handoffFixture(t, {
+      exitOne: true, browserExitOne, ...(browserExitOne ? { measuredSource: browserMeasuredSource } : {}),
+    });
+    const { h, repairCommit } = f, continuation = dirname(f.root);
+    const restoreSlot = changed === "restore unresolved slot after child intent", hidden = join(h.temp, "fixture-hidden-slot");
+    if (restoreSlot) renameSync(f.root, hidden);
+    else assert.equal(await retire(await preview()), 1);
+    const group = browserExitOne ? "fullstack-browser" : "client-heavy", round = browserExitOne ? "r176" : "r79";
     const admitted = await continuationAdmission(continuation, group, { repo: h.repo, inspect: deps.inspect });
-    const root = join(continuation, "client-heavy--r79");
+    const root = join(continuation, `${group}--${round}`);
     mkdirSync(join(root, group), { recursive: true });
     const manifest = fleetPlan({ round, commit: repairCommit, token: "b".repeat(16), sshKey: "42", provider: { accountId, context },
       tokens: { [group]: "2".repeat(16) } }, "2026-11-21T00:00:00.000Z", "sfo3", { stagedPlacement: true,
       single: { group, indexSha256: admitted.indexSha256, checkout: h.repo } });
-    writeFileSync(join(root, "fleet-r79.json"), JSON.stringify(manifest));
+    writeFileSync(join(root, `fleet-${round}.json`), JSON.stringify(manifest));
     const fleet = readFleet(root, round), options = fleetChildOptions(fleet, group, "detach");
     const integrations = { compiler: () => true, roleCheck: async () => [] };
     const plan = await productionPlan(options, { ...integrations, repo: h.repo, run: async (bin, args) => deps.spawn(bin, args) });
@@ -1155,15 +1286,18 @@ test("the production child refuses changed exit-one custody after the successor 
     writeFileSync(join(root, ".fleet-operation.lock"), JSON.stringify({ pid: process.pid, approvalSha256 }));
     writeFileSync(join(continuation, ".continuation-operation.lock"), JSON.stringify({ pid: process.pid, group }));
     let creates = 0, afterCatalog = 0;
-    const statePath = join(options.stateDir, "groups-r79", "state.json");
+    const statePath = join(options.stateDir, `groups-${round}`, "state.json");
     let changedAfterIntent = false;
     function interrupted() {
       if (changed.endsWith("after child intent") && !changedAfterIntent && existsSync(statePath)
           && JSON.parse(readFileSync(statePath)).createIntentAt) {
         changedAfterIntent = true;
-        const path = changed.startsWith("receipt") ? "failed-native-host.json"
-          : changed.startsWith("archive") ? "results.tgz" : join(h.saved().evidence, "run.log");
-        appendFileSync(join(h.local, path), "\n");
+        if (restoreSlot) renameSync(hidden, f.root);
+        else {
+          const path = changed.startsWith("receipt") ? "failed-native-host.json"
+            : changed.startsWith("archive") ? "results.tgz" : join(h.saved().evidence, "run.log");
+          appendFileSync(join(h.local, path), "\n");
+        }
       }
       return false;
     }
@@ -1185,12 +1319,14 @@ test("the production child refuses changed exit-one custody after the successor 
     await assert.rejects(productionMain([round, "--state-dir", options.stateDir, "--detach", "--commit", repairCommit,
       "--ssh-key", "42", "--account-id", accountId, "--context", context, "--group", group, "--fleet", fleet.path,
       "--approve-reviewed-merged-ready", plan.approvalSha256], { ...deps, ...integrations, interrupted, providerFactory }),
-    changed === "none" ? /synthetic POST reached/ : /exit-one retirement.*(?:changed or holds custody|not bound)/);
+    changed === "none" ? /synthetic POST reached/ : restoreSlot ? /local custody or cancellation refused create before dispatch/
+      : /exit-one retirement.*(?:changed or holds custody|not bound)/);
     assert.ok(afterCatalog >= 3, JSON.stringify(calls));
     assert.equal(creates, Number(changed === "none"));
     assert.equal(changedAfterIntent, changed.endsWith("after child intent"));
     const state = JSON.parse(readFileSync(statePath));
-    assert.equal(!!state.createIntentAt, changed === "none" || changed.endsWith("after child intent"));
+    assert.equal(!!state.createIntentAt, changed === "none" || (!restoreSlot && changed.endsWith("after child intent")));
+    if (restoreSlot) assert.equal(state.status, "reserved");
   });
 });
 

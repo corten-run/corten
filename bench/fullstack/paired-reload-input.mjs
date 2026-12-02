@@ -1,0 +1,93 @@
+import { readFileSync } from "node:fs";
+import { bounded, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
+
+// The smallest common edit on the two real home pages. The untimed first edit
+// makes both headings literals before any timed save, without changing the titles.
+export const heading = "Popular items";
+export const fixturePath = "examples/card-market/fixtures/smoke.json";
+export const pair = Object.freeze([
+  Object.freeze({
+    app: "corten", path: "examples/card-market/src/app.rs",
+    anchor: "<h1>{t.home_title()}</h1>", literal: '"',
+  }),
+  Object.freeze({
+    app: "nextjs", path: "bench/fullstack/apps/nextjs/app/page.tsx",
+    anchor: `<h1>${heading}</h1>`, literal: "",
+  }),
+]);
+
+/** @param {typeof pair[number]} input @param {Buffer} original */
+export function headingEdit(input, original) {
+  const anchor = Buffer.from(input.anchor);
+  const at = original.indexOf(anchor);
+  if (at < 0 || original.indexOf(anchor, at + anchor.length) !== -1) {
+    throw new Error(`${input.app} needs exactly one original home heading`);
+  }
+  const before = original.subarray(0, at);
+  const after = original.subarray(at + anchor.length);
+  return (/** @type {string} */ next) => {
+    if (!/^[A-Za-z0-9 -]+$/.test(next)) throw new Error("The sample heading must be plain ASCII text");
+    const literal = input.literal;
+    return Buffer.concat([before, Buffer.from(`<h1>${literal}${next}${literal}</h1>`), after]);
+  };
+}
+
+/** @param {number} round One-based index. Reverse the starting app in the next round. */
+export function pairOrder(round) {
+  return round % 2 === 1 ? pair : [...pair].reverse();
+}
+
+/** @param {typeof pair[number]} input @param {Buffer} original
+ * @param {() => string} path @param {import('./reload-probe.mjs').ProbeLock} lock */
+export function sourceEdit(input, original, path, lock) {
+  const edit = headingEdit(input, original);
+  let current = original;
+  const save = (/** @type {Buffer} */ bytes) => {
+    replaceProbeSource(lock, path(), current, bytes);
+    current = bytes;
+  };
+  return {
+    save: (/** @type {string} */ text) => save(edit(text)),
+    restore: () => {
+      if (!readFileSync(path()).equals(original)) save(original);
+    },
+  };
+}
+
+/**
+ * Failure restoring one source must not skip the other. Never return rows until both settle.
+ * @template T
+ * @param {ReturnType<typeof sourceEdit>} corten @param {ReturnType<typeof sourceEdit>} next
+ * @param {() => Promise<T>} run
+ */
+export function withPairedSaves(corten, next, run) {
+  return withProbeCleanup(
+    () => withProbeCleanup(run, next.restore, "restoring Next.js source"),
+    corten.restore, "restoring Corten source",
+  );
+}
+
+/** @param {Buffer} fixture */
+export function expectedShelf(fixture) {
+  const items = Object.entries(JSON.parse(fixture.toString("utf8")));
+  // This is a small shared home fixture, not a general catalog comparison. Refuse
+  // ids outside the 50 both homes can list rather than applying two shelf policies.
+  if (!items.length || items.some(([id, item]) => !/^item_(?:[1-9]|[1-4][0-9]|50)$/.test(id) ||
+      item?.catalog_item_id !== id || typeof item.title !== "string" || !item.title)) {
+    throw new Error("The matched home fixture needs named items from item_1 through item_50");
+  }
+  return items.sort(([a], [b]) => a.length - b.length || a.localeCompare(b))
+    .map(([id, item]) => ({ href: `/items/${id}`, title: item.title }));
+}
+
+/** @param {import('@playwright/test').Page} page @param {ReturnType<typeof expectedShelf>} expected
+ * @param {string} app @param {number} timeoutMs */
+export async function verifyShelf(page, expected, app, timeoutMs) {
+  const rendered = await bounded(() => page.locator('main a[href^="/items/"]').evaluateAll((links) => links.map((link) =>
+    ({ href: link.getAttribute("href"), title: link.querySelector("strong")?.textContent }))),
+  timeoutMs, `Reading the ${app} fixture shelf timed out`);
+  if (rendered.length !== expected.length || rendered.some(({ href, title }, i) =>
+    href !== expected[i].href || title !== expected[i].title)) {
+    throw new Error(`${app} did not render the matched fixture shelf`);
+  }
+}

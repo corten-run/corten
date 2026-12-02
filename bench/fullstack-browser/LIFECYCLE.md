@@ -6,9 +6,31 @@ harness teardown. Its dead realm's retired DOM, counts and event probe remain un
 
 ## Receipts
 
-The runner saves `native-browser-platform-lifetimes/v2` before harness context closure.
+The runner snapshots `native-browser-platform-lifetimes/v2` at the original cutoff, before the final resource read.
 `harnessClosedLifecycle` is a separate journal after that closure and cannot certify native
 navigation cleanup. CDP sessions are local to the runner's owned Chromium browser.
+
+For a JS-enabled replacement Home with same-origin GET fetches after landing settled,
+the runner may retain a separate `lateHomeTail` receipt. It uses one native clock
+sample and one target census after the final request ledger and upstream read, within
+the remaining final network budget. The receipt names a prefix length in the
+closure journal; it does not copy the journal, move the cleanup window or replace
+the original resource checkpoint. A changed Home target, new network evidence
+or an uncaught page error after the request ledger snapshot leaves the receipt
+absent. Native v2 replay may use it to report an observed target failure, never
+to qualify. Replay matches the original and extended network views against the
+final ledger, checks the original resource and action boundaries, and checks the
+native clocks. The initial, original terminal and tail samples must agree on a possible
+clock offset, and each network timestamp must fit that bound at its host delivery time.
+A late GET may start before the original journal closes and finish
+in the tail. Only matching rows for those proved GETs are separated from the
+original realm-retirement proof. The whole live execution-context census must match the original
+terminal census with no intervening context events. A frame detach after the seal
+must be removal in the existing teardown window, not a swap. Only the extra
+same-origin GET fetches from that Home can explain
+the failure. Their network terminals must precede the final upstream sample,
+which must still account for all upstream work. Missing or ambiguous evidence,
+including unrelated resources or late upstream work, still blocks the cell.
 
 - `Runtime.executionContextCreated`: context ID, unique ID, default-world flag, frame ID.
 - `Runtime.executionContextDestroyed`: context ID and unique ID when supplied.
@@ -79,11 +101,16 @@ retired DOM, zero resources or a retired event probe.
 `classifyNoJSRequests(journal)` returns `native-no-js-request-proof/v1`, retaining every
 request and native failure. It binds actual script-disabled context configuration, native
 document/frame/loader, CDP parser initiator, DOM stylesheet/image/preload declarations and
-observed header/meta CSP facts. Parser assets require direct parser provenance or a known
-stylesheet initiator. The existing strict intentional-disabled-preload predicate remains
+observed header/meta CSP facts. Parser assets require direct parser provenance, a known
+stylesheet initiator, or a stylesheet declared in the same Document's response Link header
+and live DOM. The header proof requires a successful CSS response, matching document dispatch
+and response URL digests, the same frame and loader, and response order. It retains no Link
+text and does not change the initiator.
+The existing strict intentional-disabled-preload predicate remains
 unchanged; Chromium can report its initiator as script/about:blank, which is retained, not
 relabeled parser. A real CSP, unbound request, unrelated abort or application transport is
-not classified away. Neither validator filters the strict export or changes qualification.
+not classified away. Neither validator filters the strict export or qualifies a cell by
+itself. All other qualification checks still apply.
 Document classification also requires its own matched frame/loader/status response receipt
 (or native redirect receipt); absent responses remain unknown even in a document-only ledger.
 Asset classification cannot borrow an unverified document's CSP/ownership facts.
@@ -94,8 +121,9 @@ Missing whole network streams, missing committed loaders and deleted asset respo
 unknown coverage, not proof of no work. Page/Network enable receipts are required as well as
 the declared coverage flags. The Chromium apparatus tests exercise these deletions against
 actual journals and keep intact native redirect/parser/preload cases positive.
-Reconciliation is bidirectional: every completed HTTP document and parser inventory also
-needs its unique matching native commit. Empty commit streams cannot classify no-JS work.
+Reconciliation is bidirectional: every completed HTTP document needs its unique native commit
+and its own parser URL inventory. A parser read at a changed address within the same Document
+must instead meet the JS route check below. Empty commit streams cannot classify no-JS work.
 A redirect continuation requires its preceding dispatch under the same request/frame/loader/
 resource identity and the actual CDP `redirectResponse` URL hash, public path/scheme and status.
 The hash binds the complete URL without retaining its query or headers. URL equality alone
@@ -175,15 +203,88 @@ binds each replacement to its native document request, matched context destructi
 replacement loader, and terminal unique-context probe. It uses strict JS request
 reconciliation, not the no-JS parser or disabled-preload exceptions.
 
+An initial document listener can use the existing connected-element identity when its
+target is a direct child of one native ShadowRoot and its connected host is a direct
+child of the light document's standard `<html>` element. The observer checks the exact original
+target, root and host at each checkpoint. A nested root, a missing or disconnected target
+or host, or movement to a different root or between light and shadow trees does not carry
+that identity. It is not a live landing exemption or a change to the DOM proof.
+
+<a id="corten-same-document-routes"></a>
+
+### Same-document routes
+
+Corten and Rails with enabled Hotwire can use an HTML GET for the contents link, filter, sort
+and show-all actions and update the live address without a Chromium Document navigation. The
+parser inventory keeps the original Document's dispatch, commit and inventory. A changed live address needs one
+completed same-origin native HTML GET from the previous observed address in the same frame,
+loader and continuously live default context. The complete URL digests include the query.
+The Fetch keeps its own type and bounded body receipt; it never replaces the DOM's original
+Document response reference. Native retirement uses this check only for parser coverage.
+The Browser ledger independently binds that Fetch to the named action, expected public query,
+DOM checkpoint and matching final browser response. The semantic transport must be `fetch`
+for Corten or `turbo` for Hotwire, with Turbo observed and enabled on the initial page.
+The latter remains a Chromium `Fetch`, not a semantic `fetch` or a `Document`. Missing,
+duplicate, late or unrelated route evidence refuses. Script-disabled actions and actual
+replacements still need native Documents.
+The JS peer check reuses those action-bound matches only for that exact journal, including
+its original completed Documents. It still checks workers, sockets, streams and unfinished
+requests independently. A saved match or a match from another journal is not proof.
+
+Read-only r163 evidence at measured source `6bb99172405e13fead92709ad4ceb729dd4babe3`
+showed these four reads in each of 12 Corten JS cells. This is evidence for the route check,
+not a new measurement or qualification of r163. Resource ownership, live landing, peer,
+upstream and cleanup requirements are unchanged.
+
+In r175 at measured source `c610af4f6090bad7ba3b38aa206f15ff0ef9bd57`, four Rails JS cells
+retained complete network evidence for all four reads. The other eight JS cells lacked a
+landing Fetch body; the no-JS stylesheet attribution failures are also separate. This route
+check does not waive those failures or qualify r175.
+
+### Corten landing and cleanup
+
 When the actual cleanup link replaces the document, landing work must settle within the
 cleanup deadline and before terminal observation. This variant supports the landing document
 and its successful ordinary same-origin parser scripts, stylesheets and images only. The
-settled and terminal landing checkpoints must both be clean. Worker and long-lived peer
-absence and the final upstream ledger must be proved. A native request dispatched after
+settled and terminal landing checkpoints must both be free of retained Marketplace work.
+Worker and long-lived peer absence and the final upstream ledger must be proved. A native request dispatched after
 landing settlement blocks cleanup even if the summary assigns it to an earlier action.
-Nonempty landing work, unknown coverage and missing observations also stay unsupported.
+An aborted Fetch in the old loader is not a parser asset and still refuses
+qualification. For sealed native failure evidence, the reader can record one
+Corten same-origin GET to the exact Home landing URL dispatched after the
+cleanup click on both clocks, which received HTTP 200 headers and was canceled
+before the observed destruction of that old realm. The request remains in the
+native and semantic ledgers; other missing request or resource evidence still
+refuses a complete failure result.
+
+For the measured Corten runtime only, the live landing can retain its document-global
+registrations. A fresh receipt binds the native registration stacks to the exact init
+script and the executed module, whose digest must match the landing loader's measured
+parser Script body and the reviewed runtime. Replay checks the exact call sites and native
+target identities against both checkpoints in that live frame, loader, default context
+and scope. Counts and script names do not establish ownership. A different runtime body,
+changed or unknown target or registration, pending or Marketplace-owned work, or missing
+proof leaves a nonempty landing unsupported. Old nonempty records do not gain this proof.
 Dead-realm counts, DOM and the event probe remain null. Same-document cleanup still runs
 the original event probe.
+
+The Corten observer also retains these native registration receipts at the action's DOM
+and settled checkpoints when it can bind every unowned entry to the executing module. A history
+listener's target must be the exact entry still in the browser's navigation entry list,
+not an object with the same key. The observer records the identity of an active 65 ms
+one-shot clock, not intervals or other timers. If this exact clock is still active at
+the DOM read, capture allows its dwell before the resource checkpoint, once and only
+within the existing action deadline. The recorded action timing is unchanged. Both
+resources remain counted. Replay accounts for them only when both checkpoints bind
+the same HTTP 200 Script body to the same native document, and the settled checkpoint
+finds the timer gone within the action deadline. Every
+previously observed Marketplace scope must remain in that realm's census, and replaced
+roots must own nothing. It also checks the last checkpoint against pre-cleanup
+before requiring the normal native document retirement proof. Only this exact Corten
+proof can account for earlier unowned resources in a failed Home replay. A proved
+aborted Home request is reported as a diagnostic, but does not establish a complete
+attempt through context close. A fully proved late Home dispatch remains a target
+failure, not a passing comparison.
 
 ## No-JS request boundary
 

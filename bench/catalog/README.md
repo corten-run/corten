@@ -228,7 +228,28 @@ after another stop was accepted is recorded as `outputError` and does not change
 outcome. A Docker client that cannot be started fails with Node's spawn error (its `exit` has no
 code or signal) unless a stop was accepted first; then that stop decides and the spawn error is
 recorded as `spawnError`. Saving the receipt is best effort and never replaces the
-failure, which still fails the run; nothing is retried and no command deadline changes.
+failure, which still fails the run; the failed start itself is never retried.
+A failed detached start can create a container after the receipt's first inspection. Before
+reusing its name for the next source, the runner looks for the exact app name and run label
+within a 10-second reconciliation window. It requests full IDs and removes a container
+only after inspecting that ID and confirming the exact ID, name and run label. Each cleanup
+command starts only within the window, with the remaining time as its deadline and the
+ordinary bounded stop grace. An empty search is not proof the daemon will never finish.
+If removal cannot be confirmed, the runner keeps the cleanup failure and does not reuse
+that name. If any starts remain unresolved, teardown lists containers once by run label
+before removing the network, without repeating the name filter. It considers only
+the unresolved names and shares one fresh 10-second budget across the inventory and
+all inspections and removals. It applies the same ID, name and run-label checks and keeps
+the first failure even if removal now succeeds. The final labelled inventory still runs
+separately, uses full container IDs after a failed start, and reports a failed query or surviving resources. The startup
+receipt still describes the original command and first inspection, not this later cleanup.
+The new lookup, inspection, removal and final container inventory failures record only the
+stage, a fixed reason or bounded exit status, and that cleanup is unconfirmed. They do not
+copy Docker output into the summary.
+An interrupt stops the runner from scheduling the next parity or preflight app. A detached
+start already dispatched still gets its failure receipt and owned cleanup if interrupted;
+an app not started gets neither a failure receipt nor a reconciliation window.
+Successful starts and the timed Docker commands keep their command lines and deadlines.
 Receipts cover the detached parity and preflight starts and these log collections, not the
 measured cold-start create and start. Commands in a timed phase, such as k6's `docker start
 -a`, take no receipt and do no receipt work: no lifetime record or clock, no receipt byte
@@ -294,6 +315,8 @@ against the pins of the checkout that loads `verify.mjs`, and the k6 reference i
 k6 was recorded, so evidence measured before a pin moved fails from a newer checkout. `verify.mjs`
 reports that refusal as it is: the pin it expected and the measured commit to verify from, never
 the saved reference. Every other failure stays "native evidence invalid or contradictory".
+The underlying command checks still compare the full saved entrypoint, executable path and
+arguments exactly. Their diagnostic names the differing observation, not either saved value.
 Complete and timed evidence does not compare the upstream and checker references with the
 checkout's pins; replay it from a checkout of its measured commit all the same.
 This is not host-isolation or independent source-audit approval. Those remain
@@ -323,6 +346,29 @@ npm run check:catalog
 node --test bench/catalog/check.test.mjs
 node bench/catalog/run.mjs c1 --build --check-only
 ```
+
+To check only Proa, run `node bench/catalog/run.mjs c2 --apps proa --build --check-only`.
+It uses the same fixture and API checks, including all JSON records and Chromium profiles.
+Proa source-only changes select this job rather than unrelated Catalog adapters or JSON-only jobs.
+Shared changes still select the full hosted matrix. The standalone twenty-app default and the
+official `--group catalog-page` membership are unchanged.
+
+For a standalone parity run, add `--runtime-versions` to `--check-only` to record app runtime
+observations in each app's `runtimeObservation` in `summary.json`. After fixture parity succeeds,
+the runner launches one version command in a new container, without networking, checkout mounts
+or image pulls. It disables image health checks and blanks Docker's standard proxy variables
+instead of inheriting the client's proxy configuration.
+It checks the acknowledged container ID, run label and image ID before recording the result.
+This checks what shipped in the image, not which executable the parity process loaded. Without
+`--build`, the observation describes the reused image, not the current recipe. A missing probe,
+failed parity, probe failure, or unknown output records a reason rather than substituting the host
+or a declared version. Output over 4 KiB is refused before parsing; no raw probe output is
+saved. Laravel reports PHP and FrankenPHP from the FrankenPHP binary, not PHP CLI. The .NET values
+are installed shared runtimes, not evidence of which version the host resolved. Phoenix reports
+Elixir, OTP major and ERTS from the release and, when the file is present, the OTP patch used to
+build the release as `otpBuild`. Older Phoenix images without that file report no OTP patch.
+See [build-toolchain evidence](../workloads/deployments.md#build-toolchain-evidence-in-native-images).
+The flag is not available on grouped or timed runs; these observations do not qualify a result.
 
 Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
 host for CI parity and diagnostics, not the host measured by a catalog round. Its job times
@@ -669,7 +715,11 @@ to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, 
 files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
 `bench/marketplace/corten` and `bench/live/apps/corten`, this guide and the listed fleet-controller files
 select Corten and both JSON jobs. This includes `bench/workloads/fleet.mjs` and its unit
-test. The Fullstack guide, paired counter (`count-pairs.mjs`, `count-perf.mjs`), and its
+test. The workload CI test (`ci.test.mjs`) and the bootstrap tests (`cloud-bootstrap.test.mjs` and
+`cloud-bootstrap-execution.test.mjs`) also select Corten and both JSON jobs. All three still run in
+`npm run check:workloads`; the Linux SSH ingress check still runs in Benchmark Evidence.
+The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
+paired counter (`count-pairs.mjs`, `count-perf.mjs`), and its
 `count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
 run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
@@ -677,6 +727,23 @@ selects them all. Editing the scope selector selects every app; editing only its
 them in `npm run check` without selecting an app. A manual run or a push without a usable base and diff also selects them all;
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
+
+Editing only the Catalog Docker cleanup test, `bench/catalog/cleanup.test.mjs`, keeps
+the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence without
+rebuilding other adapters. The harness runs that test against real Docker on Linux.
+Shared Catalog source and other Catalog test files still select every adapter.
+
+The Fullstack Browser guide and `native-responses.test.mjs` keep the Catalog harness,
+Corten parity and both JSON jobs. `native-browser-dom.mjs` additionally selects Next.js
+parity, which imports it. Benchmark Evidence and the kernel checks still run for all
+three paths. Other Fullstack Browser files use the shared-input rule.
+
+The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
+Laravel `composer.lock` under `bench/live/apps` belong to separate Live builds.
+They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
+The corresponding locks under `bench/fullstack/apps` still select their adapters.
+Benchmark Evidence and the kernel checks still see these files. Other files under
+`bench/live` use the shared-input rule except the Corten lock listed above.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute
@@ -690,7 +757,8 @@ that Linux cleanup regression locally, run `CATALOG_DOCKER_TESTS=1 node --test
 bench/catalog/cleanup.test.mjs` in a shell that supports this environment-variable syntax (or
 set the variable separately in PowerShell). The same variable runs the failure receipt's probes
 against a real container in `bench/catalog/output.test.mjs`. The ordinary harness tests do not
-require Docker.
+require Docker. If the cleanup regression fails before teardown and teardown also fails, the
+test reports the first failure as the cause and reports the cleanup failure separately.
 
 The opt-in native Gin permission regression builds the real Dockerfile from a Linux
 0700-directory/0600-file context and generates fixtures under umask 0077. It retains the
@@ -715,6 +783,10 @@ and empty `comparisonEligibleApps` for a negative, with `baseline: false`. The n
 still exits one. Missing artifacts, browser assertions, network/harness errors, incomplete
 cleanup or absent source/host proof cannot be promoted through this path. Other failure
 classes remain incomplete until their native observations support equally strict replay.
+
+Before it starts another navigation or accepts a profile, the checker gives scripts and
+stylesheets already in flight up to ten seconds to finish. A stalled asset still fails,
+as does a genuine request failure. This is not a wait for all network activity.
 
 On failure the browser check reports the JavaScript mode and up to 16 Chromium script or
 stylesheet observations already received, even if a style or markup assertion failed first.

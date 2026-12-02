@@ -1910,6 +1910,12 @@ If an SSH or SFTP watcher raises an exception, its archived
 `control/helper.py`. Match the ID to the sealed ledger to find the failed check.
 This is diagnostic evidence, never a terminal watcher receipt. A missing receipt
 still prevents admission, even when the associated command exited successfully.
+If drained sessions record different SSH listener identities, the monitored
+admission scan accounts for its own live listener across those receipts. Only
+the listener bound to both the current monitor registration and a drained
+receipt by PID, kernel start time, cgroup and executable identity is exempt.
+Every other listener named by those receipts must be gone before the scan uses
+this exception. The root user and login-session checks are unchanged.
 During timing, the pinned watchdog signals the campaign directly on failure;
 the campaign aborts before optional logging. Look for `control fault:` in the
 archived `run.log`. A watchdog's `helperLine` points into the archived
@@ -2093,6 +2099,44 @@ without rereading archive or extraction payloads. Keep the original files in
 place; replaced or moved evidence may not match that fingerprint. The saved
 ID must also still be absent from the same-account census. No timings or result
 are accepted by this route.
+
+### Retire The Sealed Fullstack Browser Exit 1
+
+For [#2619 Retire the sealed failed r175 Fullstack Browser host without qualifying it](https://github.com/corten-run/corten/issues/2619),
+the same [sealed exit-one procedure](#retire-the-sealed-client-heavy-exit-1)
+also admits the monitored, dedicated, staged single-group Fullstack Browser r175
+measured at `c610af4f6090bad7ba3b38aa206f15ff0ef9bd57`. Use the original
+group state directory and a clean, independently reviewed, merged descendant.
+Preview without executing:
+
+```sh
+node bench/workloads/droplet.mjs r175 --state-dir "$state_dir" \
+  --retire-failed-native --print-approval
+```
+
+Require policy
+`r175-fullstack-browser-sealed-exit-one-retirement-only` and operation
+`observe-terminal-and-retire`. Review the original launch, state, archive and
+monitor bindings before using its exact approval hash. The sealed
+`00-fullstack-browser-timing` journal must show an observed command exit 1 as
+well as a wrapper exit 1. The proof accounts for the exact `w175` work root;
+any other work roots, missing evidence or current activity refuse.
+For r175 only, the reader streams the larger host sample journal within the
+existing lifetime budget for samples and process records. The r78 file bound
+and the identity and empty-boundary checks are unchanged.
+
+The cloud contract and remote generator must still match the measured source
+byte for byte. Only this r175 exit-one action accepts the exact registry delta
+that revises the save-to-reload note, adds the standalone Watchlist entry to
+`retainedFamilies`, and adds the separate `standaloneDiagnostics` list. All
+other committed registry text must match. The reader verifies the original
+archived plan and receipts, not a new plan with the current retained families.
+
+The same two fresh observations, fenced DELETE and exact-ID absence rules apply.
+Until absence is recorded, continuation refuses; after that it may use the
+retirement receipt, not r175 as a qualified result. A pinned slot restored after
+admission also refuses a successor at dispatch, before its create request is
+sent. No repack, native validation or publication is authorized.
 
 ### Earlier Failed Native Migrations
 
@@ -2504,10 +2548,12 @@ for `CHECKOUT`. The preview checks that it can capture the measured replay
 sources. A closed terminal seal and a successful saved exit marker are
 required. The approval names `collect-saved-sealed-archive-with-measured-replay`
 and binds the measured commit, reservation, host, archive, extraction and
-terminal seal. Each replay may take up to 45 minutes; the measured source
-snapshot and all archive and native checks are unchanged. The ordinary
-ownership, remote idle and archive checks still precede any DELETE. A timeout,
-interruption or unverified replay does not authorize a DELETE. Once custody is
+terminal seal. Each replay under this approval may take up to 90 minutes,
+including the final replay after confirmed deletion and a retry of a saved
+DELETE intent after confirmed absence. The measured source snapshot and all
+archive and native checks are unchanged. The ordinary ownership, remote idle
+and archive checks still precede any DELETE. A timeout, interruption or
+unverified replay does not authorize a DELETE. Once custody is
 clear, a retry after a recorded deletion intent confirms absence without
 sending another DELETE, unless it has proof that the earlier DELETE was never
 sent. The recovery checks its extraction, saved reservation,
@@ -2523,6 +2569,8 @@ lock; a proof that appears after preview requires a new approval. A missing, par
 or mismatched proof, or a host that is already absent, keeps absence-only
 recovery. Uncertain dispatch never writes the withdrawal proof.
 This mode does not pack, download or start a job. Other replay budgets are unchanged.
+The original Mixed Production r173 saved archive verified in 57 minutes 30 seconds
+in an offline replay after the earlier 45-minute collection limit expired.
 
 On the r21 catalog archive from `4225a2837`, one Windows scan of 9,131 campaign
 entries took 62 seconds. A complete replay also checks the journal, group results,
@@ -2972,8 +3020,16 @@ generated scripts with a private sshd and nftables table in Linux namespaces.
 The generated job records a fixed preparation stage, source line and original
 exit code on command failure, never the failed command or an environment dump.
 Only newly allocated controlled prelogin v5 reservations save
-`boundedBootstrapApt: true`. Their first index update uses the image's APT
-sources and trust configuration unchanged. HTTP and HTTPS use 10-second
+`boundedBootstrapApt: true`. New monitored Noble reservations also save
+`nobleSecurityMirror: true`. Before their first index update, the job switches
+only the standard `noble-security` stanza in `ubuntu.sources` to Canonical's
+HTTPS Azure archive mirror. Other suites, signing and TLS settings are unchanged.
+A bounded `apt-get --print-uris update` must resolve the mirror's exact
+`noble-security/InRelease` with no conflicting effective security target.
+A missing or nonstandard stanza or a failed URI check stops before the update
+with `apt-security-source outcome=failed`. Earlier reservations, including ones
+with only the bounded-update marker, retain their original sources and job bytes.
+HTTP and HTTPS use 10-second
 connection and data timeouts. `Acquire::Retries=0` disables APT's configured
 acquire retries, not all repeated HTTP requests. `--error-on=any` refuses partial
 fetch failures even if old indexes are present. The job invokes `apt-get` at
@@ -3188,6 +3244,17 @@ and source/image validation; this transport never resumes it from serialized JSO
 Real OS behavior of that publication step remains an integration/host check.
 
 ### Read-Only Review Export
+
+The monitored JSON and Mixed source audits send at most 256 KiB of audit frames
+between accepted renewals. When the next frame could breach that budget, the
+guardian requests a renewal and waits before sending more audit material. The
+existing 15-second lease still expires without a valid renewal. This bounds how
+much audit data can be ahead of a challenge even when the transport accepts
+writes faster than the controller reads them; it does not bypass the independent
+review or change timed work. Existing reservations keep their source-bound
+guardian, job and packer bytes; use their measured checkout for live operations.
+Existing retirement receipts can replay with the shipped previous guardian.
+That compatibility does not authorize a fresh retirement probe.
 
 The subject is produced **after launch**, not by a prelaunch source review. JSON
 waits after its check-only build and captures actual built-image identities;

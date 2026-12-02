@@ -1107,22 +1107,23 @@ impl Answers {
 
     /// Keeps `entry` in the place of the copy it stands for, unless its request's write count
     /// no longer stands.
-    fn keep(&self, make: impl FnOnce(Place) -> Entry) -> Option<Arc<Entry>> {
+    fn keep(&self, (written, make): (Written, impl FnOnce(Place, Written) -> Entry)) -> Option<Arc<Entry>> {
         let store = &*self.0;
         let mut inner = store.inner.write().unwrap_or_else(PoisonError::into_inner);
-        let slot = inner.free.last().copied().unwrap_or(inner.slots.len());
-        let entry = make(Place {
-            slot,
-            #[cfg(feature = "compress")]
-            store: Arc::downgrade(&self.0),
-        });
         // Check under the same lock as replacement: a newer fill may have been kept while
         // this one's body was read. A write after this check still invalidates this entry at lookup.
-        if !entry.written.stands(store) {
+        if !written.stands(store) {
             return None;
         }
-        inner.free.pop();
-        let entry = Arc::new(entry);
+        let slot = inner.free.pop().unwrap_or(inner.slots.len());
+        let entry = Arc::new(make(
+            Place {
+                slot,
+                #[cfg(feature = "compress")]
+                store: Arc::downgrade(&self.0),
+            },
+            written,
+        ));
         let now = Instant::now();
         let copies = inner.at.get(&entry.hash).map(Vec::as_slice).unwrap_or_default();
         // The copies this one takes the place of: the one asked the same way, and those that no
@@ -1548,7 +1549,7 @@ impl Missed {
         let body = Bytes::copy_from_slice(&body);
         let key = Key::new(self.at.as_str(), self.host.as_ref(), sent);
         let Missed { hash, data, asked: made, written, mut told, .. } = self;
-        let entry = answers.keep(|place| Entry {
+        let entry = answers.keep((written, |place, written| Entry {
             key,
             hash,
             place,
@@ -1568,7 +1569,7 @@ impl Missed {
             coded: Default::default(),
             used: AtomicBool::new(false),
             size: AtomicUsize::new(size),
-        });
+        }));
         if let Some(entry) = entry {
             told.1 = true;
             // This answer's tag and compression are the kept one's first.
@@ -2026,11 +2027,17 @@ mod tests {
 
     /// An answer for `at` whose request found the path's writes as they are now: one that may
     /// be kept, so the counts are made, as [`Missed::keep`] makes them.
-    fn entry(answers: &Answers, at: &str, host: Option<&'static str>, lifetime: u64, body: usize) -> impl FnOnce(Place) -> Entry {
+    fn entry(
+        answers: &Answers,
+        at: &str,
+        host: Option<&'static str>,
+        lifetime: u64,
+        body: usize,
+    ) -> (Written, impl FnOnce(Place, Written) -> Entry) {
         answers.counts();
         let (hash, written) = (answers.0.keys.hash_one(at), Written::of(&answers.0, at));
         let key = Key::new(at, host.map(HeaderValue::from_static).as_ref(), None);
-        move |place| Entry {
+        (written, move |place, written| Entry {
             key,
             hash,
             place,
@@ -2049,7 +2056,7 @@ mod tests {
             coded: Default::default(),
             used: AtomicBool::new(false),
             size: AtomicUsize::new(body + OVERHEAD),
-        }
+        })
     }
 
     /// A store with room is not full and has no marks. Full, it knows a URL asked for before,
@@ -2164,7 +2171,11 @@ mod tests {
         assert!(answers.find("/q?x=2", None, None, false).is_none(), "and the path it redirects to");
         assert!(answers.find("/made/1", None, None, false).is_none(), "and the one it says it made, named with this host");
         let before = answers.bytes();
-        assert!(answers.keep(read_before).is_none(), "a fill from before the write is rejected");
+        let (written, _) = read_before;
+        assert!(
+            answers.keep((written, |_, _| panic!("a superseded fill must not build an entry"))).is_none(),
+            "a fill from before the write is rejected"
+        );
         assert_eq!(answers.bytes(), before, "the rejected fill changes nothing in the store");
         assert!(answers.find("/q", None, None, false).is_none(), "what was read before the write does not stand");
         assert!(answers.find("/other", None, None, false).is_some());
@@ -2410,12 +2421,12 @@ mod tests {
         let answers = Answers::new(1 << 20).expect("a bound");
         answers.keep(entry(&answers, "/v", None, 60, 10));
         assert!(answers.find("/v", None, None, false).is_some() && answers.find("/v", None, None, true).is_none());
-        let data = entry(&answers, "/v", None, 60, 20);
-        answers.keep(move |place| Entry { data: true, ..data(place) });
+        let (written, data) = entry(&answers, "/v", None, 60, 20);
+        answers.keep((written, move |place, written| Entry { data: true, ..data(place, written) }));
         assert_eq!(answers.find("/v", None, None, true).expect("kept").0.body.len(), 20);
         assert_eq!(answers.find("/v", None, None, false).expect("still kept").0.body.len(), 10);
-        let again = entry(&answers, "/v", None, 60, 30);
-        answers.keep(move |place| Entry { data: true, ..again(place) });
+        let (written, again) = entry(&answers, "/v", None, 60, 30);
+        answers.keep((written, move |place, written| Entry { data: true, ..again(place, written) }));
         assert_eq!(answers.find("/v", None, None, true).expect("kept").0.body.len(), 30);
         assert_eq!(answers.bytes(), 10 + 30 + 2 * OVERHEAD, "the one asked the same way went");
     }
@@ -2427,8 +2438,9 @@ mod tests {
         let (fr, en) = (HeaderValue::from_static("fr"), HeaderValue::from_static("en"));
         // For every language, and past its lifetime.
         answers.keep(entry(&answers, "/p", None, 0, 10));
-        let (french, asked) = (entry(&answers, "/p", None, 60, 20), Key::new("/p", None, Some(&fr)));
-        answers.keep(move |place| Entry { key: asked, by_language: true, ..french(place) });
+        let (written, french) = entry(&answers, "/p", None, 60, 20);
+        let asked = Key::new("/p", None, Some(&fr));
+        answers.keep((written, move |place, written| Entry { key: asked, by_language: true, ..french(place, written) }));
         assert_eq!(answers.find("/p", None, Some(&fr), false).expect("the one that stands").0.body.len(), 20);
         assert!(answers.find("/p", None, Some(&en), false).is_none());
         assert_eq!(answers.bytes(), 20 + OVERHEAD, "the one past its lifetime went when the URL was kept again");
@@ -2441,8 +2453,8 @@ mod tests {
     fn urls_that_share_a_hash_are_told_apart() {
         let answers = Answers::new(1 << 20).expect("a bound");
         let keep = |at: &str, body| {
-            let make = entry(&answers, at, None, 60, body);
-            answers.keep(move |place| Entry { hash: 7, ..make(place) }).expect("kept")
+            let (written, make) = entry(&answers, at, None, 60, body);
+            answers.keep((written, move |place, written| Entry { hash: 7, ..make(place, written) })).expect("kept")
         };
         let a = keep("/a", 10);
         keep("/b", 20);
@@ -2460,8 +2472,8 @@ mod tests {
         // `/b`'s way. One more `/a` takes an `/a`'s place, not the unread `/b`'s.
         let answers = Answers::new(1 << 20).expect("a bound");
         let keep = |at: &str, host, body| {
-            let make = entry(&answers, at, host, 60, body);
-            answers.keep(move |place| Entry { hash: 7, ..make(place) }).expect("kept")
+            let (written, make) = entry(&answers, at, host, 60, body);
+            answers.keep((written, move |place, written| Entry { hash: 7, ..make(place, written) })).expect("kept")
         };
         let hosts: Vec<&'static str> = (0..=COPIES).map(|n| &*Box::leak(format!("h{n}.example").into_boxed_str())).collect();
         keep("/b", None, 20);

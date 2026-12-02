@@ -32,7 +32,7 @@ Visit [corten.run](https://corten.run) for a page that demonstrates Corten.
   so a page works before its scripts load, and without them.
 - **Plain JavaScript where it is fastest.** Behavior is a function in a script next to its
   component, called from the markup by name. No WASM, no virtual DOM, no hydration.
-  A 16.7 KB (gzip) runtime.
+  A 16.8 KB (gzip) runtime.
 - **Partial updates from the same handler.** A handler can send just the elements to replace
   when a form marked `data-patch` submits with JavaScript, and the whole page without it.
 - **Live data.** `<corten-live>` fragments and keyed feeds stream numbered patches over
@@ -390,7 +390,10 @@ that serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 
 When two values conflict, this order decides:
 
-1. Correctness and reliability. Following a standard where one fits is part of being correct:
+1. Correctness, security, privacy and reliability. We don't keep incorrect or unsafe behavior
+   to meet a performance target. We measure what the fix costs and track any remaining regression
+   under the [performance tradeoff policy](CONTRIBUTING.md#accepting-a-correctness-cost).
+   Following a standard where one fits is part of being correct:
    a header or format of Corten's own in its place needs a recorded reason
    ([design rule 10](docs/design.md#rule-standard-formats)), and typing wraps a standard rather than replacing it.
 2. Performance at the user's end.

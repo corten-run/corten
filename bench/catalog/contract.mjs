@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spread } from "../fullstack/passes.mjs";
+import { catalogPeers } from "../fullstack/inventory.mjs";
 import { groupDescriptor, originalCatalogApps } from "./group.mjs";
 
 export const workload = "catalog-v1";
@@ -8,8 +9,13 @@ export const targets = ["page", "json"];
 export const phases = ["fixed", "sat64", "sat256"];
 export const leanProfile = "catalog-lean";
 export const leanApps = Object.freeze(groupDescriptor("catalog-page").apps);
-export const recordedLeanApps = (summary) => summary.group ? groupDescriptor("catalog-page", { savedHash: summary.group.contractSha256 }).apps
-  : originalCatalogApps;
+export function recordedLeanApps(summary) {
+  if (summary.group) return groupDescriptor("catalog-page", { savedHash: summary.group.contractSha256 }).apps;
+  const selected = summary.options?.apps;
+  const peers = summary.options?.checkOnly === true && Array.isArray(selected)
+    ? leanApps.filter((app) => Object.hasOwn(catalogPeers, app) && selected.includes(app)) : [];
+  return peers.length ? [...originalCatalogApps, ...peers] : originalCatalogApps;
+}
 // The longest run.mjs gives one app's image build.
 export const imageBuildTimeoutMs = 60 * 60 * 1000;
 // The wider placement is for k6 only. Probes/checkers run on the original client cores.
@@ -192,7 +198,7 @@ export function verifyDocumentHeaderChecks(rows, catalog, source) {
   assert.ok(Array.isArray(rows) && rows.length === paths.length, "incomplete catalog document header observations");
   for (const [i, path] of paths.entries()) verifyDocumentHeaders(rows[i], path);
 }
-export function parseArgs(args, available) {
+export function parseArgs(args, available, peers = {}) {
   const [round, ...rest] = args;
   if (!/^c[1-9]\d*$/.test(round ?? "")) throw new Error("round must be cN (for example c1), never rN or mN");
   const options = { round, apps: Object.keys(available), build: false, checkOnly: false, passes: 3, duration: 60, warmup: 30, rate: 150, startupTimeout: 120 };
@@ -204,10 +210,11 @@ export function parseArgs(args, available) {
     seen.add(flag);
     if (flag === "--build") options.build = true;
     else if (flag === "--check-only") options.checkOnly = true;
+    else if (flag === "--runtime-versions") options.runtimeVersions = true;
     else if (flag === "--group") options.group = groupDescriptor(rest[++i]).group;
     else if (flag === "--apps") {
       const names = rest[++i]?.split(",");
-      if (!names?.length || new Set(names).size !== names.length || names.some((n) => !Object.hasOwn(available, n))) throw new Error("--apps must name distinct page apps");
+      if (!names?.length || new Set(names).size !== names.length) throw new Error("--apps must name distinct page apps");
       options.apps = names;
     } else if (numeric[flag]) {
       const [key, min, max] = numeric[flag];
@@ -217,10 +224,17 @@ export function parseArgs(args, available) {
       options[key] = n;
     } else throw new Error(`unknown option ${flag}`);
   }
+  if (options.runtimeVersions && (!options.checkOnly || options.group !== undefined)) {
+    throw new Error("--runtime-versions requires standalone --check-only");
+  }
   if (options.group !== undefined) {
     assert.ok(!seen.has("--apps"), "--group cannot be combined with --apps");
     options.apps = groupDescriptor(options.group).apps;
-    assert.ok(options.apps.every((app) => Object.hasOwn(available, app)), "catalog group requires every registry app in the native page inventory");
+    assert.ok(options.apps.every((app) => Object.hasOwn(available, app) || Object.hasOwn(peers, app)),
+      "catalog group requires every registry app in the native page inventory");
+  } else if (seen.has("--apps") && !options.apps.every((app) => Object.hasOwn(available, app)
+    || (options.checkOnly && Object.hasOwn(peers, app)))) {
+    throw new Error("--apps must name distinct page apps");
   }
   if (options.passes % 2 !== 1) throw new Error("--passes must be 1, 3 or 5");
   return options;

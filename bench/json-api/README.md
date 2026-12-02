@@ -415,6 +415,23 @@ exact fixed-offer and zero-error checks. Current isolated campaigns require v2 e
 a self-declared v1 schema cannot bypass the producer-to-measured-commit join.
 The current producer binds the load sampler and its replay source to the measured
 commit. That commit cannot fall back to the legacy Docker-stats load policy.
+For HTTP-upstream profiles, the current producer also sets the same two client
+socket overrides already used by k6: `net.ipv4.ip_local_port_range=1024 65535`
+and `net.ipv4.tcp_tw_reuse=1`. It sets them only in each app container's Docker
+network namespace, for every adapter and payload, including functional and cold runs.
+Fixture app containers get no overrides. Strict replay binds the
+`appUpstreamSockets` policy to the measured runner and app contract digests.
+The verifier requires the exact Docker-inspected sysctl map in the functional,
+cold and timed app receipts. The predecessor can still replay without new
+fields, but only on its exact runner and app contract pair. Older producers can
+replay on their measured checkout. The host settings, request schedules and
+HTTP client behavior do not change.
+
+The range offers at most 64,512 candidate local ports for one local address and
+upstream address/port, before reservations and other sockets. TIME_WAIT reuse is
+conditional on Linux's safety checks. This adds room for successive connections;
+it does not guarantee that the app cannot exhaust its ports.
+
 The standalone `--require-complete` report and `inspectJson(summary, { load, commit })`
 read the measured Git commit in the repository they run from; an unavailable commit
 refuses strict reporting. Report-only inspection without a commit does not consult Git.
@@ -475,6 +492,23 @@ duplicate-free subset of hash-bound `sourceFiles` inspected for the actual trans
 including retry behavior. The bundle may use `json-api-native-audits/v2`. No positive
 audit is generated here. V1 audits still admit successful phases but cannot establish
 failed-API bounds. Audit truth/independence remains the operator's source-review boundary.
+
+ASP.NET and ASP.NET AOT's native JSON routes use HTTP/1.1 GETs with explicit empty
+content, no Expect handshake and no redirect follow. This keeps connection pooling
+but prevents the pinned .NET runtime's automatic replay when the upstream received
+the GET and closed before sending response headers. The native controls count
+received requests on both a redirect and such a disconnect. HTML routes and saved
+results keep their original behavior and inputs.
+
+FastAPI's Catalog and Marketplace record clients pin HTTP Core, retain HTTPX's
+proxy selection and disable redirects. FastAPI checks that a refused connection
+is attempted once, with or without a configured proxy. The FastAPI and Drogon
+fault controls also check that the upstream observes one GET when it closes
+before sending headers; a second attempt would get a response.
+Before independently approving Drogon v2 receipts, run
+`node bench/fullstack/apps/drogon/tests/json-http.mjs IMAGE` on the candidate
+production build and check both API payloads. Catalog parity does not run
+that control. It supplements, not replaces, the source and image audit.
 
 For v2 the runner preloads a JSON-only observer in the two upstream Node processes.
 The original control body reports request starts and configured status. On the same

@@ -38,6 +38,20 @@ order: `device-or-inode`, `link` (legacy path only), or `metadata` (size/mtime/c
 The label itself neither proves an exec nor admits a retry. Legacy receipts need
 not have it.
 
+An exact native JSON API timing interval that reports an inline `device-or-inode`
+mismatch also records `jsonExecutableRecheck` in its private first/last failure
+record. It distinguishes `name-changed`, `same-bytes`, `no-anchor`,
+`retry-unavailable` (for example, another mismatch on the only retry) and
+`retry-deadline` (a matched successor ran out of time). It records a matched `process` or
+`parent` anchor (otherwise null), the two already observed executable byte
+digests, the number of started census attempts and rounded monotonic census
+milliseconds. To match a process record from the same command, `processKey`
+is SHA-256 of the UTF-8 JSON array `[pid, startTicks, cgroup]` (numeric PID,
+string start ticks, exact cgroup record including its newline). None of the
+raw tuple, executable path, process name or arguments are recorded in this
+diagnostic. An unmatched key may have no admitted adjacent sample. The
+diagnostic is not an exec trace or proof of a successor, and replay ignores it.
+
 If a catalog interval fails while reading the command's process census, its
 failure entry includes `catalogCensus`. `entryGapMs` is the signed wall-clock
 time from the last admitted sample timestamp to entry into the interval callback.
@@ -258,7 +272,15 @@ already admitted sample and pretending earlier evidence alone is complete.
 These are sampled observations, not an event trace of every short-lived process.
 Cumulative cgroup accounting is reread even when exited members are absent from
 the accepted census. Nothing reconstructs an unobserved executable or repairs old
-evidence. The r21 process-read ENOENT records identify failed operations, not every
+evidence. If otherwise valid `memory.current` and `memory.peak` counts disagree
+because peak is below current, a new census reads only `memory.peak` once more.
+The directory must retain its device and inode across that read, which must fit
+the existing census deadline. Only a valid peak at least as large as the original
+current is retained. An unreadable or still inconsistent reread refuses the
+census. Consistent pairs take no extra reads. The saved-evidence checks are
+unchanged; this does not repair an earlier sample.
+
+The r21 process-read ENOENT records identify failed operations, not every
 native runner failure or the cause of an exception-free accounting gap.
 
 ## Catalog Build Startup

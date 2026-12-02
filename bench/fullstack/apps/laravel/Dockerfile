@@ -1,8 +1,9 @@
 # Laravel Octane on FrankenPHP: the app boots once per worker and stays in memory.
 # The toolchain alone (tools) is what bench/fullstack/build.mjs builds the app with.
-FROM dunglas/frankenphp:1-php8.5-trixie@sha256:667c5fffd348d9c3c260803d75956f1d9aace7e4b7331d8893de6f101d7e0e57 AS tools
+FROM dunglas/frankenphp:1.14.0-php8.6-trixie@sha256:36b5ff13ee2be31da01b095c2bdcd348040aed1b638148f4ca1ca97ff1ab927b AS tools
+# This FrankenPHP base omits mbstring; the Laravel lock requires it.
 # uv: Reverb's event loop on libuv, which is not limited to 1,024 sockets as stream_select is.
-RUN install-php-extensions pcntl intl zip opcache uv >/dev/null \
+RUN install-php-extensions mbstring pcntl intl zip opcache uv >/dev/null \
   && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 

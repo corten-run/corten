@@ -1,6 +1,6 @@
 // Included in measured guardian bytes, never a remote-selected import.
 import { streamLimits } from "./control-stream.mjs";
-export default String.raw`
+export default function streamSource(paceAudit, monitoredListener) { return String.raw`
 def stream_replace(path, value):
     stage = path.parent / ('.stage-' + secrets.token_hex(16))
     write(stage, encoded(value))
@@ -153,15 +153,16 @@ def stream_watchdog_loop(root, registration):
             return 0
 
 
-def stream_apparatus(root):
+def stream_apparatus(root${monitoredListener ? ', with_registration=False' : ''}):
     path = root / 'stream-registration.json'
     if not path.exists():
-        return set()
+        return ${monitoredListener ? '(set(), None) if with_registration else set()' : 'set()'}
     registration = load(root, path.name)
     stream_sample(registration)
     assert not (root / 'stream-invalid.json').exists(), 'control lease permanently invalidated'
     assert time.monotonic_ns() < int(stream_load(root, 'stream-lease.json')['expiresMonoNs']), 'control lease expired'
-    return {p['pid'] for p in registration['members']}
+${monitoredListener ? `    members = {p['pid'] for p in registration['members']}
+    return (members, registration) if with_registration else members` : "    return {p['pid'] for p in registration['members']}"}
 
 
 def stream_material(root, state):
@@ -296,7 +297,7 @@ def stream_monitor(root, expected):
     lease_until, challenge, challenge_at, renewal = at + 15000000000, None, 0, 0
     sequence, incoming, outgoing, journal_bytes, sampled, sample_sequence = 0, b'', b'', 0, 0, 0
     material, state_hash, delivery, terminal, sealed = iter(()), None, None, False, False
-    observations = os.open(root / 'stream-observations.jsonl', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+${paceAudit ? "    audit_bytes, audit_window = 0, 256 * 1024 - 65536  # Leave room for one maximum-sized frame.\n" : ""}    observations = os.open(root / 'stream-observations.jsonl', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     os.set_blocking(0, False)
     os.set_blocking(1, False)
     def emit(kind, payload):
@@ -305,7 +306,7 @@ def stream_monitor(root, expected):
         frame = encoded({'schema': 'benchmark-control-frame/v1', 'id': expected['id'], 'sequence': sequence, 'kind': kind, 'payload': payload})
         assert sequence <= 1000000 and len(frame) <= 65536 and len(outgoing) + len(frame) <= 131072
         outgoing += frame
-    try:
+${paceAudit ? "        return len(frame)\n" : ""}    try:
         emit('registered', registration)
         while True:
             now = time.monotonic_ns()
@@ -321,7 +322,7 @@ def stream_monitor(root, expected):
                     journal_bytes += len(entry)
                     assert journal_bytes <= 64 * 1024 * 1024 and os.write(observations, entry) == len(entry)
                     os.fsync(observations)
-            if not terminal and challenge is None and now - challenge_at >= 1000000000 and len(outgoing) < 65536:
+            if not terminal and challenge is None and ${paceAudit ? "(audit_bytes >= audit_window or now - challenge_at >= 1000000000)" : "now - challenge_at >= 1000000000"} and len(outgoing) < 65536:
                 challenge, challenge_at = {'sequence': renewal + 1, 'nonce': secrets.token_hex(16)}, now
                 emit('challenge', challenge)
             stream_replace(root / 'stream-lease.json', {'id': expected['id'], 'host': registration['host'],
@@ -356,14 +357,24 @@ def stream_monitor(root, expected):
                         material = iter(())
                         emit(state['kind'], state['payload'])
                         terminal = state['kind'] == 'terminal'
-                try:
+${paceAudit ? `                # A write can drain our buffer while the transport still queues it. Stop
+                # adding audit data until the controller reads and answers the challenge.
+                if challenge is None and audit_bytes < audit_window:
+                    try:
+                        # Internal checkpoints return to custody/lease sampling, never the wire.
+                        frame = next(material)
+                        if frame is not None:
+                            audit_bytes += emit(*frame)
+                    except StopIteration:
+                        pass
+` : `                try:
                     # Internal checkpoints return to custody/lease sampling, never the wire.
                     frame = next(material)
                     if frame is not None:
                         emit(*frame)
                 except StopIteration:
                     pass
-            readable, writable, _ = select.select([0], [1] if outgoing else [], [], 0.05)
+`}            readable, writable, _ = select.select([0], [1] if outgoing else [], [], 0.05)
             if writable:
                 outgoing = outgoing[os.write(1, outgoing):]
             if not readable:
@@ -384,7 +395,7 @@ def stream_monitor(root, expected):
                     assert challenge is not None and payload == challenge and time.monotonic_ns() < lease_until
                     renewal += 1
                     challenge, lease_until = None, time.monotonic_ns() + 15000000000
-                elif kind == 'close':
+${paceAudit ? "                    audit_bytes = 0\n" : ""}                elif kind == 'close':
                     assert terminal and payload == {}
                     return 0
                 elif kind == 'delivery-begin':
@@ -421,4 +432,4 @@ def stream_monitor(root, expected):
         raise
     finally:
         os.close(observations)
-`;
+`; }

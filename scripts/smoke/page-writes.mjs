@@ -1,4 +1,43 @@
-import { base, skip, check, steps, within, driverStep, withPage, reportChecksAfter } from "./helpers.mjs";
+import { randomUUID } from "node:crypto";
+import { base, skip, check, steps, within, driverStep, withCleanup, withPage, reportChecksAfter } from "./helpers.mjs";
+
+const writeModuleName = () => `smoke_write_${randomUUID().replaceAll("-", "")}`;
+const needsWriteModule = (body, name) => body.replace("</main>", `<span hidden data-on="connect:${name}.ready()"></span></main>`);
+
+/**
+ * Hold the module named only by the selected POST's answer. The destination still loads the
+ * ordinary quoted module; neither it nor an early request for it can stand in for this import.
+ * @param {import("@playwright/test").Page} page @param {string} name
+ * @param {(waitForModule: (press: () => Promise<void>) => Promise<void>) => Promise<void>} run
+ */
+export async function withHeldWriteModule(page, name, run) {
+  const file = await driverStep("write module: find the script URL", page.evaluate((name) =>
+    new URL(`${document.querySelector('meta[name="corten-scripts"]')?.getAttribute("content") ?? "/assets/scripts/"}${name}.js`, location.href).href,
+  name));
+  const held = Promise.withResolvers();
+  const requested = Promise.withResolvers();
+  /** @param {URL} url */
+  const match = (url) => url.href === file;
+  /** @param {import("@playwright/test").Route} route */
+  const handle = async (route) => {
+    const request = route.request();
+    if (request.method() !== "GET" || request.resourceType() !== "script") return route.fallback();
+    requested.resolve(undefined);
+    await held.promise;
+    await route.fulfill({ contentType: "text/javascript", body: "export function ready() {}" }).catch(() => {});
+  };
+  await withCleanup(async () => {
+    await driverStep("write module: install the hold", page.route(match, handle));
+    await run(async (press) => {
+      const waiting = steps(5000, "the pressed write did not request its answer's module within 5 s");
+      await waiting.step(press);
+      await waiting.step(() => requested.promise);
+    });
+  }, async () => {
+    held.resolve(undefined);
+    await driverStep("write module: remove the hold", page.unroute(match, handle));
+  });
+}
 
 export async function pageWrites(page, browser) {
   // After a write, the page it sends the browser to is fetched whole; when that page's handler
@@ -154,39 +193,26 @@ export async function pageWrites(page, browser) {
   const leftName = "a navigation that leaves a write's own page on its way reads the next page whole, with what the write changed";
   if (!(await page.evaluate(() => "navigation" in window))) skip(leftName, "without the Navigation API a link is a full load");
   else {
-    await withPage(browser, leftName, async (own) => {
-      const seen = await writtenPage(own, brand);
-      /** @type {() => void} */
-      let release = () => {};
-      const held = new Promise((resolve) => (release = () => resolve(undefined)));
-      /** @type {() => void} */
-      let asked = () => {};
-      const waiting = new Promise((resolve) => (asked = () => resolve(true)));
-      // Held only while the write's page waits for it: the page the user goes to may need it too.
-      await driverStep("leave a write's page: install route **/scripts/quoted.js", own.route("**/scripts/quoted.js", async (route) => {
-        asked();
-        await held;
-        await route.fallback().catch(() => {});
-      }));
-      await own.click("main form button");
-      const stalled = await Promise.race([waiting, new Promise((resolve) => setTimeout(() => resolve(false), 5000))]);
-      await own.click('main a[href="/smoke/quoted"]');
-      release();
-      const arrived = await own
-        .waitForFunction(() => location.pathname === "/smoke/quoted" && !document.querySelector("main form") && !document.querySelector("[aria-busy]"), null, {
-          timeout: 5000,
-        })
-        .then(
-          () => true,
-          () => false,
+    await reportChecksAfter((record) => withPage(browser, leftName, async (own) => {
+      const name = writeModuleName();
+      const seen = await writtenPage(own, (body, writes, headers) =>
+        headers && writes === 1 ? needsWriteModule(brand(body), name) : brand(body));
+      await withHeldWriteModule(own, name, async (waitForModule) => {
+        await waitForModule(() => own.click("main form button", { timeout: 5000 }));
+        const undrawn = (await shownOf(own)).brand === "Watchlist";
+        await own.click('main a[href="/smoke/quoted"]', { timeout: 5000 });
+        const arrived = await own
+          .waitForFunction(() => location.pathname === "/smoke/quoted" && !document.querySelector("main form") && !document.querySelector("[aria-busy]"), null, {
+            timeout: 5000,
+          }).then(() => true, () => false);
+        const shown = await shownOf(own);
+        record(
+          leftName,
+          undrawn && seen.answers === 1 && arrived && shown.brand === "Watchlist, written" && shown.same && seen.asked.includes("GET /smoke/quoted page"),
+          JSON.stringify({ undrawn, answers: seen.answers, arrived, asked: seen.asked, shown }),
         );
-      const shown = await shownOf(own);
-      check(
-        leftName,
-        stalled && arrived && shown.brand === "Watchlist, written" && shown.same && seen.asked.includes("GET /smoke/quoted page"),
-        JSON.stringify({ stalled, arrived, asked: seen.asked, shown }),
-      );
-    });
+      });
+    }, 5000));
   }
   // Two writes from two forms, both done on the server, whose own pages are on their way. The
   // second's page comes first and waits for a module; then the first's comes and draws (made before
@@ -196,59 +222,47 @@ export async function pageWrites(page, browser) {
   const bothName = "a write's own page drawn first leaves another write's change to the layout for the next page to draw";
   if (!(await page.evaluate(() => "navigation" in window))) skip(bothName, "without the Navigation API a link is a full load");
   else {
-    // The first write's page draws no component, so it needs no module; the second's does.
-    const counted = (/** @type {string} */ body, /** @type {number} */ writes) => {
-      const counts = body.replace(">Watchlist</span>", `>Count ${writes}</span>`);
-      return writes === 1 ? counts.replaceAll("data-on='connect:quoted", "data-held='connect:quoted") : counts;
-    };
-    await withPage(browser, "two writes while the first draws", async (own) => {
-      const seen = await writtenPage(own, counted);
-      /** @type {() => void} */
-      let release = () => {};
-      const held = new Promise((resolve) => (release = () => resolve(undefined)));
-      /** @type {() => void} */
-      let answerFirst = () => {};
-      const first = new Promise((resolve) => (answerFirst = () => resolve(undefined)));
-      seen.hold = (writes) => (writes === 1 ? first : undefined);
-      /** @type {() => void} */
-      let asked = () => {};
-      const waiting = new Promise((resolve) => (asked = () => resolve(true)));
-      await driverStep("leave the delayed write: install route **/scripts/quoted.js", own.route("**/scripts/quoted.js", async (route) => {
-        asked();
-        await held;
-        await route.fallback().catch(() => {});
-      }));
+    await reportChecksAfter((record) => withPage(browser, "two writes while the first draws", async (own) => {
+      const name = writeModuleName();
+      const seen = await writtenPage(own, (body, writes, headers) => {
+        const counted = body.replace(">Watchlist</span>", `>Count ${writes}</span>`);
+        // The first write's page must draw independently of the second's held module.
+        if (headers && writes === 1) return counted.replaceAll("data-on='connect:quoted", "data-held='connect:quoted");
+        return headers && writes === 2 ? needsWriteModule(counted, name) : counted;
+      });
+      const first = Promise.withResolvers();
+      const firstReady = Promise.withResolvers();
+      seen.hold = (writes) => writes === 1 ? (firstReady.resolve(undefined), first.promise) : undefined;
       await own.evaluate(() =>
         document.body.insertAdjacentHTML("beforeend", __html('<form id="second-write" method="post" action="/smoke/written" data-patch><button id="second-go">Write</button></form>')),
       );
-      await own.click("main form button");
-      await own.click("#second-go");
-      // The second write's page has come and waits for the module; then the first's comes and draws.
-      const stalled = await Promise.race([waiting, new Promise((resolve) => setTimeout(() => resolve(false), 5000))]);
-      answerFirst();
-      const drewFirst = await own
-        .waitForFunction(() => document.querySelector("header span")?.textContent === "Count 1" && !!document.querySelector("main p"), null, { timeout: 5000 })
-        .then(
-          () => true,
-          () => false,
-        );
-      await own.click('main a[href="/smoke/quoted"]');
-      release();
-      const arrived = await own
-        .waitForFunction(() => location.pathname === "/smoke/quoted" && !document.querySelector("main form") && !document.querySelector("main[aria-busy]"), null, {
-          timeout: 5000,
-        })
-        .then(
-          () => true,
-          () => false,
-        );
-      const shown = await shownOf(own);
-      check(
-        bothName,
-        stalled && drewFirst && seen.answers === 2 && arrived && shown.brand === "Count 2" && seen.asked.includes("GET /smoke/quoted page"),
-        JSON.stringify({ stalled, drewFirst, answers: seen.answers, arrived, asked: seen.asked, shown }),
-      );
-    });
+      try {
+        await withHeldWriteModule(own, name, async (waitForModule) => {
+          const waiting = steps(5000, "the first pressed write did not reach its held answer within 5 s");
+          await waiting.step(() => own.click("main form button", { timeout: 5000 }));
+          await waiting.step(() => firstReady.promise);
+          await waitForModule(() => own.click("#second-go", { timeout: 5000 }));
+          const undrawn = (await shownOf(own)).brand === "Watchlist";
+          first.resolve(undefined);
+          const drewFirst = await own
+            .waitForFunction(() => document.querySelector("header span")?.textContent === "Count 1" && !!document.querySelector("main p"), null, { timeout: 5000 })
+            .then(() => true, () => false);
+          await own.click('main a[href="/smoke/quoted"]', { timeout: 5000 });
+          const arrived = await own
+            .waitForFunction(() => location.pathname === "/smoke/quoted" && !document.querySelector("main form") && !document.querySelector("main[aria-busy]"), null, {
+              timeout: 5000,
+            }).then(() => true, () => false);
+          const shown = await shownOf(own);
+          record(
+            bothName,
+            undrawn && drewFirst && seen.answers === 2 && arrived && shown.brand === "Count 2" && shown.same && seen.asked.includes("GET /smoke/quoted page"),
+            JSON.stringify({ undrawn, drewFirst, answers: seen.answers, arrived, asked: seen.asked, shown }),
+          );
+        });
+      } finally {
+        first.resolve(undefined);
+      }
+    }, 5000));
   }
   // The other order: two writes from two forms. The first is done on the server but its answer
   // is held; the second's page, made after both writes (count 2), draws. Then the first's comes
@@ -858,43 +872,29 @@ export async function pageWrites(page, browser) {
   const patchName = "a navigation that leaves a write's patch before it is drawn reads the next page whole";
   if (!(await page.evaluate(() => "navigation" in window))) skip(patchName, "without the Navigation API a link is a full load");
   else {
-    const patched = (/** @type {string} */ body, /** @type {number} */ _writes, /** @type {Record<string, string> | undefined} */ headers) => {
-      if (!headers) return brand(body);
-      delete headers["corten-shell"];
-      headers["corten-patch"] = "";
-      return '<nav id="sector-nav" data-on="connect:quoted.show()">Patched section</nav>';
-    };
     await reportChecksAfter((record) => withPage(browser, patchName, async (own) => {
-      const seen = await writtenPage(own, patched);
-      /** @type {() => void} */
-      let release = () => {};
-      const held = new Promise((resolve) => (release = () => resolve(undefined)));
-      /** @type {() => void} */
-      let asked = () => {};
-      const waiting = new Promise((resolve) => (asked = () => resolve(true)));
-      await driverStep("write patch: install route **/scripts/quoted.js", own.route("**/scripts/quoted.js", async (route) => {
-        asked();
-        await held;
-        await route.fallback().catch(() => {});
-      }));
-      await own.click("main form button");
-      const stalled = await Promise.race([waiting, new Promise((resolve) => setTimeout(() => resolve(false), 5000))]);
-      await own.click('main a[href="/smoke/quoted"]');
-      release();
-      const arrived = await own
-        .waitForFunction(() => location.pathname === "/smoke/quoted" && !document.querySelector("main form") && !document.querySelector("main[aria-busy]"), null, {
-          timeout: 5000,
-        })
-        .then(
-          () => true,
-          () => false,
+      const name = writeModuleName();
+      const seen = await writtenPage(own, (body, _writes, headers) => {
+        if (!headers) return brand(body);
+        delete headers["corten-shell"];
+        headers["corten-patch"] = "";
+        return `<nav id="sector-nav" data-on="connect:${name}.ready()">Patched section</nav>`;
+      });
+      await withHeldWriteModule(own, name, async (waitForModule) => {
+        await waitForModule(() => own.click("main form button", { timeout: 5000 }));
+        const undrawn = (await shownOf(own)).section !== "Patched section";
+        await own.click('main a[href="/smoke/quoted"]', { timeout: 5000 });
+        const arrived = await own
+          .waitForFunction(() => location.pathname === "/smoke/quoted" && !document.querySelector("main form") && !document.querySelector("main[aria-busy]"), null, {
+            timeout: 5000,
+          }).then(() => true, () => false);
+        const shown = await shownOf(own);
+        record(
+          patchName,
+          undrawn && seen.answers === 1 && arrived && shown.brand === "Watchlist, written" && shown.same && seen.asked.includes("GET /smoke/quoted page"),
+          JSON.stringify({ undrawn, answers: seen.answers, arrived, asked: seen.asked, shown }),
         );
-      const shown = await shownOf(own);
-      record(
-        patchName,
-        stalled && seen.answers === 1 && arrived && shown.brand === "Watchlist, written" && shown.same && seen.asked.includes("GET /smoke/quoted page"),
-        JSON.stringify({ stalled, answers: seen.answers, arrived, asked: seen.asked, shown }),
-      );
+      });
       // The patch was answered before that page was asked for, so the page's layout drew it: the
       // navigation after reads <main> alone, not the whole page again.
       const target = new URL("/smoke/written", base).href;

@@ -191,6 +191,9 @@ not for a browser). Elsewhere, and for back and forward, the address changes at 
 the old page is shown busy until the new one comes; `main[aria-busy]` is the hook for styling
 that wait.
 
+The address wait stops listening for abort on commit or failure. A prefetched answer stays tied to
+the visit's abort only until the visit ends.
+
 Back and forward draw the page again from the server, as a link does, and put back what the user
 typed or chose in it, as the browser does for a page it loaded: each field of `<main>` the user
 typed or chose in whose state was not the markup's when the page was left, found again by its id,
@@ -200,9 +203,10 @@ value, other options) keeps what the server draws. A field found by name and pla
 as before takes the state even when another row moved into its place, so give a field repeated in
 a list an id. A value a script set in a field the user never typed in is not put back, unless the
 script dispatched `input` or `change` on the field as a typed field sends (the runtime counts a
-field once it has seen either, whoever sent it). As the
-browser does, a password, a file and a field marked `autocomplete="off"` (or in a form so
-marked) are drawn as the server draws them, and so are hidden inputs. What was typed is kept in
+field once it has seen either, whoever sent it). A field removed from the document is not kept
+alive for history. If the same field returns to `<main>` before the page is left, its edit still
+counts. As the browser does, a password, a file and a field marked `autocomplete="off"` (or in a
+form so marked) are drawn as the server draws them, and so are hidden inputs. What was typed is kept in
 the page's memory only: a Back that loads the whole document (another layout, a new release, an
 answer that is not a page, or after a reload) draws the page as the server does, and so does a
 second Back past an entry a script pushed on the same page. Without the Navigation API every
@@ -517,8 +521,13 @@ It still draws submitted text as typed after a refusal. Standalone `Entry` attri
 existing formatting. See [Choice 64](../design.md#choice-exclusive-ends) for when to revisit this choice.
 
 Bounds with a step stay off an end by starting a step inside it: above 0 in tenths is
-`Bounds::new(0.1, 16.0).step(0.1)`. Stepped fields keep their existing formatting. Integers
-cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
+`Bounds::new(0.1, 16.0).step(0.1)`. A stepped float normally shows the step's decimals.
+If the minimum has more decimal places, `Bounds::input_value` can show the same stored value
+at a point on that finer grid, using fixed decimal notation. If the bounds or the point need
+more precision than native decimal validation retains, it uses the ordinary step formatting,
+which may round the displayed value or leave it off the grid. Browsers can disagree on whether
+a finely spaced value is valid even when the server reads it on a step.
+Integers cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the
 handler runs, and the user loses the form: a blank field, `two`, a count past the type, or

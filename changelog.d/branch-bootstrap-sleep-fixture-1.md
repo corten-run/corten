@@ -1,0 +1,1 @@
+- The benchmark bootstrap check now exercises a successful session lookup that closes its output before exiting. Its simulated drain no longer interferes with that wait. [#2484 The bootstrap test's fake 119-second sleep can turn a successful session lookup into an unavailable row](https://github.com/corten-run/corten/issues/2484).

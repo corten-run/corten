@@ -16,6 +16,7 @@ try {
   const additionalSources = new Set([
     "bench/catalog/cgroup.mjs",
     "bench/fullstack-browser/document-navigation.mjs",
+    "bench/fullstack-browser/late-home.mjs",
     "bench/fullstack/edge.mjs",
     "bench/hardening/bounded-requests.mjs",
     "bench/hardening/dependency-recovery-capture.mjs",
