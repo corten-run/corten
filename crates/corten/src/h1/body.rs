@@ -171,6 +171,19 @@ fn extension(state: State, byte: u8) -> Option<State> {
     })
 }
 
+/// Counts the zeros before a size's first other digit with the extensions' bytes, for a run of
+/// `digits` digits read while the size was zero, which made it `size`; a size's own first digit
+/// is not counted, and neither is the line's first byte (`first`), so `0` and `5` count none.
+/// `false` when the body's extensions and padding have come to the limit.
+#[cold]
+fn padded(extensions: &mut u32, size: u64, digits: usize, first: bool) -> bool {
+    let digits = u32::try_from(digits).unwrap_or(u32::MAX);
+    let significant = (67 - size.leading_zeros()) / 4;
+    let read = digits.saturating_add(u32::from(size != 0)) - significant;
+    *extensions = extensions.saturating_add(read - u32::from(first));
+    *extensions < EXTENSIONS
+}
+
 /// A byte a token may hold (RFC 9110 5.6.2).
 pub(crate) fn is_tchar(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
@@ -264,15 +277,14 @@ impl Decoder {
                         }
                         if at != start {
                             // The zeros before the size's first other digit are counted with the
-                            // extensions (the module's comment); a size's own first digit is not.
-                            if zeros {
-                                let digits = u32::try_from(at - start).unwrap_or(u32::MAX);
-                                let significant = (67 - size.leading_zeros()) / 4;
-                                let read = digits.saturating_add(u32::from(*size != 0)) - significant;
-                                *extensions = extensions.saturating_add(read - u32::from(*state == State::Start));
-                                if *extensions >= EXTENSIONS {
-                                    return Step::Wrong;
-                                }
+                            // extensions (the module's comment). A line that begins with another
+                            // digit has none, so only a `0` first, or a size of zeros so far, is
+                            // counted.
+                            if zeros
+                                && (*state != State::Start || inbox.data()[start] == b'0')
+                                && !padded(extensions, *size, at - start, *state == State::Start)
+                            {
+                                return Step::Wrong;
                             }
                             *state = State::Size;
                         }

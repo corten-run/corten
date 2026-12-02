@@ -2937,29 +2937,41 @@ rules something out.
     Not chosen: refusing a request with no `Host` by its version alone, with no mark from the
     server, which would refuse every request a test builds without `Host` (an `http::Request` is
     HTTP/1.1 unless it says otherwise), in this repository's tests and in apps'; what the mark gives
-    up is that such a request another library's server read and hands to the router is answered. Nor
-    refusing anything else in a request-target (its path, its query, its form), which an earlier
-    form of this change did for a target
-    with a byte outside ASCII and for `*` with a method other than `OPTIONS`. Of an invalid
-    request-line RFC 9112 (3.2) says a server should answer a `400` or a redirect, which is less
-    than it says of `Host`; the check refused one kind of byte no URI holds while a `|`, a `%`
-    before no hex digits and a fragment went through, so its reason (a line written to pass a filter
-    on its way) was applied to part of what it covers; it cost every request a scan as long as its
-    target, 41 instructions in one profile of a 19-byte one; and it turned a request typed by hand
-    for `/café`, which a client may send as typed where a browser percent-encodes it, from a page
-    into a `400`. Of `*`, 3.2.4 says only that the form is for `OPTIONS`, and names no answer to
-    another method, which the router answers `404` as it does any path with no route. Both are
-    answered as they were before this change, and `tests::security` holds them to that.
-    The host and port of a target that names its own are the one part of a target the check reads
-    and refuses, though an invalid one is the same "should answer a `400` or a redirect" as an
-    invalid path, and less than 3.2 says of `Host`. The reason is what the check is for: such a
-    target's host is the one the request asks for, whatever `Host` says (3.2.2), so the check
-    takes the target's authority where it would take `Host` (`security::read`, which reads
-    nothing else of the target) and gives it to the function that reads `Host`, to decide whose
+    up is that such a request another library's server read and hands to the router is answered.
+    Nor refusing anything else in a request-target (its path, its query, its form) but the two
+    below, a byte outside ASCII and `*` with a method other than `OPTIONS`, which an earlier form
+    of this change refused and this one left to the router, until it was reopened for them.
+    It was reopened when HttpArena's compliance suite (Http11Probe at `d50d818`) found both
+    connections answering `GET /café` (`MAL-NON-ASCII-URL`) and `GET *` (`COMP-ASTERISK-WITH-GET`)
+    with the router's `404`, where the probe requires a `400` (or a close) of each as a Must, and
+    `OPTIONS *` (`COMP-OPTIONS-STAR`) with a `404` too, where RFC 9110 9.3.7 has it ask what the
+    server itself supports. The reasons this Choice gave for leaving them were weighed again.
+    That RFC 9112 3.2 says only "should" of an invalid request-target, less than of `Host`, still
+    holds, but a `404` there answered a request no URI can be (RFC 3986 2 has no byte outside
+    ASCII; 3.2.4 makes `*` `OPTIONS`'s alone) as if a page were missing, which is a wrong answer
+    and not a lenient one, and correctness comes before the count (the README's Values). That
+    the scan covers one kind of byte while a `|`, a `%` before no hex digits and a fragment pass
+    stands, and the guide says so: those are what the parse lets through on both connections, a
+    byte outside ASCII is the one a probe of HTTP servers sends, and a client that types `/café`
+    is sent a `400` it can read, where a browser percent-encodes it and is answered as before.
+    The cost is what was measured against it before (41 instructions in one profile of a 19-byte
+    target, with `<[u8]>::is_ascii`), held lower: `security::ordinary` reads a target eight bytes
+    at a time with the last eight read once more, overlapping, and a request whose target is not
+    `/`-led or not ASCII goes to a function held out of line (`security::unordinary`), counted at
+    COSTLINE. A `*` with any other method is the same `400`, and `OPTIONS *` is the router's
+    `204` with an `Allow` of the methods the app's routes have (`Dispatch::unrouted`; not a
+    `405`, whose `Allow` at `*` would be empty and say `OPTIONS` is not allowed either).
+    `tests::security` holds each over a connection, and the guide's host names list them.
+    The host and port of a target that names its own are, besides those two, the one part of a
+    target the check reads and refuses, though an invalid one is the same "should answer a `400`
+    or a redirect" as an invalid path, and less than 3.2 says of `Host`. The reason is what the
+    check is for: such a target's host is the one the request asks for, whatever `Host` says
+    (3.2.2), so the check takes the target's authority where it would take `Host`
+    (`security::read`) and gives it to the function that reads `Host`, to decide whose
     name it is; bytes there that are no host and port get that function's one answer for them,
     the `400`, as they do in `Host`. In
     an app that answers to any host no name is decided, and the authority is read for the
-    refusal alone, as `Host` is there. Unlike the dropped scan, the rule is the whole of `Host`'s
+    refusal alone, as `Host` is there. Unlike the ASCII scan, the rule is the whole of `Host`'s
     and not one kind of byte, and a request whose target names no host, which is nearly every
     one, pays nothing for it: one that does is read by a function held out of line
     (`security::targeted`). Before this change the check took
@@ -12192,7 +12204,7 @@ rules something out.
     is not. `a_size_line_the_grammar_does_not_have_fails_the_body_where_hyper_reads_it` sends
     seventeen such lines with a `GET` behind each, holding this connection to the refusal and
     hyper's to the answer, and `a_size_line_the_grammar_does_not_have_is_refused` holds the
-    reader to each. It is the gate's fourth listed class (below). hyper's connection is not
+    reader to each. It is the gate's sixth listed class (below). hyper's connection is not
     changed: an app that has not asked for the switch takes these lines as before.
 
     The fourth: **more than 32 bytes of empty lines before a request line are a 400**, and the
@@ -12206,7 +12218,7 @@ rules something out.
     hyper's, which parses them with the head behind them. Beyond the cap the head is refused.
     `a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_reads_on` sends both
     to both connections. The gate writes two empty lines at the most, so it lists none; it is its
-    fifth class all the same, judged as the second (a 400 of the connection's own, then the close).
+    seventh class all the same, judged as the second (a 400 of the connection's own, then the close).
 
     The fifth: **a method that alone reaches the limit on a head is a 501** (`head::too_large`),
     where hyper answers 431 as for any head too large. RFC 9112 3 has a server that receives a

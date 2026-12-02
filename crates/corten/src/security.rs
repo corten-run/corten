@@ -1918,23 +1918,26 @@ impl Asked {
     pub(crate) fn refusal(self) -> Option<Response> {
         match self {
             Asked::Here => None,
-            Asked::Elsewhere => {
-                Some(crate::cache::unshared((StatusCode::MISDIRECTED_REQUEST, "Misdirected request.").into_response()))
-            }
-            Asked::Malformed => Some(crate::cache::unshared((StatusCode::BAD_REQUEST, "Bad request.").into_response())),
-            Asked::Tunnel => Some(tunnel()),
+            refused => Some(refused.refused()),
         }
     }
-}
 
-/// The answer to a `CONNECT` to a host and port: Corten makes no tunnels, and RFC 9110 9.3.6
-/// lets a server refuse one with any answer but a 2xx. A `501` says the method is one this
-/// server does not implement for that target (RFC 9110 15.6.2), as Corten's own connection
-/// answers a tunnel an app's handler said yes to.
-#[cold]
-#[inline(never)]
-fn tunnel() -> Response {
-    crate::cache::unshared((StatusCode::NOT_IMPLEMENTED, "Not implemented.").into_response())
+    /// The answer of [`Asked::refusal`] to a request it refuses, out of line, so the request it
+    /// lets through pays one comparison. A `501` to a tunnel says the method is one this server
+    /// does not implement for that target (RFC 9110 15.6.2; 9.3.6 lets a server refuse a
+    /// `CONNECT` with any answer but a 2xx), as Corten's own connection answers a tunnel an app's
+    /// handler said yes to.
+    #[cold]
+    #[inline(never)]
+    fn refused(self) -> Response {
+        let answer = match self {
+            Asked::Elsewhere => (StatusCode::MISDIRECTED_REQUEST, "Misdirected request."),
+            Asked::Malformed => (StatusCode::BAD_REQUEST, "Bad request."),
+            Asked::Tunnel => (StatusCode::NOT_IMPLEMENTED, "Not implemented."),
+            Asked::Here => unreachable!("Asked::refusal lets a request it is for through"),
+        };
+        crate::cache::unshared(answer.into_response())
+    }
 }
 
 /// The authority in its borrowed form. Host admission checks the original bytes of a line;
@@ -2018,35 +2021,47 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
     if more {
         return Asked::Malformed;
     }
-    if !ordinary(req.uri()) {
-        if let Some(asked) = unordinary(req) {
-            return asked;
-        }
-    }
     // Keep the path-form check inline on unstaged routes; the choice of authority must agree with `request_host`.
     match (req.uri().authority(), host) {
-        (None, Some(host)) => match hosts {
-            Some(names) => among(host.as_bytes(), names),
-            None => any(host.as_bytes()),
-        },
-        (None, None) => unnamed(req),
+        (None, host) => {
+            // A target with no authority is a path and query or `*`, whole.
+            if !req.uri().path_and_query().is_some_and(|target| ordinary(target.as_str().as_bytes())) {
+                if let Some(asked) = unordinary(req) {
+                    return asked;
+                }
+            }
+            match (host, hosts) {
+                (Some(host), Some(names)) => among(host.as_bytes(), names),
+                (Some(host), None) => any(host.as_bytes()),
+                (None, _) => unnamed(req),
+            }
+        }
         (Some(target), host) => targeted(target.as_str(), host, req, hosts),
     }
 }
 
-/// Whether a target's path and query begin with `/` and are ASCII, as an origin-form target's
-/// or an absolute URL's are, or it has none (a host and port alone). One look at a string the
-/// parse has already read, a word at a time.
+/// Whether a path and query begin with `/` and are ASCII, as an origin-form target's are: one
+/// look at bytes the parse has already read, a word at a time. The high bits of eight bytes at
+/// a time are ORed together and the last eight (or four) read once more, overlapping, in place
+/// of a tail a byte at a time, so a target of 30 bytes is four loads and one test.
+/// `<[u8]>::is_ascii`, which aligns its reads and inlines as several loops, counted about 20
+/// instructions a request more here.
 #[inline(always)]
-fn ordinary(uri: &http::Uri) -> bool {
-    uri.path_and_query().is_none_or(|target| {
-        let target = target.as_str().as_bytes();
-        target.first() == Some(&b'/') && target.is_ascii()
-    })
+fn ordinary(target: &[u8]) -> bool {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let word = |eight: &[u8]| u64::from_ne_bytes(eight.try_into().expect("eight bytes"));
+    let half = |four: &[u8]| u32::from_ne_bytes(four.try_into().expect("four bytes"));
+    let high = match target.len() {
+        len @ 8.. => target.chunks_exact(8).fold(word(&target[len - 8..]), |seen, eight| seen | word(eight)) & HIGH,
+        len @ 4..8 => u64::from(half(&target[..4]) | half(&target[len - 4..])) & HIGH,
+        _ => u64::from(target.iter().fold(0, |seen, &byte| seen | byte)) & HIGH,
+    };
+    target.first() == Some(&b'/') && high == 0
 }
 
 /// A target that is not [`ordinary`]: `*` with a method other than `OPTIONS`, or one with a byte
-/// outside ASCII, is malformed; `None` for any other, which is read as a plain one is.
+/// outside ASCII, is malformed; `None` for any other, which is read as a plain one is. An
+/// absolute URL's path and query are held to the same here, from [`targeted`].
 #[cold]
 #[inline(never)]
 fn unordinary(req: &Request) -> Option<Asked> {
@@ -2235,15 +2250,18 @@ fn unnamed(req: &Request) -> Asked {
 /// brackets that is not IPv6 is refused as the same bytes in `Host` are, by Corten's choice:
 /// RFC 9110 4.2.4 says a recipient should treat a user there as an error, and 9112 3.2 that a
 /// server should answer an invalid request-target with a `400` or a redirect, each less than
-/// 3.2 says of `Host`. It is the one part of a target read here, since it is the name asked for.
-/// A `CONNECT` to a host and port asks for a tunnel, which Corten does not make, and is answered
-/// so first ([`Asked::Tunnel`]): whose host it names, or whether its `Host` is one, does not
-/// change that no route can take it.
+/// 3.2 says of `Host`. The rest of the target is held to what an origin-form one is held to
+/// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel, which Corten does not
+/// make, and is answered so first ([`Asked::Tunnel`]): whose host it names, or whether its
+/// `Host` is one, does not change that no route can take it.
 #[cold]
 #[inline(never)]
 fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
     if *req.method() == Method::CONNECT && req.uri().scheme().is_none() {
         return Asked::Tunnel;
+    }
+    if let Some(asked) = unordinary(req) {
+        return asked;
     }
     let line = match host {
         Some(host) => named(host.as_bytes(), None),
@@ -3303,6 +3321,30 @@ mod tests {
         assert_eq!(given(&name), (true, None));
         // A short name, which no look reads, is given whole.
         assert_eq!(given(b"a%4a"), (true, Some(0..4)));
+    }
+
+    /// The word-at-a-time look at a target finds a byte outside ASCII wherever it is, in a target
+    /// shorter than a word, a word long, or with a tail the last word overlaps.
+    #[test]
+    fn a_byte_outside_ascii_is_found_at_any_place_in_a_target() {
+        for len in 1..=40 {
+            let mut plain = vec![b'a'; len];
+            plain[0] = b'/';
+            assert!(ordinary(&plain), "{len} bytes of ASCII");
+            for at in 1..len {
+                for byte in [0x80, 0xC3, 0xFF] {
+                    let mut target = plain.clone();
+                    target[at] = byte;
+                    assert!(!ordinary(&target), "{byte:#x} at {at} of {len}");
+                }
+            }
+        }
+        let mut del = [0x7F; 17];
+        del[0] = b'/';
+        assert!(ordinary(&del));
+        for target in [&b""[..], b"*", b"a/", b"\xC3\xA9/"] {
+            assert!(!ordinary(target), "{target:?} does not begin with /");
+        }
     }
 
     /// What a request asks for where no connection brought it (a test's, as these are): its
