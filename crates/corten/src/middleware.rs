@@ -269,11 +269,7 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
     // middleware sees it. Looked for only in such an app, the one the stages start reads in
     // (`page::render_errors`): in any other app, the look it saves pays for the signal's below.
     let has_layout_reads = ends.signal.shared().is_some_and(|shared| !shared.layout_reads.is_empty());
-    let here = if has_layout_reads {
-        req.extensions().get::<crate::layout::StartHere>().cloned()
-    } else {
-        None
-    };
+    let here = if has_layout_reads { req.extensions().get::<crate::layout::StartHere>().cloned() } else { None };
     // A request a middleware rebuilt, with a signal of its own or none: the signal its `Req`s
     // mark (`Req::rendered`), read as the answer comes back. The usual request carries the
     // stages' own, which `Keyed` marks.
