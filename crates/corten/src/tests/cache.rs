@@ -1470,6 +1470,89 @@ impl crate::Middleware for RebuiltAnswer {
     }
 }
 
+#[tokio::test]
+async fn a_rebuilt_keyed_answer_is_private_on_the_socket_and_marked_for_outer_layers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct Policy;
+    impl crate::Middleware for Policy {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let mut res = crate::Middleware::call(&RebuiltAnswer, req, next).await;
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=60"));
+            res.headers_mut().insert(header::ETAG, HeaderValue::from_static("\"example\""));
+            res
+        }
+    }
+
+    let lifetime = Duration::from_secs(60);
+    let app = || {
+        let table = Table::new()
+            .route(
+                "/keyed",
+                crate::route::get(move || async move {
+                    Public::new(lifetime, crate::SubmitKey::field(KeyedWrite::FIELDS.submit).to_html())
+                })
+                .0,
+            )
+            .route("/plain", crate::route::get(move || async move { Public::new(lifetime, "plain") }).0);
+        App::new(Routes::from(table)).dev(false).middleware((Policy, Rebuilds::Fresh))
+    };
+    let keyed = Request::builder().uri("/keyed").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    assert!(app().router().oneshot(keyed).await.unwrap().extensions().get::<crate::cache::Unrepeatable>().is_some());
+
+    for (own, layer) in [(false, false), (false, true), (true, false), (true, true)] {
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let app = app().own_http1(own);
+        let app = if layer {
+            app.layer(OuterFn(|req, inner: Router| async move {
+                let mut res = inner.oneshot(req).await.unwrap();
+                if res.extensions().get::<crate::cache::Unrepeatable>().is_some() {
+                    res.headers_mut().insert("x-test-key-mark", HeaderValue::from_static("present"));
+                }
+                res
+            }))
+        } else {
+            app
+        };
+        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+
+        let request = |path: &'static str, conditional: bool| async move {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let tag = if conditional { "if-none-match: \"example\"\r\n" } else { "" };
+            let req = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{tag}\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut res = String::new();
+            stream.read_to_string(&mut res).await.unwrap();
+            let (head, body) = res.split_once("\r\n\r\n").unwrap();
+            (head.to_ascii_lowercase(), body.to_owned())
+        };
+        let (head, first) = request("/keyed", false).await;
+        let (conditional, second) = request("/keyed", true).await;
+        let (plain, _) = request("/plain", false).await;
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+
+        for head in [head, conditional] {
+            assert!(head.starts_with("http/1.1 200") && head.contains("\r\ncache-control: private, no-cache"), "{head}");
+            assert!(
+                !head.contains("\r\netag:") && CDN_OVERRIDES.iter().all(|name| !head.contains(&format!("\r\n{name}:"))),
+                "{head}"
+            );
+            assert_eq!(head.contains("\r\nx-test-key-mark: present"), layer, "{head}");
+        }
+        assert!(first.contains("data-submit value=") && second.contains("data-submit value=") && first != second);
+        assert!(plain.contains("\r\ncache-control: public, max-age=60") && plain.contains("\r\netag: \"example\""), "{plain}");
+        assert!(
+            !plain.contains("\r\nx-test-key-mark:") && CDN_OVERRIDES.iter().all(|name| plain.contains(&format!("\r\n{name}:"))),
+            "{plain}"
+        );
+    }
+}
+
 /// Where [`OnAThread`] makes the rest of the chain's future: on the request's thread, polled on
 /// its own (`Polled`), or on its own thread too (`Called`).
 #[derive(Clone, Copy, Debug)]

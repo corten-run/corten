@@ -1328,9 +1328,15 @@ impl<M: Middleware> App<M> {
     /// address as a [`crate::PeerAddr`] in its extensions, which [`crate::ClientIp`] starts from,
     /// and writes each answer's `Content-Length` from its body's `size_hint`, as hyper's HTTP/1
     /// server does: the router sets the header only on a `HEAD`, whose body it drops.
-    pub fn router(mut self) -> Router {
+    pub fn router(self) -> Router {
+        self.build_router(false)
+    }
+
+    fn build_router(mut self, for_socket: bool) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
+        // Only Corten's connection loop can see answers after the stages on this path.
+        let wire_only = for_socket && !dev && self.layers.is_empty() && !self.access_log;
         // An API inside another takes what it leaves unset from the nearest one around it, which
         // took its own first (outermost first); then the innermost comes first, so the first
         // whose prefix holds a path is the request's.
@@ -1650,9 +1656,9 @@ impl<M: Middleware> App<M> {
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
         let mut router = if plain {
-            staged(table, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) })
+            staged(table, Layer { shared, bounds, policy, scopes, wire_only, steps: Plain(self.middleware) })
         } else {
-            staged(table, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) })
+            staged(table, Layer { shared, bounds, policy, scopes, wire_only, steps: Scoped(self.middleware) })
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
@@ -1851,7 +1857,7 @@ where
     let connections = Connections { drain: app.drain(), ..app.connections };
     let finishing = app.finishing.clone();
     // Built first: a startup panic (a misplaced area) starts no task.
-    let router = app.router();
+    let router = app.build_router(true);
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
     serve_router(listeners, wrap, router, connections, async {
@@ -2595,6 +2601,8 @@ struct Layer<S> {
     policy: Applied,
     /// The scope of a request whose route does not say it.
     scopes: Arc<Scopes>,
+    /// No outer layer, diagnostics, or app caller reads the finished response.
+    wire_only: bool,
     /// The app's middleware, and the areas' and APIs' where some have their own.
     steps: S,
 }
@@ -2786,7 +2794,9 @@ impl<S: Steps> Layer<S> {
             nonce: nonced,
             dev: self.shared.dev,
         };
-        if drew_key {
+        // Direct settlement already has the signal's mark. Do not restore a discarded
+        // extension unless settlement is skipped, tagging may read it, or the app can see it.
+        if drew_key && (ready || has.is_some() || !self.wire_only) {
             cache::unrepeatable(&mut res);
         }
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they

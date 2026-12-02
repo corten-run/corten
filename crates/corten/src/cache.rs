@@ -384,8 +384,8 @@ pub(crate) fn settle(res: &mut Response, seen: Seen, path: &str) {
 }
 
 /// [`settle`], for the stages, which know from their signal whether the answer drew a form's new
-/// submit key (`drew_key`) and have marked it so ([`unrepeatable`]): one that did is not looked
-/// up for the mark again.
+/// submit key (`drew_key`): one that did is not looked up for the mark again. They only need
+/// to restore a discarded extension ([`unrepeatable`]) if a later reader still needs it.
 pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key: bool) {
     // An answer marked as no handler's own ([`Unshared`]): never shared, whatever it says and
     // whatever status it goes out with. The usual answer has no extensions, so this is a null check.

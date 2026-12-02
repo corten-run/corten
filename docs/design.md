@@ -8567,7 +8567,10 @@ rules something out.
     before they settle the answer, so a middleware of the
     app's that makes a new response of the one it was given, with its body and headers and none
     of its extensions, does not take the mark away; a layer around the app (`App::layer`) still
-    runs after the answer is settled. A middleware can also give `next` a request rebuilt
+    runs after the answer is settled. A response going only to Corten's socket needs no replacement
+    extension if the stages settle it from the signal and no tag pass will read the mark. Exported
+    routers, outer layers, diagnostic paths and the tag pass can still read the mark as before.
+    A middleware can also give `next` a request rebuilt
     without the first one's extensions, or with a signal of its own, and a render then marks a
     signal the stages do not read (or none), so the stages mark their own signal as the route's
     answer comes back past the middleware. The route's side of the chain (`middleware::handle`,
