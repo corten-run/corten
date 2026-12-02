@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeLock, withProbePage } from "./reload-probe.mjs";
+import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeCleanup, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 const [portArg, runsArg = "3", ...extra] = process.argv.slice(2);
 if (!/^\d{1,5}$/.test(portArg ?? "") || Number(portArg) < 1 || Number(portArg) > 65535 ||
@@ -20,7 +20,7 @@ const source = () => {
 };
 const lock = join(dirname(file), ".watchlist-reload");
 
-const receipt = await withProbeLock(lock, async () => {
+const receipt = await withProbeLock(lock, async (owned) => {
   const commit = git(["rev-parse", "HEAD"]);
   const original = readFileSync(file);
   // Check the bytes we will edit, not an earlier read of the worktree. Git applies the path's
@@ -35,7 +35,7 @@ const receipt = await withProbeLock(lock, async () => {
   if (parts.length !== 2) throw new Error("The Watchlist source must contain exactly one original heading");
   let current = original;
   const save = (/** @type {Buffer} */ bytes) => {
-    replaceProbeSource(lock, source(), current, bytes);
+    replaceProbeSource(owned, source(), current, bytes);
     current = bytes;
   };
 
@@ -43,8 +43,8 @@ const receipt = await withProbeLock(lock, async () => {
   const result = [];
   const timeoutMs = 60_000;
   const browser = await chromium.launch({ timeout: timeoutMs });
-  await withProbePage(browser, timeoutMs, async (page) => {
-    try {
+  await withProbePage(browser, timeoutMs, (page) =>
+    withProbeCleanup(async () => {
       const stream = await watchDevStream(page, `${url}corten/dev`, timeoutMs);
       const initial = await page.goto(url, { timeout: timeoutMs });
       if (initial?.status() !== 200 || page.url() !== url) throw new Error("The original Watchlist page did not load");
@@ -57,10 +57,9 @@ const receipt = await withProbeLock(lock, async () => {
         result.push(elapsedMs);
         before = after;
       }
-    } finally {
+    }, () => {
       if (!readFileSync(source()).equals(original)) save(original);
-    }
-  });
+    }, "restoring the original source"));
   return {
     commit, app: "watchlist", browser: browser.version(), phase: "warm-dev",
     endpoint: "/", observation: "host save start to Playwright-visible heading", timeoutMs, samplesMs: result,

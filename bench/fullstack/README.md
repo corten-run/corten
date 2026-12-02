@@ -2794,7 +2794,8 @@ so another checkout's rebuild cannot satisfy this probe. It watches for each hea
 without forcing a reload. It waits for the new document's dev event stream before the next edit
 and restores the original file on normal exit or handled
 failure when the probe still owns the bytes. It refuses a dirty source file, detected outside
-edits and a second probe in the same checkout. The lock does not stop a separate editor, and
+edits and a second probe in the same checkout. If the lock is moved or replaced, the probe
+stops without publishing or removing files through the replacement. The lock does not stop a separate editor, and
 the last comparison and the replacement are not atomic with respect to an unrelated write.
 
 Ctrl+C or abrupt process termination can leave the edited source and `.watchlist-reload` lock.

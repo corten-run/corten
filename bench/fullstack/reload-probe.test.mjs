@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { chromium } from "@playwright/test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeLock, withProbePage } from "./reload-probe.mjs";
+import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeCleanup, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 test("inherited Git selectors cannot present a primary checkout as a linked worktree", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-reload-git-"));
@@ -50,7 +51,7 @@ test("a redirected source directory is refused before making a lock or edit", as
   await assert.rejects(async () => {
     const target = probeSourcePath(linked);
     const lock = join(dirname(target), ".watchlist-reload");
-    await withProbeLock(lock, async () => replaceProbeSource(lock, target, original, Buffer.from("Not disposable")));
+    await withProbeLock(lock, async (owned) => replaceProbeSource(owned, target, original, Buffer.from("Not disposable")));
   }, /without redirected directories/);
   assert.deepEqual(readdirSync(outsideDir), ["home.rs"]);
   assert.deepEqual(readFileSync(join(primary, watchlistSource)), original);
@@ -80,30 +81,52 @@ test("a restoration error remains visible when closing the browser also fails", 
       error.errors.length === 2 && error.errors[0] === restoration && error.errors[1] === closure);
 });
 
-test("staging preserves the live file on a partial write and does not replace an outside edit", (t) => {
+test("staging preserves the live file on a partial write and does not replace an outside edit", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const file = join(dir, "source.txt");
   const stage = join(dir, ".stage");
-  mkdirSync(stage);
   const original = Buffer.from("Original"), edited = Buffer.from("Edited"), outside = Buffer.from("Outside");
   writeFileSync(file, original);
   const error = new Error("stage write failed");
-  assert.throws(() => replaceProbeSource(stage, file, original, edited, (fd) => {
-    writeFileSync(fd, "partial");
-    assert.equal(statSync(join(stage, "next")).size, 7, "the write is in a hidden subdirectory");
-    throw error;
-  }), (err) => err === error);
-  assert.deepEqual(readFileSync(file), original);
-  assert.deepEqual(readdirSync(stage), []);
-  assert.throws(() => replaceProbeSource(stage, file, original, edited, (fd, bytes) => {
-    writeFileSync(fd, bytes);
+  await withProbeLock(stage, async (lock) => {
+    assert.throws(() => replaceProbeSource(lock, file, original, edited, (fd) => {
+      writeFileSync(fd, "partial");
+      assert.equal(statSync(join(stage, "next")).size, 7, "the write is in a hidden subdirectory");
+      throw error;
+    }), (err) => err === error);
+    assert.deepEqual(readFileSync(file), original);
+    assert.deepEqual(readdirSync(stage), []);
+    assert.throws(() => replaceProbeSource(lock, file, original, edited, (fd, bytes) => {
+      writeFileSync(fd, bytes);
+      writeFileSync(file, outside);
+    }), /changed outside this probe/);
+    assert.deepEqual(readFileSync(file), outside);
+    assert.deepEqual(readdirSync(stage), []);
+    replaceProbeSource(lock, file, outside, edited);
+    assert.deepEqual(readFileSync(file), edited);
+  });
+});
+
+test("a failed reload and an outside edit during restoration are both reported", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = join(dir, "source.txt"), lock = join(dir, ".stage");
+  const original = Buffer.from("Original"), edited = Buffer.from("Edited"), outside = Buffer.from("Outside");
+  const timeout = new Error("The reload timed out");
+  writeFileSync(file, original);
+  await assert.rejects(withProbeLock(lock, (owned) => withProbeCleanup(async () => {
+    replaceProbeSource(owned, file, original, edited);
     writeFileSync(file, outside);
-  }), /changed outside this probe/);
+    throw timeout;
+  }, () => replaceProbeSource(owned, file, edited, original), "restoring the original source")), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.cause, timeout);
+    assert.match(error.errors[1].message, /changed outside this probe/);
+    return true;
+  });
   assert.deepEqual(readFileSync(file), outside);
-  assert.deepEqual(readdirSync(stage), []);
-  replaceProbeSource(stage, file, outside, edited);
-  assert.deepEqual(readFileSync(file), edited);
+  assert.equal(existsSync(lock), false);
 });
 
 test("a concurrent probe does not acquire the source until the first releases it", async (t) => {
@@ -123,15 +146,53 @@ test("a concurrent probe does not acquire the source until the first releases it
   assert.equal(await withProbeLock(path, async () => "done"), "done");
 });
 
-test("a replacement source lock is not removed by the original holder", async (t) => {
+test("a stale holder cannot stage, publish or clean up through a replacement lock", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "corten-save-probe-"));
   t.after(() => rmSync(dir, { recursive: true }));
-  const lock = join(dir, ".stage");
-  await assert.rejects(withProbeLock(lock, async () => {
-    renameSync(lock, join(dir, "moved"));
-    mkdirSync(lock);
-  }), /source lock was replaced/);
-  assert.ok(existsSync(lock));
+  const file = join(dir, "source.txt");
+  const original = Buffer.from("Original"), edited = Buffer.from("Edited");
+  const replaced = { message: "The source lock was replaced; leaving it alone" };
+  writeFileSync(file, original);
+  for (const when of ["before staging", "during staging"]) {
+    const lock = join(dir, when), staged = join(lock, "next"), foreign = Buffer.from("Replacement stage");
+    const replaceLock = () => {
+      renameSync(lock, `${lock}.moved`);
+      mkdirSync(lock);
+    };
+    await assert.rejects(withProbeLock(lock, async (owned) => {
+      if (when === "before staging") {
+        replaceLock();
+        assert.throws(() => replaceProbeSource(owned, file, original, edited), replaced);
+        assert.deepEqual(readdirSync(lock), [], "the stale holder did not even stage a file");
+        writeFileSync(staged, foreign);
+      } else {
+        let stageFd;
+        const close = fs.closeSync;
+        // Windows may refuse moving the directory until the writer closes the staged file.
+        const hook = t.mock.method(fs, "closeSync", (fd) => {
+          close(fd);
+          if (fd === stageFd) {
+            stageFd = undefined;
+            replaceLock();
+            writeFileSync(staged, foreign);
+          }
+        });
+        syncBuiltinESMExports();
+        try {
+          assert.throws(() => replaceProbeSource(owned, file, original, edited, (fd, bytes) => {
+            writeFileSync(fd, bytes);
+            stageFd = fd;
+          }), replaced);
+        } finally {
+          hook.mock.restore();
+          syncBuiltinESMExports();
+        }
+      }
+    }), replaced);
+    assert.deepEqual(readFileSync(file), original);
+    assert.deepEqual(readFileSync(staged), foreign);
+    if (when === "during staging") assert.deepEqual(readFileSync(join(`${lock}.moved`, "next")), edited);
+  }
 });
 
 const fakePage = (waitFor) => ({

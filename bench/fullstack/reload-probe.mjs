@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
@@ -38,29 +38,48 @@ export function probeHeadings(heading) {
   return (/** @type {number} */ run) => `${heading} reload sample ${run} ${marker}`;
 }
 
+/** @typedef {{dir: string, check: () => void}} ProbeLock */
+
 /** Stage in a hidden directory that the dev watcher skips, on the same filesystem. */
-export function replaceProbeSource(/** @type {string} */ stageDir, /** @type {string} */ file, /** @type {Buffer} */ expected,
+export function replaceProbeSource(/** @type {ProbeLock} */ lock, /** @type {string} */ file, /** @type {Buffer} */ expected,
     /** @type {Buffer} */ next, write = writeFileSync) {
   const check = () => {
     if (!readFileSync(file).equals(expected)) {
       throw new Error("The source changed outside this probe; leaving it alone");
     }
   };
+  lock.check();
   check();
-  const staged = join(stageDir, "next");
-  const fd = openSync(staged, "wx", statSync(file).mode & 0o777);
-  let published = false;
+  const staged = join(lock.dir, "next"), mode = statSync(file).mode & 0o777;
+  lock.check();
+  const fd = openSync(staged, "wx", mode);
+  /** @type {import('node:fs').BigIntStats | undefined} */
+  let owned;
+  const checkStage = () => {
+    lock.check();
+    const current = lstatSync(staged, { bigint: true });
+    if (!owned || !current.isFile() || current.dev !== owned.dev || current.ino !== owned.ino) {
+      throw new Error("The staged source was replaced; leaving it alone");
+    }
+  };
   try {
     try {
+      owned = fstatSync(fd, { bigint: true });
+      checkStage();
       write(fd, next);
     } finally {
       closeSync(fd);
     }
     check();
+    checkStage();
     renameSync(staged, file);
-    published = true;
-  } finally {
-    if (!published) rmSync(staged, { force: true });
+  } catch (error) {
+    // A failed ownership check never licenses removing the pathname.
+    try { checkStage(); } catch { throw error; }
+    try { unlinkSync(staged); } catch (cleanup) {
+      throw new AggregateError([error, cleanup], "The probe also failed while removing its staged source", { cause: error });
+    }
+    throw error;
   }
 }
 
@@ -68,24 +87,27 @@ export function replaceProbeSource(/** @type {string} */ stageDir, /** @type {st
  * Only one probe may own a checkout. This does not lock out unrelated editors.
  * @template T
  * @param {string} dir
- * @param {() => Promise<T>} run
+ * @param {(lock: ProbeLock) => Promise<T>} run
  */
 export async function withProbeLock(dir, run) {
   const parent = realpathSync(dirname(dir));
   mkdirSync(dir);
   const owned = lstatSync(dir, { bigint: true });
-  return withProbeCleanup(run, () => {
+  const check = () => {
     if (realpathSync(dirname(dir)) !== parent) throw new Error("The source lock directory was redirected; leaving it alone");
     const current = lstatSync(dir, { bigint: true });
     if (!current.isDirectory() || current.dev !== owned.dev || current.ino !== owned.ino) {
       throw new Error("The source lock was replaced; leaving it alone");
     }
+  };
+  return withProbeCleanup(() => run({ dir, check }), () => {
+    check();
     rmdirSync(dir);
   }, "releasing the source lock");
 }
 
 /** @template T @param {() => Promise<T>} run @param {() => void | Promise<void>} cleanup @param {string} action */
-async function withProbeCleanup(run, cleanup, action) {
+export async function withProbeCleanup(run, cleanup, action) {
   let failure;
   try {
     return await run();
