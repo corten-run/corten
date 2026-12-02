@@ -260,6 +260,7 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
     /// stays as typed. A programmatic float can use a finer minimum's decimals or a different
     /// `f32` spelling to put the same value on the grid within native decimal precision.
+    /// A spelling that already submits the stored value on that grid is kept.
     /// With any step, it uses exponent notation if writing it out would take more
     /// than 18 digits. This avoids native validation problems with long fixed spellings.
     /// Like [`super::Entry`], this leaves out an unset value.
@@ -627,29 +628,57 @@ macro_rules! float {
                             // the handler's LowerExp operands. Otherwise also check its grid.
                             let limit = 10u128.pow(<$t>::DIGITS - 1);
                             let check_handler = from.digits.unsigned_abs() >= limit || gap.digits.unsigned_abs() >= limit;
-                            let witness = |k| {
-                                if k < 0 { return None; }
-                                let distance = step_digits.checked_mul(k)?;
-                                let digits = from_digits.checked_add(distance)?;
+                            let round_trips = |shown: &str| shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits());
+                            let native_point = |digits: i128, distance: i128| {
                                 // The browser subtracts min before checking the step. Both
                                 // the point and this distance must fit its decimal arithmetic.
-                                if distance >= NATIVE_DECIMAL_LIMIT || digits.unsigned_abs() >= NATIVE_DECIMAL_LIMIT as u128 {
+                                if !(0..NATIVE_DECIMAL_LIMIT).contains(&distance) || digits.unsigned_abs() >= NATIVE_DECIMAL_LIMIT as u128 {
                                     return None;
                                 }
                                 let point = Decimal { digits, exponent };
-                                if cap.is_some_and(|cap| !point.at_most(cap)) { return None; }
+                                cap.is_none_or(|cap| point.at_most(cap)).then_some(point)
+                            };
+                            let witness = |k| {
+                                let distance = step_digits.checked_mul(k)?;
+                                let digits = from_digits.checked_add(distance)?;
+                                let point = native_point(digits, distance)?;
                                 let mut text = Buf { bytes: [0; 64], len: 0 };
                                 point.write_fixed(&mut text).ok()?;
                                 let shown = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
-                                shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits()).then_some(text)
+                                round_trips(shown).then_some(text)
                             };
+                            if may_lose_digit && places == grid_places {
+                                // A float can stand for several exact points. Keep ordinary
+                                // ties-to-even rounding when it already gives a valid point.
+                                let ordinary = (|| {
+                                    let mut text = Buf { bytes: [0; 64], len: 0 };
+                                    write!(text, "{self:.places$}").ok()?;
+                                    let shown = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
+                                    let digits = Decimal::from_display(shown)?.at(exponent)?;
+                                    let distance = digits.checked_sub(from_digits)?;
+                                    native_point(digits, distance)?;
+                                    (distance % step_digits == 0 && round_trips(shown)).then_some(text)
+                                })();
+                                if let Some(text) = ordinary {
+                                    return (!check_handler || self.on_step(min, step)).then_some(text);
+                                }
+                            }
                             if !check_handler {
                                 if let Some(text) = estimate_step_index(self as f64, grid_places, from_digits as i64, step_digits as i64).and_then(witness) {
                                     return Some(text);
                                 }
                             }
                             let near = Decimal::of(self)?.steps_from(from, gap)?;
-                            let text = [near, near.checked_sub(1)?, near.checked_add(1)?].into_iter().find_map(witness)?;
+                            let text = [near, near.checked_sub(1)?, near.checked_add(1)?].into_iter().find_map(witness).or_else(|| {
+                                if !may_lose_digit { return None; }
+                                // Several native grid steps can read as this f32. When the
+                                // nearest step is too wide, try the closest admissible one.
+                                let last = NATIVE_DECIMAL_LIMIT - 1;
+                                let last_point = if let Some(cap) = cap { last.min(cap.floor_at(exponent)?) } else { last };
+                                let room = last.min(last_point.checked_sub(from_digits)?);
+                                if room < 0 { return None; }
+                                witness(near.clamp(0, room / step_digits))
+                            })?;
                             (!check_handler || self.on_step(min, step)).then_some(text)
                         })();
                         if let Some(point) = point {
@@ -713,6 +742,14 @@ impl Decimal {
     fn at_most(self, cap: Self) -> bool {
         let scale = self.exponent.min(cap.exponent);
         self.at(scale).zip(cap.at(scale)).is_some_and(|(value, max)| value <= max)
+    }
+
+    fn floor_at(self, exponent: i32) -> Option<i128> {
+        if exponent <= self.exponent {
+            return self.at(exponent);
+        }
+        let cut = (exponent - self.exponent) as u32;
+        Some(10i128.checked_pow(cut).map_or(-i128::from(self.digits < 0), |scale| self.digits.div_euclid(scale)))
     }
 
     /// Write a point already checked against the native fixed-width limits.
@@ -1120,6 +1157,27 @@ mod tests {
         let mut out = String::new();
         bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
         assert_eq!(out, r#" value="1234567.35""#);
+    }
+
+    #[test]
+    fn the_native_precision_limit_still_prefills_an_f32_on_grid() {
+        let bounds = Bounds::new(-0.100001f32, 2_000.0).step(7e-15);
+        let value = 999.9f32;
+        assert!(bounds.holds(value));
+        assert_eq!(bounds.read(&Entry::typed("999.899998999999999")).unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="999.899998999999999""#);
+    }
+
+    #[test]
+    fn a_valid_ties_to_even_f32_prefill_keeps_its_spelling() {
+        let bounds = Bounds::new(0.0f32, 2_000_000.0).step(0.1);
+        let value = 1_234_567.25f32;
+        assert_eq!(bounds.read(&Entry::typed("1234567.2")).unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1234567.2""#);
     }
 
     #[test]
