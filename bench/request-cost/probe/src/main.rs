@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|pages|public-page|answers|screen|switch>
+// Usage: <bin> <port> <api|pages|public-page|answers|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -230,8 +230,16 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|pages|public-page|answers|screen|check-mode|switch>";
+    let usage = "usage: <port> <api|pages|public-page|answers|rebuilt|screen|check-mode|switch>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
+    if args.get(2).is_some_and(|name| name == "rebuilt") {
+        if own_http1()? {
+            return Err("rebuilt uses the default connection".into());
+        }
+        let listener = listen(port, "rebuilt", false)?;
+        let app = App::new(rebuilt::router()).middleware(Rebuild);
+        return Ok(corten::serve_on(vec![listener], app).await?);
+    }
     let app = match args.get(2).map(String::as_str) {
         Some("api") => App::new(Routes::new()).api(url::api),
         Some("pages") => App::new(pages::router()),
@@ -245,7 +253,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let requested = own_http1()?;
     let (app, own) = if requested { switched(app, requested)? } else { (app, false) };
     let app = access_log(app)?;
-    let mode = if own { "on" } else { "off" };
+    let listener = listen(port, &args[2], own)?;
+    let address = listener.local_addr()?;
+    let serve = corten::serve_on(vec![listener], app);
+    if args[2] == "check-mode" {
+        tokio::select! {
+            result = serve => { result?; return Err("probe stopped during the connection check".into()); }
+            result = tokio::time::timeout(std::time::Duration::from_secs(5), check_mode(address, requested)) => result??,
+        }
+        eprintln!("connection check passed (own_http1={})", if own { "on" } else { "off" });
+    } else {
+        serve.await?;
+    }
+    Ok(())
+}
+
+fn listen(port: u16, configuration: &str, own: bool) -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
     check_allocator()?;
     if std::env::var_os("PROBE_IDLE_MEMORY").is_some() {
         idle_memory::start()?;
@@ -256,19 +279,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     socket.set_reuseaddr(true)?;
     socket.bind(([127, 0, 0, 1], port).into())?;
     let listener = socket.listen(4096)?;
-    eprintln!("READY {} on {port} own_http1={mode}", args[2]);
-    let address = listener.local_addr()?;
-    let serve = corten::serve_on(vec![listener], app);
-    if args[2] == "check-mode" {
-        tokio::select! {
-            result = serve => { result?; return Err("probe stopped during the connection check".into()); }
-            result = tokio::time::timeout(std::time::Duration::from_secs(5), check_mode(address, requested)) => result??,
-        }
-        eprintln!("connection check passed (own_http1={mode})");
-    } else {
-        serve.await?;
-    }
-    Ok(())
+    let mode = if own { "on" } else { "off" };
+    eprintln!("READY {configuration} on {port} own_http1={mode}");
+    Ok(listener)
 }
 
 #[corten::routes]
@@ -292,6 +305,32 @@ async fn media_stream() -> corten::Media {
 
 async fn typed_json() -> Json<i64> {
     Json(42)
+}
+
+#[corten::routes]
+mod rebuilt {
+    #[route("/rebuilt-json", get = crate::typed_json)]
+    pub struct JsonValue;
+}
+
+struct Rebuild;
+
+impl Middleware for Rebuild {
+    async fn call(&self, req: corten::http::Request, next: impl corten::Next) -> corten::http::Response {
+        let (parts, body) = req.into_parts();
+        let mut fresh = corten::http::Request::new(body);
+        *fresh.method_mut() = parts.method;
+        *fresh.uri_mut() = parts.uri;
+        *fresh.version_mut() = parts.version;
+        *fresh.headers_mut() = parts.headers;
+
+        let (parts, body) = next.run(fresh).await.into_parts();
+        let mut fresh = corten::http::Response::new(body);
+        *fresh.status_mut() = parts.status;
+        *fresh.version_mut() = parts.version;
+        *fresh.headers_mut() = parts.headers;
+        fresh
+    }
 }
 
 #[corten::routes]

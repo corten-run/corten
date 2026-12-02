@@ -86,6 +86,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],
+    "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
       "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],
@@ -185,7 +186,7 @@ test("a list of cases is refused when it names one that is not a case", () => {
 });
 
 test("Media and typed JSON answers have the specified bytes and media type", () => {
-  for (const [name, body, type] of /** @type {const} */ ([["media", "ok", "application/octet-stream"], ["media-stream", "st", "application/octet-stream"], ["json", "42", "application/json"]])) {
+  for (const [name, body, type] of /** @type {const} */ ([["media", "ok", "application/octet-stream"], ["media-stream", "st", "application/octet-stream"], ["json", "42", "application/json"], ["rebuilt-json", "42", "application/json"]])) {
     const header = `Content-Type: ${type}\r\n`;
     assert.equal(unexpected(name, answer(body, header)), null);
     assert.match(String(unexpected(name, answer("no", header))), /body/);

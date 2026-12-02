@@ -915,7 +915,9 @@ rules something out.
    one host refuses real visitors on a larger one or does not protect a smaller one. The guide gives
    what each connection may hold and the peak repeated floods reach, so an app exposed directly sets
    it from its container's memory; a proxy in front bounds connections and heads before they reach
-   the app.
+   the app. The process's file-descriptor limit is not a memory budget and includes the app's own
+   files and outbound sockets. The starter does not choose a cap without a deployment budget
+   ([#2603 Decide whether serve caps connections by default: slow readers and undeadlined bodies are bounded only by max_connections](https://github.com/corten-run/corten/issues/2603)).
 
    Stands on: bet (an app's requests fit in 32 KiB: Corten's own headers and cookie are a few
    hundred bytes); measured, runs not recorded (under hyper's own ceiling, 4,000 unfinished heads
@@ -7791,8 +7793,18 @@ rules something out.
     Any-step bounds and programmatic prefills share one formatter, using exponent notation
     past 18 digits written out. The digit budget governs notation, not logical ranges.
     Plain inputs use `Bounds::input_value`, which `NumberField` also uses; it preserves
-    submitted text on redisplay. Existing stepped fields and standalone `Entry` attributes
-    keep their formatting.
+    submitted text on redisplay. A stepped prefill can use a finer minimum's decimal places
+    when a point on the drawn grid still reads as the same stored float. Synthesize only fixed
+    decimals: retain at most 18 fractional places and require the aligned minimum, step, point,
+    and distance from the minimum to fit 18 digits. Chromium and WebKit truncate long fixed
+    hints and can block a longer equivalent exponent spelling: with `min=1e-19`, `step=1e-18`,
+    they accept `0.009007199254740991` but block `90071992547409911e-19`, which reads as the
+    same `f64`. Firefox refuses both for this grid. The limit bounds what Corten synthesizes,
+    not what every browser will submit. Within it, with `min=1.0000000000000002` and `step=1`,
+    Firefox refuses both `2` and the exact grid point `2.0000000000000002`; Chromium and WebKit
+    accept both. When the drawn bounds or a point need more precision, keep the ordinary step
+    formatting, which may round the display or leave it off the grid. Standalone `Entry`
+    attributes keep their formatting.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
@@ -7805,12 +7817,14 @@ rules something out.
     and HTML that works without JavaScript).
 
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
-    native range hints at full double precision.
+    native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-11-18, gallery POSTs with JavaScript disabled in Chromium, Firefox and
-    WebKit (Playwright 1.64.1), with 422 for ordinary endpoints and 200 for inward values, and
-    a separate no-JavaScript probe confirming the precise-end counterexample in Chromium and
-    WebKit.
+    Last checked: 2026-12-01, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
+    the corrected stepped prefill without JavaScript and blocked the old spelling. The handler
+    reads the corrected text as the same stored float; 2026-11-18, gallery POSTs without
+    JavaScript returned 422 at ordinary endpoints and 200 for inward values in all three engines
+    (Playwright 1.64.1). A separate probe confirmed the precise-end counterexample in Chromium
+    and WebKit.
 
 65. <a id="choice-locked-check"></a>**Checking and shipping use the lock; local builds update it.**
     `corten check` uses `--locked` on the full Cargo metadata it already reads, before formatting
@@ -8915,7 +8929,10 @@ rules something out.
     called on, so for a request that does not carry the stages' signal `handle` takes the one it
     carries, or makes one for a request with none, which each of its `Req`s shares
     (`signal::Detached`, beside the request's extensions, so what reads a `Signal` still finds
-    none), and marks the answer from it as it comes back, in a box of its own (the box a layout read's
+    none). It skips that work only with no layout reads, no extensions on the rebuilt request,
+    and a selected handler known to discard it without extraction. The handler watch and
+    `Keyed` still mark what comes back. Otherwise `handle` marks the answer from the signal
+    as it comes back, in a box of its own (the box a layout read's
     fill takes holds no signal): every staged request pays a look for its signal in its
     extensions, compared by pointer, and looks for a layout read's fill only in an app with layout
     reads, the one place the stages start it, and the route's future is the size it was (costs
@@ -9316,7 +9333,14 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
+    Last checked: 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
+    before counting, then two opposite-order rounds of 1,000 requests per case and build. A
+    rebuilt request to a handler with no arguments saved five allocations and about 958
+    instructions for plain JSON, and five allocations and about 936 instructions for keyed JSON.
+    The ordinary plain, keyed and unstaged keyed controls each moved by less than one
+    instruction per request with allocations unchanged. These counts do not measure cycles;
+    2026-11-26 with http 1.5.0 for a write with an absolute-form target: the router test
     `an_absolute_form_write_drops_the_page_named_by_a_matching_location` checks which `Location`
     invalidates the kept page; 2026-11-23 for the buffer past the table read across placements, `8d02090bf`
     against `14126d2a8` on the Xeon Platinum 8280 with jemalloc 5.3.0, rustc 1.100.0 and Linux
@@ -12835,21 +12859,25 @@ rules something out.
     name up among those it has a constant for, and copies any other into an allocation of its own. A
     navigation from Chromium has seven names of that kind (four `Sec-Fetch-` lines and three
     client hints). Runtime requests that set `corten` add another name of that kind. So
-    `field_name` (`crates/corten/src/h1/head.rs`) matches twenty names by their bytes first, each
+    `field_name` (`crates/corten/src/h1/head.rs`) matches twenty-three names by their bytes first, each
     in two spellings, and gives `http`'s constant for it or the same `HeaderName` made once when
     the crate compiles; a debug build checks each against what `from_bytes` makes of the same
     bytes, so every debug test holds every arm (a release build counts the same with the check
     and without it). A `HeaderName` compares and hashes
     by its lower-case text, so each is equal to what `from_bytes` makes of the same bytes, which
     every name in another spelling and every other name still goes to, to be read and refused as
-    it was; a name with a byte `from_bytes` refuses is equal to none of the twenty. A socket
+    it was; a name with a byte `from_bytes` refuses is equal to none of the twenty-three. A socket
     test on both connections checks the app's names and duplicate value order in these and
     other spellings, with one `Host` per request, and the refusal of space or tab before the
-    colon. `Upgrade`, `Content-Length`, `Transfer-Encoding` and `Expect` are not in the
-    byte-matched list. `build` reads them as `HeaderName`s in any spelling, uses the framing
-    fields to start a body where there is one, and checks for an HTTP/1.1 switch offer after
+    colon. `Upgrade` and `Expect` are not in the byte-matched list. `build` reads every field
+    as a `HeaderName`, whichever way it came, so `Content-Length` and `Transfer-Encoding` frame a
+    body, and `Upgrade` and `Expect` are read, by the same rules in any spelling; it uses the
+    framing fields to start a body where there is one, and checks for an HTTP/1.1 switch offer after
     framing. `scan` has no handoff.
-    `Connection` is read for keep-alive by the same `HeaderName` whichever way it came. The twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
+    `Connection` is read for keep-alive by the same `HeaderName` whichever way it came. Three of
+    the twenty-three, `Content-Length`, `Content-Type` and `Transfer-Encoding`, are the names that
+    frame and type a request's body, added for requests that have one (each went through
+    `from_bytes` on every POST before). The other twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
     27.2 had over HTTP/1.1 in a manual sample of requests without a body. Through Playwright
     1.65.1, `node scripts/request-heads.mjs` captures a navigation, a link followed, a reload,
     a stylesheet, an image and handwritten fetches that mirror selected runtime requests, and

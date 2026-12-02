@@ -23,6 +23,8 @@ for (const [app, command, output, observed] of [
   ["aspnet", ["dotnet", "--list-runtimes"], "Microsoft.AspNetCore.App 11.0.0 [/private/first]\r\nMicrosoft.NETCore.App 11.0.1 [/private/second]",
     { engine: "dotnet", netCoreInstalled: "11.0.1", aspNetCoreInstalled: "11.0.0" }],
   ["phoenix", ["/app/bin/item_page", "eval"], "warning canary\r\ncorten-runtime: 1.20.5 29 17.1.1", { engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.1" }],
+  ["phoenix", ["/app/bin/item_page", "eval"], "corten-runtime: 1.20.5 29 17.1.1 29.1.3",
+    { engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.1", otpBuild: "29.1.3" }],
 ]) {
   test("observes normalized " + app + " version on the measured image", async () => {
     let calls = 0;
@@ -52,6 +54,7 @@ test("refuses malformed, ambiguous, or failed observations without saving their 
   const installed = "Microsoft.AspNetCore.App 11.0.0 [/private]\nMicrosoft.NETCore.App 11.0.0 [/private]";
   for (const [app, value] of [["nextjs", "v26.13.1\nprivate canary"], ["laravel", "8.6.0 NTS"],
     ["aspnet", installed + "\nMicrosoft.NETCore.App 11.0.1 [/private]"], ["phoenix", "corten-runtime: 1.20.5 unknown 17.1.1"],
+    ["phoenix", "corten-runtime: 1.20.5 29 17.1.1 28.1.3"], ["phoenix", "corten-runtime: 1.20.5 29 17.1.1 private-canary"],
     ["phoenix", "corten-runtime: 1.20.5 29 17.1.1\ncorten-runtime: 1.20.6 29 17.1.1"]]) {
     assert.deepEqual(await observeRuntime(() => value, { ...context, app }), { status: "unavailable", reason: "unrecognized-version" });
   }

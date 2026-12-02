@@ -1,4 +1,33 @@
-import { base, check } from "./helpers.mjs";
+import { base, check, engine } from "./helpers.mjs";
+
+/** @param {import("playwright").Browser} browser */
+export async function numberPrefills(browser) {
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  try {
+    await page.goto(base + "/number-prefills");
+    const measure = page.getByLabel("Measure", { exact: true });
+    const gauge = page.getByLabel("Gauge", { exact: true });
+    const wide = page.getByLabel("Wide grid", { exact: true });
+    const fine = page.getByLabel("Fine grid", { exact: true });
+    const precise = page.getByLabel("Precise grid", { exact: true });
+    const nearTwo = page.getByLabel("Near two", { exact: true });
+    check("Float prefills draw valid grid spellings", await measure.inputValue() === "1.5" && await gauge.inputValue() === "1000000.105");
+    check("A grid point past browser precision keeps the ordinary spelling", await wide.inputValue() === "1.00000000000");
+    check("A large precision change does not replace fixed text with exponent text", await precise.inputValue() === "0.009007199254740991");
+    check("The fixed precision boundary still draws an exact grid point", await fine.inputValue() === "0.000000000000000011");
+    check("A grid point within the precision limit preserves the f64", await nearTwo.inputValue() === "2.0000000000000002");
+    // Firefox can refuse both the original spelling and the exact grid point.
+    if (engine !== "firefox") check("The near-two grid point is natively valid", await nearTwo.evaluate(i => i.checkValidity()));
+    const valid = await measure.evaluate(i => i.form.checkValidity());
+    check("The untouched stepped floats can submit without JavaScript", valid);
+    if (!valid) return;
+    const [answer] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/number-prefills"),
+      page.getByRole("button", { name: "Submit" }).click(),
+    ]);
+    check("The gallery handler receives all four original float values", answer.status() === 200 && await answer.text() === "Stored values submitted");
+  } finally { await page.close(); }
+}
 
 async function endTwice(input, last, events = "input,change") {
   const counts = await input.evaluateHandle(i => {

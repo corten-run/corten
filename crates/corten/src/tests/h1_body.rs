@@ -60,7 +60,10 @@ async fn framing(req: Request<Body>) -> (StatusCode, String) {
     };
     let (read, failed) = frames(body, false).await;
     let status = if failed { StatusCode::BAD_REQUEST } else { StatusCode::OK };
-    (status, format!("cl={:?} te={:?} {read}", values("content-length"), values("transfer-encoding")))
+    (
+        status,
+        format!("cl={:?} te={:?} {read} ct={:?}", values("content-length"), values("transfer-encoding"), values("content-type")),
+    )
 }
 
 async fn hints(req: Request<Body>) -> String {
@@ -370,11 +373,17 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
     let cases: Vec<(&str, String, Does, &str)> = vec![
         ("a length", length("5"), Does::Answers, "cl=[\"5\"] te=[] body=5"),
         ("a length with zeros before it", length("005"), Does::Answers, "cl=[\"005\"] te=[] body=5"),
+        (
+            "body header names in mixed case",
+            coded("tRaNsFeR-EnCoDiNg: chunked\r\nCoNtEnT-TyPe: text/plain\r\n"),
+            Does::Answers,
+            "ct=[\"text/plain\"]",
+        ),
         // The same length twice is one length, and the app is given one line.
         ("a length twice", format!("{POST}content-length: 5\r\ncontent-length: 5\r\n\r\nhello"), Does::Answers, "cl=[\"5\"]"),
         (
             "a length twice, written two ways",
-            format!("{POST}content-length: 5\r\ncontent-length: 05\r\n\r\nhello"),
+            format!("{POST}Content-Length: 5\r\ncOnTeNt-LeNgTh: 05\r\n\r\nhello"),
             Does::Answers,
             "cl=[\"5\"]",
         ),
@@ -446,7 +455,7 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
     }
     wrong.none();
     // The bodies were read by Corten's connection, not handed to hyper with theirs.
-    assert_eq!(crate::h1::BODIES.get(), 13, "the bodies Corten's connection read: every one of a request that was answered");
+    assert_eq!(crate::h1::BODIES.get(), 14, "the bodies Corten's connection read: every one of a request that was answered");
 }
 
 /// **A head with both a `Content-Length` and a `Transfer-Encoding` is refused by Corten's
