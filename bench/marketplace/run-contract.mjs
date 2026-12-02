@@ -6,9 +6,9 @@ import { statsInfrastructure } from "../catalog/stats.mjs";
 import { locales } from "./contract.mjs";
 import { groupApps } from "./groups.mjs";
 const labels = {
-  nextjs: "Next.js 16.4 (Pages Router, React SSR)",
-  phoenix: "Phoenix 1.8 (Elixir, controller + HEEx)",
-  laravel: "Laravel 13 (PHP, Octane on FrankenPHP, Blade)",
+  nextjs: "Next.js (Pages Router, React SSR)",
+  phoenix: "Phoenix (Elixir, controller + HEEx)",
+  laravel: "Laravel (PHP, Octane on FrankenPHP, Blade)",
 };
 // The longest run.mjs gives one app's image build.
 export const imageBuildTimeoutMs = 60 * 60 * 1000;
