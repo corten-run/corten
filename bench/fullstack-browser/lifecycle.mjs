@@ -93,7 +93,7 @@ export class PlatformLifecycle {
       const style = this.contextConfiguration.javaScriptEnabled === false && e.type === "Document" ? stylePreloadHashes(e.response) : [];
       record("Network.responseReceived", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, status: e.response.status, at: e.timestamp,
         mime: e.response.mimeType ?? null, timing: responseTiming(e.response), dateSha256: responseDateHash(e.response.headers), hasCsp: Object.keys(e.response.headers ?? {}).some((key) => key.toLowerCase() === "content-security-policy"),
-        ...(style.length ? { stylePreloadSha256: style } : {}) });
+        ...(style.length ? { stylePreloadDocumentSha256: urlHash(e.response.url), stylePreloadSha256: style } : {}) });
     });
     cdp.on("Network.loadingFinished", (e) => record("Network.loadingFinished", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.loadingFailed", (e) => record("Network.loadingFailed", { request: e.requestId, at: e.timestamp, canceled: e.canceled === true, errorText: e.errorText, blockedReason: e.blockedReason ?? null }));
@@ -782,6 +782,7 @@ export function classifyNoJSRequests(journal) {
     const headerStyles = documentRequest.response.stylePreloadSha256;
     const headerStyle = r.type === "Stylesheet" && r.initiator?.type === "other" && declaration
       && documentRequest.dispatch.urlSha256 === r.document.urlSha256
+      && documentRequest.response.stylePreloadDocumentSha256 === documentRequest.dispatch.urlSha256
       && Number.isFinite(documentRequest.response.at) && Number.isFinite(r.at) && documentRequest.response.at <= r.at
       && row.response?.mime === "text/css" && row.response.status >= 200 && row.response.status < 300
       && Array.isArray(headerStyles) && headerStyles.length <= 64

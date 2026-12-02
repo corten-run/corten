@@ -103,8 +103,9 @@ request and native failure. It binds actual script-disabled context configuratio
 document/frame/loader, CDP parser initiator, DOM stylesheet/image/preload declarations and
 observed header/meta CSP facts. Parser assets require direct parser provenance, a known
 stylesheet initiator, or a stylesheet declared in the same Document's response Link header
-and live DOM. The header proof requires a successful CSS response and matching frame, loader,
-URL digest and response order; it retains no Link text and does not change the initiator.
+and live DOM. The header proof requires a successful CSS response, matching document dispatch
+and response URL digests, the same frame and loader, and response order. It retains no Link
+text and does not change the initiator.
 The existing strict intentional-disabled-preload predicate remains
 unchanged; Chromium can report its initiator as script/about:blank, which is retained, not
 relabeled parser. A real CSP, unbound request, unrelated abort or application transport is

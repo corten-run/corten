@@ -64,6 +64,8 @@ test("real no-JS document replacement proves only platform retirement and journa
         ["different stylesheet", (doc) => { doc.stylePreloadSha256 = ["0".repeat(64)]; }],
         ["ambiguous header digest", (doc) => { doc.stylePreloadSha256.push(...doc.stylePreloadSha256); }],
         ["wrong frame", (doc) => { doc.frame = "unrelated"; }],
+        ["different native response URL", (doc) => { doc.stylePreloadDocumentSha256 = "a".repeat(64); }],
+        ["missing native response URL", (doc) => { delete doc.stylePreloadDocumentSha256; }],
         ["response timestamp after CSS dispatch", (doc, css) => { doc.at = css.at + 0.01; }],
         ["wrong stylesheet media type", (doc, css, j) => { j.events.find((row) => row.event === "Network.responseReceived" && row.request === css.request).mime = "text/plain"; }],
         ["stylesheet absent from DOM", (doc, css, j) => { j.documents.find((row) => row.loader === css.loader).assets = []; }],
