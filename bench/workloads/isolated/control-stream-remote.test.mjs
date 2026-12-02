@@ -124,7 +124,7 @@ assert member['threads'] == [{'pid': row['pid'], 'startTicks': row['startTicks']
     assert.ifError(result.error); assert.equal(result.status, 0, result.stderr);
   });
 
-for (const mode of ["registered-listener", "foreign-listener", "foreign-listener-ancestor", "different-start", "different-executable", "different-cgroup", "unwitnessed-listener", "no-stream"]) {
+for (const mode of ["registered-listener", "foreign-listener", "foreign-listener-ancestor", "different-start", "different-executable", "different-cgroup", "unwitnessed-listener", "receipt-executable", "receipt-cgroup", "no-stream"]) {
   test(`bootstrap admission accounts for the exact monitored listener: ${mode}`, () => {
     const program = `import sys, types
 ns = {'__name__':'fixture'}
@@ -148,7 +148,10 @@ if mode in ('foreign-listener','foreign-listener-ancestor'): rows[10] = old
 invocations = [{'id':'a'*32}, {'id':'b'*32}]
 refs = [{'id':v['id'],'sha256':ns['sha'](ns['encoded'](v)[:-1])} for v in invocations]
 data = {'seal-bootstrap.json':{'ledger':refs,'final':refs[-1]['id']}}
-for v, record in zip(invocations, (old, old if mode == 'unwitnessed-listener' else active)):
+witness = old if mode == 'unwitnessed-listener' else dict(active)
+if mode == 'receipt-executable': witness['executable'] = {'device':'1','inode':'999'}
+if mode == 'receipt-cgroup': witness['cgroup'] = cg.rstrip() + '/other\\n'
+for v, record in zip(invocations, (old, witness)):
     data['request-' + v['id'] + '.json'] = {'invocation':v,'epoch':'bootstrap'}
     data['receipt-' + v['id'] + '.json'] = {'invocation':v,'listener':record}
 if mode != 'no-stream': data['stream-registration.json'] = registration
