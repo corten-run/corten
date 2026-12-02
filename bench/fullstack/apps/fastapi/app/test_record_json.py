@@ -3,6 +3,7 @@ import asyncio
 from contextlib import redirect_stderr
 from io import StringIO
 import json
+import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -11,7 +12,52 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 import httpx
 
 from . import record_json
-from .catalog import CatalogRecord
+from .catalog import CatalogRecord, CatalogSource
+from .marketplace import MarketplaceSource
+
+
+class RecordTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_read_is_not_retried_after_upstream_receives_get(self):
+        for source_type, payload in ((CatalogSource, "catalog"), (MarketplaceSource, "marketplace")):
+            with self.subTest(payload=payload):
+                requests = []
+                connections = 0
+
+                async def upstream(reader, writer):
+                    nonlocal connections
+                    connections += 1
+                    connection = connections
+                    try:
+                        while True:
+                            request = await reader.readuntil(b"\r\n\r\n")
+                            requests.append((connection, request.split(b"\r\n", 1)[0]))
+                            # Only this attempt fails. A retry could get a complete response.
+                            if len(requests) == 2:
+                                break
+                            writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                            await writer.drain()
+                    except asyncio.IncompleteReadError:
+                        pass
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+
+                server = await asyncio.start_server(upstream, "127.0.0.1", 0)
+                async with server:
+                    base = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                    with patch.dict(os.environ, API_BASE=base, CATALOG_SOURCE="api", MARKETPLACE_SOURCE="api"):
+                        source = source_type()
+                    async with source.client:
+                        self.assertIsNone(await source.get("missing"))
+                        with self.assertRaises(httpx.RemoteProtocolError):
+                            await source.get("interrupted")
+                        self.assertIsNone(await source.get("missing"))
+
+                self.assertEqual(requests, [
+                    (1, f"GET /{payload}/records/missing HTTP/1.1".encode()),
+                    (1, f"GET /{payload}/records/interrupted HTTP/1.1".encode()),
+                    (2, f"GET /{payload}/records/missing HTTP/1.1".encode()),
+                ])
 
 
 class TraceTests(unittest.IsolatedAsyncioTestCase):

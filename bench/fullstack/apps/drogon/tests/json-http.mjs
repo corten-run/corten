@@ -46,7 +46,7 @@ const server = createServer(async (req, res) => {
     if (fault.stall === 'body') { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"id":'); }
     entered?.(); return;
   }
-  if (fault?.reset) { res.destroy(); return; }
+  if (fault?.resetOnce) { fault = undefined; res.destroy(); return; }
   if (fault?.truncated) { res.writeHead(200, { 'content-length': '10000' }); res.write('{'); res.destroy(); return; }
   const status = fault?.status ?? s.control.status ?? 200;
   const record = fault?.record ?? (s.control.record?.id === id ? s.control.record : data[kind][id]);
@@ -213,7 +213,12 @@ try {
         const redirectsBefore = redirectTargets;
         for (const status of [301, 302, 307, 308, 500, 503]) { fault = { status }; jsonError(await read(base, path), 502); }
         assert.equal(redirectTargets, redirectsBefore, 'redirects refused without following Location');
-        for (const value of [{ reset: true }, { truncated: true }]) { fault = value; jsonError(await read(base, path), 502); }
+        const beforeReset = state[kind].requests[id] ?? 0;
+        fault = { resetOnce: true };
+        jsonError(await read(base, path), 502);
+        assert.equal(state[kind].requests[id], beforeReset + 1, 'one upstream GET when the peer drops before headers');
+        fault = { truncated: true };
+        jsonError(await read(base, path), 502);
         fault = undefined;
         assert.equal((await read(base, path)).status, 200, 'transport recovers after reset/truncated body');
         const fds = () => Number(docker('exec', name, '/bin/sh', '-c', 'ls /proc/1/fd | wc -l'));

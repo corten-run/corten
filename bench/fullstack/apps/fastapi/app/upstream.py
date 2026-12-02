@@ -11,3 +11,12 @@ UPSTREAM_IDLE = 4.0
 
 # No cap on connections to an upstream, as bench/fullstack/README.md's item API rule asks.
 LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=None, keepalive_expiry=UPSTREAM_IDLE)
+
+
+def record_client(base):
+    return httpx.AsyncClient(
+        base_url=base,
+        timeout=10,
+        follow_redirects=False,
+        transport=httpx.AsyncHTTPTransport(limits=LIMITS, retries=0),
+    )
