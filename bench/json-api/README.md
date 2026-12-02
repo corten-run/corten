@@ -500,10 +500,11 @@ the GET and closed before sending response headers. The native controls count
 received requests on both a redirect and such a disconnect. HTML routes and saved
 results keep their original behavior and inputs.
 
-FastAPI's Catalog and Marketplace record clients use an explicit direct HTTPX
-transport with retries and redirects disabled and a pinned HTTP Core version.
-The FastAPI and Drogon fault controls check that the upstream observes one GET
-when it closes before sending headers; a second attempt would get a response.
+FastAPI's Catalog and Marketplace record clients pin HTTP Core, retain HTTPX's
+proxy selection and disable redirects. FastAPI checks that a refused connection
+is attempted once, with or without a configured proxy. The FastAPI and Drogon
+fault controls also check that the upstream observes one GET when it closes
+before sending headers; a second attempt would get a response.
 
 For v2 the runner preloads a JSON-only observer in the two upstream Node processes.
 The original control body reports request starts and configured status. On the same

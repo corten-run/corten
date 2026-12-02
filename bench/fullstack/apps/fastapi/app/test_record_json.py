@@ -17,6 +17,22 @@ from .marketplace import MarketplaceSource
 
 
 class RecordTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_connect_failure_is_not_retried_with_or_without_a_proxy(self):
+        env = {"API_BASE": "http://source.example.test", "CATALOG_SOURCE": "api", "MARKETPLACE_SOURCE": "api"}
+        for source_type in (CatalogSource, MarketplaceSource):
+            for proxy in (False, True):
+                with self.subTest(source=source_type.__name__, proxy=proxy):
+                    settings = dict(env, HTTP_PROXY="http://proxy.example.test:8080") if proxy else env
+                    with patch.dict(os.environ, settings, clear=True):
+                        source = source_type()
+                    with patch("anyio.connect_tcp", side_effect=OSError("test refused connect")) as connect:
+                        async with source.client:
+                            with self.assertRaises(httpx.ConnectError):
+                                await source.get("interrupted")
+                        connect.assert_awaited_once()
+                        self.assertEqual(connect.await_args.kwargs["remote_host"],
+                                         "proxy.example.test" if proxy else "source.example.test")
+
     async def test_read_is_not_retried_after_upstream_receives_get(self):
         for source_type, payload in ((CatalogSource, "catalog"), (MarketplaceSource, "marketplace")):
             with self.subTest(payload=payload):
@@ -45,7 +61,8 @@ class RecordTransportTests(unittest.IsolatedAsyncioTestCase):
                 server = await asyncio.start_server(upstream, "127.0.0.1", 0)
                 async with server:
                     base = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-                    with patch.dict(os.environ, API_BASE=base, CATALOG_SOURCE="api", MARKETPLACE_SOURCE="api"):
+                    with patch.dict(os.environ,
+                                    {"API_BASE": base, "CATALOG_SOURCE": "api", "MARKETPLACE_SOURCE": "api"}, clear=True):
                         source = source_type()
                     async with source.client:
                         self.assertIsNone(await source.get("missing"))
