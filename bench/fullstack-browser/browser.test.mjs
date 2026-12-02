@@ -227,14 +227,16 @@ test("Astro route observations do not attribute temporarily moved native resourc
     const page = await browser.newPage();
     const cdp = await page.context().newCDPSession(page);
     const audit = new ResourceAudit(page, cdp, true);
-    await page.setContent('<article class="marketplace"></article><button>Site action</button>');
+    await page.setContent('<article class="marketplace"></article><button>Site action</button><div aria-live="assertive" class="astro-route-announcer">Marketplace</div>');
     await page.evaluate(installResourceObserver);
     await page.evaluate(() => {
       const button = document.querySelector("button");
       button.addEventListener("site", () => {});
       document.querySelector("article").append(button);
     });
-    const { realm } = await readAstroAnnouncement(page, performance.now() + 5000);
+    const { realm, announcement, settled } = await readAstroAnnouncement(page, performance.now() + 5000);
+    assert.equal(typeof announcement, "number");
+    assert.equal(settled, true);
     await page.evaluate(() => document.body.append(document.querySelector("button")));
     const snapshot = await audit.checkpoint();
     assert.equal(realm, snapshot.realm);
