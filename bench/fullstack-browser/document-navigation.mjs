@@ -140,7 +140,9 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
   const identities = new Map(), observers = new Set();
   function checkpoint(sample, receipt, path, start, end, settled, throughSeal = false) {
     if (!sample || observers.has(sample.observer) || sample.document?.path !== path
-      || !Array.isArray(sample.scopes) || sample.scopes.filter((s) => s.scope === sample.scope && s.connected === true).length !== 1
+      || !Array.isArray(sample.scopes) || sample.scopes.some((s) => !text(s?.scope))
+      || new Set(sample.scopes.map((s) => s.scope)).size !== sample.scopes.length
+      || sample.scopes.filter((s) => s.scope === sample.scope && s.connected === true).length !== 1
       || sample.scopes.some((s) => s.scope !== sample.scope && (s.connected !== false || !empty(s.owned)))
       || !replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal })) return false;
     observers.add(sample.observer);
@@ -179,7 +181,8 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
     && checkpoint(c.before, c.svelteKitRuntimeBefore, last.action.path, last.resources.at, c.navigation.at, true)
     && checkpoint(c.after, c.svelteKitRuntimeAfter, "/", c.navigation.at, c.released.at, false)
     && checkpoint(c.released, c.svelteKitRuntimeReleased, "/", c.after.at, p.at, false)
-    && checkpoint(final, c.svelteKitRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true, true));
+    && checkpoint(final, c.svelteKitRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true, true)
+    && [c.after, c.released, final].every((sample) => sample.scopes.some((s) => s.scope === c.before.scope && s.connected === false && empty(s.owned))));
   return { actions, cleanup };
 }
 

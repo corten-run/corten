@@ -314,7 +314,13 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     const j = e.platformLifecycle;
     j.events = j.events.filter((r) => r.event !== "Page.navigatedWithinDocument" || r.path !== "/");
   };
-  for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }]) {
+  const changeHomeAfterObservation = (e) => {
+    const j = e.platformLifecycle, doc = j.documents.at(-1);
+    j.events.push({ event: "Page.navigatedWithinDocument", frame: doc.frame, loader: doc.loader,
+      navigationType: "historyApi", path: "/", scheme: "http:", urlSha256: hash(origin + "/?wrong=1"), receivedAt: 350 });
+    j.events.sort((a, b) => a.receivedAt - b.receivedAt);
+  };
+  for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation]) {
     const { evidence } = fixture({ architecture: "sveltekit", svelteKitHome: true });
     change?.(evidence);
     for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {

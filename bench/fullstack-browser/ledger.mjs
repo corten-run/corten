@@ -73,7 +73,9 @@ function bindSameDocumentReads(evidence, network) {
       const c = evidence.nativeCleanup, terminal = c?.svelteKitTerminalResources, last = steps.at(-1);
       const rows = c?.requests?.filter(data) ?? [], [assigned] = rows;
       const final = assigned && ledger.find((r) => r.id === assigned.id);
-      need(doc === evidence.platformLifecycle.documents.at(-1) && c?.navigation?.via === "native-header-link" && c.navigation.path === "/"
+      const j = evidence.platformLifecycle;
+      need(doc === j.documents.at(-1) && c?.navigation?.via === "native-header-link" && c.navigation.path === "/"
+        && !j.events.some((r) => r.event === "Page.navigatedWithinDocument" && doc.observedAt < r.receivedAt && r.receivedAt <= j.boundaries.endedAt)
         && origin && isDeepStrictEqual(last?.dom?.originatingResponse, origin) && last.dom.observer === before.observer
         && last.resources?.scope === before.scope && c.before?.scope === before.scope && c.before.realm === before.realm
         && c.after?.scope === doc.scope && c.after.realm === doc.realm && c.after.document?.path === "/"

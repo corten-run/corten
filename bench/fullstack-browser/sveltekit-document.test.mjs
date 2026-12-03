@@ -77,7 +77,7 @@ test("a later navigation gets a fresh short timer without changing the document 
   assert.deepEqual(replay(), { actions: [], cleanup: false });
 });
 
-test("the same SvelteKit Home realm must survive from the final resource observation through the seal", () => {
+test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope through the seal", () => {
   const { j } = fixture();
   j.contextConfiguration.svelteKitData = true;
   j.observationFailures = [];
@@ -91,6 +91,7 @@ test("the same SvelteKit Home realm must survive from the final resource observa
     sample.scope = receipt.scope = home ? "home" : "item";
     sample.document = { path: home ? "/" : path };
     sample.scopes = [{ scope: sample.scope, connected: true, owned: zero }];
+    if (home) sample.scopes.push({ scope: "item", connected: false, owned: zero });
     return [sample, receipt];
   }
   const [resourcesAtDOM, svelteKitRuntimeAtDOM] = pair(37), [resources, svelteKitRuntimeResources] = pair(40);
@@ -107,6 +108,12 @@ test("the same SvelteKit Home realm must survive from the final resource observa
   const replay = () => replaySvelteKitDocumentResources({ architecture: "sveltekit", platformLifecycle: j, nativeCleanup, steps },
     { js: true, steps: [action] }, { actionTimeoutMs: 15, observationMs: 5, maxCleanupMs: 15 }, "sveltekit");
   assert.deepEqual(replay(), { actions: ["initial"], cleanup: true });
+  const scopes = svelteKitSettledResources.scopes;
+  svelteKitSettledResources.scopes = scopes.slice(0, 1);
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  svelteKitSettledResources.scopes = [...scopes, { scope: "home", connected: false, owned: { ...zero, listeners: 1 } }];
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  svelteKitSettledResources.scopes = scopes;
   j.events.push({ event: "Runtime.executionContextDestroyed", context: 2, uniqueId: "unique", receivedAt: 74 });
   assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
 });
