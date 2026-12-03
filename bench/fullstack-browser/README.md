@@ -719,8 +719,10 @@ model. Its route/locale metadata identifies the original observed document. Unav
 enhancement bindings are explicit and cannot become a passing strict capture.
 Leptos enhanced writes also require the existing Chromium request journal to
 show the loaded Leptos module and WebAssembly on the POST's initiating stack,
-in the mounted document and action window. The journal keeps only the two
-script URL digests from that stack. The ordinary HTML fallback is unchanged.
+in the mounted document and action window. Replay matches both script IDs to
+Chromium's independent language and main-world context observations, and each
+script URL digest to one completed, unredirected asset request. The journal
+does not keep script bodies or stack text. The ordinary HTML fallback is unchanged.
 With the pinned tools and Docker available, set `CORTEN_NATIVE_LEPTOS=1` and
 run `node --test bench/fullstack-browser/leptos-native.test.mjs` to build the
 production image and check the saved writes in a fixture and an API case.

@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
-import { leptosWasmInitiator } from "./navigation.mjs";
+import { leptosAssetScript, leptosWasmInitiator } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -63,6 +63,16 @@ export class PlatformLifecycle {
     cdp.on("Inspector.detached", (e) => this.observationFailures.push({ phase: "inspector-detached", at: performance.now(), error: e.reason }));
     targets?.on("Target.targetCrashed", (e) => this.observationFailures.push({ phase: "target-crashed", at: performance.now(), target: e.targetId }));
     const record = (event, fields) => { const row = { event, receivedAt: performance.now(), ...fields }; this.events.push(row); return row; };
+    if (this.contextConfiguration.leptosWrites) {
+      this.leptosScripts = new Map();
+      cdp.on("Debugger.scriptParsed", (script) => {
+        const parsed = leptosAssetScript(script, this.contexts.get(script.executionContextId));
+        if (!parsed || parsed.frame !== this.target?.target || this.leptosScripts.size >= 64) return;
+        const { url, ...binding } = parsed;
+        const row = record("leptos-asset-script", { ...binding, urlSha256: urlHash(url) });
+        this.leptosScripts.set(row.script, row);
+      });
+    }
     cdp.on("Runtime.executionContextCreated", ({ context: c }) => {
       const row = record("Runtime.executionContextCreated", { context: c.id, uniqueId: c.uniqueId, frame: c.auxData?.frameId ?? null, default: c.auxData?.isDefault === true });
       this.contexts.set(c.id, { ...row, live: true });
@@ -83,7 +93,7 @@ export class PlatformLifecycle {
     cdp.on("Network.webSocketHandshakeResponseReceived", (e) => record("Network.webSocketHandshakeResponseReceived", { request: e.requestId, at: e.timestamp, status: e.response.status }));
     cdp.on("Network.webSocketClosed", (e) => record("Network.webSocketClosed", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.requestWillBeSent", (e) => {
-      const leptosInitiator = this.contextConfiguration.leptosWrites && e.request.method === "POST" ? leptosWasmInitiator(e) : null;
+      const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
@@ -129,7 +139,7 @@ export class PlatformLifecycle {
     } catch (error) { sink.observationFailures.push({ phase, at: performance.now(), error: error.message }); }
   }
   async enableDomains() {
-    for (const domain of ["Runtime", "Page", "Network"]) {
+    for (const domain of ["Runtime", "Page", "Network", ...(this.leptosScripts ? ["Debugger"] : [])]) {
       await boundedSend(this.cdp, `${domain}.enable`); this.domains.add(domain);
       this.events.push({ event: "domain-enabled", domain, receivedAt: performance.now() });
     }

@@ -81,11 +81,31 @@ const leptosItemPath = /^\/marketplace\/(en-US|fr-FR|de-DE)\/(item_[1-9]\d*)$/;
 const leptosFields = ["tag", "item_id", "email", "target_price"];
 const leptosFieldsHash = (values) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const leptosClient = "/pkg/item_page.js", leptosWasm = "/pkg/item_page.wasm";
+const scriptId = (id) => typeof id === "string" && /^\d{1,16}$/.test(id);
+
+// These are Debugger.scriptParsed rows from the page's main-world context,
+// not labels obtained from an initiator's stack.
+export function leptosAssetScript(script, context) {
+  const url = URL.parse(script.url);
+  if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.search || url.hash
+    || !scriptId(script.scriptId) || !context?.live || context.default !== true || script.executionContextId !== context.context
+    || script.hasSourceURL !== false) return null;
+  const kind = url.pathname === leptosClient && script.scriptLanguage === "JavaScript" && script.isModule === true ? "glue"
+    : url.pathname === leptosWasm && script.scriptLanguage === "WebAssembly" ? "wasm" : null;
+  return kind && { kind, script: script.scriptId, context: context.context, uniqueId: context.uniqueId, frame: context.frame, url: url.href };
+}
+
+function distinctLeptosScripts(glue, wasm) {
+  return glue?.kind === "glue" && wasm?.kind === "wasm" && scriptId(glue.script) && scriptId(wasm.script) && glue.script !== wasm.script
+    && Number.isSafeInteger(glue.context) && glue.context > 0 && glue.context === wasm.context
+    && typeof glue.uniqueId === "string" && glue.uniqueId.length > 0 && glue.uniqueId === wasm.uniqueId
+    && typeof glue.frame === "string" && glue.frame.length > 0 && glue.frame === wasm.frame;
+}
 const urlDigest = (url) => createHash("sha256").update(url).digest("hex");
 
 // The native Network event already carries the synchronous initiator stack.
 // Keep only the two digests, never script IDs, names or URLs from the stack.
-export function leptosWasmInitiator(event) {
+export function leptosWasmInitiator(event, scripts) {
   try {
     if (event.request.method !== "POST" || event.type !== "Fetch" || event.initiator?.type !== "script") return null;
     const endpoint = new URL(event.request.url), document = new URL(event.documentURL);
@@ -104,7 +124,11 @@ export function leptosWasmInitiator(event) {
     const back = frames.findIndex((frame, i) => i > 1 && (frame.scriptId !== wasm.scriptId || frame.url !== wasm.url));
     if (back < 3 || frames[back].scriptId !== glue.scriptId || frames[back].url !== glue.url
       || !/^\$wasm_bindgen_.*___convert__closures_____invoke_/.test(frames[back - 1].functionName)) return null;
-    return { glueSha256: urlDigest(glue.url), wasmSha256: urlDigest(wasm.url) };
+    const glueScript = scripts?.get(glue.scriptId), wasmScript = scripts?.get(wasm.scriptId);
+    const glueSha256 = urlDigest(glue.url), wasmSha256 = urlDigest(wasm.url);
+    if (!distinctLeptosScripts(glueScript, wasmScript) || glueScript.frame !== event.frameId
+      || glueScript.urlSha256 !== glueSha256 || wasmScript.urlSha256 !== wasmSha256) return null;
+    return { glue: glue.scriptId, wasm: wasm.scriptId, glueSha256, wasmSha256 };
   } catch { return null; }
 }
 
@@ -177,14 +201,17 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   const events = journal.events;
   const dispatches = events.filter((e) => e.event === "Network.requestWillBeSent" && e.method === "POST" && within(e.receivedAt, start, end));
   const [post] = dispatches;
-  if (dispatches.length !== 1 || events.filter((e) => e.request === post.request && e.event === post.event).length !== 1
+  if (dispatches.length !== 1
     || post.frame !== d.frame || post.loader !== d.loader || post.type !== "Fetch" || post.redirectStatus !== null
     || post.sameDocumentOrigin !== true || post.document?.urlSha256 !== documentSha256 || post.urlSha256 !== request.urlSha256
+    || post.initiator?.type !== "script"
     || !within(post.wall, submit.at, origin + end)
     || post.leptosInitiator?.glueSha256 !== urlHash(leptosClient) || post.leptosInitiator.wasmSha256 !== urlHash(leptosWasm)) return null;
   // Both stack assets must actually have loaded in this document, not just be
   // source labels on unrelated JavaScript. The POST must also finish there.
   const finished = (r, status, deadline) => {
+    if (r.redirectStatus !== null || r.redirectResponse != null
+      || events.filter((e) => e.request === r.request && e.event === r.event).length !== 1) return null;
     const responses = events.filter((e) => e.request === r.request && e.event === "Network.responseReceived");
     const terminals = events.filter((e) => e.request === r.request && ["Network.loadingFinished", "Network.loadingFailed"].includes(e.event));
     const [response] = responses, [terminal] = terminals;
@@ -197,10 +224,21 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   // only for their timestamp rounding. This is not an action timing budget.
   if (!Number.isFinite(post.at) || !Number.isFinite(requestTime) || requestTime < post.at
     || Math.abs(post.wall + (requestTime - post.at) * 1000 - request.leptos.at) > 2) return null;
-  for (const asset of [leptosClient, leptosWasm]) {
+  const receivedScripts = [post.leptosInitiator.glue, post.leptosInitiator.wasm].map((id) =>
+    events.filter((e) => e.event === "leptos-asset-script" && e.script === id));
+  const [[glue], [wasm]] = receivedScripts;
+  if (receivedScripts.some((rows) => rows.length !== 1) || !distinctLeptosScripts(glue, wasm)
+    || glue.frame !== d.frame || glue.uniqueId !== d.identityObservation.uniqueId) return null;
+  const contexts = events.filter((e) => e.event === "Runtime.executionContextCreated" && e.context === glue.context && e.uniqueId === glue.uniqueId);
+  const [context] = contexts;
+  if (contexts.length !== 1 || context.default !== true || context.frame !== d.frame || !within(context.receivedAt, 0, d.observedAt)
+    || events.some((e) => within(e.receivedAt, context.receivedAt, post.receivedAt)
+      && (e.event === "Runtime.executionContextsCleared" || e.event === "Runtime.executionContextDestroyed" && e.context === context.context))) return null;
+  for (const [asset, script] of [[leptosClient, glue], [leptosWasm, wasm]]) {
     const loads = events.filter((e) => e.event === post.event && e.frame === post.frame && e.loader === post.loader
       && e.method === "GET" && e.redirectStatus === null && e.urlSha256 === urlHash(asset) && e.receivedAt < start);
-    if (loads.length !== 1 || !finished(loads[0], 200, start)) return null;
+    if (loads.length !== 1 || script.urlSha256 !== loads[0].urlSha256 || !within(script.receivedAt, loads[0].receivedAt, start)
+      || !within(script.receivedAt, context.receivedAt, start) || !finished(loads[0], 200, start)) return null;
   }
   return path;
 }

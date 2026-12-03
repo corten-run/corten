@@ -8,7 +8,8 @@ import ts from "../typescript.mjs";
 import { EventEmitter, once } from "node:events";
 import { performance } from "node:perf_hooks";
 import { nativeForm, observeLeptosSubmit, observeNetwork, sanitizeNative } from "./observe.mjs";
-import { leptosPayloadSha256, leptosWasmInitiator, leptosWriteEndpoint, singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
+import { leptosAssetScript, leptosPayloadSha256, leptosWasmInitiator, leptosWriteEndpoint, singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
+import { PlatformLifecycle } from "./lifecycle.mjs";
 import { parseNativeFunction, resolveNativeURL, scopedDestination } from "./scopes.mjs";
 import { classifyCancellation, NativeNetworkAudit } from "./cancellations.mjs";
 
@@ -48,25 +49,38 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     { scriptId: "2", url: wasm, functionName: "$wasm_bindgen_example___convert__closures_____invoke_example" },
     { scriptId: "1", url: glue, functionName: "c" },
   ];
-  const cdp = { request: { method: "POST", url: origin + path }, type: "Fetch", documentURL: page.url(), initiator: { type: "script", stack: { callFrames: frames } } };
-  const receipt = leptosWasmInitiator(cdp);
-  assert.deepEqual(receipt, { glueSha256: digest(glue), wasmSha256: digest(wasm) });
+  const cdp = { request: { method: "POST", url: origin + path }, frameId: "f", type: "Fetch", documentURL: page.url(), initiator: { type: "script", stack: { callFrames: frames } } };
+  const context = { context: 7, uniqueId: "unique-f", frame: "f", default: true, live: true };
+  const parse = (scriptId, url, scriptLanguage, isModule) =>
+    leptosAssetScript({ scriptId, url, scriptLanguage, isModule, hasSourceURL: false, executionContextId: 7 }, context);
+  const scriptRecord = (parsed, receivedAt) => {
+    const { url, ...fields } = parsed;
+    return { event: "leptos-asset-script", ...fields, urlSha256: digest(url), receivedAt };
+  };
+  const scriptRows = [scriptRecord(parse("1", glue, "JavaScript", true), 34), scriptRecord(parse("2", wasm, "WebAssembly", false), 38)];
+  const scripts = new Map(scriptRows.map((r) => [r.script, r]));
+  assert.equal(parse("2", wasm, "JavaScript", false), null);
+  const receipt = leptosWasmInitiator(cdp, scripts);
+  assert.deepEqual(receipt, { glue: "1", wasm: "2", glueSha256: digest(glue), wasmSha256: digest(wasm) });
+  assert.equal(leptosWasmInitiator(cdp), null);
+  assert.equal(leptosWasmInitiator(cdp, new Map([["1", scriptRows[0]], ["2", { ...scriptRows[1], uniqueId: "other-world" }]])), null);
   const wrapper = { scriptId: "3", url: "", functionName: "globalThis.fetch" };
   const stack = (callFrames) => ({ ...cdp, initiator: { ...cdp.initiator, stack: { callFrames } } });
-  assert.deepEqual(leptosWasmInitiator(stack([wrapper, ...frames])), receipt);
+  assert.deepEqual(leptosWasmInitiator(stack([wrapper, ...frames]), scripts), receipt);
   for (const callFrames of [[], frames.slice(0, 2), [wrapper, wrapper, ...frames], [{ ...wrapper, url: glue }, ...frames],
     [{ ...frames[0], url: "http://other.invalid/pkg/item_page.js?canary=SECRET" }, ...frames.slice(1)],
     [frames[0], { ...frames[1], scriptId: "1" }, ...frames.slice(2)], [frames[0], frames[1], { ...frames[2], functionName: "ordinary_fetch" }, frames[3]]])
-    assert.equal(leptosWasmInitiator(stack(callFrames)), null);
+    assert.equal(leptosWasmInitiator(stack(callFrames), scripts), null);
   const exchange = (request, method, urlSha256, at, fields = {}) => [
     { event: "Network.requestWillBeSent", request, method, urlSha256, frame: "f", loader: "l", receivedAt: at, redirectStatus: null, ...fields },
     { event: "Network.responseReceived", request, frame: "f", loader: "l", status: 200, receivedAt: at + 1, timing: { requestTime: 1.01 } },
     { event: "Network.loadingFinished", request, receivedAt: at + 2 },
   ];
-  const dispatch = { type: "Fetch", sameDocumentOrigin: true, document: { urlSha256: submitReceipt.documentSha256 }, wall: 2001, at: 1.01, leptosInitiator: receipt };
+  const dispatch = { type: "Fetch", sameDocumentOrigin: true, document: { urlSha256: submitReceipt.documentSha256 }, initiator: { type: "script" }, wall: 2001, at: 1.01, leptosInitiator: receipt };
   const journal = { target: { target: "f" }, documents: [{ observer: previous.dom.observer, frame: "f", loader: "l", path: base.action, observedAt: 95,
-    identityObservation: { documentSha256: submitReceipt.documentSha256, finishedAt: 96 } }],
-  events: [...exchange("js", "GET", digest(glue), 31), ...exchange("wasm", "GET", digest(wasm), 35), ...exchange("post", "POST", posted.urlSha256, 101, dispatch)] };
+    identityObservation: { uniqueId: context.uniqueId, documentSha256: submitReceipt.documentSha256, finishedAt: 96 } }],
+  events: [...exchange("js", "GET", digest(glue), 31), ...exchange("wasm", "GET", digest(wasm), 35), ...exchange("post", "POST", posted.urlSha256, 101, dispatch),
+    ...scriptRows, { event: "Runtime.executionContextCreated", ...context, receivedAt: 25 }] };
   const read = (current = row, request = posted, firstStep = initial, platformLifecycle = journal) => leptosWriteEndpoint(current, request, step,
     { steps: [firstStep, previous, current], clock: { timeOrigin: 1900, startedAt: 20 }, platformLifecycle });
   assert.equal(path, base.leptosAction);
@@ -98,6 +112,10 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     j => { j.events[6].wall = 1800; }, j => { j.events[6].wall = 1999.5; },
     j => { j.events[7].timing.requestTime += 0.010; }, j => { j.events[8].receivedAt = 120; },
     j => { j.events[5].event = "Network.loadingFailed"; }, j => { j.documents[0].identityObservation.finishedAt = 102; },
+    j => { j.events[6].initiator.type = "parser"; },
+    j => { j.events.push({ ...j.events[0], urlSha256: digest(origin + "/other.js"), redirectStatus: 302 }); },
+    j => { j.events[10].kind = "glue"; }, j => { j.events[10].uniqueId = "other-world"; }, j => { j.events[10].receivedAt = 102; },
+    j => { j.events.push({ event: "Runtime.executionContextDestroyed", context: 7, receivedAt: 98 }); },
     j => { j.events.push(...exchange("duplicate", "POST", posted.urlSha256, 106, dispatch)); }]) {
     const saved = structuredClone(journal); edit(saved); assert.equal(read(row, posted, initial, saved), null);
   }
@@ -163,6 +181,56 @@ test("a real submit-shaped or click-only JavaScript fetch cannot stand in for th
         assert.equal(leptosWasmInitiator(requests[0]), null);
       } finally { await page.close(); }
     }
+  } finally {
+    await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("source-labelled JavaScript cannot supply a native Wasm write initiator", async () => {
+  const endpoint = "/api/marketplace-alert", item = "/marketplace/fr-FR/item_2";
+  const server = createServer((req, res) => {
+    if (req.url === "/pkg/item_page.wasm") {
+      res.setHeader("content-type", "application/wasm");
+      res.end(Buffer.from("0061736d01000000", "hex")); return;
+    }
+    if (req.url === endpoint) { assert.equal(req.method, "POST"); req.resume(); res.end("ok"); return; }
+    res.setHeader("content-type", "text/html"); res.end("<!doctype html><title>Source label control</title>");
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const page = await browser.newPage(), cdp = await page.context().newCDPSession(page);
+    const lifecycle = new PlatformLifecycle(cdp, null, { javaScriptEnabled: true, leptosWrites: true });
+    const origin = `http://127.0.0.1:${server.address().port}`, raw = [], parsed = [];
+    cdp.on("Network.requestWillBeSent", (e) => { if (e.request.method === "POST") raw.push(e); });
+    cdp.on("Debugger.scriptParsed", (e) => { if (e.hasSourceURL) parsed.push(e); });
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await page.goto(origin + item);
+    await page.evaluate(async ({ origin, endpoint }) => {
+      // Download valid Wasm but deliberately never compile or execute it.
+      await (await fetch("/pkg/item_page.wasm")).arrayBuffer();
+      const label = (path) => "\n//# sourceURL=" + origin + path;
+      (0, eval)(`globalThis.gluedFetch = function __wbg_fetch_8d9b732df7467c44() {
+        return fetch(${JSON.stringify(endpoint)}, { method: 'POST', body: 'a=b' });
+      };
+      globalThis.gluedAction = function c() { return globalThis.fakeWasm(); };` + label("/pkg/item_page.js"));
+      (0, eval)(`globalThis.fakeWasm = function $wasm_bindgen_example___convert__closures_____invoke_example() {
+        return $func252();
+      }; function $func252() { return globalThis.gluedFetch(); }` + label("/pkg/item_page.wasm"));
+      return (await globalThis.gluedAction()).text();
+    }, { origin, endpoint });
+    assert.equal(raw.length, 1);
+    const [glue, wasm, bridge, back] = raw[0].initiator.stack.callFrames;
+    assert.deepEqual([glue.functionName, wasm.functionName, bridge.functionName, back.functionName],
+      ["__wbg_fetch_8d9b732df7467c44", "$func252", "$wasm_bindgen_example___convert__closures_____invoke_example", "c"]);
+    assert.equal(glue.url, origin + "/pkg/item_page.js");
+    assert.equal(wasm.url, origin + "/pkg/item_page.wasm");
+    assert.equal(parsed.find((s) => s.scriptId === wasm.scriptId).scriptLanguage, "JavaScript");
+    assert.ok(lifecycle.events.some((e) => e.event === "Network.responseReceived" && e.mime === "application/wasm" && e.status === 200));
+    const [post] = lifecycle.events.filter((e) => e.event === "Network.requestWillBeSent" && e.method === "POST");
+    assert.equal(post?.initiator.type, "script");
+    assert.equal(post.leptosInitiator, undefined);
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
   }
