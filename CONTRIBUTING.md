@@ -341,7 +341,7 @@ one passing test and one report of 30,000 streams for each of those seeds and no
 failure at any seed, the bound of the head-limit and switch classes at each and the stricter
 classes' and the sixth class's bounds over the nine together, with no totals pinned. It sends
 30,000 and not fewer so that it reaches the three streams a review found at three of those seeds,
-which 7,000 did not; that takes about as long as the long run's step, or a little longer (the
+which 7,000 did not; that takes from as long as the long run's step to 1.7 times as long (the
 account gives both),
 and a gate that catches what it was added for is worth it.
 

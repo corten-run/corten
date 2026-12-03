@@ -12847,9 +12847,10 @@ rules something out.
     build in a container held to four CPUs; the hosted step of the long run took 5 to 9
     seconds in three runs on `main`. That size did not reach the three streams a review failed on
     at three of these seeds (16429, 23274 and 24317, below), so the step now sends 30,000 a
-    seed, which reaches all three: at 30,000 the nine passed in 10.2 seconds with all features
-    and 15.5 without `compress`, where the long run took 10.2 and 12.9 seconds, measured the
-    same way. The step now takes about as long as the long run, or a little longer, and a step
+    seed, which reaches all three: at 30,000 the nine passed in 10.2 and 17.5 seconds in two
+    runs with all features and 15.5 and 21.0 without `compress`, where the long run took 10.2
+    and 12.0, and 12.9 and 12.5, measured the same way (the slower runs on a busier machine).
+    The step now takes from as long as the long run to 1.7 times as long, and a step
     that reaches what it was added for is worth that. A pull
     request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. Before protocol
