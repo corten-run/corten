@@ -13999,26 +13999,31 @@ rules something out.
     [CONTRIBUTING](../CONTRIBUTING.md) item 2.1(5): no kit case exercises a quiet wait after EOF
     or cancellation on a reset. The counts describe ordinary paths, not those waits or their
     cycle cost);
-    measured (the unchanged `bench/request-cost` kit on `72b3003c35` against `941960ec17`,
+    measured (the unchanged `bench/request-cost` kit on `72b3003c35` against `68b98ad4e2`,
     three counts of each case on each build, medians compared. All 45 masked answers matched
     and all 45 allocation counts were the same. The ordinary `-own` rows at depth one counted
-    24 to 33 more instructions a request, `switch-own` 64 more (+0.158%), `post-chunked-own`
-    197 more (45,794 to 45,991, +0.430%) and `pipeline-own` at depth 16 17 more. `close-own`
-    counted 134 more (25,272 to 25,406, +0.530%), over the counted budget of 126. One
+    10 to 20 more instructions a request, `switch-own` 61 more (40,488 to 40,549, +0.151%),
+    `post-chunked-own` 166 more (45,794 to 45,960, +0.362%) and `pipeline-own` at depth 16 11
+    more. `close-own` counted 132 more (25,276 to 25,408, +0.522%), over the counted budget of
+    126. At the fifth round's head, `941960ec17`, the same kit had read `close-own` +134,
+    `switch-own` +64, `post-chunked-own` +197 and the other `-own` rows +17 to +33. One
     profiled pair of windows of 1,000 closes, on `72b3003c35` and `ee52628303`, put about 67
     instructions a close of the difference in user space, in the C library's `recv` wrapper
     and its cancellation points, run by the read on each close where Tokio's `try_read` had
     answered from its cached readiness. Callgrind counts no kernel work, and that pair is not
     a breakdown of the three-run median. Most of the rest was in the serving future's own
     code, its poll and its drop, which the quiet bound, its timer and the read-error latch
-    enlarged. The switch-off rows moved by -15 to +1, and every idle live-byte median was the
+    enlarged. The switch-off rows moved by -13 to +2, and every idle live-byte median was the
     same. On the same host, nine counts of each of the 14 `-own` cases at depth one (not
-    `pipeline-own` at depth 16) on `ee52628303` and on `941960ec17` gave the same medians within one instruction a request, but `close-own`
-    (25,414 to 25,401) and `switch-own` (40,567 to 40,543), both lower: the timers made
-    without a clock, the earlier answers offered once more after a read error and the upload
-    read error that polls no other body cost nothing these cases count. The kit does not
-    exercise a quiet wait after a known end or a reset racing resumed app work, and these
-    counts do not show cycles);
+    `pipeline-own` at depth 16) on `ee52628303` and on `941960ec17` gave the same medians
+    within one instruction a request, but `close-own` (25,414 to 25,401) and `switch-own`
+    (40,567 to 40,543), both lower: the fifth round's fixes cost nothing these cases count.
+    Nine counts of `close-own`, `switch-own` and `post-chunked-own` on `941960ec17` and on the
+    sixth round's code (`68b98ad4e2`'s, before it was committed) gave `close-own` 25,396 to
+    25,408 against 25,390 to 25,409, `switch-own` 40,530 to 40,554 against 40,531 to 40,538 and
+    `post-chunked-own` 45,990 to 45,991 against 45,959 to 45,960 (each a range of three
+    medians). The kit does not exercise a quiet wait after a known end, a read error or a
+    runtime with no clock, and these counts do not show cycles);
     measured (a focused Linux request-cost comparison used a median of three counts per
     case. For `close-own` the base `72b3003c35` took 25,299 instructions per request. Waiting
     to drain only on evidence brought the previous 29,380 down to 25,592 (`30bea8d68`). With
@@ -14325,7 +14330,19 @@ rules something out.
     2026-12-03, both canonical release gates at `941960ec17`, each sending 257,818 streams with
     seed 20261124, with the same totals as at `dec943c25b` and no failures (the all-features
     build without link-time optimization), and the library tests with the default features,
-    with all features and with the own connection forced.
+    with all features and with the own connection forced;
+    2026-12-03, the regressions for a runtime with no clock asked once a server, an answer and
+    a handler that read their upload through a `FuturesUnordered`, a heartbeat held behind a
+    stalled write, a batch offered as its writer becomes ready with a read error, a shutdown
+    that stays pending after one, and the gate's framed count behind a refused `CONNECT`, each
+    failing before its fix, at `7cd3235a3a`;
+    2026-12-03, `bench/request-cost` on `72b3003c35` against `68b98ad4e2`, above, and nine
+    counts of `close-own`, `switch-own` and `post-chunked-own` on `941960ec17` and the sixth
+    round's code;
+    2026-12-03, both canonical release gates at `68b98ad4e2`, each sending 257,818 streams with
+    seed 20261124, with the same totals as at `dec943c25b` and no failures (both builds without
+    link-time optimization), and the library tests with the default features, with all
+    features and with the own connection forced.
 
 ## Rules
 
