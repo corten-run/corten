@@ -534,7 +534,13 @@ const launch = async () => {
         "(docker network create rustbench >/dev/null 2>&1 || true)",
       ].join(" && ")
       : [
-        "cd /bench && tar -xzf src.tgz && npm ci --silent && npx playwright install --with-deps chromium >/dev/null",
+        "cd /bench",
+        // One hash for the uploaded source, before it is unpacked. In particular --from can
+        // replace the upload without clearing earlier build rows. Do not rehash for each app.
+        ...(suite === "fullstack" ? ['build_source=$(sha256sum -- src.tgz)'] : []),
+        "tar -xzf src.tgz",
+        ...(suite === "fullstack" ? ['printf "%s\\n" "${build_source%% *}" > bench/fullstack/.build-source'] : []),
+        "npm ci --silent && npx playwright install --with-deps chromium >/dev/null",
         ...(suite === "browser" ? ["(cd bench/browser && npm ci --silent)"] : []),
         "docker build -q -f examples/card-market/Dockerfile -t cb-corten .",
         ...fullstackImages(only ?? Object.keys(apps)),

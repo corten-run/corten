@@ -74,6 +74,9 @@ const checkout = () => {
   return commit;
 };
 const commit = checkout();
+const sourceStamp = join(here, ".build-source");
+const uploadSha256 = commit === null && existsSync(sourceStamp) ? readFileSync(sourceStamp, "utf8").trim() : null;
+if (uploadSha256 !== null && !/^[a-f0-9]{64}$/.test(uploadSha256)) throw new Error("Invalid build source upload stamp");
 const hostCores = Number(spawnSync("docker", ["info", "--format", "{{.NCPU}}"], { encoding: "utf8" }).stdout.trim());
 const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
 const hostMemory = Number(spawnSync("docker", ["info", "--format", "{{.MemTotal}}"], { encoding: "utf8" }).stdout.trim());
@@ -96,7 +99,7 @@ const must = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout
 };
 const outFile = join(here, "results", round, "build.json");
 // These are the conditions this runner can compare, not a build-context or host evidence seal.
-const inputs = { commit, tier, viaEdge, runs, cores, memoryCap, storage, scaleCores, scaleApps, dockerRebuildApps };
+const inputs = { commit, uploadSha256, tier, viaEdge, runs, cores, memoryCap, storage, scaleCores, scaleApps, dockerRebuildApps };
 /** Existing rows must not silently be mixed with a different invocation's inputs. */
 const load = () => {
   if (!existsSync(outFile)) return {};
@@ -107,6 +110,9 @@ const load = () => {
   if (!saved || typeof saved !== "object" || Array.isArray(saved) ||
       Object.values(saved).some((row) => !isDeepStrictEqual(row?.inputs, inputs))) {
     throw new Error("The saved round has missing or different build inputs; use a new round name");
+  }
+  if (Object.keys(saved).length && commit === null && uploadSha256 === null) {
+    throw new Error("The saved round has no source identity; use a new round name");
   }
   return saved;
 };

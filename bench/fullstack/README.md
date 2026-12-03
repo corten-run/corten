@@ -1847,11 +1847,14 @@ three runs:
     cap. `build.json` is synced and written after every step, so a stopped build keeps what it
     finished (`complete` is false until every measured step has run; Corten's diagnostics come
     after it). To add or remeasure an app in the same standalone round, keep the recorded build
-    inputs the same: checkout commit, tier/edge, repeat count, CPU sets, memory cap, storage driver
-    and optional build loops. Start a new name if those differ or the old rows do not record them.
-    Old rows remain readable. A checkout must have no tracked edits; the extracted launcher tree
-    has no Git commit to verify. Matching these fields does not make results from different hosts,
-    Docker contexts, network conditions or caches comparable. Each build call has a 90-minute
+    inputs the same: checkout commit or launcher upload hash, tier/edge, repeat count, CPU sets,
+    memory cap, storage driver and optional build loops. Start a new name if those differ or the
+    old rows do not record them.
+    Old rows remain readable. A checkout must have no tracked edits. The full-stack launcher
+    hashes the uploaded archive once before unpacking it, even on `--from`; a fresh unpacked
+    tree without that stamp can build, but cannot extend a saved round. Matching these fields
+    does not make results from different hosts, Docker contexts, network conditions or caches
+    comparable. Each build call has a 90-minute
     limit and the step a 240-minute budget, counted
     afresh at each start as the unit's hours are (r16's step took 39.2 minutes, and its longest
     call, Leptos's, 12.1). The two added here were measured on a desktop that built about three

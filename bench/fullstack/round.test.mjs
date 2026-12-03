@@ -1,6 +1,7 @@
 // Tests for round.mjs: node --test bench/fullstack/round.test.mjs (npm run check runs it).
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -852,6 +853,9 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(ok.started, label(extra));
       assert.equal(ok.progress, null, label(extra));
       assert.ok(existsSync(join(remote, "bench", "bench", "fullstack", "round.mjs")), label(extra));
+      const upload = readFileSync(join(remote, "bench", "src.tgz"));
+      assert.equal(readFileSync(join(remote, "bench", "bench", "fullstack", ".build-source"), "utf8"),
+        createHash("sha256").update(upload).digest("hex") + "\n", label(extra));
       assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n" : "", label(extra));
       assert.equal(target(), null, label(extra));
       assert.ok(!existsSync(`${lock}.cleared`), label(extra));
@@ -1533,15 +1537,34 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     assert.match(dirty.stderr, /checkout without tracked changes/);
     assert.equal(readFileSync(trace, "utf8"), "");
     // An extracted launcher tree need not contain Git metadata, even under another checkout.
-    for (const file of [...importClosure(source).map((f) => relative(checkout, f)), view]) {
+    for (const file of [...importClosure(source).map((f) => relative(checkout, f)), view,
+      "bench/fullstack/apps/fastapi/templates/item.html"]) {
       const dest = join(extract, file);
       mkdirSync(dirname(dest), { recursive: true });
       copyFileSync(join(checkout, file), dest);
     }
     const archiveRun = run("express", "0-3", extract);
     assert.equal(archiveRun.status, 0, archiveRun.stderr);
-    const archive = JSON.parse(readFileSync(join(extract, relative(root, result)), "utf8"));
-    assert.equal(archive.express.inputs.commit, null);
+    const archiveResult = join(extract, relative(root, result));
+    const unbound = readFileSync(archiveResult, "utf8");
+    assert.equal(JSON.parse(unbound).express.inputs.commit, null);
+    const unboundResume = run("fastapi", "0-3", extract);
+    assert.equal(unboundResume.status, 1, unboundResume.stderr);
+    assert.match(unboundResume.stderr, /no source identity/);
+    assert.equal(readFileSync(archiveResult, "utf8"), unbound);
+
+    const stamp = join(extract, "bench/fullstack/.build-source");
+    writeFileSync(archiveResult, "{}");
+    writeFileSync(stamp, "a".repeat(64) + "\n");
+    const firstApp = run("fastapi", "0-3", extract);
+    assert.equal(firstApp.status, 0, firstApp.stderr);
+    const nextApp = run("express", "0-3", extract);
+    assert.equal(nextApp.status, 0, nextApp.stderr);
+    const bound = readFileSync(archiveResult, "utf8");
+    assert.equal(JSON.parse(bound).express.inputs.uploadSha256, "a".repeat(64));
+    writeFileSync(stamp, "b".repeat(64) + "\n");
+    incompatible(run("express", "0-3", extract));
+    assert.equal(readFileSync(archiveResult, "utf8"), bound);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
