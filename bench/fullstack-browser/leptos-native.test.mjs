@@ -59,3 +59,39 @@ test("the real hydrated Leptos writes pass capture and saved replay", {
         `No parsed ${kind} bytes observed for ${key}`);
   }
 });
+
+test("an unconfirmed application context close stops the native run before starting its next case", {
+  skip: process.env.CORTEN_NATIVE_LEPTOS !== "1" && "requires opt-in production Leptos Docker build and Chromium",
+  timeout: 20 * 60_000,
+}, async (t) => {
+  const { chromium } = await import("@playwright/test");
+  const launch = chromium.launch.bind(chromium);
+  let faultCount = 0, contextCount = 0;
+  t.mock.method(chromium, "launch", async (...args) => {
+    const browser = await launch(...args), create = browser.newContext.bind(browser);
+    t.mock.method(browser, "newContext", async (...args) => {
+      const context = await create(...args);
+      if (++contextCount === 1) t.mock.method(context, "close", async () => {
+        faultCount++; throw new Error("Injected application close refusal");
+      });
+      return context;
+    });
+    return browser;
+  });
+  const scratch = mkdtempSync(join(tmpdir(), "corten-leptos-close-refusal-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const cases = ["fixture-en-US-desktop-js", "api-fr-FR-mobile-js"];
+  const folder = join(scratch, "leptos-close-refusal");
+  const summary = await run(["w1", "--build", "--out", folder, "--apps", "leptos", "--cases", cases.join(",")]);
+  assert.equal(summary.builds.leptos?.passed, true, JSON.stringify(summary.failures));
+  assert.equal(faultCount, 1);
+  assert.equal(summary.qualificationPassed, false);
+  assert.equal(summary.complete, false);
+  assert.deepEqual(summary.failures, ["Browser context closure unconfirmed; refusing another case"]);
+  assert.equal(summary.native.browserTerminal?.connectedAfter, false);
+  const [attempted, stopped] = summary.cells.leptos.filter((c) => cases.includes(c.case));
+  const read = cellReader(summary, openEvidence(folder));
+  assert.equal(read(attempted, "leptos").evidence.cleanup.contextClosed, false);
+  assert.equal(attempted.outcome, "failed");
+  assert.equal(stopped.outcome, "not-run");
+});
