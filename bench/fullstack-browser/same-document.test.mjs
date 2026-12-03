@@ -117,7 +117,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
   }
   add("unique-context-read-probe", 510, { realm: oldBinding.realm, uniqueId: oldBinding.uniqueId, finishedAt: 511, timeoutMs: 1000,
     outcome: "context-not-found", error: "Protocol error (Runtime.evaluate): uniqueContextId not found" });
-  add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: 1.77 });
+  add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: svelteKitHome ? 1.777 : 1.77 });
   add("Target.getTargets", 785, { phase: "terminal", startedAt: 783, targets: [target],
     observedContexts: [{ context: binding.context, uniqueId: binding.uniqueId, frame: binding.frame, default: true }] });
   return { evidence: { architecture, ...(svelteKit ? { environment: { js } } : {}), platformLifecycle: journal, requestLedger: ledger, steps, nativeCleanup }, journal,
@@ -376,9 +376,12 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     const body = events.find((row) => row.event === "native-response-body" && row.request === dispatch.request);
     body.dispatchAt = dispatch.at; body.originId = nativeOriginId(body, dispatch, 0);
   };
+  const contradictoryClock = (e) => {
+    e.platformLifecycle.events.find((row) => row.phase === "terminal-native-clock").at = 1.782;
+  };
   for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation,
     detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome,
-    unrelatedPost, earlierGet, delayedHome, homeContentType("application/json-other"),
+    unrelatedPost, earlierGet, delayedHome, contradictoryClock, homeContentType("application/json-other"),
     homeData(null), homeData({ framework: "sveltekit", type: "redirect", nodes: ["data"] }),
     homeData({ framework: "sveltekit", type: "data", nodes: "data" }),
     homeData({ framework: "sveltekit", type: "data", nodes: ["data"], extra: true })]) {
@@ -387,7 +390,8 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {
       const result = reconcileNativeNetwork(input, false);
       assert.equal(result.outcome, change ? "unknown" : "reconciled", result.reasons.join("; "));
-      if ([unrelatedPost, earlierGet, delayedHome].includes(change)) assert.deepEqual(result.reasons, ["Unproved request in SvelteKit Home cleanup"]);
+      if ([unrelatedPost, earlierGet, delayedHome, contradictoryClock].includes(change))
+        assert.deepEqual(result.reasons, ["Unproved request in SvelteKit Home cleanup"]);
       if (!change) assert.equal(reconciledRouteOrigins(result, input.platformLifecycle, encodedSha256(input.platformLifecycle)).size, 5);
     }
   }
