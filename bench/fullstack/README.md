@@ -26,7 +26,7 @@ price-alert form that posts and patches a message), and the same item as JSON, b
 | axum-maud | axum 0.8.9 and Maud 0.27 (Rust, a router and a template macro, no framework), htmx | [apps/axum-maud](apps/axum-maud) | not yet |
 | nextjs | Next.js 16.4.2, App Router, React Server Components, server action | [apps/nextjs](apps/nextjs) | not yet |
 | tanstack-start | TanStack Start 1.169.3, React 19, server functions, Nitro | [apps/tanstack-start](apps/tanstack-start) | not yet |
-| sveltekit | SvelteKit 3.1.0, Svelte 5.57, adapter-node 6, form action | [apps/sveltekit](apps/sveltekit) | not yet |
+| sveltekit | SvelteKit 3.4.1, Svelte 5.60.0, adapter-node 6.0.6, form action | [apps/sveltekit](apps/sveltekit) | not yet |
 | react-router | React Router 7.18.4 on Express | [apps/react-router](apps/react-router) | not yet |
 | astro | Astro 7.4.2, Node adapter (standalone), client router, Actions | [apps/astro](apps/astro) | not yet |
 | nuxt | Nuxt 4.6.2, Vue 3.5, Nitro | [apps/nuxt](apps/nuxt) | not yet |
