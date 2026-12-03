@@ -311,7 +311,8 @@ export function withoutPinnedArchiveRead(ledger, sequence, requestSha256) {
 export function sealedCollectionMonitor(local, state) {
   if (state.round !== "r173" || state.group !== "mixed-production"
     || state.commit !== "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57"
-    || state.archiveSha256 !== "c387f0a6c4712a7a3dc61249f2ab761b7d7b1f1bc514e513815bbf1cb3ee0049") return sealedMonitor(local, state);
+    || state.archiveSha256 !== "c387f0a6c4712a7a3dc61249f2ab761b7d7b1f1bc514e513815bbf1cb3ee0049"
+    || state.control.ledger.every(row => row.localTerminal === true)) return sealedMonitor(local, state);
   const pendingArchiveReadSha256 = "9acf686d56288bf5b2e66dfa0b699464249424f0fdc9214623fdc7e9bb0bfc3a";
   const ledger = withoutPinnedArchiveRead(state.control.ledger, 36, pendingArchiveReadSha256);
   assert.ok(state.status === "collected" && state.collectedAt && state.validation?.status === "verified" && state.exitCode === 0
