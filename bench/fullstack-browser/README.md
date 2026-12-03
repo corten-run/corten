@@ -571,6 +571,14 @@ wrong action's token check. Tokens are never saved. Rails' native Origin rejecti
 the missing-record check still requires 404 and every rejection must leave the store unchanged.
 A separate browser context must still read an empty store. These protocol probes do not
 claim to test browser SameSite-cookie enforcement or substitute for enhanced native forms.
+For JavaScript-enabled Leptos, both native server-action refusals must leave the accepted
+alert intact. Strict capture and saved replay check the same baseline and refusal readbacks.
+Each server-action response must finish before its independent store read starts.
+The submit observer removes its listeners before the action's DOM
+resource checkpoint, including before any fallback DOM read on a failed action.
+If removal cannot be confirmed, the interrupted write retains a refusal and
+the harness closes its context without a follow-up DOM or store read. If
+context closure is unconfirmed, no further case starts.
 
 `functionalChecksPassed` separates actual DOM/navigation/form/input/readback/rejection/isolation
 checks from lifecycle observations. Nonzero retired resources still fail the cell and are
@@ -667,10 +675,26 @@ native context, loader, network and terminal proof. Counts
 stay recorded. Missing identities, later documents, same-document retirement and all other unknown
 work still block qualification. Older evidence does not gain this proof.
 
+The JS-enabled Leptos adapter can separately account for its two Window registrations
+from hydration, one `click` and one `popstate`. The resource ledger and Chromium's native
+registration stacks must identify the same registrations and Window in each observed
+document, including both action checkpoints and the same-document Home cleanup through
+the terminal sample, taken before the lifecycle journal seals. Replay binds the observer
+to the document-start source, and checks the exact glue and Wasm body digests, call sites,
+native script languages and contexts. Successful body receipts must follow a native
+dispatch after the observing action on that document's loader. A new document must
+supply its own proof.
+Missing witnesses in historical evidence do not gain credit. A changed build needs its own
+review and pin; a matching path or a Wasm-looking stack alone proves nothing.
+
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches
 the actual registered event types (default action prevented) plus a retired-page event, then
 observes resource counts, real DOM hashes, requests and errors for the bounded interval.
+Leptos cleanup also dispatches a prevented click and a popstate on Window and checks the
+same detached root. Extra registrations, retained work, requests or errors from the probe,
+and unknown resources (including pending tasks) still refuse. This does not settle parser
+URL identity or change the full-document replacement checks.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement
 binding can prove retirement instead. The dead realm's DOM, counts and event probe stay null.
 The bounded window requires proved empty long-lived peer and worker populations, reconciled
@@ -717,14 +741,36 @@ For Leptos with JavaScript enabled, the cleanup header link can render Home
 in the same document without an HTTP navigation. The terminal parser read must
 then match the browser's exact Home history event between the recorded click
 and landing, on the original loader and context. The pre-click path must match
-the original HTTP document's parser inventory, with no intervening history
-event, even for a query-only change. A missing or wrong frame cannot hide such an event.
+the original HTTP document's parser inventory. No other history event may
+appear from that inventory through the native journal seal, even for a query-only
+change or a detour that returns to Home. A missing or wrong frame cannot hide such an event.
 This proves navigation only; the retired-root and pending-work checks still apply.
 
 For a retained same-realm root, `retired.mjs` freshly extracts text, rows, forms and component
 IDs from that actual detached node. It never reattaches the root or copies the previous page
 model. Its route/locale metadata identifies the original observed document. Unavailable fresh
 enhancement bindings are explicit and cannot become a passing strict capture.
+On JavaScript Leptos same-document Home, the retained form must still declare the exact
+server-function path and the same POST action observed on its connected root before the click.
+The terminal item URL is bare, but its native form action includes `?seller=&sort=asc`.
+Both full action digests must match that same-origin item action, bound to the last native
+document receipt. The detached read does not establish a listener or a fetch; native writes
+are proved separately.
+Leptos enhanced writes also require the existing Chromium request journal to
+show the loaded Leptos module and WebAssembly on the POST's initiating stack,
+in the mounted document and action window. Replay matches both script IDs to
+Chromium's independent language and main-world context observations, and each
+parse to one unredirected asset request with headers observed before the parse
+and a completed body before the action. Each asset and the POST need ordered
+native dispatch, header and transfer-completion times as well as ordered
+journal observations. A bounded Debugger read of the parsed
+JavaScript source or Wasm bytecode must match the independently hashed Network
+response bytes. The journal keeps hashes and lengths, not code or stack text.
+The ordinary HTML fallback is unchanged.
+With the pinned tools and Docker available, set `CORTEN_NATIVE_LEPTOS=1` and
+run `node --test bench/fullstack-browser/leptos-native.test.mjs` to build the
+production image and check the saved writes in a fixture and an API case.
+This local check does not qualify the selected cases or the full group.
 
 Every invocation also writes `captures/<app>.json` (`browser-journey-capture/v1`) and
 `captures/manifest.json` (`native-browser-strict-export/v1`). `capture.mjs` projects only
@@ -742,6 +788,32 @@ and networks are removed with ownership checks in `finally`, including interrupt
 The raw schema preserves partial evidence. Full `browser-journey-capture/v1` qualification
 still needs complete native dependencies, attributable retirement/probe evidence and the
 complete matrix. `readyForLoad` remains false; this workstation run never certifies load.
+
+Leptos retains the item form's ordinary HTML action for JavaScript-disabled writes.
+For enhanced writes, the native form declares its typed server-function path. The observer
+reads that declaration on the same mounted node it listens to and rechecks the method and
+full action on the trusted submit. Capture and replay confirm the port against the initial
+document request and bind the full action to the canonical item route with the default
+seller and sort values. The observer reads the trusted event's native timestamp in a
+Chromium isolated world during propagation and checks cancellation as the same event bubbles
+to the window. The prevented submit must precede a same-document fetch to the exact,
+query-free action URL from the matched code. Browser dispatch and terminal times cannot
+fall after their corresponding journal receipts, apart from timestamp rounding. This establishes the observed order and code
+provenance, not that the submit handler caused the fetch. The URL-encoded action must send the action's locale,
+item, email and price exactly once each. Only a digest of those four fields is added to the
+receipt, not the raw request body. The unredirected POST's own Chromium response body receipt
+must match the SHA-256 and length of the decoded semantic response bytes, independently of that
+request digest. Its body read must follow the transfer terminal and finish by action settlement,
+before the DOM checkpoint. The dispatch wall time must agree with Chromium's independent
+monotonic samples, and dispatch must follow the submit on Chromium's own clock. A bounded
+pre-submit sample provides the active document's navigation origin; a submit after the
+POST receipt refuses independently. The host's monotonic clock places the independent store read
+after this action's DOM read and before its post-read resource checkpoint, even when the wall clock
+records the same millisecond. DOM, store contents and cleanup checks still apply.
+The HTML rejection probes are retained. Enhanced Leptos cases also require HTTP 403 and
+unchanged independent store readback for both cross-site probes sent to the exact
+server-function URL as URL-encoded requests accepting JSON. A parse error does not count
+as refusal, and these requests do not test browser SameSite behavior.
 
 Other limits: Chromium only; no repeated/rotated timing passes, changed-input output-cache
 probes, load or production-HTTP qualification. React Router's intermittent historical native

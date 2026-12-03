@@ -67,6 +67,13 @@ const PAGE = /^<!DOCTYPE html>.*<td>119<\/td><td>A row of the page, about as lon
 export const screenDocument = get("/listing");
 const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<\/head><body><main>Ashen<\/main><\/body><\/html>$/s;
 
+// This probe renders a literal body/main/label. Only complete double-quoted attributes
+// may vary in its generated head tags; the two setup scripts contain no literal '<'.
+const PREFILL_START = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Number field prefill<\/title>/;
+const PREFILL_HEAD = /(?:(?:<meta|<link)(?: [a-z][a-z0-9-]*="[^"<>]*")+>|<script(?: [a-z][a-z0-9-]*="[^"<>]*")*>[^<]*<\/script>)*<\/head><body><main><label>Amount/;
+const PREFILL_END = /<\/label><\/main><\/body><\/html>$/;
+const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
+
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
  * it must get: the body (as Latin-1 text, the whole of it or what it matches) and the
@@ -79,7 +86,7 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 501, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 501, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -94,6 +101,18 @@ const off = {
   text: { configuration: "pages", request: get("/text"), body: "ok" },
   page: { configuration: "pages", request: get("/page"), body: PAGE },
   "page-public": { configuration: "public-page", request: get("/page"), body: PAGE },
+  "prefill-f32": {
+    configuration: "prefills", request: get("/prefill-f32"), type: "text/html; charset=utf-8",
+    body: prefill(/<input type="number" name="gauge" value="335545\.10" min="0" max="1000000" step="0\.05">/),
+  },
+  "prefill-f32-exact": {
+    configuration: "prefills", request: get("/prefill-f32-exact"), type: "text/html; charset=utf-8",
+    body: prefill(/<input type="number" name="gauge" value="335545\.25" min="0" max="1000000" step="0\.05">/),
+  },
+  "prefill-f64": {
+    configuration: "prefills", request: get("/prefill-f64"), type: "text/html; charset=utf-8",
+    body: prefill(/<input type="number" name="amount" value="0\.35" min="0\.35" max="10" step="1">/),
+  },
   // The same with a browser's header lines: the page is compressed, the short answers are not.
   "get-browser": { configuration: "api", request: get("/baseline11?a=1&b=2", BROWSER), body: "3" },
   "text-browser": { configuration: "pages", request: get("/text", BROWSER), body: "ok" },

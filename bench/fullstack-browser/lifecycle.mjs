@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
+import { leptosAssetScript, leptosWasmInitiator } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -12,6 +13,9 @@ const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? 
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
+// The frozen replay source set excludes resources.mjs. Capture checks this
+// pin against the exact source it sends, and replay checks the saved receipt.
+export const leptosObserverSha256 = "a2b462c6cc6ea1316e2c4aacf75c996afdcd8e353d2d3c8401278caa765d7934";
 const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
 const wasmDeclaration = (p) => p.as === "fetch" && p.unconditional === true
   && /\.wasm$/.test(p.path) && relationTokens(p.rel).includes("preload");
@@ -48,7 +52,7 @@ function parserURLs() {
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
       type: el.localName === "link" ? "Stylesheet" : "Image", ...asset(el.localName === "link" ? el.href : el.currentSrc || el.src) })) };
 }
-async function boundedSend(session, method, params, timeoutMs = 1000) {
+export async function boundedSend(session, method, params, timeoutMs = 1000) {
   let timer;
   try { return await Promise.race([session.send(method, params), new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(`${method} observation deadline exceeded`)), timeoutMs);
@@ -66,6 +70,22 @@ export class PlatformLifecycle {
     cdp.on("Inspector.detached", (e) => this.observationFailures.push({ phase: "inspector-detached", at: performance.now(), error: e.reason }));
     targets?.on("Target.targetCrashed", (e) => this.observationFailures.push({ phase: "target-crashed", at: performance.now(), target: e.targetId }));
     const record = (event, fields) => { const row = { event, receivedAt: performance.now(), ...fields }; this.events.push(row); return row; };
+    if (this.contextConfiguration.leptosWrites) {
+      this.leptosScripts = new Map();
+      this.leptosScriptReads = new Set();
+      let observedScripts = 0;
+      cdp.on("Debugger.scriptParsed", (script) => {
+        const parsed = leptosAssetScript(script, this.contexts.get(script.executionContextId));
+        if (!parsed || parsed.frame !== this.target?.target || observedScripts >= 64) return;
+        observedScripts++;
+        const { url, ...binding } = parsed;
+        const row = record("leptos-asset-script", { ...binding, urlSha256: urlHash(url) });
+        this.leptosScripts.set(row.script, row);
+        const read = this.readLeptosScript(row);
+        this.leptosScriptReads.add(read);
+        void read.finally(() => this.leptosScriptReads.delete(read));
+      });
+    }
     cdp.on("Runtime.executionContextCreated", ({ context: c }) => {
       const row = record("Runtime.executionContextCreated", { context: c.id, uniqueId: c.uniqueId, frame: c.auxData?.frameId ?? null, default: c.auxData?.isDefault === true });
       this.contexts.set(c.id, { ...row, live: true });
@@ -94,6 +114,7 @@ export class PlatformLifecycle {
     cdp.on("Network.webSocketHandshakeResponseReceived", (e) => record("Network.webSocketHandshakeResponseReceived", { request: e.requestId, at: e.timestamp, status: e.response.status }));
     cdp.on("Network.webSocketClosed", (e) => record("Network.webSocketClosed", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.requestWillBeSent", (e) => {
+      const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
       const opening = this.contextConfiguration.leptosHome && e.type === "Document" && e.frameId === this.target?.target
         ? URL.parse(e.request.url) : null;
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
@@ -102,6 +123,7 @@ export class PlatformLifecycle {
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
         redirectHasExtraInfo: e.redirectHasExtraInfo,
+        ...(leptosInitiator ? { leptosInitiator } : {}),
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });
     cdp.on("Network.requestWillBeSentExtraInfo", (e) => record("Network.requestWillBeSentExtraInfo", { request: e.requestId, at: e.connectTiming?.requestTime ?? null,
@@ -119,6 +141,23 @@ export class PlatformLifecycle {
     cdp.on("Network.loadingFailed", (e) => record("Network.loadingFailed", { request: e.requestId, at: e.timestamp, canceled: e.canceled === true, errorText: e.errorText, blockedReason: e.blockedReason ?? null }));
     for (const event of ["Target.targetCreated", "Target.targetInfoChanged"]) targets?.on(event, ({ targetInfo: t }) => record(event, targetInfo(t)));
     targets?.on("Target.targetDestroyed", (e) => record("Target.targetDestroyed", { target: e.targetId }));
+  }
+  async readLeptosScript(row) {
+    const startedAt = performance.now(), max = 16 * 1024 ** 2;
+    try {
+      const { scriptSource, bytecode } = await boundedSend(this.cdp, "Debugger.getScriptSource", { scriptId: row.script });
+      const context = this.contexts.get(row.context);
+      if (!context?.live || context.uniqueId !== row.uniqueId || this.leptosScripts.get(row.script) !== row) return;
+      const raw = row.kind === "wasm" ? bytecode : scriptSource;
+      if (typeof raw !== "string" || !raw.length || raw.length > max) return;
+      const code = Buffer.from(raw, row.kind === "wasm" ? "base64" : "utf8");
+      if (!code.length || code.length > max || row.kind === "wasm" && code.toString("base64") !== raw) return;
+      const sha256 = createHash("sha256").update(code).digest("hex");
+      row.code = { startedAt, finishedAt: performance.now(), sha256, bytes: code.length };
+    } catch { /* Unsupported or expired source observation cannot prove this script. */ }
+  }
+  async drainLeptosScripts() {
+    await Promise.all(this.leptosScriptReads);
   }
   async enable() {
     const { targetInfo: t } = await this.cdp.send("Target.getTargetInfo");
@@ -146,7 +185,7 @@ export class PlatformLifecycle {
     } catch (error) { sink.observationFailures.push({ phase, at: performance.now(), error: error.message }); }
   }
   async enableDomains() {
-    for (const domain of ["Runtime", "Page", "Network"]) {
+    for (const domain of ["Runtime", "Page", "Network", ...(this.leptosScripts ? ["Debugger"] : [])]) {
       await boundedSend(this.cdp, `${domain}.enable`); this.domains.add(domain);
       this.events.push({ event: "domain-enabled", domain, receivedAt: performance.now() });
     }
@@ -156,12 +195,13 @@ export class PlatformLifecycle {
     await this.sampleNativeClock("initial");
     await this.inventory("initial"); this.boundaries.startedAt = performance.now();
   }
-  async sampleNativeClock(phase, sink = this, timeoutMs = 1000) {
+  async sampleNativeClock(phase, sink = this, timeoutMs = 1000, includeNavigationStart = false) {
     const startedAt = performance.now();
     try {
       const { metrics } = await boundedSend(this.cdp, "Performance.getMetrics", undefined, timeoutMs);
       const at = metrics.find((m) => m.name === "Timestamp")?.value ?? null;
-      sink.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at });
+      const navigation = includeNavigationStart ? { navigationStart: metrics.find((m) => m.name === "NavigationStart")?.value ?? null } : {};
+      sink.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at, ...navigation });
     } catch (error) { sink.observationFailures.push({ phase: `${phase}-native-clock`, at: performance.now(), error: error.message }); }
   }
   async captureLateHomeAnchor(deadline, binding) {
@@ -188,6 +228,71 @@ export class PlatformLifecycle {
     return { startedAt, sealedAt, deadline, eventCount, clock, census };
   }
   markApplicationStart() { this.boundaries.applicationStartedAt = performance.now(); }
+  async observeLeptosRegistrations(source) {
+    const observerSha256 = urlHash(source);
+    if (observerSha256 !== leptosObserverSha256) throw new Error("Leptos document-start observer source differs from replay pin");
+    const registrations = this.leptosRegistrations = new Map(), scripts = new Map();
+    this.leptosListenerScripts = scripts;
+    this.leptosObservedRealms = new Set();
+    this.leptosObserverHash = observerSha256;
+    const clear = () => { registrations.clear(); scripts.clear(); };
+    this.cdp.on("Runtime.executionContextsCleared", clear);
+    this.cdp.on("Runtime.executionContextDestroyed", ({ executionContextId: id }) => { registrations.delete(id); scripts.delete(id); });
+    this.cdp.on("Debugger.scriptParsed", (script) => {
+      const id = script.executionContextId, context = this.contexts.get(id);
+      if (!context?.live || !context.default || context.frame !== this.target.target) return;
+      if (!scripts.has(id)) scripts.set(id, new Map());
+      const rows = scripts.get(id);
+      if (rows.size <= 128) rows.set(script.scriptId, { ...script, receivedAt: performance.now() });
+    });
+    this.cdp.on("Runtime.consoleAPICalled", ({ type, args, executionContextId: id, stackTrace }) => {
+      const context = this.contexts.get(id);
+      if (type !== "debug" || args.length !== 9 || args[0]?.value !== "leptos-window-registration"
+        || !context?.live || !context.default || context.frame !== this.target.target) return;
+      const [, realm, registration, target, kind, eventType, capture, once, signal] = args.map((arg) => arg.value);
+      if (typeof realm !== "string" || !/^[a-f0-9]{32}$/.test(realm) || ![registration, target].every((n) => Number.isSafeInteger(n) && n > 0)
+        || kind !== "window" || !["click", "popstate"].includes(eventType) || ![capture, once, signal].every((v) => typeof v === "boolean")) return;
+      if (!registrations.has(id)) registrations.set(id, []);
+      const rows = registrations.get(id);
+      if (rows.length <= 2) {
+        const row = { event: "leptos-window-registration", realm, context: id, uniqueId: context.uniqueId, frame: context.frame,
+          registration, target, eventType, capture, once, signal, receivedAt: performance.now(),
+          frames: stackTrace?.callFrames?.slice(0, 9).map(({ scriptId, lineNumber, columnNumber }) => [scriptId, lineNumber, columnNumber]) ?? [] };
+        rows.push(row); this.events.push(row);
+      }
+    });
+    if (!this.domains.has("Debugger")) await boundedSend(this.cdp, "Debugger.enable");
+    await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
+    this.events.push({ event: "leptos-window-observer", sha256: this.leptosObserverHash, receivedAt: performance.now() });
+  }
+  async captureLeptosBootstrap(sample) {
+    if (this.leptosObservedRealms.has(sample.realm) || !sample.document?.path.startsWith("/marketplace/")) return;
+    this.leptosObservedRealms.add(sample.realm);
+    const binding = this.realms.get(sample.realm), rows = this.leptosRegistrations.get(binding?.context);
+    const parsed = this.leptosListenerScripts.get(binding?.context);
+    if (rows?.length !== 2 || !parsed || parsed.size > 128 || rows.some((row) => row.frames.length !== 9 || row.realm !== sample.realm)) return;
+    const [observer, glue, wasm] = [0, 1, 4].map((index) => parsed.get(rows[0].frames[index][0]));
+    if (observer?.hash !== this.leptosObserverHash || observer.scriptLanguage !== "JavaScript" || observer.url
+      || glue?.scriptLanguage !== "JavaScript" || glue.isModule !== true || address(glue.url).path !== "/pkg/item_page.js"
+      || wasm?.scriptLanguage !== "WebAssembly" || address(wasm.url).path !== "/pkg/item_page.wasm"
+      || new Set([observer.scriptId, glue.scriptId, wasm.scriptId]).size !== 3
+      || [observer, glue, wasm].some((script) => script.hasSourceURL !== false || script.executionContextId !== binding.context)) return;
+    const startedAt = performance.now();
+    try {
+      // scriptParsed.hash for a Wasm script hashes its empty JS source, not its bytecode.
+      const { scriptSource, bytecode } = await boundedSend(this.cdp, "Debugger.getScriptSource", { scriptId: wasm.scriptId });
+      if (scriptSource !== "" || typeof bytecode !== "string" || bytecode.length > 4 * 1024 ** 2) return;
+      const bytes = Buffer.from(bytecode, "base64");
+      if (!bytes.subarray(0, 8).equals(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]))) return;
+      const context = this.contexts.get(binding.context), receivedAt = performance.now();
+      if (!context?.live || context.uniqueId !== binding.uniqueId || this.frames.get(binding.frame)?.loader !== binding.loader
+        || receivedAt - startedAt > 1000 || this.leptosRegistrations.get(binding.context) !== rows || rows.length !== 2) return;
+      const describe = ({ scriptId, scriptLanguage, isModule, hasSourceURL, url, receivedAt: parsedAt }, sha256) =>
+        ({ scriptId, scriptLanguage, isModule, hasSourceURL, urlSha256: url ? urlHash(url) : null, parsedAt, sha256 });
+      this.events.push({ event: "leptos-window-bootstrap", ...binding, sample: sample.observer, startedAt, receivedAt,
+        scripts: [describe(observer, observer.hash), describe(glue, glue.hash), describe(wasm, createHash("sha256").update(bytes).digest("hex"))] });
+    } catch { /* Incomplete native observations do not account for a registration. */ }
+  }
   async observeCortenRegistrations(source) {
     this.cortenObserverHash = urlHash(source);
     this.cortenRegistrations = new Map();
@@ -264,11 +369,18 @@ export class PlatformLifecycle {
     }).catch(() => { this.observationFailures.push({ phase: "parser-url-identity", at: performance.now(), error: "Native parser URL identity observation unavailable or changed" }); });
     this.pendingDocuments.push(pending); return pending;
   }
-  async finishObservation({ observationMs = 250, realms = [] } = {}) {
+  async finishObservation({ observationMs = 250, realms = [] } = {}, beforeSeal) {
     await Promise.all(this.pendingDocuments);
     this.boundaries.terminalStartedAt = performance.now();
     await new Promise((resolve) => setTimeout(resolve, observationMs));
     for (const realm of new Set(realms)) await this.probeRealm(realm);
+    if (beforeSeal) {
+      // A Node timer can wake before the entire observation interval elapsed.
+      const deadline = this.boundaries.terminalStartedAt + observationMs;
+      for (let remaining; (remaining = deadline - performance.now()) > 0;)
+        await new Promise((resolve) => setTimeout(resolve, Math.ceil(remaining)));
+      await beforeSeal();
+    }
     await this.sampleNativeClock("terminal");
     await this.inventory("terminal"); this.boundaries.endedAt = performance.now();
     return this.snapshot();
@@ -485,9 +597,10 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
     if (doc.historyHome !== undefined) {
       const { clickedAt, seenAt } = doc.historyHome ?? {};
       const before = prior?.doc;
-      // Capture records only main-target history. A wrong frame cannot hide an extra event.
+      // Capture records only main-target history. A wrong frame or a detour
+      // after the last parser read cannot hide an extra event before the seal.
       const history = events.filter((e) => e.event === "Page.navigatedWithinDocument"
-        && e.receivedAt >= before?.observedAt && e.receivedAt <= identity?.finishedAt);
+        && e.receivedAt >= before?.observedAt && e.receivedAt <= b.endedAt);
       const [landing] = history;
       const created = bound ? events.filter((e) => e.event === "Runtime.executionContextCreated" && e.default === true
         && e.context === binding.context && e.uniqueId === binding.uniqueId && e.frame === doc.frame) : [];

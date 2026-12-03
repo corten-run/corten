@@ -20,6 +20,21 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
 
+test("prefill cases require HTML with the exact value and rendered bounds", () => {
+  const html = "Content-Type: text/html; charset=utf-8\r\n";
+  for (const [name, field, value, min, max, step, wrong] of [
+    ["prefill-f32", "gauge", "335545.10", "0", "1000000", "0.05", "335545.09"],
+    ["prefill-f32-exact", "gauge", "335545.25", "0", "1000000", "0.05", "335545.24"],
+    ["prefill-f64", "amount", "0.35", "0.35", "10", "1", "0.3"],
+  ]) {
+    const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><script type="importmap">{"imports":{}}</script><script type="module" src="/assets/corten.js"></script></head><body><main><label>Amount<input type="number" name="${field}" value="${value}" min="${min}" max="${max}" step="${step}"></label></main></body></html>`;
+    assert.equal(unexpected(name, answer(body, html)), null);
+    assert.match(String(unexpected(name, answer(body.replace(`value="${value}"`, `value="${wrong}"`), html))), /not the body/);
+    assert.match(String(unexpected(name, answer(body.replace(`step="${step}"`, 'step="any"'), html))), /not the body/);
+    assert.match(String(unexpected(name, answer(body))), /Content-Type/);
+  }
+});
+
 test("a connection's bytes are split into answers wherever a read ends", () => {
   const two = Buffer.concat([answer("3"), answer("ok")]);
   for (let cut = 1; cut < two.length; cut += 1) {
@@ -111,6 +126,9 @@ test("each case is its request, byte for byte, to its configuration", () => {
     text: ["pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
     page: ["pages", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "page-public": ["public-page", `GET /page HTTP/1.1\r\n${host}\r\n`],
+    "prefill-f32": ["prefills", `GET /prefill-f32 HTTP/1.1\r\n${host}\r\n`],
+    "prefill-f32-exact": ["prefills", `GET /prefill-f32-exact HTTP/1.1\r\n${host}\r\n`],
+    "prefill-f64": ["prefills", `GET /prefill-f64 HTTP/1.1\r\n${host}\r\n`],
     "get-browser": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}${browser}\r\n`],
     "text-browser": ["pages", `GET /text HTTP/1.1\r\n${host}${browser}\r\n`],
     "page-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}\r\n`],
