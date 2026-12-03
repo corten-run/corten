@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { browserCaptureSchema, validateBrowserCapture } from "../workloads/browser.mjs";
 import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
-import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, writeDestination } from "./navigation.mjs";
+import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, writeDestination } from "./navigation.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
@@ -47,9 +47,12 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     for (const row of e.steps.filter((r) => r.action.input))
       assert.ok(replayActionBinding(row.formBefore?.enhancement, bindingArtifact, e, row, profile.key), "Native Next binding effects do not replay from emitted bytes/action-bound native links");
   }
-  if (app === "leptos" && profile.js) for (const row of e.steps.filter((r) => r.action.input)) {
-    const posts = row.requests.filter((request) => request.method === "POST");
-    assert.ok(posts.length === 1 && leptosWriteEndpoint(row, posts[0], row.action, e), leptosWriteMissing);
+  if (app === "leptos" && profile.js) {
+    for (const row of e.steps.filter((r) => r.action.input)) {
+      const posts = row.requests.filter((request) => request.method === "POST");
+      assert.ok(posts.length === 1 && leptosWriteEndpoint(row, posts[0], row.action, e), leptosWriteMissing);
+    }
+    assert.ok(leptosActionProbesProved(e.mutationProbes, profile), "Missing or invalid Leptos server-action rejection probes");
   }
   const navigation = e?.documentNavigationProof === undefined ? null : replayDocumentNavigation(e, profile, {
     observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs,

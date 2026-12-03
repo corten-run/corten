@@ -3,9 +3,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { records } from "../marketplace/fixtures.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
-import { candidates, emptyCells, settings } from "./contract.mjs";
+import { candidates, emptyCells, settings, sha256 } from "./contract.mjs";
 import { exportBrowserCaptures, projectRequest, projectCase } from "./capture.mjs";
 import { createBindingArtifact } from "./binding-artifact.mjs";
+import { fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput } from "./navigation.mjs";
 
 const fixture = records(), plan = createBrowserPlan({ records: fixture });
 const summary = () => ({ effectivePlan: plan, settings, cells: emptyCells(plan), images: {}, code: { diagnostic: true }, browser: null });
@@ -35,6 +36,24 @@ test("projection recomputes final upstream coverage rather than trusting an earl
   evidence.upstreamReconciliation = { outcome: "reconciled" };
   evidence.upstreamLedger.terminal.snapshot.events.push({ request: "late", id: "item_1", status: 200, started: 1, completed: null, cancelled: null });
   assert.throws(() => projectCase({ evidence }, plan.cases[0], "nuxt", settings), /upstream/i);
+});
+
+test("Leptos projection requires the same exact server-action refusals as saved replay", () => {
+  const profile = plan.cases.find((p) => p.js && p.source === "fixture"), evidence = projectionEvidence();
+  const project = () => projectCase({ evidence }, profile, "leptos", settings);
+  assert.throws(project, /Leptos server-action rejection probes/);
+  const input = mutationProbeInput(profile), payloadSha256 = sha256(leptosActionProbeBody(profile, input));
+  const before = { outcome: "read", alerts: [{ item_id: profile.steps.at(-1).itemId, email: "kept@example.test", target_minor: 125 }] };
+  const attempts = [...fallbackProbeKinds.map((kind) => ({ kind })), ...leptosActionProbeKinds.map((kind) => ({
+    kind, method: "POST", path: leptosActionPath, status: 403, failure: null, input, payloadSha256, readback: structuredClone(before),
+  }))];
+  evidence.mutationProbes = { failures: [], before, attempts };
+  assert.equal(project().outcome, "captured");
+  attempts.at(-1).status = 200;
+  assert.throws(project, /Leptos server-action rejection probes/);
+  attempts.at(-1).status = 403;
+  attempts.at(-1).readback.alerts = [];
+  assert.throws(project, /Leptos server-action rejection probes/);
 });
 
 test("Next projection cannot borrow a positive endpoint without linked emitted effects", () => {

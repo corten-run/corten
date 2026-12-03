@@ -596,9 +596,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     need(list(m.failures) && Array.isArray(m.attempts), "Malformed mutation probe ledger");
     if (!m.failures.length) {
       const enhanced = app === "leptos" && profile.js;
-      same((enhanced ? m.attempts.slice(0, fallbackProbeKinds.length) : m.attempts).map((a) => a.kind),
-        fallbackProbeKinds, "Missing/duplicate mutation rejection probes");
       if (enhanced) need(leptosActionProbesProved(m, profile), "Missing or invalid Leptos server-action rejection probes");
+      else same(m.attempts.map((a) => a.kind), fallbackProbeKinds, "Missing/duplicate mutation rejection probes");
       for (const read of [m.otherContext?.before, m.otherContext?.after]) if (read?.outcome === "read" && Array.isArray(read.alerts)) same(read.alerts, [], "Other context starts nonempty or mutation state crossed contexts");
       const accepted = profile.steps.find((s) => s.kind === "accepted-write");
       if (m.before?.outcome === "read" && Array.isArray(m.before.alerts)) same(m.before.alerts, [{ item_id: accepted.itemId, email: accepted.input.email, target_minor: 125 }], "Mutation baseline differs from independently observed accepted store");

@@ -43,6 +43,12 @@ test("the real hydrated Leptos writes pass capture and saved replay", {
       assert.equal(posts.length, 1);
       assert.equal(row.leptosSubmit?.formNode, row.formBefore.enhancement?.formNode);
       assert.equal(leptosWriteEndpoint(row, posts[0], row.action, e), "/api/marketplace-alert");
+      // The following readback uses Playwright's request context, not the page.
+      const [dom, after] = [row.resourcesAtDOM, row.resources];
+      assert.equal(dom.scope, after.scope);
+      const listeners = (sample) => sample.scopes.find((entry) => entry.scope === sample.scope).owned.listeners;
+      assert.equal(listeners(dom), listeners(after), "The harness submit listener reached the app's DOM resource count");
+      assert.equal(dom.unattributed.listeners, after.unattributed.listeners, "The harness submit listener reached the unattributed DOM resource count");
     }
     for (const kind of ["glue", "wasm"])
       assert.ok(e.platformLifecycle.events.some((r) => r.event === "leptos-asset-script" && r.kind === kind && r.code?.bytes > 0),

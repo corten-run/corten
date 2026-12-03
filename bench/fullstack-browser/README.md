@@ -571,6 +571,9 @@ wrong action's token check. Tokens are never saved. Rails' native Origin rejecti
 the missing-record check still requires 404 and every rejection must leave the store unchanged.
 A separate browser context must still read an empty store. These protocol probes do not
 claim to test browser SameSite-cookie enforcement or substitute for enhanced native forms.
+For JavaScript-enabled Leptos, strict capture and saved replay both require the two native
+server-action refusals. The submit observer removes its listeners before the action's DOM
+resource checkpoint, including before any fallback DOM read on a failed action.
 
 `functionalChecksPassed` separates actual DOM/navigation/form/input/readback/rejection/isolation
 checks from lifecycle observations. Nonzero retired resources still fail the cell and are

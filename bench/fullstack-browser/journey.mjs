@@ -231,8 +231,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input), row.bindingWindow); row.componentsBefore = nativeBefore.components;
       if (row.bindingWindow) await finishBindingWindow(lifecycle, row.bindingWindow, row.formBefore?.enhancement);
       const leptosForm = leptosWrites && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
-      if (leptosForm) row.formBefore = leptosForm.form;
-      if (leptosForm) await lifecycle.drainLeptosScripts();
+      if (leptosForm) {
+        row.formBefore = leptosForm.form;
+        try { await lifecycle.drainLeptosScripts(); }
+        catch (error) { await leptosForm.finish(); throw error; }
+      }
       network.bindForm(row.formBefore);
       const at = performance.now();
       row.dispatchStartedAt = at;
@@ -245,22 +248,27 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       };
       let astroBefore;
       try {
-        if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind))
-          astroBefore = await readAstroAnnouncement(page, deadline);
-        const response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
-          : await dispatch(page, step, astroBefore ? deadline : undefined);
-        if (response?.status) row.navigationResponse = { status: response.status(), path: new URL(response.url()).pathname };
-        row.timing.dispatchMs = performance.now() - at;
-        if (step.kind !== "initial") await waitForSemanticChange(page, before, row.observerTransitions, deadline);
-        row.timing.visibleChangeObservedMs = performance.now() - at;
-        await page.waitForLoadState("load");
-        await page.evaluate(() => globalThis.navigation?.transition?.finished);
-        await page.waitForLoadState("networkidle");
-        await network.settle(offset, deadline, Boolean(step.input));
-        if (astroBefore) await waitForAstroRoute(page, astroBefore, deadline);
-        if (profile.js) await observedFrame(page, deadline);
-        await network.settle(offset, deadline, Boolean(step.input));
-        row.timing.settledObservedMs = performance.now() - at;
+        let response;
+        try {
+          if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind))
+            astroBefore = await readAstroAnnouncement(page, deadline);
+          response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
+            : await dispatch(page, step, astroBefore ? deadline : undefined);
+          if (response?.status) row.navigationResponse = { status: response.status(), path: new URL(response.url()).pathname };
+          row.timing.dispatchMs = performance.now() - at;
+          if (step.kind !== "initial") await waitForSemanticChange(page, before, row.observerTransitions, deadline);
+          row.timing.visibleChangeObservedMs = performance.now() - at;
+          await page.waitForLoadState("load");
+          await page.evaluate(() => globalThis.navigation?.transition?.finished);
+          await page.waitForLoadState("networkidle");
+          await network.settle(offset, deadline, Boolean(step.input));
+          if (astroBefore) await waitForAstroRoute(page, astroBefore, deadline);
+          if (profile.js) await observedFrame(page, deadline);
+          await network.settle(offset, deadline, Boolean(step.input));
+          row.timing.settledObservedMs = performance.now() - at;
+        } finally {
+          if (leptosForm) row.leptosSubmit = await leptosForm.finish();
+        }
         row.resourcesAtDOM = await resources.checkpoint();
         row.dom = await observeDOM();
         await nativeForm(page, row.dom.native, app, profile.js, cdp);
@@ -294,8 +302,6 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           row.failurePage = observation ? { captureFailure: "native-dom-extraction-unavailable" }
             : { native: sanitizeNative(await page.evaluate(nativeDOM)), text: (await page.locator("body").innerText()).slice(0, 4096) };
         } catch (error) { row.failurePage = { error: error.message }; }
-      } finally {
-        if (leptosForm) row.leptosSubmit = await leptosForm.finish();
       }
       if (observation && (row.dom?.extractionComplete !== true || row.document && row.document.extractionComplete !== true))
         evidence.gaps.push(`${step.id}: typed native DOM extraction incomplete`);

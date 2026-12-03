@@ -89,7 +89,9 @@ export const leptosActionProbeBody = (profile, input) => new URLSearchParams({
 
 export function leptosActionProbesProved(evidence, profile) {
   const attempts = evidence?.attempts;
-  if (!Array.isArray(attempts) || attempts.length !== fallbackProbeKinds.length + leptosActionProbeKinds.length
+  if (!Array.isArray(evidence?.failures) || evidence.failures.length || !Array.isArray(attempts)
+    || attempts.length !== fallbackProbeKinds.length + leptosActionProbeKinds.length
+    || !fallbackProbeKinds.every((kind, i) => attempts[i]?.kind === kind)
     || !Array.isArray(evidence.before?.alerts) || evidence.before.outcome !== "read") return false;
   const input = mutationProbeInput(profile), payloadSha256 = urlDigest(leptosActionProbeBody(profile, input));
   return leptosActionProbeKinds.every((kind, i) => {
