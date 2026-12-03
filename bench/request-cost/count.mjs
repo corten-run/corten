@@ -16,7 +16,8 @@
 //
 // A count is one run of the probe under callgrind: any uncounted first request, 240 warm-up
 // requests, then the 1,000 that are counted. Kept cases use one connection (or write `--depth`
-// at a time); turnover cases send one request on each connection and include accept and close.
+// at a time); turnover cases include accept and close. Post-body turnover cases send a pair
+// on each connection and report the cost per connection, not per individual request.
 // Each window has a callgrind dump before those 1,000 and one after (`counted` in probe.mjs).
 // Kept cases count the serving thread alone and refuse work off it beyond the clock's ticks.
 // Turnover cases count all threads, including the clock forgetting closed connections. A run
@@ -66,7 +67,8 @@ const port = whole("port", values.port);
 const cpu = values.cpu;
 const CAPTURE_MS = 10_000;
 // The case's column: 14 wide, as it was before any case's name was longer, or the longest's and two.
-const width = Math.max(14, ...names.map((name) => name.length + 2));
+const label = (/** @type {string} */ name) => cases[name]?.afterPost ? `${name} (per connection)` : name;
+const width = Math.max(14, ...names.map((name) => label(name).length + 2));
 
 const scratch = mkdtempSync(join(tmpdir(), "request-cost-"));
 try {
@@ -91,8 +93,8 @@ async function count() {
       return;
     }
     const turnover = cases[name]?.turnover;
-    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles }) => ({
-      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }),
+    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles, postReads }) => ({
+      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }), ...(postReads && { postReads }),
     }));
     const counts = readings.map(({ instructions }) => Math.round(each(instructions, depth)));
     // The longest window, and the most the other threads ran in one, with how many they were.
@@ -100,7 +102,7 @@ async function count() {
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
     const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
-    console.log(values.json ? JSON.stringify(measured) : row([name, median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
+    console.log(values.json ? JSON.stringify(measured) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
   });
 }
 
@@ -143,11 +145,12 @@ async function allocations() {
     const frees = serving.frees + others.frees;
     // Every case allocates for each request: fewer means the profile is not of the requests.
     if (allocations < requests) throw new Error(`${name}: the profile holds ${allocations} allocations for ${requests} requests`);
-    const { watchFrees, watchProfiles, pace } = window;
-    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees, watchProfiles, pace }) };
+    const { watchFrees, watchProfiles, pace, postReads } = window;
+    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees, watchProfiles, pace }), ...(postReads && { postReads }) };
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
-    const split = turnover ? ` (${allocations} allocation calls in ${measured.requests} requests; allocations/frees a request: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
-    console.log(values.json ? JSON.stringify(measured) : name.padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
+    const unit = postReads ? "connection" : "request";
+    const split = turnover ? ` (${allocations} allocation calls in ${measured.requests} ${unit}s; allocations/frees per ${unit}: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
+    console.log(values.json ? JSON.stringify(measured) : label(name).padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
   });
 }
 

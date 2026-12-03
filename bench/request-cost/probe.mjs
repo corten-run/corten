@@ -443,10 +443,11 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     reads?.close();
     await probe.stop();
   }
+  let postReads;
   if (split || afterPost) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
-    if (afterPost) await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED });
+    if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED }) };
     else await checkSplitReads(lines, [...splitCuts(bytes.length), bytes.length], WARM + COUNTED);
   }
   const first = "callgrind.2-01";
@@ -457,7 +458,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace };
+  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

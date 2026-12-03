@@ -46,7 +46,7 @@ test("post-body evidence binds a read behind the head to every serial socket", a
   const trace = (...sizes) => [accept, recv(7, 8), ...sizes.map((n) => recv(n))];
   const plan = { head: 4, bodyEnd: 8, end: 13, connections: 2 };
   // The accepted descriptor can be reused after the first connection ends.
-  await checkPostReads([...trace(2, 2, 1, 8), ...trace(4, 9)], plan);
+  assert.deepEqual(await checkPostReads([...trace(2, 2, 1, 8), ...trace(4, 9)], plan), { head: 4, end: 13, starts: [1, 0] });
   await assert.rejects(checkPostReads([...trace(5, 8), ...trace(4, 9)], plan), /crosses the planned cut on connection 1/);
   await assert.rejects(checkPostReads([...trace(4, 4, 5), ...trace(4, 9)], plan), /through the tail of connection 1/);
   await assert.rejects(checkPostReads([...trace(4, 8), ...trace(4, 9)], plan), /through the tail of connection 1/);

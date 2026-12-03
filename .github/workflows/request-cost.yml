@@ -30,13 +30,13 @@ jobs:
   # each waited for a runner, 2 to 15 minutes and then 5 to 17 in this job's first five runs.
   request-cost:
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 42
     steps:
       # STOP_AT is the cutoff for starting readings, sampled just before launching timeout:
-      # 24 minutes from the first step. The six minutes left are a reserve for a run stopped
+      # 36 minutes from the first step. The six minutes left are a reserve for a run stopped
       # at the limit (10 seconds of grace), the table and the steps after it.
       - name: When the readings end
-        run: echo "STOP_AT=$(($(date +%s) + 1440))" >> "$GITHUB_ENV"
+        run: echo "STOP_AT=$(($(date +%s) + 2160))" >> "$GITHUB_ENV"
       # The whole history: the merge base is found in it, and build.sh archives each commit from it.
       - uses: actions/checkout@v7
         with:

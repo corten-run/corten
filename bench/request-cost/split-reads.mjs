@@ -61,26 +61,30 @@ export async function checkPostReads(lines, { head, bodyEnd, end, connections })
   let at = 0;
   let accepted = 0;
   let sawHead = false;
-  let readAhead = false;
+  let start = -1;
+  const starts = [];
   const done = () => {
-    if (at !== end || !readAhead) throw new Error(`post-body trace does not prove one read from the body through the tail of connection ${accepted}`);
+    if (at !== end || start < 0) throw new Error(`post-body trace does not prove one read from the body through the tail of connection ${accepted}`);
+    starts.push(start);
   };
   const read = socketReads(() => {
     if (accepted) done();
     if (++accepted > connections) throw new Error(`post-body trace holds more than ${connections} connections`);
     at = 0;
-    sawHead = readAhead = false;
+    sawHead = false;
+    start = -1;
   });
   for await (const line of lines) {
     const size = read(line);
     const from = at;
     at += size;
     if ((!sawHead && at > head) || at > end) throw new Error(`post-body trace crosses the planned cut on connection ${accepted}`);
-    if (at === end && from >= head && from < bodyEnd) readAhead = true;
+    if (at === end && from >= head && from < bodyEnd) start = from - head;
     if (at === head) sawHead = true;
   }
   if (accepted !== connections) throw new Error(`post-body trace accepted ${accepted} of ${connections} connections`);
   done();
+  return { head, end, starts };
 }
 
 /** Independently compare every completed read to the planned cuts, including each final piece.
