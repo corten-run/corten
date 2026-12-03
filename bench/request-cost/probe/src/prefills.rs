@@ -9,10 +9,16 @@ struct Prefills {
 }
 
 const SAMPLE: Prefills = Prefills { gauge: 335_545.0 + 0.09375, amount: 0.35 };
+const GAUGE: Bounds<f32> = Bounds::new(0.0, 1_000_000.0).step(0.05);
 
 /// The zero-origin spelling would round to 335545.09 without the native-grid repair.
 pub(super) async fn binary32(req: Req) -> HtmlResult {
-    prefill(&req, Prefills::FIELDS.gauge, Bounds::new(0.0, 1_000_000.0).step(0.05), SAMPLE.gauge)
+    prefill(&req, Prefills::FIELDS.gauge, GAUGE, SAMPLE.gauge)
+}
+
+/// The scaled coefficient is already an exact step; no alternate spelling is needed.
+pub(super) async fn binary32_exact(req: Req) -> HtmlResult {
+    prefill(&req, Prefills::FIELDS.gauge, GAUGE, 335_545.25)
 }
 
 /// The origin uses more places than the step, so this reaches the shared index estimate.

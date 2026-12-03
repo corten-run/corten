@@ -5,6 +5,7 @@ const page = "<!DOCTYPE html><table><tr><td>119</td><td>A row of the page, about
 
 const prefills = {
   "prefill-f32": '<input type="number" name="gauge" value="335545.10" min="0" max="1000000" step="0.05">',
+  "prefill-f32-exact": '<input type="number" name="gauge" value="335545.25" min="0" max="1000000" step="0.05">',
   "prefill-f64": '<input type="number" name="amount" value="0.35" min="0.35" max="10" step="1">',
 };
 

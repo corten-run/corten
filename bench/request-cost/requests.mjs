@@ -98,6 +98,10 @@ const off = {
     configuration: "prefills", request: get("/prefill-f32"), type: "text/html; charset=utf-8",
     body: /^<!DOCTYPE html>.*<main(?: [^>]*)?><label>Amount<input type="number" name="gauge" value="335545\.10" min="0" max="1000000" step="0\.05"><\/label><\/main><\/body><\/html>$/s,
   },
+  "prefill-f32-exact": {
+    configuration: "prefills", request: get("/prefill-f32-exact"), type: "text/html; charset=utf-8",
+    body: /^<!DOCTYPE html>.*<main(?: [^>]*)?><label>Amount<input type="number" name="gauge" value="335545\.25" min="0" max="1000000" step="0\.05"><\/label><\/main><\/body><\/html>$/s,
+  },
   "prefill-f64": {
     configuration: "prefills", request: get("/prefill-f64"), type: "text/html; charset=utf-8",
     body: /^<!DOCTYPE html>.*<main(?: [^>]*)?><label>Amount<input type="number" name="amount" value="0\.35" min="0\.35" max="10" step="1"><\/label><\/main><\/body><\/html>$/s,

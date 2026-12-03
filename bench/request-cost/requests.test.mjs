@@ -24,6 +24,7 @@ test("prefill cases require HTML with the exact value and rendered bounds", () =
   const html = "Content-Type: text/html; charset=utf-8\r\n";
   for (const [name, field, value, min, max, step, wrong] of [
     ["prefill-f32", "gauge", "335545.10", "0", "1000000", "0.05", "335545.09"],
+    ["prefill-f32-exact", "gauge", "335545.25", "0", "1000000", "0.05", "335545.24"],
     ["prefill-f64", "amount", "0.35", "0.35", "10", "1", "0.3"],
   ]) {
     const body = `<!DOCTYPE html><html><body><main><label>Amount<input type="number" name="${field}" value="${value}" min="${min}" max="${max}" step="${step}"></label></main></body></html>`;
@@ -126,6 +127,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     page: ["pages", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "page-public": ["public-page", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "prefill-f32": ["prefills", `GET /prefill-f32 HTTP/1.1\r\n${host}\r\n`],
+    "prefill-f32-exact": ["prefills", `GET /prefill-f32-exact HTTP/1.1\r\n${host}\r\n`],
     "prefill-f64": ["prefills", `GET /prefill-f64 HTTP/1.1\r\n${host}\r\n`],
     "get-browser": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}${browser}\r\n`],
     "text-browser": ["pages", `GET /text HTTP/1.1\r\n${host}${browser}\r\n`],

@@ -1,1 +1,1 @@
-- The request-cost check counts native number prefill rendering separately for large stepped `f32` values and fine-origin `f64` values. [#2642 Recover the request instructions added by exact-grid NumberField prefills](https://github.com/corten-run/corten/issues/2642)
+- The request-cost check counts native number prefill rendering separately for large `f32` values that need repair or are already on their step, and for fine-origin `f64` values. [#2642 Recover the request instructions added by exact-grid NumberField prefills](https://github.com/corten-run/corten/issues/2642)

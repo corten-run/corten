@@ -361,6 +361,9 @@ mod prefills_routes {
     #[route("/prefill-f32", get = crate::prefills::binary32)]
     pub struct Binary32;
 
+    #[route("/prefill-f32-exact", get = crate::prefills::binary32_exact)]
+    pub struct Binary32Exact;
+
     #[route("/prefill-f64", get = crate::prefills::binary64)]
     pub struct Binary64;
 }

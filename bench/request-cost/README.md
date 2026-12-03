@@ -62,7 +62,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
-| `prefill-f32` | `prefills` | `GET /prefill-f32`: a large stepped `f32` on a zero-based grid | HTML with the exact native prefill `335545.10` and its bounds |
+| `prefill-f32` | `prefills` | `GET /prefill-f32`: a large stepped `f32` on a zero-based grid that needs a repaired spelling | HTML with the exact native prefill `335545.10` and its bounds |
+| `prefill-f32-exact` | `prefills` | `GET /prefill-f32-exact`: a large `f32` already on that grid | HTML with the unchanged native prefill `335545.25` and the same bounds |
 | `prefill-f64` | `prefills` | `GET /prefill-f64`: a stepped `f64` whose origin needs more places than its step | HTML with the exact native prefill `0.35` and its bounds |
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
@@ -80,11 +81,12 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
 
-**Number field prefills.** The two depth-one cases count the
+**Number field prefills.** The three depth-one cases count the
 [`Bounds::input_value`](../../docs/guide/requests-and-forms.md#forms) path shared with
 `NumberField`, without requiring a separate widget dependency. The `f32` value takes the
-large zero-origin grid repair; the `f64` value takes the step-index estimate. They keep
-separate counts so a cost in one does not cancel a saving in the other. The kit requires the
+large zero-origin grid repair; the already-exact `f32` returns before checking rounding
+neighbors. The `f64` value takes the step-index estimate. They keep separate counts so a cost
+in one does not cancel a saving in another. The kit requires the
 same rendered answer on both builds; it does not measure native submission or browser work.
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
@@ -242,6 +244,12 @@ crates differ. Use one checkout of the kit and one directory for every commit of
 `kept_answers(0)` at build time even when you run only a private case. Corten v0.3.0
 has that API; v0.2.0 does not. To compare a commit without it, use the same compatible
 older kit for both builds and compare only the cases that kit supports.
+
+Compiling the probe does not mean an older commit can answer every case. For example, v0.3.0
+and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
+the repaired `f32` and finer-origin `f64` cases. The oracle refuses those old answers even
+when both sides send the same bytes. Use the same compatible older kit on both sides for a full
+comparison with those tags, rather than treating declined rows as a pass.
 
 None of CI's own checks builds the probe: Corten is at `../work/crates/corten` only after
 `build.sh` has put a commit there. `corten fmt --check`, which CI runs over `bench`, reads its
