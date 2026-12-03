@@ -73,6 +73,16 @@ export function hotwireTurboStartupFrames(script, callers, target) {
   // This form listener is installed directly when the same module is evaluated.
   return target === "window" && JSON.stringify(sites) === "[[27,2347]]" ? sites : null;
 }
+function hotwireClock(sample, column, target) {
+  const timers = sample?.unattributedDetails?.filter(({ kind }) => kind === "timers");
+  if (sample?.unattributed?.timers !== 1 || timers?.length !== 1 || timers[0].documentTarget?.[2] !== target) return false;
+  const caller = timers[0].source?.[1];
+  return typeof caller === "string" && caller.replace(/\)$/, "").endsWith(`/assets/turbo.min-9fd88cd5.js:5:${column}`);
+}
+export const hotwireRenderFramePending = (sample) => hotwireClock(sample, 2670, undefined);
+// The pinned Turbo PrefetchCache waits 100 ms before enqueuing the GET.
+export const hotwirePrefetchReleaseAt = (sample) => Number.isFinite(sample?.at)
+  && hotwireClock(sample, 12070, "one-shot-clock") ? sample.at + 100 : null;
 const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
 const wasmDeclaration = (p) => p.as === "fetch" && p.unconditional === true
   && /\.wasm$/.test(p.path) && relationTokens(p.rel).includes("preload");

@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once, EventEmitter } from "node:events";
 import { chromium } from "@playwright/test";
-import { hotwireTurboStartupFrames, nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
+import { hotwirePrefetchReleaseAt, hotwireTurboStartupFrames, nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { nativeDOM, observeNetwork } from "./observe.mjs";
@@ -77,6 +77,17 @@ test("Hotwire retains private registrations from the pinned module startup, not 
   }
   assert.deepEqual(hotwireTurboStartupFrames(script, [frame([27, 2347])], "window"), [[27, 2347]]);
   assert.equal(hotwireTurboStartupFrames(script, [frame([27, 2347])], "document"), null);
+});
+
+test("Hotwire waits out only the pinned one-shot prefetch clock", () => {
+  const clock = { kind: "timers", documentTarget: [1, 1, "one-shot-clock"],
+    source: ["at Window.<anonymous>", "at putLater (/assets/turbo.min-9fd88cd5.js:5:12070)"] };
+  const sample = { at: 140, unattributed: { timers: 1 }, unattributedDetails: [clock] };
+  assert.equal(hotwirePrefetchReleaseAt(sample), 240);
+  assert.equal(hotwirePrefetchReleaseAt({ ...sample, unattributedDetails: [{ ...clock, documentTarget: null }] }), null);
+  assert.equal(hotwirePrefetchReleaseAt({ ...sample, unattributed: { timers: 2 }, unattributedDetails: [clock, clock] }), null);
+  assert.equal(hotwirePrefetchReleaseAt({ ...sample, unattributedDetails: [{ ...clock,
+    source: [clock.source[0], clock.source[1].replace(":12070", ":12071")] }] }), null);
 });
 
 for (const [description, intermediate] of [

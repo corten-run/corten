@@ -565,8 +565,9 @@ claims are saved beside the native registrations and do not remove resources fro
 The runner keeps the first snapshot if it sees Turbo's one-shot render frame, then checks
 once more before reading DOM, outside the saved timing. On same-document Home it retains
 the first detached snapshot and waits for the observed requests within the existing cleanup
-deadline. The settled observations must still name the same scope, and the original network
-and retired-DOM checks still apply.
+deadline. If that snapshot shows the pinned Turbo prefetch timer, the runner first lets its
+100 ms scheduling window elapse. The settled observations must still name the same scope,
+and the original network and retired-DOM checks still apply.
 The independent SSR parse also retains native markers, including bootstrap scripts that
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.
 Unrecognized markers stay explicitly unverified.
