@@ -12339,9 +12339,37 @@ rules something out.
     again only where its end may have come, as hyper parses it (400 sent whole, 431 in two reads
     with a wait between). The gate writes such heads where a stream's bytes are a run of letters and
     digits as long as the limit, so it is the gate's eighth class: a 501 of the connection's own
-    where hyper sends its own 431, the bytes before both alike, the refused request's method as
-    long as what the empty lines before it leave of the limit, read from the stream's bytes, and
-    the connection's own count of these refusals (`LONG_METHOD`).
+    where hyper sends its own 431, or its own 400 where the head it refused is shown malformed
+    apart from that answer (in the bytes hyper's connection had accepted, the common parser
+    finds an error other than too many header fields, or the head is whole and hyper with a
+    larger limit refuses it alone with a 400; `long_method_grammar`, the evidence the first class
+    takes for its 400), the bytes before both alike, the refused request's method as long as what
+    the empty lines before it leave of the limit, read from the stream's bytes, and the
+    connection's own count of these refusals (`LONG_METHOD`). Without that evidence hyper's 400
+    is not listed (`the_judge_names_each_kind_of_difference`,
+    `hyper_s_400_to_a_long_method_needs_a_malformed_head`).
+
+    The method is walked only once a head is refused, at about 16 instructions a byte of it.
+    Counted (instructions a request, callgrind, the median of three, with a copy of
+    `bench/request-cost` committed nowhere: a probe app with a 300-byte limit, one connection a
+    request, a `POST` whose 400-byte body's read brings the refused head whole behind it): a
+    298-byte method behind one CRLF, with a byte no request line has (`bad`) or 101 header
+    fields (`many`) behind it, costs some 4,800 more on this connection, where its 501 is now
+    found behind the parser's error, and a 20-byte method (`bad`) or `GET` (`many`), whose walk
+    stops at its end, about what it did; hyper's connection is unchanged. The answers, own and
+    hyper's, are those `a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read` measured
+    for the same bytes behind a `POST` at each commit.
+
+    | Case | Switch | `da3d92c44` | `5fb7f7c1ed` | `ca9aad1059` | Own answer at each | hyper's |
+    | --- | --- | ---: | ---: | ---: | --- | --- |
+    | 298-byte method, `bad` | off | 39,028 | 39,047 | 39,040 | | 400 |
+    | 20-byte method, `bad` | off | 36,229 | 36,247 | 36,255 | | 400 |
+    | 298-byte method, `many` | off | 57,055 | 56,980 | 57,002 | | 431 |
+    | `GET`, `many` | off | 54,181 | 54,008 | 54,007 | | 431 |
+    | 298-byte method, `bad` | on | 39,623 | 39,693 | 44,533 | 400, 400, 501 | |
+    | 20-byte method, `bad` | on | 36,859 | 36,910 | 37,361 | 400 | |
+    | 298-byte method, `many` | on | 57,517 | 57,634 | 62,458 | 431, 431, 501 | |
+    | `GET`, `many` | on | 54,511 | 54,660 | 54,733 | 431 | |
 
     The app is given what hyper gives it, inside the `Body` a handler has today. A
     fixed-length body that arrived whole with its head is handed over as one ready frame
@@ -12868,7 +12896,7 @@ rules something out.
     have, read from the stream's bytes by the grammar written out apart from the connection's
     reader (`outside_the_grammar`) and judged as a bare LF is; a head refused behind more than 32
     bytes of empty lines, judged as both framings are; and a method that reaches the limit, a 501
-    where hyper sends a 431, judged so too; each needs the connection's own count of
+    where hyper sends a 431, or a 400 shown apart to be a malformed head's, judged so too; each needs the connection's own count of
     its refusals as well. The fourth and fifth are the exact cut and
     tunnel refusal above; the bodies branch's later rules bind them where they are true of
     them (the close taken in the snapshot of the refusal's end, a complete CRLF head, nothing
@@ -13059,7 +13087,9 @@ rules something out.
     a 404 on `main` and the host check's 400 here, and hyper now cuts the refusal behind it, so it
     is listed. Stream 248411's `POST *` is the same 404 to 400, and hyper's cut there moves from
     33 bytes to 37 with `compress` and from 56 to 60 without it, in the same class. The pin is
-    these totals; the judge and the bounds are unchanged.
+    these totals; the judge and the bounds are unchanged. Taking hyper's 400 into the eighth class
+    where its head is shown malformed (above) moved no stream: the same canonical run on this
+    branch gives those totals with and without `compress`.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on

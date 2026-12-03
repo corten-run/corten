@@ -640,6 +640,14 @@ async fn limit_and_grammar(
         return false;
     }
     let Some(head) = refused_head_reaches(submitted, refusal, limit) else { return false };
+    malformed(head, wide_hyper).await
+}
+
+/// Whether `head`, the bytes from the start of a refused head, breaks the grammar: the common
+/// parser finds an error in it other than too many header fields, or it is a whole head that
+/// hyper with a larger limit, sent it alone, refuses with its own 400. An unfinished head shows
+/// nothing, and neither do too many header fields, which are a head too large.
+async fn malformed(head: &[u8], wide_hyper: &tokio::sync::mpsc::UnboundedSender<DuplexStream>) -> bool {
     let mut fields = [httparse::EMPTY_HEADER; 100];
     match httparse::Request::new(&mut fields).parse(head) {
         Ok(httparse::Status::Complete(end)) => {
@@ -670,8 +678,27 @@ const EMPTY_LINES: &str = "a head behind more than 32 bytes of empty lines: refu
 
 /// The sixth: Corten's connection refused a head whose method reached the limit on a head, less
 /// the empty lines before it, with a 501, which hyper's refuses with a 431 as any head that
-/// reaches it.
-const LONG_METHOD: &str = "a head whose method reaches the limit: 501 from own, 431 from hyper";
+/// reaches it, or with a 400 where the bytes it read with the method break the grammar
+/// ([`long_method_grammar`]).
+const LONG_METHOD: &str = "a head whose method reaches the limit: 501 from own, 431 or a malformed head's 400 from hyper";
+
+/// Independent evidence for hyper's 400 to a head of the sixth class: hyper's last answer is a
+/// complete 400 of its own, closed behind it, and the head it refused, in the bytes its own
+/// connection had accepted, is malformed ([`malformed`]). Hyper parses what one read brought
+/// with the method, so a byte no request line has behind it is its 400 where the read brought it
+/// and its 431 where it did not; a method alone, unfinished, shows nothing.
+async fn long_method_grammar(
+    hyper: &Outcome,
+    hyper_sent: &[u8],
+    wide_hyper: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
+) -> bool {
+    if !refusal_with_code(hyper).is_some_and(|(_, code)| code == 400) {
+        return false;
+    }
+    let answered = all(hyper).len().saturating_sub(1);
+    let Some(from) = unanswered_from(hyper_sent, answered) else { return false };
+    malformed(&hyper_sent[from..], wide_hyper).await
+}
 
 /// How many bytes of a method begin `bytes`: the bytes a token holds (RFC 9110 5.6.2).
 fn method_length(bytes: &[u8]) -> usize {
@@ -921,7 +948,8 @@ fn bare_lf_reply(wire: &[u8], head: bool) -> Option<usize> {
     framed.then_some(wire.len())
 }
 
-/// `long_and_malformed`: the independent evidence for the first class ([`limit_and_grammar`]).
+/// `long_and_malformed`: the independent evidence for the first class ([`limit_and_grammar`]),
+/// or, where `stricter` is the sixth, for hyper's 400 to its head ([`long_method_grammar`]).
 /// `stricter`: the class and index of the refused request, where the stream's bytes describe
 /// it ([`class_by_bytes`]) and Corten's own count of the rule's refusals says it refused by it:
 /// either alone lists nothing.
@@ -938,9 +966,13 @@ fn judge(hyper: &Outcome, own: &Outcome, long_and_malformed: bool, stricter: Opt
             let reply = &ours[earlier.len()..];
             let end = match class {
                 BOTH_FRAMINGS | EMPTY_LINES => empty_refusal(reply, 400).then_some(reply.len()),
-                // hyper refuses the same head as too large.
-                LONG_METHOD if !empty_refusal(&hypers[earlier.len()..], 431) => {
-                    return Verdict::Unlisted("hyper's answer to the long method is no 431 of its own");
+                // hyper refuses the same head as too large, or as malformed where that is shown
+                // apart from its answer.
+                LONG_METHOD
+                    if !(empty_refusal(&hypers[earlier.len()..], 431)
+                        || long_and_malformed && empty_refusal(&hypers[earlier.len()..], 400)) =>
+                {
+                    return Verdict::Unlisted("hyper's answer to the long method is no 431, or 400 of a malformed head, of its own");
                 }
                 LONG_METHOD => empty_refusal(reply, 501).then_some(reply.len()),
                 BARE_LF | CHUNK_LINE => bare_lf_reply(reply, head),
@@ -1915,7 +1947,10 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         }
         let limit = limits[index % 2];
         let stricter = counted.and_then(|counted| class_by_bytes(&sent, &ours, limit).filter(|(class, ..)| *class == counted));
-        let long_and_malformed = limit_and_grammar((&theirs, hyper_sent), (&ours, own_sent), limit, &wide_hyper).await;
+        let long_and_malformed = match stricter {
+            Some((LONG_METHOD, ..)) => long_method_grammar(&theirs, hyper_sent, &wide_hyper).await,
+            _ => limit_and_grammar((&theirs, hyper_sent), (&ours, own_sent), limit, &wide_hyper).await,
+        };
         let verdict = judge(&theirs, &ours, long_and_malformed, stricter);
         let mut replayed = false;
         let verdict = match verdict {
@@ -2430,6 +2465,45 @@ async fn a_431_sent_before_its_head_reached_the_limit_is_not_listed() {
 /// refusals that leave it open (the last request then sent and answered by neither), or that
 /// close only once the last request came, are not listed, even beside evidence that the head
 /// was malformed.
+/// Hyper's 400 to a method that fills the rest of the limit is of the sixth class only where the
+/// bytes its connection accepted with the method break the grammar: a byte no request line has,
+/// or a whole head the wide hyper refuses; not a method alone, unfinished, too many header fields
+/// behind it, or a whole head hyper takes; and not hyper's 431, which needs no evidence, nor a 400
+/// its connection kept open behind. Behind an answered request, the refused one is the request
+/// read.
+#[tokio::test(start_paused = true)]
+async fn hyper_s_400_to_a_long_method_needs_a_malformed_head() {
+    const LIMIT: usize = 300;
+    let wide_hyper = serve(false, 32 * 1024);
+    let kept = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let answered = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi";
+    let method = format!("\r\n{}", "A".repeat(LIMIT - 2));
+    let headers: String = (0..101).map(|at| format!("x-{at}: 1\r\n")).collect();
+    let refused = |prior: &str, status: &str, closed: bool| Outcome {
+        before: format!("{prior}{status}{EMPTY_REFUSAL_HEAD}").as_str().into(),
+        closed,
+        after: Sent::default(),
+        closed_after: closed,
+    };
+    let cases = [
+        (format!("{method}\x01 / HTTP/1.1\r\n\r\n"), true),
+        (format!("{method} / HTTP/1.1\r\nhost: localhost\r\ncontent-length: nope\r\n\r\n"), true),
+        (method.clone(), false),
+        (format!("{method} / HTTP/1.1\r\nhost: localhost\r\n{headers}\r\n"), false),
+        (format!("{method} / HTTP/1.1\r\nhost: localhost\r\n\r\n"), false),
+    ];
+    for (prior, request) in [("", ""), (answered, kept)] {
+        for (tail, malformed) in &cases {
+            let sent = format!("{request}{tail}");
+            let bad = refused(prior, BAD_REQUEST, true);
+            assert_eq!(long_method_grammar(&bad, sent.as_bytes(), &wide_hyper).await, *malformed, "{prior:?} {tail:?}");
+            for other in [refused(prior, LONG_HEAD, true), refused(prior, BAD_REQUEST, false)] {
+                assert!(!long_method_grammar(&other, sent.as_bytes(), &wide_hyper).await, "{prior:?} {tail:?}");
+            }
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed() {
     const LIMIT: usize = 700;
@@ -2736,6 +2810,20 @@ fn the_judge_names_each_kind_of_difference() {
         assert!(matches!(verdict, Verdict::Unlisted(_)), "{theirs:?}: {verdict:?}");
     }
     assert!(matches!(stricter(&outcome(&long, true, ""), &outcome(&method, true, ""), None), Verdict::Unlisted(_)));
+    // Or with its own 400 where the head it refused is shown malformed apart from that answer
+    // (`long_method_grammar`), and not without it; the evidence lists no other answer of hyper's.
+    let shown = |hyper: &Outcome, own: &Outcome, class| self::judge(hyper, own, true, class);
+    assert_eq!(shown(&outcome(&refusal, true, ""), &outcome(&method, true, ""), long_method(0)), Verdict::Listed(LONG_METHOD));
+    assert_eq!(shown(&behind(&refusal), &behind(&method), long_method(1)), Verdict::Listed(LONG_METHOD));
+    assert!(matches!(stricter(&outcome(&refusal, true, ""), &outcome(&method, true, ""), long_method(0)), Verdict::Unlisted(_)));
+    assert!(matches!(stricter(&behind(&refusal), &behind(&method), long_method(1)), Verdict::Unlisted(_)));
+    let sniffed = |head: &str| head.replace("content-length: 0", "content-length: 0\r\nx-content-type-options: nosniff");
+    for theirs in [one.clone(), sniffed(&refusal), sniffed(&long), refusal.replace("400 Bad Request", "404 Not Found")] {
+        let verdict = shown(&outcome(&theirs, true, ""), &outcome(&method, true, ""), long_method(0));
+        assert!(matches!(verdict, Verdict::Unlisted(_)), "{theirs:?}: {verdict:?}");
+    }
+    assert!(matches!(shown(&outcome(&refusal, true, ""), &outcome(&method, true, ""), None), Verdict::Unlisted(_)));
+    assert!(matches!(shown(&outcome(&refusal, false, ""), &outcome(&method, false, ""), long_method(0)), Verdict::Unlisted(_)));
     // Not where Corten's connection is the laxer, kept its connection, or answered a request
     // before that one otherwise than hyper's; and the same is the same.
     for name in [BARE_LF, BOTH_FRAMINGS, CHUNK_LINE, EMPTY_LINES, LONG_METHOD] {

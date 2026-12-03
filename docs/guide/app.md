@@ -460,7 +460,9 @@ answers any other ([below](#host-names)). What differs:
     preface came in the same read.
 18. A method as long as `max_request_head`, less any empty lines before it. Corten's connection
     answers 501, as HTTP asks of a method longer than any the server implements, whatever the
-    bytes behind it hold; hyper answers 431, as it does any head too large. A head too large for
+    bytes behind it hold; hyper answers 431, as it does any head too large, or 400 where a read
+    brought a malformed rest of the head with the method (a byte no request line has behind it,
+    as when the read for a body before it brought the next head too). A head too large for
     any other reason is 431 on both, and so is one where what the limit leaves the method is 17
     bytes or fewer (the longest registered method, `UPDATEREDIRECTREF`), since a method that
     fills it may be one HTTP knows.

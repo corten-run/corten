@@ -1103,17 +1103,19 @@ mod tests {
     }
 
     /// The extensions and the padding are counted through the body across reads, whatever byte a
-    /// read ends on: a quoted value with a quoted pair in it, a second extension behind a `;`,
-    /// and zeros before a later size that bring the body to 16,383 counted bytes are taken, and
-    /// one zero more is refused, given whole, a byte at a time, and cut in two at every byte near
-    /// where the count changes how it goes (each extension's `;`, `=`, quotes and quoted pair, the
-    /// padding's start and its end, which is the 16,383/16,384 edge) and every 97th elsewhere.
+    /// read ends on: a space before an `=` and one between a value and the next `;` (a read that
+    /// ends behind either ends in the white space the grammar allows there), a quoted value with a
+    /// quoted pair in it, a second extension behind a `;`, and zeros before a later size that
+    /// bring the body to 16,383 counted bytes are taken, and one zero more is refused, given
+    /// whole, a byte at a time, and cut in two at every byte near where the count changes how it
+    /// goes (each extension's `;`, spaces, `=`, quotes and quoted pair, the padding's start and its
+    /// end, which is the 16,383/16,384 edge) and every 97th elsewhere.
     #[test]
     fn extensions_are_counted_the_same_wherever_a_read_ends() {
-        // The space before the `;` and the twelve bytes behind it count 13.
+        // The space before the first `;` and the fourteen bytes behind it count 15.
         let tail = "1\r\ny\r\n0\r\n\r\n";
-        let body = |zeros: usize| format!("1 ;a=\"b\\\"c\";d=e\r\nx\r\n{}{tail}", "0".repeat(zeros));
-        let zeros = EXTENSIONS as usize - 1 - 13;
+        let body = |zeros: usize| format!("1 ;a =\"b\\\"c\" ;d=e\r\nx\r\n{}{tail}", "0".repeat(zeros));
+        let zeros = EXTENSIONS as usize - 1 - 15;
         for (zeros, taken) in [(zeros, true), (zeros + 1, false)] {
             let sent = body(zeros);
             let sent = sent.as_bytes();
@@ -1123,7 +1125,7 @@ mod tests {
             let end = sent.len() - tail.len();
             let start = end - zeros;
             let line = sent.iter().position(|&byte| byte == b'\n').unwrap();
-            let marks: Vec<usize> = (0..=line).filter(|&at| matches!(sent[at], b';' | b'=' | b'"' | b'\\' | b'\r')).collect();
+            let marks: Vec<usize> = (0..=line).filter(|&at| matches!(sent[at], b' ' | b';' | b'=' | b'"' | b'\\' | b'\r')).collect();
             let cuts = (1..sent.len()).filter(|&cut| {
                 cut.abs_diff(start) < 64
                     || cut.abs_diff(end) < 64
