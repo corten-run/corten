@@ -1,6 +1,7 @@
 // Apparatus tests only. No synthetic fixture below is a native contender capture.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import ts from "../typescript.mjs";
 import { EventEmitter } from "node:events";
 import { performance } from "node:perf_hooks";
@@ -20,22 +21,32 @@ const post = { id: "observed", method: "POST", path: form.router.wirePath, statu
 
 test("Leptos enhanced writes require the observed form declaration and exact fetch URL", async () => {
   const base = { method: "POST", action: "/marketplace/fr-FR/item_2", leptosAction: "/api/marketplace-alert" };
-  const page = { url: () => "http://market.test:8080" + base.action + "?offers=all" };
+  const origin = "http://127.0.0.1:38080", first = "/marketplace/fr-FR/item_1";
+  const digest = (url) => createHash("sha256").update(url).digest("hex");
+  const page = { url: () => origin + base.action + "?offers=all" };
   const inspect = (form, js = true, app = "leptos") => nativeForm(page, { form: { ...form }, markers: { leptos: true } }, app, js);
   const observed = await inspect(base);
-  const { path, transport, endpointSha256 } = observed.enhancement;
-  const posted = { method: "POST", path, transport, resource: "fetch", urlSha256: endpointSha256, completed: true, failure: null };
+  const { path, transport } = observed.enhancement;
+  const posted = { method: "POST", path, transport, resource: "fetch", urlSha256: digest(origin + path), completed: true, failure: null };
+  const document = { method: "GET", path: first, resource: "document", status: 200, completed: true, failure: null, urlSha256: digest(origin + first) };
+  const initial = { action: { kind: "initial", path: first }, requests: [document] };
   assert.equal(path, base.leptosAction);
-  assert.equal(leptosWriteEndpoint(observed, posted, base.action), base.leptosAction);
+  assert.equal(leptosWriteEndpoint(observed, posted, base.action, initial), base.leptosAction);
   for (const patch of [{ path: base.action }, { method: "GET" }, { resource: "document" }, { transport: "document" },
     { urlSha256: "a".repeat(64) }, { completed: false }, { failure: "aborted" }, { captureError: "unreadable" }])
-    assert.equal(leptosWriteEndpoint(observed, { ...posted, ...patch }, base.action), null);
+    assert.equal(leptosWriteEndpoint(observed, { ...posted, ...patch }, base.action, initial), null);
+  for (const [port, url] of [[38081, "http://127.0.0.1:38081" + path], [38080, origin + path + "?unknown=1"]]) {
+    const pair = { ...observed, enhancement: { ...observed.enhancement, port, endpointSha256: digest(url) } };
+    assert.equal(leptosWriteEndpoint(pair, { ...posted, urlSha256: digest(url) }, base.action, initial), null);
+  }
+  for (const requests of [[], [document, document], [{ ...document, status: 302 }], [{ ...document, urlSha256: posted.urlSha256 }]])
+    assert.equal(leptosWriteEndpoint(observed, posted, base.action, { ...initial, requests }), null);
   for (const patch of [{ leptosAction: null }, { leptosAction: "https://other.invalid/api/marketplace-alert" },
     { action: "/marketplace/fr-FR/item_3" }, { method: "GET" }])
-    assert.equal(leptosWriteEndpoint(await inspect({ ...base, ...patch }), posted, base.action), null);
+    assert.equal(leptosWriteEndpoint(await inspect({ ...base, ...patch }), posted, base.action, initial), null);
   for (const other of [await inspect(base, false), await inspect(base, true, "rails"), { ...observed, enhancement: null }]) {
     assert.equal(other.action, base.action);
-    assert.equal(leptosWriteEndpoint(other, posted, base.action), null);
+    assert.equal(leptosWriteEndpoint(other, posted, base.action, initial), null);
   }
 });
 

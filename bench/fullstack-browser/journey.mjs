@@ -338,7 +338,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (app === "nuxt" && profile.js) {
           if (!nuxtWriteEndpoint(row.formBefore, posts[0], step.path)) row.failures.push(nuxtSubmitMissing);
         } else if (app === "leptos" && profile.js) {
-          if (!leptosWriteEndpoint(row.formBefore, posts[0], step.path)) row.failures.push(leptosWriteMissing);
+          if (!leptosWriteEndpoint(row.formBefore, posts[0], step.path, evidence.steps[0])) row.failures.push(leptosWriteMissing);
         } else {
           const endpoint = profile.js && posts[0]?.transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
           if (!endpoint || !posts[0] || writeDestination(posts[0], { app, architecture: evidence.architecture, js: profile.js, form: row.formBefore }) !== endpoint) row.failures.push("Write did not use the independently discovered native form/update endpoint");

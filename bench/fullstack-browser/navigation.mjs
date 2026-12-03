@@ -86,19 +86,29 @@ function leptosFormPath(form) {
 
 export function leptosFormEnhancement(form, pageURL) {
   const path = leptosFormPath(form), page = URL.parse(pageURL);
-  if (!path || !page || !["http:", "https:"].includes(page.protocol) || page.username || page.password
+  if (!path || !page || page.protocol !== "http:" || page.hostname !== "127.0.0.1" || page.username || page.password
     || page.pathname !== form.action) return null;
-  return { path, transport: "fetch", endpointSha256: createHash("sha256").update(new URL(path, page.origin).href).digest("hex") };
+  return { path, transport: "fetch", port: Number(page.port || "80") };
 }
 
-export function leptosWriteEndpoint(form, request, action) {
-  const path = leptosFormPath(form), hash = form?.enhancement?.endpointSha256;
+export function leptosWriteEndpoint(form, request, action, initial) {
+  const path = leptosFormPath(form), port = form?.enhancement?.port;
   if (!path || form.action !== action || form.enhancement?.path !== path
-    || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash) || request?.urlSha256 !== hash
+    || !Number.isInteger(port) || port < 1 || port > 65535
     || form.enhancement.transport !== "fetch" || request?.method !== "POST"
     || request.path !== path || request.transport !== "fetch" || request.resource !== "fetch"
     || request.completed !== true || request.failure !== null || request.captureError !== undefined) return null;
-  return path;
+  // The form's port is only a candidate until the earlier, independent document GET confirms it.
+  const firstPath = initial?.action?.path;
+  if (initial?.action?.kind !== "initial" || typeof firstPath !== "string" || !Array.isArray(initial.requests)
+    || !/^\/marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(firstPath)) return null;
+  const base = `http://127.0.0.1:${port}`;
+  const urlHash = (pathname) => createHash("sha256").update(new URL(pathname, base).href).digest("hex");
+  const documents = initial.requests.filter((r) => r && r.method === "GET" && r.resource === "document" && r.path === firstPath);
+  const [document] = documents;
+  if (documents.length !== 1 || document.status !== 200 || document.completed !== true || document.failure !== null
+    || document.captureError !== undefined || document.urlSha256 !== urlHash(firstPath)) return null;
+  return request.urlSha256 === urlHash(path) ? path : null;
 }
 
 export function writeDestination(request, { app, architecture, js, form }) {
