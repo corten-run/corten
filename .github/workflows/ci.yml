@@ -529,7 +529,7 @@ jobs:
       # The group that runs only `npm-check` uses no browser, so it pulls no image.
       - name: Pin the browser benchmark apparatus base
         id: apparatus-base
-        if: matrix.group == 'benchmark-apparatus' && steps.apparatus-scope.outputs.decision != 'skip'
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-scope.outputs.decision != 'skip'
         run: |
           tag="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
           timeout -k 5s 150s docker pull --platform linux/amd64 "$tag"
@@ -539,7 +539,7 @@ jobs:
       - name: Find a matching Benchmark Evidence install on main
         id: apparatus-install
         if: >-
-          steps.apparatus-base.outputs.key != '' &&
+          contains(env.PARTS, ' group-apparatus ') && steps.apparatus-base.outputs.key != '' &&
           !(github.event_name == 'workflow_dispatch' && inputs.cold_apparatus_tools)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -547,7 +547,7 @@ jobs:
         run: node scripts/ci-apparatus-tools.mjs "$INPUT_KEY"
       - name: Download the verified main-run Git install
         id: apparatus-download
-        if: steps.apparatus-install.outputs.artifact != ''
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-install.outputs.artifact != ''
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -558,7 +558,7 @@ jobs:
           path: ${{ runner.temp }}/apparatus-git
           digest-mismatch: error
       - name: Assemble the browser benchmark apparatus tools
-        if: steps.apparatus-base.outputs.base != ''
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-base.outputs.base != ''
         env:
           PLAYWRIGHT_BASE: ${{ steps.apparatus-base.outputs.base }}
           INSTALL_DOWNLOAD: ${{ steps.apparatus-download.outcome }}

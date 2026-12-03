@@ -1598,7 +1598,7 @@ test("Browser CI skips the artifact lookup when forced cold and never supplies a
   const { steps, permissions } = ci.jobs.smoke;
   assert.deepEqual(permissions, { contents: "read", actions: "read" });
   const base = steps.find(step => step.id === "apparatus-base");
-  assert.match(base.if, /matrix\.group == 'benchmark-apparatus'.*decision != 'skip'/);
+  assert.match(base.if, /contains\(env\.PARTS, ' group-apparatus '\).*decision != 'skip'/);
   assert.match(base.run, /benchmark-evidence-tools\.sh input-key "\$base"/);
   const selection = steps.find(step => step.id === "apparatus-install");
   assert.match(selection.if, /!\(github\.event_name == 'workflow_dispatch' && inputs\.cold_apparatus_tools\)/);
