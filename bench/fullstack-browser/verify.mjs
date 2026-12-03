@@ -335,7 +335,13 @@ function receiptChronology(e, windows, block, caseKey) {
     cleanupEnd = Math.max(cleanupEnd, ...points.filter((v) => !missing(v)));
   }
   const j = e.platformLifecycle, b = j?.boundaries ?? {};
-  if (c?.terminalResources) order(b.endedAt, time(c.terminalResources.at, "terminal landing resource"), "Terminal lifecycle/landing resource");
+  if (c?.terminalResources) {
+    const at = time(c.terminalResources.at, "terminal landing resource");
+    if (e.architecture === "leptos" && e.environment.js === true && !c.landingResources && c.probe
+      && text(c.before?.realm) && c.before.realm === c.after?.realm)
+      sequence([b.terminalStartedAt, at, b.endedAt], "Leptos terminal resource/lifecycle seal");
+    else order(b.endedAt, at, "Terminal lifecycle/landing resource");
+  }
   if (j) {
     for (const key of ["startedAt", "applicationStartedAt", "terminalStartedAt", "endedAt"]) time(b[key], "lifecycle boundary");
     sequence([b.startedAt, baseline, b.applicationStartedAt, windows[0]?.start], "Pre-baseline/application lifecycle");

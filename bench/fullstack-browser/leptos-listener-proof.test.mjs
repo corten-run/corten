@@ -5,9 +5,11 @@ import { EventEmitter } from "node:events";
 import { performance } from "node:perf_hooks";
 import { nativeOriginId } from "./cancellations.mjs";
 import { projectCase } from "./capture.mjs";
+import { settings as nativeSettings } from "./contract.mjs";
 import { replayLeptosDocumentResources } from "./document-navigation.mjs";
 import { leptosObserverSha256, PlatformLifecycle } from "./lifecycle.mjs";
 import { leptosResourceObserverSource } from "./resources.mjs";
+import { replayCell } from "./verify.mjs";
 
 const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
 const observerHash = createHash("sha256").update(leptosResourceObserverSource).digest("hex");
@@ -183,6 +185,22 @@ test("Leptos refuses a terminal resource checkpoint after the journal seal", () 
   const e = saved();
   e.nativeCleanup.terminalResources.at = e.platformLifecycle.boundaries.endedAt + 1;
   assert.deepEqual(replay(e), { actions: ["initial", "return"], cleanup: false });
+});
+
+test("saved verifier enforces different terminal boundaries for listeners and replacement landings", () => {
+  const e = saved();
+  const desktop = { ...profile, device: "desktop" };
+  Object.assign(e, { environment: { ...nativeSettings.profiles.desktop, js: true }, steps: [], failures: [], gaps: [],
+    domChecksPassed: false, clock: { origin: "node.performance.now", startedAt: 0 } });
+  const verify = () => replayCell({ outcome: "failed", qualificationPassed: false, evidence: e }, desktop, "leptos", {}, {}, () => {}, new Map());
+  const { terminalStartedAt, endedAt } = e.platformLifecycle.boundaries;
+  for (const at of [terminalStartedAt - 1, endedAt + 1]) {
+    e.nativeCleanup.terminalResources.at = at;
+    assert.throws(verify, /Leptos terminal resource\/lifecycle seal observations out of order/);
+  }
+  e.nativeCleanup.terminalResources.at = endedAt - 1;
+  e.nativeCleanup.landingResources = e.nativeCleanup.after;
+  assert.throws(verify, /Terminal lifecycle\/landing resource observations out of order/);
 });
 
 test("Leptos refuses a terminal resource checkpoint before the settle interval elapsed", () => {
