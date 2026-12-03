@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once, EventEmitter } from "node:events";
 import { chromium } from "@playwright/test";
-import { nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
+import { hotwireTurboStartupFrames, nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { nativeDOM, observeNetwork } from "./observe.mjs";
@@ -58,6 +58,25 @@ test("Hotwire Home records exact prefetch evidence and a bounded history address
       ? ["absent", "prefetch", "unavailable", "unavailable", "unavailable"] : Array(5).fill(undefined));
     assert.ok(!JSON.stringify(events).includes("never-store-this"));
   }
+});
+
+test("Hotwire retains private registrations from the pinned module startup, not a later restart", () => {
+  const script = { scriptId: "turbo", isModule: true, hasSourceURL: false, url: "http://127.0.0.1:8080/assets/turbo.min-9fd88cd5.js",
+    hash: "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f" };
+  const frame = ([lineNumber, columnNumber], scriptId = "turbo") => ({ scriptId, lineNumber, columnNumber });
+  for (const column of [17429, 17509, 17589]) {
+    const sites = [[18, column], [18, 17117], [18, 33224], [18, 40053], [27, 82]], callers = sites.map((s) => frame(s));
+    assert.deepEqual(hotwireTurboStartupFrames(script, callers, "document"), sites);
+    assert.equal(hotwireTurboStartupFrames(script, callers.slice(0, 4), "document"), null);
+    assert.equal(hotwireTurboStartupFrames(script, [...callers.slice(0, 4), frame([0, 122], "other")], "document"), null);
+    assert.equal(hotwireTurboStartupFrames(script, [...callers, frame([0, 122], "other")], "document"), null);
+    assert.equal(hotwireTurboStartupFrames(script, callers, "window"), null);
+    assert.equal(hotwireTurboStartupFrames({ ...script, url: script.url + "?duplicate" }, callers, "document"), null);
+    assert.equal(hotwireTurboStartupFrames({ ...script, hash: "0".repeat(64) }, callers, "document"), null);
+    assert.equal(hotwireTurboStartupFrames({ ...script, hasSourceURL: true }, callers, "document"), null);
+  }
+  assert.deepEqual(hotwireTurboStartupFrames(script, [frame([27, 2347])], "window"), [[27, 2347]]);
+  assert.equal(hotwireTurboStartupFrames(script, [frame([27, 2347])], "document"), null);
 });
 
 for (const [description, intermediate] of [

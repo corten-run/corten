@@ -36,6 +36,19 @@ export function svelteKitDataDestination(value) {
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
 export const leptosObserverSha256 = "e898ea24c6bd3a29b312a94a756eb6f44133a1c82a3681a29b5dadf5ced4ba1a";
+const hotwireTurboSha256 = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
+export function hotwireTurboStartupFrames(script, callers, target) {
+  if (script?.hash !== hotwireTurboSha256 || script.isModule !== true || script.hasSourceURL !== false
+    || !/^http:\/\/127\.0\.0\.1(?::[1-9]\d{0,4})?\/assets\/turbo\.min-9fd88cd5\.js$/.test(script.url)
+    || !Array.isArray(callers) || !callers.every((f) => f.scriptId === script.scriptId)) return null;
+  const sites = callers.map(({ lineNumber, columnNumber }) => [lineNumber, columnNumber]);
+  // Three private prefetch callbacks install through the module's automatic start.
+  // Turbo.stop/start later uses the same first four call sites, but not its module entry.
+  if (target === "document" && sites.length === 5 && sites[0][0] === 18 && [17429, 17509, 17589].includes(sites[0][1])
+    && JSON.stringify(sites.slice(1)) === "[[18,17117],[18,33224],[18,40053],[27,82]]") return sites;
+  // This form listener is installed directly when the same module is evaluated.
+  return target === "window" && JSON.stringify(sites) === "[[27,2347]]" ? sites : null;
+}
 const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
 const wasmDeclaration = (p) => p.as === "fetch" && p.unconditional === true
   && /\.wasm$/.test(p.path) && relationTokens(p.rel).includes("preload");
@@ -353,7 +366,8 @@ export class PlatformLifecycle {
         || !["document", "window", "navigation", "document-element", "history-entry", "one-shot-clock"].includes(kind)) return;
       if (!this.cortenRegistrations.has(executionContextId)) this.cortenRegistrations.set(executionContextId, []);
       const rows = this.cortenRegistrations.get(executionContextId);
-      if (rows.length <= 64) rows.push({ target: [registration, target, kind], frames: stackTrace?.callFrames?.slice(0, 3)
+      if (rows.length <= 64) rows.push({ target: [registration, target, kind], frames: stackTrace?.callFrames
+        ?.slice(0, this.moduleRegistrationMode === "hotwire" ? 8 : 3)
         .map(({ scriptId, lineNumber, columnNumber }) => ({ scriptId, lineNumber, columnNumber })) ?? [] });
     });
     await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
@@ -374,7 +388,7 @@ export class PlatformLifecycle {
     if (!traces?.length || traces.length > 64 || !Array.isArray(active) || !active.length || active.length > 64
       || active.some((row) => !Array.isArray(row.documentTarget))) return null;
     const wanted = active.map(({ documentTarget }) => traces.filter(({ target }) => target.every((v, i) => v === documentTarget[i])));
-    if (wanted.some((rows) => rows.length !== 1 || rows[0].frames.length !== 3)) return null;
+    if (wanted.some((rows) => rows.length !== 1 || rows[0].frames.length < 3)) return null;
     const frames = wanted.map(([row]) => row.frames);
     try {
       // Enumerates existing scripts, including the init script and the module
@@ -391,9 +405,15 @@ export class PlatformLifecycle {
           || scripts.get(entry.scriptId)?.hash !== this.cortenObserverHash)) return null;
       const context = this.contexts.get(binding.context);
       if (!context?.live || context.uniqueId !== binding.uniqueId || this.frames.get(binding.frame)?.loader !== binding.loader) return null;
-      if (this.moduleRegistrationMode) return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
-        registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber,
-          frames[i][2].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]) };
+      if (this.moduleRegistrationMode) {
+        const startup = this.moduleRegistrationMode === "hotwire" ? active.flatMap(({ kind, documentTarget }, i) => {
+          const sites = kind === "listeners" && hotwireTurboStartupFrames(runtimes[i], frames[i].slice(2), documentTarget[2]);
+          return sites ? [[documentTarget[0], sites]] : [];
+        }) : [];
+        return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
+          registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber,
+            frames[i][2].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
+      }
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
         urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };
     } catch { return null; }
