@@ -265,6 +265,7 @@ test("account clock rollback at the first handoff or retry timer cannot send the
     const a = await api(t, "reset"), w = worker(t, a, { mode });
     await assert.rejects(w.run(account, 5000), (error) => error.controlUncertain === true);
     await assert.rejects(w.run.close(), (error) => error.controlUncertain === true);
+    if (mode === "retry-timer-rollback") assert.equal(w.state().retryTimerRewound, true);
     assert.equal(w.state().requests, connects); assert.equal(a.calls.length, gets);
     assert.equal(w.messages.some((message) => message.schema === "cloud-provider-account-failed/v2"), false);
   });
