@@ -140,7 +140,10 @@ function bindSameDocumentReads(evidence, network) {
         && !steps.some((row) => row.requests?.some(({ id }) => id === final.id))
         && !c.probe?.requests?.some(({ id }) => id === final.id), "Hotwire Home response does not bind to the observed cleanup");
       used.add(assigned.id);
-      const nativeCleanup = network.requests.filter(({ dispatch }) => dispatch.receivedAt >= c.before.at);
+      // A request seen before the checkpoint still belongs to this check if
+      // its native terminal does not prove it had already finished.
+      const nativeCleanup = network.requests.filter(({ dispatch, terminal }) => dispatch.receivedAt >= c.before.at
+        || !terminal || !clock.observedAfterNativeStart(terminal) || clock.latestHost(terminal) >= c.before.at);
       const prefetches = nativeCleanup.filter((r) => r !== request);
       need(nativeCleanup.includes(request) && prefetches.length <= 1 && c.requests.length === nativeCleanup.length,
         "Hotwire cleanup retains an unassigned request");

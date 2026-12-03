@@ -209,6 +209,15 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
   return { actions, cleanup };
 }
 
+export function hotwireTransientInventory(sample, settled, timers, pendingTasks = 0) {
+  const details = sample?.unattributedDetails;
+  return Array.isArray(sample?.scopes) && isDeepStrictEqual(sample.scopes, settled.scopes)
+    && Array.isArray(details) && details.filter((r) => r?.kind === "timers").length === timers
+    && details.filter((r) => r?.kind === "pendingTasks").length === pendingTasks
+    && isDeepStrictEqual(sample.unattributed, { ...settled.unattributed, timers, pendingTasks })
+    && isDeepStrictEqual(details.filter((r) => r?.kind !== "timers" && r?.kind !== "pendingTasks"), settled.unattributedDetails);
+}
+
 export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, observationMs, maxCleanupMs }, app) {
   const proof = { actions: [], cleanup: false, reason: "Hotwire resource checkpoints unavailable" };
   const j = e?.platformLifecycle, b = j?.boundaries, c = e?.nativeCleanup, rows = e?.steps;
@@ -250,8 +259,7 @@ export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, ob
   const early = (sample, settled, path, start) => sample?.document?.path === path && sameScope(sample, settled)
     && sample.scriptExecutionEnabled === true && sample.unsupported?.length === 0 && text(sample.observer)
     && !observers.has(sample.observer) && ordered(start, sample.at, settled.at)
-    && isDeepStrictEqual(sample.hotwireOwnerClaims, settled.hotwireOwnerClaims)
-    && isDeepStrictEqual(sample.unattributedDetails?.filter((r) => r.kind !== "timers" && r.kind !== "pendingTasks"), settled.unattributedDetails);
+    && isDeepStrictEqual(sample.hotwireOwnerClaims, settled.hotwireOwnerClaims);
   for (const [i, row] of rows.entries()) {
     const first = row.resourcesAtDOM, last = row.resources, start = row.dispatchStartedAt, path = row.action?.path;
     const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? c?.before?.at);
@@ -260,7 +268,7 @@ export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, ob
       || !checkpoint(first, row.hotwireRuntimeAtDOM, path, framePresent, start, last.at)
       || !checkpoint(last, row.hotwireRuntimeResources, path, framePresent, first.at, end)
       || before !== undefined && !(early(before, first, path, start) && (hotwireRenderFramePending(before) || hotwireProgressPending(before))
-        && isDeepStrictEqual(before.unattributed, { ...first.unattributed, timers: before.unattributed.timers })))
+        && hotwireTransientInventory(before, first, before.unattributed.timers)))
       return { ...proof, reason: `Hotwire cannot replay action ${i + 1} resource ownership` };
     if (before) observers.add(before.observer);
   }
@@ -293,8 +301,8 @@ export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, ob
   const tasks = detached?.unattributedDetails?.filter((r) => r.kind === "pendingTasks");
   if (!(early(detached, after, "/", c.navigation.at) && [0, 1].includes(possible?.pendingTasks)
     && tasks?.length === possible.pendingTasks
-    && (release === null ? possible.timers === Number(progress) : release <= after.at)
-    && isDeepStrictEqual(possible, { ...after.unattributed, timers: Number(release !== null || progress), pendingTasks: tasks.length })
+    && (release === null || release <= after.at)
+    && hotwireTransientInventory(detached, after, Number(release !== null || progress), tasks.length)
     && tasks.every((task) => /\/assets\/turbo\.min-9fd88cd5\.js:5:7238\)?$/.test(task.source?.[1] ?? "")))) return proof;
   return { ...proof, cleanup: true, reason: null };
 }

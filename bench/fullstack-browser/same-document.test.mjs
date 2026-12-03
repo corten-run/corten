@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nativeOriginId } from "./cancellations.mjs";
-import { replayJSReplacement } from "./document-navigation.mjs";
+import { hotwireTransientInventory, replayJSReplacement } from "./document-navigation.mjs";
 import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 import { classifyNoJSRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
@@ -537,6 +537,22 @@ test("Rails Turbo route attribution requires the same unique action, body and Do
   });
 });
 
+test("Hotwire transient snapshots retain the complete scope and matching detail inventory", () => {
+  const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  const listener = { kind: "listeners" }, timer = { kind: "timers" }, task = { kind: "pendingTasks" };
+  const settled = { scopes: [{ scope: "home", connected: true, owned: zero }, { scope: "item", connected: false, owned: zero }],
+    unattributed: { ...zero, listeners: 1 }, unattributedDetails: [listener] };
+  const early = { ...structuredClone(settled), unattributed: { ...settled.unattributed, timers: 1 }, unattributedDetails: [listener, timer] };
+  assert.ok(hotwireTransientInventory(early, settled, 1));
+  assert.ok(hotwireTransientInventory({ ...early, unattributed: { ...early.unattributed, pendingTasks: 1 },
+    unattributedDetails: [listener, timer, task] }, settled, 1, 1));
+  assert.equal(hotwireTransientInventory({ ...early, scopes: undefined }, settled, 1), false);
+  assert.equal(hotwireTransientInventory({ ...early, scopes: [early.scopes[0]] }, settled, 1), false);
+  assert.equal(hotwireTransientInventory({ ...early, scopes: [early.scopes[0], { scope: "item", connected: true,
+    owned: { ...zero, listeners: 1 } }] }, settled, 1), false);
+  assert.equal(hotwireTransientInventory({ ...early, unattributedDetails: [listener, timer, task] }, settled, 1), false);
+});
+
 test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in the ledger", async (t) => {
   function homeFixture(prefetch = true, identicalResponse = false) {
     const run = fixture({ architecture: "hotwire", hotwireHome: true });
@@ -590,6 +606,29 @@ test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in th
     const result = reconcileNativeNetwork(evidence, false);
     assert.equal(result.outcome, "unknown");
     assert.deepEqual(result.reasons, ["Hotwire Home response does not bind to the observed cleanup"]);
+  });
+  for (const overlaps of [false, true]) await t.test(`earlier request ${overlaps ? "still in flight at" : "completed before"} cleanup`, () => {
+    const { evidence, journal } = homeFixture();
+    const [d, extra, response, terminal, body] = requestEvents(journal, "speculative");
+    const delta = overlaps ? 10 : 36, path = "/unrelated", urlSha256 = hash(origin + path);
+    for (const row of [d, extra, response, terminal, body]) {
+      row.receivedAt -= delta;
+      if (row.at !== undefined) row.at -= delta / 1000;
+      if (row.timing) row.timing.requestTime -= delta / 1000;
+    }
+    Object.assign(d, { path, urlSha256 });
+    Object.assign(body, { urlSha256, originId: nativeOriginId(body, d, 0), dispatchAt: d.at,
+      queuedAt: body.queuedAt - delta, startedAt: body.startedAt - delta });
+    const row = evidence.nativeCleanup.requests.pop();
+    Object.assign(row, { path, urlSha256 });
+    Object.assign(evidence.requestLedger.at(-1), { path, urlSha256 });
+    evidence.steps.at(-1).requests.push(row);
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    assert.ok(d.receivedAt < evidence.nativeCleanup.before.at);
+    assert.equal(terminal.receivedAt >= evidence.nativeCleanup.navigation.at, overlaps);
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, overlaps ? "unknown" : "reconciled", result.reasons.join("; "));
+    if (overlaps) assert.deepEqual(result.reasons, ["Hotwire cleanup retains an unassigned request"]);
   });
   await t.test("absent observation marker cannot waive a missing Home parser read", () => {
     const { evidence, journal } = homeFixture();

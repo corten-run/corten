@@ -553,7 +553,8 @@ Hotwire binds the Home parser read to the same document and the one completed, n
 GET that started after the cleanup click call began and completed before the matching browser
 history event. The native journal permits at most one additional request: a completed same-loader
 Home GET with the exact Turbo prefetch header and its own cleanup ledger row. Replay refuses any
-other request or ambiguous assignment. The prefetch stays in the request ledger; the navigation
+other request or ambiguous assignment, even for a request started earlier but still in flight
+at cleanup. The prefetch stays in the request ledger; the navigation
 proof alone does not attribute a resource or qualify cleanup.
 The Hotwire resource diagnostic also records the exact module startup stack for its three
 private prefetch listeners and module-level form listener when observed. A later Turbo
@@ -573,7 +574,8 @@ Unknown timers do not qualify. On same-document Home it retains
 the first detached snapshot and waits for the observed requests within the existing cleanup
 deadline. If that snapshot shows the pinned Turbo prefetch timer, the runner first lets its
 100 ms scheduling window elapse; a remaining Turbo progress bar refresh must also clear.
-The settled observations must still name the same scope,
+The early and settled observations must retain the same scope inventory and account for each
+transient detail in their resource counts,
 and the original network and retired-DOM checks still apply.
 The independent SSR parse also retains native markers, including bootstrap scripts that
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.
