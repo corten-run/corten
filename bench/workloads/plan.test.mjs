@@ -5,7 +5,8 @@ import { nightly } from "../marketplace/droplet-contract.mjs";
 import { groupDescriptor } from "../catalog/group.mjs";
 import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
 import { groupNames } from "./registry.mjs";
-import { markdown, plan } from "./plan.mjs";
+import { documentedCoverage } from "./docs.mjs";
+import { plan } from "./plan.mjs";
 import { deploymentPlan } from "./deployments.mjs";
 import { runnerFor } from "./run.mjs";
 
@@ -45,7 +46,7 @@ test("planning discovers current official options, but never fabricates ready ev
     }
   }
 });
-test("documented group matrix is generated from the registry", () => {
+test("documented group and retained evidence matrices are generated from the registry", () => {
   const doc = readFileSync(new URL("README.md", import.meta.url), "utf8");
-  assert.equal(doc.split("<!-- groups:start -->\n")[1]?.split("\n<!-- groups:end -->")[0], markdown());
+  assert.equal(doc, documentedCoverage(doc), "run node bench/workloads/docs.mjs");
 });
