@@ -289,6 +289,18 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   const [ns] = namespaces;
   if (namespaces.length !== 1 || ns.namespaceKind !== "observer-assigned" || ns.targetId !== d.frame
     || typeof ns.observerSession !== "string" || !ns.observerSession.length) return null;
+  // Settlement drains both body observers. The global request multiset cannot
+  // tell which write received a body, and the payload digest is for the request.
+  const postBodies = events.filter((e) => e.request === post.request && ["native-response-body", "native-document-body"].includes(e.event));
+  const [postBody] = postBodies, decodedBytes = request.bytes?.decodedBody;
+  if (postBodies.length !== 1 || postBody.event !== "native-response-body" || postBody.observerSession !== ns.observerSession
+    || postBody.targetId !== ns.targetId || postBody.originId !== nativeOriginId(ns, post, 0) || postBody.hop !== 0
+    || postBody.dispatchAt !== post.at || postBody.frame !== post.frame || postBody.loader !== post.loader
+    || postBody.method !== post.method || postBody.urlSha256 !== post.urlSha256 || postBody.status !== request.status
+    || !within(postBody.queuedAt, exchange.terminal.receivedAt, postBody.startedAt)
+    || !within(postBody.startedAt, postBody.queuedAt, postBody.receivedAt) || !within(postBody.receivedAt, postBody.startedAt, end)
+    || !hash(request.bodySha256) || postBody.bodySha256 !== request.bodySha256
+    || !Number.isSafeInteger(decodedBytes) || decodedBytes < 0 || decodedBytes > 16 * 1024 ** 2 || postBody.bytes !== decodedBytes) return null;
   for (const [asset, script] of [[leptosClient, glue], [leptosWasm, wasm]]) {
     const loads = events.filter((e) => e.event === post.event && e.frame === post.frame && e.loader === post.loader
       && e.method === "GET" && e.redirectStatus === null && e.urlSha256 === urlHash(asset) && e.receivedAt < start);
