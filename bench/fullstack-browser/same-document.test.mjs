@@ -403,16 +403,55 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     events.sort((a, b) => a.receivedAt - b.receivedAt);
   };
   const earlyStack = [earlyStackStart(295), earlyStackStart(303)];
-  const tiedStackStart = (e) => {
+  const tieClock = (receipt, script) => (e) => {
     const events = e.platformLifecycle.events;
     const home = events.find((row) => row.svelteKitDestination?.path === "/");
-    const stack = events.find((row) => row.event === "Network.requestWillBeSentExtraInfo" && row.request === home.request);
-    const { timing } = events.find((row) => row.event === "Network.responseReceived" && row.request === home.request);
     // The earliest feasible offset is -997 ms, so 1.297 s reaches the click at 300 ms.
-    timing.receiveHeadersEnd += (stack.at - 1.297) * 1000;
-    stack.at = timing.requestTime = 1.297;
+    const dispatch = script ? events.find((row) => row.event === "Network.requestWillBeSent" && row.type === "Script") : home;
+    if (receipt === "stack") {
+      const stack = events.find((row) => row.event === "Network.requestWillBeSentExtraInfo" && row.request === dispatch.request);
+      const { timing } = events.find((row) => row.event === "Network.responseReceived" && row.request === dispatch.request);
+      timing.receiveHeadersEnd += (stack.at - 1.297) * 1000;
+      stack.at = timing.requestTime = 1.297;
+    } else {
+      dispatch.at = 1.297;
+      const body = events.find((row) => row.event === "native-response-body" && row.request === dispatch.request);
+      body.dispatchAt = dispatch.at; body.originId = nativeOriginId(body, dispatch, 0);
+    }
   };
-  const unprovedRequests = [unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery, ...earlyStack, tiedStackStart];
+  const homeScript = (e) => {
+    const events = e.platformLifecycle.events;
+    const home = events.find((row) => row.svelteKitDestination?.path === "/");
+    const request = "home-script", path = "/_app/immutable/nodes/2.zP343s41.js", urlSha256 = hash(origin + path);
+    const { frame, loader, scheme } = home;
+    const mime = "text/javascript", bodySha256 = "90fef162076ab058c2c51d42048cf79d1f59e7803e9cfff8fafa17033efa92d4";
+    const dispatch = { ...home, request, path, urlSha256, type: "Script", receivedAt: 304, at: 1.3 };
+    delete dispatch.svelteKitDestination;
+    const { observerSession, targetId } = events.find((row) => row.event === "native-network-observer");
+    events.push(dispatch,
+      { event: "Network.requestWillBeSentExtraInfo", receivedAt: 305, request, at: 1.301 },
+      { event: "Network.responseReceived", receivedAt: 306, request, frame, loader, type: "Script", status: 200,
+        mime, hasCsp: false, at: 1.302, timing: { requestTime: 1.301, receiveHeadersEnd: 0.5 } },
+      { event: "Network.loadingFinished", receivedAt: 307, request, at: 1.303 },
+      { event: "native-response-body", receivedAt: 310, startedAt: 309, queuedAt: 308, observerSession, targetId,
+        originId: nativeOriginId({ observerSession, targetId }, dispatch, 0), hop: 0, request, dispatchAt: dispatch.at,
+        frame, loader, urlSha256, method: "GET", status: 200, dateSha256: null, bodySha256, bytes: 5440 });
+    events.sort((a, b) => a.receivedAt - b.receivedAt);
+    const row = { id: request, scheme, path, query: {}, urlSha256, method: "GET", transport: "fetch", resource: "script",
+      status: 200, completed: true, failure: null, type: mime, bodySha256, bytes: { decodedBody: 5440 } };
+    e.nativeCleanup.requests.push(row); e.requestLedger.push(structuredClone(row));
+  };
+  for (const script of [false, true]) {
+    for (const clock of [null, "dispatch", "stack"]) {
+      const { evidence } = fixture({ architecture: "sveltekit", svelteKitHome: true });
+      if (script) homeScript(evidence);
+      if (clock) tieClock(clock, script)(evidence);
+      const result = reconcileNativeNetwork(JSON.parse(JSON.stringify(evidence)), false);
+      assert.deepEqual(result.reasons, clock ? ["Unproved request in SvelteKit Home cleanup"] : []);
+      assert.equal(result.outcome, clock ? "unknown" : "reconciled");
+    }
+  }
+  const unprovedRequests = [unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery, ...earlyStack];
   for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation,
     detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome,
     ...unprovedRequests, homeContentType("application/json-other"),
