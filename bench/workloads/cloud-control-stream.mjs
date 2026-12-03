@@ -10,6 +10,8 @@ import { streamLimits, verifyApparatus } from "./isolated/control-stream.mjs";
 import { auditDelivery, replayAuditDelivery } from "./cloud-audit.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { jsonPreparationRound } from "./registry.mjs";
+import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
+import { remoteFiles } from "./cloud-remote.mjs";
 
 function monitorRegistration(local, state) {
   const value = JSON.parse(regular(join(local, "monitor-registration.json"))), monitor = state.control.monitor;
@@ -154,10 +156,14 @@ function requireAcknowledgedStart(state, ledger = state.control.ledger) {
 }
 
 export function settledMonitor(local, state) {
+  return settledMonitorWithLedger(local, state, state.control.ledger);
+}
+
+function settledMonitorWithLedger(local, state, ledger) {
   const m = state.control.monitor, terminal = localStreamStatus(local);
   assert.ok(m.phase === "closed" && terminal.kind === "terminal" || m.phase === "invalid" && terminal.kind === "invalid",
     "saved monitor is not settled");
-  requireAcknowledgedStart(state);
+  requireAcknowledgedStart(state, ledger);
   assert.ok(streamRecoveryReady(local, m), "closed monitor lease required");
   return { registration: monitorRegistration(local, state), terminal };
 }
@@ -280,10 +286,43 @@ export function requireStoppedJsonAuditWait(local, state) {
 }
 
 export function sealedMonitor(local, state) {
+  return sealedMonitorWithLedger(local, state, state.control.ledger);
+}
+
+function sealedMonitorWithLedger(local, state, ledger) {
   assert.equal(state.control.monitor.phase, "closed");
-  const { registration, terminal } = settledMonitor(local, state);
+  const { registration, terminal } = settledMonitorWithLedger(local, state, ledger);
   requireSealedLocalClose(local, terminal);
   return { registration, terminal };
+}
+
+export function withoutPinnedArchiveRead(ledger, sequence, requestSha256) {
+  const row = ledger[sequence], request = row?.request, invocation = request?.invocation;
+  assert.ok(row?.localTerminal === false && !Object.hasOwn(row, "code") && request?.sequence === sequence
+    && request.epoch === "collection" && !Object.hasOwn(request, "seal") && invocation?.channel === "ssh"
+    && invocation.purpose === "collection" && invocation.deadlineMs === 900000
+    && digest(JSON.stringify(request)) === requestSha256
+    && ledger.every((r, i) => i === sequence || r.localTerminal === true), "pinned archive read or acknowledged ledger differs");
+  return ledger.filter((_, i) => i !== sequence);
+}
+
+// Only the original r173 final archive hash (not a pack, upload, download or
+// acknowledgement) may be set aside in the explicit measured recovery paths.
+export function sealedCollectionMonitor(local, state) {
+  if (state.round !== "r173" || state.group !== "mixed-production"
+    || state.commit !== "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57"
+    || state.archiveSha256 !== "c387f0a6c4712a7a3dc61249f2ab761b7d7b1f1bc514e513815bbf1cb3ee0049") return sealedMonitor(local, state);
+  const pendingArchiveReadSha256 = "9acf686d56288bf5b2e66dfa0b699464249424f0fdc9214623fdc7e9bb0bfc3a";
+  const ledger = withoutPinnedArchiveRead(state.control.ledger, 36, pendingArchiveReadSha256);
+  assert.ok(state.status === "collected" && state.collectedAt && state.validation?.status === "verified" && state.exitCode === 0
+    && state.evidenceOutcome === "validated" && state.launchHostKeySha256 && state.fleet?.single?.group === state.group
+    && !state.fleet.single.offlineHandoff, "verified pinned archive required");
+  const result = sealedMonitorWithLedger(local, state, ledger);
+  assert.equal(result.registration.host.hostname, state.name, "monitor hostname differs");
+  const query = idleArchiveScript(state, result.registration.host.bootId, digest(remoteFiles(state)[state.unit]));
+  assert.equal(state.control.ledger[36].request.invocation.requestSha256, digest(`set -euo pipefail\n${query}\n`),
+    "pinned archive read payload differs");
+  return { ...result, pendingArchiveReadSha256 };
 }
 
 function requireSealedLocalClose(local, terminal) {

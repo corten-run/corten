@@ -238,11 +238,12 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
           archiveSha256: saved.archiveSha256, evidenceSha256: saved.evidenceSha256 };
         if (sealed) {
           const local = join(physicalRequest, `groups-${options.round}`);
-          const { sealedMonitor } = await import("./cloud-control-stream.mjs");
-          const { terminal } = sealedMonitor(local, saved);
+          const { sealedCollectionMonitor } = await import("./cloud-control-stream.mjs");
+          const { terminal, pendingArchiveReadSha256 } = sealedCollectionMonitor(local, saved);
           assert.ok(regular(join(local, saved.evidence, "exit-code"), 16).equals(Buffer.from("0\n")), "sealed recovery requires a successful exit marker");
           Object.assign(recovery, { campaign: terminal.campaign, sealSha256: terminal.sealSha256,
-            withdrawalSha256: sealedWithdrawal(local, saved, bytes).sha256 });
+            withdrawalSha256: sealedWithdrawal(local, saved, bytes).sha256,
+            ...(pendingArchiveReadSha256 ? { pendingArchiveReadSha256 } : {}) });
         }
       } else assert.equal(saved.commit, head, "current native verifier needs the measured integrated checkout");
       if (options.collect && saved.launchHostKeySha256 !== undefined) {
