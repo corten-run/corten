@@ -7841,6 +7841,13 @@ rules something out.
     formatting, which may round the display or leave it off the grid. Standalone `Entry`
     attributes keep their formatting.
 
+    The inclusive maximum of a stepped `f32` may need the same repair as its prefill.
+    Keep the drawn cap if the grid point at or immediately below it already reads as
+    that float. Otherwise, write the first grid point above the cap only if it fits
+    native decimal precision, reads as the exact same bits, and the typed grid admits
+    the cap. Use that spelling for both the native maximum and a prefilled cap. The
+    logical bound and submitted text stay unchanged.
+
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
     A stepped bound stays off an end by starting one step in.

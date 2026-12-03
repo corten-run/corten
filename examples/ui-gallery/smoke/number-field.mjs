@@ -20,6 +20,16 @@ export async function numberPrefills(browser) {
     check("A grid point within the precision limit preserves the f64", await nearTwo.inputValue() === "2.0000000000000002");
     check("Large f32 prefills stay on both the zero-based and sparse grids",
       await zero.inputValue() === "335545.10" && await sparse.inputValue() === "1234567.35");
+    for (const [kind, max, next] of [["Positive", "1000000.45", "1000000.55"], ["Negative", "-1000000.55", "-1000000.45"]]) {
+      for (const mode of ["raw", "widget"]) {
+        const input = page.getByLabel(`${kind} maximum, ${mode}`, { exact: true });
+        check(`${kind} ${mode} prefills its inclusive maximum`,
+          await input.inputValue() === max && await input.getAttribute("max") === max && await input.evaluate(i => i.checkValidity()));
+        await input.fill(next);
+        check(`${kind} ${mode} rejects the next grid point`, await input.evaluate(i => i.validity.rangeOverflow));
+        await input.fill(max);
+      }
+    }
     // Firefox can refuse both the original spelling and the exact grid point.
     if (engine !== "firefox") check("The near-two grid point is natively valid", await nearTwo.evaluate(i => i.checkValidity()));
     const valid = await measure.evaluate(i => i.form.checkValidity());
@@ -29,7 +39,8 @@ export async function numberPrefills(browser) {
       page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/number-prefills"),
       page.getByRole("button", { name: "Submit" }).click(),
     ]);
-    check("The gallery handler receives all six original float values", answer.status() === 200 && await answer.text() === "Stored values submitted");
+    check("The typed gallery handler receives all stored floats, including both maxima",
+      answer.status() === 200 && await answer.text() === "Stored values submitted");
   } finally { await page.close(); }
 }
 
