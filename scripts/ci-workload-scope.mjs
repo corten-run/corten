@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { eventPaths } from "./benchmark-scope.mjs";
 
-// These are framework or example test drivers, not workload fixture inputs.
+// These are framework or example test drivers, not workload or browser apparatus inputs.
+const watchlistNoJs = "scripts/smoke/without-js.mjs";
+const watchlistNoJsTests = "scripts/smoke/without-js.unit.test.mjs";
 const unrelatedWorkloadTests = new Set([
   "crates/corten/src/tests/h1_fuzz.rs",
   "examples/ui-gallery/smoke/dialog.mjs",
-  "scripts/smoke/without-js.mjs",
+  watchlistNoJs,
 ]);
 const changeNote = /^changelog\.d\/(?:pr-[1-9]\d*|branch-[a-z0-9]+(?:-[a-z0-9]+)*)-[1-9]\d*\.md$/;
 
@@ -18,8 +20,10 @@ async function runWorkloadFixtures(env) {
     }).trim().split(" ");
     if (head !== GITHUB_SHA || first !== CORTEN_BENCH_SIZE_BASE || !second || extra) return true;
     const paths = await eventPaths(env);
+    const hasWatchlistDriver = paths.includes(watchlistNoJs);
     return !paths.some(path => unrelatedWorkloadTests.has(path)) ||
-      !paths.every(path => unrelatedWorkloadTests.has(path) || changeNote.test(path));
+      !paths.every(path => unrelatedWorkloadTests.has(path) || changeNote.test(path) ||
+        (hasWatchlistDriver && path === watchlistNoJsTests));
   } catch {
     return true;
   }
