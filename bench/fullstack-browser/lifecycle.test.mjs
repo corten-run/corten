@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once, EventEmitter } from "node:events";
 import { chromium } from "@playwright/test";
-import { hotwireObserverSha256, hotwirePrefetchReleaseAt, hotwireRegistrationSet, hotwireTurboStartupFrames, nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
+import { hotwireHomeTimers, hotwireObserverSha256, hotwireRegistrationSet, hotwireTurboStartupFrames, nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
 import { performance } from "node:perf_hooks";
 import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { nativeDOM, observeNetwork } from "./observe.mjs";
@@ -79,14 +79,18 @@ test("Hotwire retains private registrations from the pinned module startup, not 
   assert.equal(hotwireTurboStartupFrames(script, [frame([27, 2347])], "document"), null);
 });
 
-test("Hotwire waits out only the pinned one-shot prefetch clock", () => {
+test("Hotwire Home waits out only the pinned prefetch, hidden render and refresh clocks", () => {
   const clock = { kind: "timers", documentTarget: [1, 1, "one-shot-clock"],
     source: ["at Window.<anonymous>", "at putLater (/assets/turbo.min-9fd88cd5.js:5:12070)"] };
   const sample = { at: 140, unattributed: { timers: 1 }, unattributedDetails: [clock] };
-  assert.equal(hotwirePrefetchReleaseAt(sample), 240);
-  assert.equal(hotwirePrefetchReleaseAt({ ...sample, unattributedDetails: [{ ...clock, documentTarget: null }] }), null);
-  assert.equal(hotwirePrefetchReleaseAt({ ...sample, unattributed: { timers: 2 }, unattributedDetails: [clock, clock] }), null);
-  assert.equal(hotwirePrefetchReleaseAt({ ...sample, unattributedDetails: [{ ...clock,
+  assert.deepEqual(hotwireHomeTimers(sample), { count: 1, prefetchReleaseAt: 240 });
+  const hidden = { ...clock, source: [clock.source[0], "at a (/assets/turbo.min-9fd88cd5.js:5:2741)"] };
+  const refresh = { kind: "timers", source: [clock.source[0], "at Re.refresh (/assets/turbo.min-9fd88cd5.js:19:1288)"] };
+  assert.deepEqual(hotwireHomeTimers({ ...sample, unattributed: { timers: 2 }, unattributedDetails: [hidden, refresh] }),
+    { count: 2, prefetchReleaseAt: null });
+  assert.equal(hotwireHomeTimers({ ...sample, unattributedDetails: [{ ...clock, documentTarget: null }] }), null);
+  assert.equal(hotwireHomeTimers({ ...sample, unattributed: { timers: 2 }, unattributedDetails: [clock, clock] }), null);
+  assert.equal(hotwireHomeTimers({ ...sample, unattributedDetails: [{ ...clock,
     source: [clock.source[0], clock.source[1].replace(":12070", ":12071")] }] }), null);
 });
 

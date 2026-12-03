@@ -3,21 +3,21 @@ import test from "node:test";
 import { nativeOriginId } from "./cancellations.mjs";
 import { replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
 
-const router = "748a0f4c42b5912e327aa017433eaac254441d9ea3f55b45bd57a679017f2e75", url = "a".repeat(64);
+const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6", url = "a".repeat(64);
 
 function fixture(clock = false) {
   const realm = { realm: "realm", context: 2, uniqueId: "unique", frame: "frame", loader: "loader", observedAt: 30 };
   const ns = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "ns", targetId: "frame", receivedAt: 1 };
   const d = { event: "Network.requestWillBeSent", frame: realm.frame, loader: realm.loader, request: "request", at: 3, receivedAt: 22,
-    path: "/_app/immutable/chunks/DWHVEs9q.js", type: "Script", method: "GET", redirectStatus: null, sameDocumentOrigin: true, urlSha256: url };
+    path: "/_app/immutable/chunks/Cc7E-Fh2.js", type: "Script", method: "GET", redirectStatus: null, sameDocumentOrigin: true, urlSha256: url };
   const body = { event: "native-response-body", observerSession: ns.observerSession, targetId: ns.targetId, originId: nativeOriginId(ns, d, 0),
     hop: 0, request: d.request, dispatchAt: d.at, frame: d.frame, loader: d.loader, method: d.method, status: 200,
     urlSha256: d.urlSha256, bodySha256: router, bytes: 26000, queuedAt: 26, startedAt: 27, receivedAt: 29 };
   const registrations = [
-    ...[18829, 19059, 19153, 20992, 21911, 22179].map((col, i) => ["listeners", i + 1, 1, "window", 2, col, url, router]),
-    ...[16116, 16477, 16511, 19234, 20439].map((col, i) => ["listeners", i + 7, 2, "document-element", 2, col, url, router]),
-    ["timers", 12, 3, "one-shot-clock", 1, 19569, url, router],
-    ...(clock ? [["timers", 13, 4, "one-shot-clock", 2, 20296, url, router]] : []),
+    ...[18407, 18637, 18731, 20568, 21486, 21751].map((col, i) => ["listeners", i + 1, 1, "window", 2, col, url, router]),
+    ...[15694, 16055, 16089, 18812, 20015].map((col, i) => ["listeners", i + 7, 2, "document-element", 2, col, url, router]),
+    ["timers", 12, 3, "one-shot-clock", 1, 18304, url, router],
+    ...(clock ? [["timers", 13, 4, "one-shot-clock", 2, 19872, url, router]] : []),
   ];
   const sample = { realm: realm.realm, scope: "scope", observer: "sample", at: 40, scriptExecutionEnabled: true, unsupported: [],
     unattributed: { subscriptions: 0, connections: 0, listeners: 11, timers: clock ? 2 : 1, pendingTasks: 0 },

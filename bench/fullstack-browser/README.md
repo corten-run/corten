@@ -573,7 +573,8 @@ bar timers, then checks for their release before reading DOM, outside the saved 
 Unknown timers do not qualify. On same-document Home it retains
 the first detached snapshot and waits for the observed requests within the existing cleanup
 deadline. If that snapshot shows the pinned Turbo prefetch timer, the runner first lets its
-100 ms scheduling window elapse; a remaining Turbo progress bar refresh must also clear.
+100 ms scheduling window elapse; a remaining Turbo progress bar refresh or the exact
+zero-delay render fallback for a hidden document must also clear.
 The early and settled observations must retain the same scope inventory and account for each
 transient detail in their resource counts,
 and the original network and retired-DOM checks still apply.

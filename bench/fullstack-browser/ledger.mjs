@@ -77,10 +77,10 @@ function svelteKitHomeNetwork(c, before, history, data, requests, clock, events)
     const { dispatch: d, response, terminal, phaseKey } = row;
     return d.frame === before.frame && d.loader === before.loader && d.sameDocumentOrigin === true
       && d.document?.urlSha256 === before.identityObservation.documentSha256 && d.redirectStatus === null
-      && d.method === "GET" && d.type === "Script" && d.path === "/_app/immutable/nodes/2.zP343s41.js"
+      && d.method === "GET" && d.type === "Script" && d.path === "/_app/immutable/nodes/2.CMm892Zv.js"
       && response?.status === 200 && response.mime === "text/javascript" && terminal?.event === "Network.loadingFinished"
       && startedAfter(row, click) && terminal.receivedAt <= history.receivedAt
-      && c.requests.filter((request) => request.bodySha256 === "90fef162076ab058c2c51d42048cf79d1f59e7803e9cfff8fafa17033efa92d4"
+      && c.requests.filter((request) => request.bodySha256 === "94317f9fdfaec1a7c1297b41c4ac26b1287579343950991ac31cb3f3f0c3f4a9"
         && isDeepStrictEqual(semanticRequestKey(request), phaseKey)).length === 1;
   });
 }

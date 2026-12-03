@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { hotwireModulePaths, hotwireObserverSha256, hotwirePrefetchReleaseAt, hotwireProgressPending, hotwireRegistrationSet, hotwireRenderFramePending,
+import { hotwireModulePaths, hotwireObserverSha256, hotwireHomeTimers, hotwireProgressPending, hotwireRegistrationSet, hotwireRenderFramePending,
   leptosObserverSha256, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
@@ -40,18 +40,18 @@ export const unattributedCleanup = "Unattributed native resources prevent page-o
 
 // Call sites from the pinned Marketplace build, not a framework-wide allowance.
 // The CDP source hash must also match the exact response body in this loader.
-const router = "748a0f4c42b5912e327aa017433eaac254441d9ea3f55b45bd57a679017f2e75";
-const forms = "690e73bd70d1a76210d14f98926d6158b629258ae2cbe8b2ca24508b223c93e1";
+const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6";
+const forms = "e639ea28cd815a4a289be806a19604c97aae505570ff30c2bd2a4f960891e4c9";
 const paths = {
-  [router]: "/_app/immutable/chunks/DWHVEs9q.js",
-  [forms]: "/_app/immutable/chunks/o2VmYVzR.js",
+  [router]: "/_app/immutable/chunks/Cc7E-Fh2.js",
+  [forms]: "/_app/immutable/chunks/BPuo5_N9.js",
 };
 const sites = new Map([
-  ...[18829, 19059, 19153, 20992, 21911, 22179].map((column) => [`listeners:window:2:${column}:${router}`, "router"]),
-  ...[16116, 16477, 16511, 19234, 20439].map((column) => [`listeners:document-element:2:${column}:${router}`, "router"]),
-  [`listeners:document:0:3724:${forms}`, "forms"],
-  [`timers:one-shot-clock:1:19569:${router}`, "version-check"],
-  [`timers:one-shot-clock:2:20296:${router}`, "navigation"],
+  ...[18407, 18637, 18731, 20568, 21486, 21751].map((column) => [`listeners:window:2:${column}:${router}`, "router"]),
+  ...[15694, 16055, 16089, 18812, 20015].map((column) => [`listeners:document-element:2:${column}:${router}`, "router"]),
+  [`listeners:document:0:30213:${forms}`, "forms"],
+  [`timers:one-shot-clock:1:18304:${router}`, "version-check"],
+  [`timers:one-shot-clock:2:19872:${router}`, "navigation"],
 ]);
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 const text = (v) => typeof v === "string" && v.length > 0;
@@ -296,13 +296,12 @@ export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, ob
     && checkpoint(final, c.hotwireRuntimeSettled, "/", false, b.terminalStartedAt + observationMs, b.endedAt, true)
     && [after, c.released, p.resources, home, final].every((sample) => sameScope(sample, after)
       && sample.scopes.some((s) => s.scope === c.before.scope && s.connected === false && empty(s.owned))))) return proof;
-  const possible = detached?.unattributed, release = hotwirePrefetchReleaseAt(detached);
-  const progress = hotwireProgressPending(detached, true);
+  const possible = detached?.unattributed, knownTimers = hotwireHomeTimers(detached);
   const tasks = detached?.unattributedDetails?.filter((r) => r.kind === "pendingTasks");
   if (!(early(detached, after, "/", c.navigation.at) && [0, 1].includes(possible?.pendingTasks)
     && tasks?.length === possible.pendingTasks
-    && (release === null || release <= after.at)
-    && hotwireTransientInventory(detached, after, Number(release !== null || progress), tasks.length)
+    && knownTimers && (knownTimers.prefetchReleaseAt === null || knownTimers.prefetchReleaseAt <= after.at)
+    && hotwireTransientInventory(detached, after, knownTimers.count, tasks.length)
     && tasks.every((task) => /\/assets\/turbo\.min-9fd88cd5\.js:5:7238\)?$/.test(task.source?.[1] ?? "")))) return proof;
   return { ...proof, cleanup: true, reason: null };
 }

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { readRetiredDOM } from "./retired.mjs";
-import { hotwirePrefetchReleaseAt, hotwireProgressPending, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
+import { hotwireHomeTimers, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
 import { leptosCleanupAction, unattributedCleanup } from "./document-navigation.mjs";
 
 class DocumentRootNotReady extends Error {
@@ -502,7 +502,7 @@ export class ResourceAudit {
         // Turbo can update Home before a second fetch has finished. A past
         // Document networkidle state cannot settle that same-document work.
         evidence.hotwireDetachedResources = after;
-        const release = hotwirePrefetchReleaseAt(after);
+        const release = hotwireHomeTimers(after)?.prefetchReleaseAt ?? null;
         if (release !== null) {
           if (release >= landingDeadline) throw new Error("Hotwire prefetch clock exceeded the cleanup deadline");
           const delay = Math.ceil(release - performance.now());
@@ -517,7 +517,7 @@ export class ResourceAudit {
             || settled.realm !== after.realm || settled.scope !== after.scope
             || this.retired(evidence.before, settled)?.connected !== false)
             throw new Error("Hotwire Home scope changed or exceeded the cleanup deadline");
-        } while (hotwireProgressPending(settled, true));
+        } while (hotwireHomeTimers(settled)?.count);
         evidence.after = settled;
         evidence.hotwireRuntimeAfter = await this.lifecycle.hotwireResourceReceipt(settled);
       }

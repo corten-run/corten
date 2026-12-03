@@ -447,9 +447,9 @@ test("SvelteKit Home needs its own parser observation and history event in captu
   const homeScript = (e) => {
     const events = e.platformLifecycle.events;
     const home = events.find((row) => row.svelteKitDestination?.path === "/");
-    const request = "home-script", path = "/_app/immutable/nodes/2.zP343s41.js", urlSha256 = hash(origin + path);
+    const request = "home-script", path = "/_app/immutable/nodes/2.CMm892Zv.js", urlSha256 = hash(origin + path);
     const { frame, loader, scheme } = home;
-    const mime = "text/javascript", bodySha256 = "90fef162076ab058c2c51d42048cf79d1f59e7803e9cfff8fafa17033efa92d4";
+    const mime = "text/javascript", bodySha256 = "94317f9fdfaec1a7c1297b41c4ac26b1287579343950991ac31cb3f3f0c3f4a9";
     const dispatch = { ...home, request, path, urlSha256, type: "Script", receivedAt: 304, at: 1.3 };
     delete dispatch.svelteKitDestination;
     const { observerSession, targetId } = events.find((row) => row.event === "native-network-observer");

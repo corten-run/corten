@@ -140,29 +140,42 @@ export function hotwireRegistrationSet(sample, receipt, framePresent) {
   }
   return new Set(targets.values()).size === targets.size ? { ids, targets, modules } : null;
 }
-function hotwireClock(sample, column, target) {
-  const timers = sample?.unattributedDetails?.filter(({ kind }) => kind === "timers");
-  if (sample?.unattributed?.timers !== 1 || timers?.length !== 1 || timers[0].documentTarget?.[2] !== target) return false;
-  const caller = timers[0].source?.[1];
-  return typeof caller === "string" && caller.replace(/\)$/, "").endsWith(`/assets/turbo.min-9fd88cd5.js:5:${column}`);
+function hotwireTimers(sample) {
+  const timers = Array.isArray(sample?.unattributedDetails) && sample.unattributedDetails.filter((row) => row?.kind === "timers");
+  return timers && sample.unattributed?.timers === timers.length ? timers : null;
 }
-export const hotwireRenderFramePending = (sample) => hotwireClock(sample, 2670, undefined);
-export function hotwireProgressPending(sample, home = false) {
-  const timers = sample?.unattributedDetails?.filter(({ kind }) => kind === "timers");
-  if (!timers?.length || timers.length !== sample.unattributed?.timers) return false;
+function hotwireTimerSite(timer, target) {
+  const caller = timer?.source?.[1];
+  return timer && timer.documentTarget?.[2] === target && typeof caller === "string"
+    ? caller.match(/\/assets\/turbo\.min-9fd88cd5\.js:(\d+:\d+)\)?$/)?.[1] : null;
+}
+export function hotwireRenderFramePending(sample) {
+  const timers = hotwireTimers(sample);
+  return timers?.length === 1 && hotwireTimerSite(timers[0]) === "5:2670";
+}
+export function hotwireProgressPending(sample) {
+  const timers = hotwireTimers(sample);
+  if (!timers?.length) return false;
   const sites = new Set();
   for (const timer of timers) {
-    if (timer.documentTarget?.[2] !== undefined) return false;
-    const caller = timer.source?.[1];
-    const site = typeof caller === "string" && caller.match(/\/assets\/turbo\.min-9fd88cd5\.js:19:(1085|859|1288)\)?$/)?.[1];
-    if (!site || home && site !== "1288" || sites.has(site)) return false;
+    const site = hotwireTimerSite(timer);
+    if (!["19:1085", "19:859", "19:1288"].includes(site) || sites.has(site)) return false;
     sites.add(site);
   }
   return true;
 }
-// The pinned Turbo PrefetchCache waits 100 ms before enqueuing the GET.
-export const hotwirePrefetchReleaseAt = (sample) => Number.isFinite(sample?.at)
-  && hotwireClock(sample, 12070, "one-shot-clock") ? sample.at + 100 : null;
+export function hotwireHomeTimers(sample) {
+  const timers = hotwireTimers(sample), sites = new Set();
+  if (!timers || !Number.isFinite(sample.at)) return null;
+  for (const timer of timers) {
+    const site = hotwireTimerSite(timer, "one-shot-clock") ?? hotwireTimerSite(timer);
+    // Prefetch, hidden-document next frame, or progress refresh respectively.
+    if (!(timer.documentTarget?.[2] === "one-shot-clock" ? ["5:12070", "5:2741"] : ["19:1288"]).includes(site)
+      || sites.has(site)) return null;
+    sites.add(site);
+  }
+  return { count: sites.size, prefetchReleaseAt: sites.has("5:12070") ? sample.at + 100 : null };
+}
 const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
 const wasmDeclaration = (p) => p.as === "fetch" && p.unconditional === true
   && /\.wasm$/.test(p.path) && relationTokens(p.rel).includes("preload");
