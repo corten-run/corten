@@ -13105,10 +13105,11 @@ rules something out.
 
     [#2652 Only the router 405 supplies a route Allow header](https://github.com/corten-run/corten/pull/2652)
     changes the length of an earlier answer, so hyper can send a different amount of the same
-    later refusal before closing. In the paired hosted all-features traces, the same 771 streams
-    remain listed in the same classes. Four refusal prefixes now contain the whole status and
-    pass the direct check: 29 need a whole-refusal replay instead of 33. The default-feature run
-    leaves 257,086 alike and 732 listed: 230, 8, 59, 284, 120, 28, 0 and 3, with 40 whole replays.
+    later refusal before closing. In the [paired hosted release traces with all features](https://github.com/corten-run/corten/pull/2652#issuecomment-7381363646),
+    `9b16b4e75` and the candidate merge of `eaeb6ac84` into it list the same 771 streams in the
+    same classes. Four refusal prefixes now contain the whole status and pass the direct check:
+    29 need a whole-refusal replay instead of 33. The [Linux unoptimized default-feature control](https://github.com/corten-run/corten/pull/2652#issuecomment-7381615189)
+    at `c0a3120e2` leaves 257,086 alike and 732 listed: 230, 8, 59, 284, 120, 28, 0 and 3, with 40 whole replays.
     Both builds still have one limit replay, 973 committed switches alike, and no unlisted
     difference. The expected totals change, not the corpus, judge, replay checks or bounds.
 
@@ -14006,6 +14007,8 @@ rules something out.
     code on hyper's path, and `Dispatch`, which every request reads, is as on `main`. The check
     answers what HTTP requires of a target ([Choice 28](#choice-fixed-stages)), so the Choice
     stands;
+    2026-12-03, the paired hosted all-feature traces on `9b16b4e75` and the candidate merge of
+    `eaeb6ac84` into it, and the local default-feature confirmation at `c0a3120e2`, above;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
