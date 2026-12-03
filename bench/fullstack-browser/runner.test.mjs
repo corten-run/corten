@@ -854,6 +854,23 @@ test("network observer saves measured encoded/decoded bytes and sanitized native
   assert.equal(ledger.rows[0].status, 200); assert.deepEqual(ledger.failures, []);
   assert.ok(!JSON.stringify(ledger.rows).includes("SECRET"));
 });
+test("SvelteKit Home fetch captures only its bounded data envelope", async () => {
+  const good = { type: "data", nodes: [{ type: "skip" }, { type: "data", data: { privateField: "not saved" } }] };
+  for (const [input, captured] of [[JSON.stringify(good), true], ["{", false],
+    [JSON.stringify({ type: "redirect", location: "/" }), false],
+    [JSON.stringify({ ...good, nodes: [{ type: "data" }, { type: "unrecognized" }] }), false],
+    [JSON.stringify({ ...good, padding: "a".repeat(512 * 1024) }), false]]) {
+    const page = new EventEmitter(), ledger = observeNetwork(page);
+    const response = { status: () => 200, headers: () => ({ "content-type": "application/json" }), body: async () => Buffer.from(input) };
+    const r = req({ url: () => "http://127.0.0.1:8080/__data.json?x-sveltekit-trailing-slash=1&x-sveltekit-invalidated=01",
+      response: async () => response, sizes: async () => ({ responseBodySize: input.length, responseHeadersSize: 20 }) });
+    response.request = () => r;
+    page.emit("request", r); page.emit("response", response); page.emit("requestfinished", r); await ledger.drain();
+    assert.equal(ledger.rows[0].transport, "fetch");
+    assert.deepEqual(ledger.rows[0].nativeData, captured ? { framework: "sveltekit", type: "data", nodes: ["skip", "data"] } : undefined);
+    assert.deepEqual(ledger.failures, []);
+  }
+});
 test("uses existing strict no-JS preload classification, retaining CSP/request evidence", () => {
   const rows = [{ path: "/page", resource: "document", hasCsp: false }, { path: "/entry.js", resource: "script", failure: "csp", status: null }];
   const dom = { native: { hasMetaCsp: false, preloads: [{ path: "/entry.js", rel: "modulepreload", as: "" }] } };

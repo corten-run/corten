@@ -320,7 +320,19 @@ test("SvelteKit Home needs its own parser observation and history event in captu
       navigationType: "historyApi", path: "/", scheme: "http:", urlSha256: hash(origin + "/?wrong=1"), receivedAt: 350 });
     j.events.sort((a, b) => a.receivedAt - b.receivedAt);
   };
-  for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation]) {
+  const detourDuringIdentityRead = (e) => {
+    const j = e.platformLifecycle, doc = j.documents.at(-2);
+    for (const [time, suffix] of [[0.25, "?detour=1"], [0.5, ""]])
+      j.events.push({ event: "Page.navigatedWithinDocument", frame: doc.frame, loader: doc.loader,
+        navigationType: "historyApi", path: doc.path, scheme: "http:", urlSha256: hash(origin + doc.path + suffix), receivedAt: doc.identityObservation.startedAt + time });
+    j.events.sort((a, b) => a.receivedAt - b.receivedAt);
+  };
+  const homeData = (nativeData) => (e) => {
+    e.nativeCleanup.requests[0].nativeData = e.requestLedger.at(-1).nativeData = nativeData;
+  };
+  for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation, detourDuringIdentityRead,
+    homeData(null), homeData({ framework: "sveltekit", type: "redirect", nodes: ["data"] }),
+    homeData({ framework: "sveltekit", type: "data", nodes: "data" })]) {
     const { evidence } = fixture({ architecture: "sveltekit", svelteKitHome: true });
     change?.(evidence);
     for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {

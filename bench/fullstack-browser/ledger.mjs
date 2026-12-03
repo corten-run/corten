@@ -65,9 +65,11 @@ function bindSameDocumentReads(evidence, network) {
   for (const { before, doc, document, request, svelteKitHistory } of network.routeReads) {
     need(Boolean(svelteKitHistory) === svelteKit, "Same-document route kind differs from the observed architecture");
     const data = (r) => r?.method === "GET" && r.resource === "fetch" && r.type === "application/json"
+      && r.nativeData?.framework === "sveltekit" && r.nativeData.type === "data"
+      && Array.isArray(r.nativeData.nodes) && r.nativeData.nodes.includes("data")
       && (doc.path === "/" ? r.path === "/__data.json" && r.transport === "fetch"
-        : r.transport === "router" && r.path === doc.path + "/__data.json" && r.nativeData?.framework === "sveltekit"
-          && r.nativeData.type === "data" && r.nativeData.nodes?.includes("data"));
+        && r.nativeData.nodes.length <= 16 && r.nativeData.nodes.every((node) => [null, "data", "skip"].includes(node))
+        : r.transport === "router" && r.path === doc.path + "/__data.json");
     const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
     if (svelteKit && doc.path === "/") {
       const c = evidence.nativeCleanup, terminal = c?.svelteKitTerminalResources, last = steps.at(-1);
@@ -75,7 +77,8 @@ function bindSameDocumentReads(evidence, network) {
       const final = assigned && ledger.find((r) => r.id === assigned.id);
       const j = evidence.platformLifecycle;
       need(doc === j.documents.at(-1) && c?.navigation?.via === "native-header-link" && c.navigation.path === "/"
-        && !j.events.some((r) => r.event === "Page.navigatedWithinDocument" && doc.observedAt < r.receivedAt && r.receivedAt <= j.boundaries.endedAt)
+        && !j.events.some((r) => r !== svelteKitHistory && r.event === "Page.navigatedWithinDocument"
+          && before.observedAt <= r.receivedAt && r.receivedAt <= j.boundaries.endedAt)
         && origin && isDeepStrictEqual(last?.dom?.originatingResponse, origin) && last.dom.observer === before.observer
         && last.resources?.scope === before.scope && c.before?.scope === before.scope && c.before.realm === before.realm
         && c.after?.scope === doc.scope && c.after.realm === doc.realm && c.after.document?.path === "/"

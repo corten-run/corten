@@ -9,7 +9,7 @@ import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData } from "./n
 import { NativeNetworkAudit, responseDateHash } from "./cancellations.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { boundedSend, PlatformLifecycle } from "./lifecycle.mjs";
+import { boundedSend, PlatformLifecycle, svelteKitDataDestination } from "./lifecycle.mjs";
 import { collectBrowserDOM } from "./native-browser-dom.mjs";
 import { retainBrowserDOMProjection } from "./native-responses.mjs";
 
@@ -100,10 +100,16 @@ export function observeNetwork(page) {
         row.transport = "router";
       }
     }
-    if (row.transport === "router" && /\/__data\.json$/.test(row.path) && /^application\/json\b/.test(row.type ?? "")) {
+    const homeData = row.path === "/__data.json" && row.method === "GET" && row.transport === "fetch" && row.resource === "fetch"
+      && svelteKitDataDestination(request.url())?.path === "/";
+    if ((homeData ? body.length <= 512 * 1024 : row.transport === "router" && /\/__data\.json$/.test(row.path))
+      && /^application\/json\b/.test(row.type ?? "")) {
       try {
         const value = JSON.parse(body.toString("utf8"));
-        if (value.type === "data" && Array.isArray(value.nodes)) row.nativeData = { framework: "sveltekit", type: value.type, nodes: value.nodes.map((node) => node?.type ?? null) };
+        if (value?.type !== "data" || !Array.isArray(value.nodes) || homeData && value.nodes.length > 16) return;
+        const nodes = value.nodes.map((node) => node?.type ?? null);
+        if (!homeData || nodes.includes("data") && nodes.every((node) => [null, "data", "skip"].includes(node)))
+          row.nativeData = { framework: "sveltekit", type: value.type, nodes };
       } catch { /* A malformed native payload is retained, never normalized. */ }
     }
   })().finally(notify)); });
