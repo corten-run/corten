@@ -106,7 +106,8 @@ and Pusher 8.6.0. The new image needs its own checks; old-image passes do not ap
 
 The current recipe uses PHP 8.6.0 ZTS on FrankenPHP 1.14.1 and explicitly
 installs `mbstring`. The [security patch note](../../../fullstack/server-refresh.md#django-frankenphp-and-nuxt-security-patches-2026-12-03)
-describes the new build inputs. Earlier rounds remain on their recorded images.
+describes the runtime image change. The [Livewire security refresh](../../../fullstack/server-refresh.md#livewire-4411-security-refresh-2026-12-03)
+also changes the package lock to Livewire 4.4.11. Earlier rounds remain on their recorded images.
 
 ## Unreleased
 

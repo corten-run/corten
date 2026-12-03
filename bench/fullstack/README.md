@@ -39,7 +39,7 @@ price-alert form that posts and patches a message), and the same item as JSON, b
 | fastapi | FastAPI 0.162.2, Python 3.14, Jinja2, `fastapi run` (uvicorn, one process; under the matched tier's profile, uvicorn run directly), htmx | [apps/fastapi](apps/fastapi) | not yet |
 | express | Express 5.3.0, Node 24, EJS 7, htmx | [apps/express](apps/express) | not yet |
 | rails | Rails 8.1.4, Ruby 3.4 with YJIT, Puma (3 threads), Turbo and Stimulus | [apps/rails](apps/rails) | not yet |
-| laravel | Laravel 13.45.0, PHP 8.6.0, Octane on FrankenPHP 1.14.1 (2 workers), Livewire 4.4.10 | [apps/laravel](apps/laravel) | not yet |
+| laravel | Laravel 13.45.0, PHP 8.6.0, Octane on FrankenPHP 1.14.1 (2 workers), Livewire 4.4.11 | [apps/laravel](apps/laravel) | not yet |
 | phoenix | Phoenix 1.8.16, LiveView 1.2, Elixir 1.19 on OTP 28, Bandit | [apps/phoenix](apps/phoenix) | not yet |
 
 Each app was written by Corten's maintainers in what we took to be its framework's usual way.
