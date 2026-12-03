@@ -757,7 +757,9 @@ only head's probe. The verdict is `One binary: nothing compared.`, with the chec
 complete single observation passes regardless of the description, and missing or refused
 evidence is reported and fails the single-observation run. There are no synthetic base
 readings, deltas or A/A claims. The hosted report requires the read job's collection receipt
-for either path; a missing or conflicting receipt cannot select the legacy report.
+for either path. It binds both probe hashes (or a failed build) and, for the single set,
+both saved capability records. A rebuild removes the receipt. A missing or conflicting
+receipt cannot select the legacy report.
 To study runner spread explicitly, use `job.sh read` without
 `--reuse-identical`: the earlier two-set report still reads those A/A figures without applying
 the comparison thresholds. [Design Choice 76](../../docs/design.md#choice-counted-or-measured)
@@ -836,6 +838,8 @@ check is not independent evidence that base lacked the method or that its switch
 The same comparison of two builds counted on a host of one's own: put the `--json` outputs
 in files as `--readings` names them, `--answers` captures under `answers/`, and copy each
 binary's `.own-http1` file to `own-http1` in its readings directory, as `job.sh read` does.
+Keep the kit revision with saved readings. Reopen older results with the kit that produced
+them; a newer kit can require cases the older kit never ran.
 
 ```sh
 node bench/request-cost/compare.mjs --readings

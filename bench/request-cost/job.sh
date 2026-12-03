@@ -49,7 +49,9 @@ run_timed() {
 
 case "${1:-}" in
 build)
-  [ $# -eq 2 ] || usage
+  [ $# -eq 2 ] && [ -n "$builds" ] || usage
+  # This invocation can replace the build records underneath earlier readings.
+  rm -f -- "$builds/collection"
   # The checkout's second parent is the head, and the merge base of its parents is where the
   # head left the base's branch.
   base=$(git merge-base 'HEAD^1' 'HEAD^2') || base=
@@ -134,9 +136,12 @@ read|diagnose)
       done < "$output/$plan"
       rm -f -- "${evidence[@]}"
     done
+    for side in base head; do
+      binary=$(probe "$side")
+      if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
+    done
     if [ "${4:-}" = --reuse-identical ]; then
-      base_probe=$(probe base)
-      head_probe=$(probe head)
+      declare -A digests=([base]=unbuilt [head]=unbuilt)
       # Build failures keep their ordinary report. An executable that contradicts its build's
       # saved checksum is not evidence for either a single reading or a two-build comparison.
       for side in base head; do
@@ -146,24 +151,27 @@ read|diagnose)
           echo "::error::the $side build has no executable probe" >&2
           exit 1
         fi
-        if ! sha256sum < "$binary" | cut -c 1-64 | cmp -s -- - "$builds/$side/sha256"; then
+        digest=$(sha256sum < "$binary")
+        digests[$side]=${digest%% *}
+        if ! printf '%s\n' "${digests[$side]}" | cmp -s -- - "$builds/$side/sha256"; then
           echo "::error::the $side probe does not match its build checksum" >&2
           exit 1
         fi
       done
-      if [ -n "$base_probe" ] && [ -n "$head_probe" ] && cmp -s -- "$builds/base/sha256" "$builds/head/sha256"; then
+      if [ "${digests[base]}" != unbuilt ] && [ "${digests[base]}" = "${digests[head]}" ]; then
         # The kit uses this sidecar when invoking the same bytes with the own HTTP/1 switch.
         # Both probes use the same kit, CPU, allocator and environment in this job.
-        if ! cmp -s -- "$base_probe.own-http1" "$head_probe.own-http1" ||
-           ! { printf 'with\n' | cmp -s -- - "$head_probe.own-http1" || printf 'without\n' | cmp -s -- - "$head_probe.own-http1"; }; then
+        capability=$builds/head/own-http1
+        if ! cmp -s -- "$builds/base/own-http1" "$capability" ||
+           ! { printf 'with\n' | cmp -s -- - "$capability" || printf 'without\n' | cmp -s -- - "$capability"; }; then
           echo "::error::identical probes do not have matching valid HTTP/1 capability records" >&2
           exit 1
         fi
-        printf 'single %s\n' "$(cat "$builds/head/sha256")" > "$builds/collection"
+        printf 'single %s %s\n' "${digests[head]}" "$(cat "$capability")" > "$builds/collection"
         sides=(head)
         echo "Both builds produced the same verified probe; collecting one set of readings."
       else
-        printf 'pair\n' > "$builds/collection"
+        printf 'pair %s %s\n' "${digests[base]}" "${digests[head]}" > "$builds/collection"
       fi
     fi
     capture_answers() {
@@ -176,10 +184,6 @@ read|diagnose)
       done
       answers_seconds=$((answers_seconds + SECONDS - started))
     }
-    for side in base head; do
-      binary=$(probe "$side")
-      if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
-    done
     answers_seconds=0
     capture_answers "$kept"
   else

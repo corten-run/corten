@@ -437,9 +437,22 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const sums = { base: unbuilt.base === undefined ? checksum(base) : undefined, head: unbuilt.head === undefined ? checksum(head) : undefined };
   const oneBinary = sums.base === sums.head ? sums.base : undefined;
   const single = collection !== undefined && oneBinary !== undefined;
-  if (collection !== undefined && (collection !== (single ? `single ${oneBinary}\n` : "pair\n") ||
-      SIDES.some((side) => unbuilt[side] === undefined && sums[side] === undefined))) {
-    throw new Error("collection receipt does not match the builds");
+  if (collection !== undefined) {
+    let expected = `pair ${sums.base ?? "unbuilt"} ${sums.head ?? "unbuilt"}\n`;
+    if (single) {
+      const capability = (/** @type {string} */ dir) => {
+        const file = join(dir, "own-http1");
+        return existsSync(file) ? readFileSync(file, "utf8") : null;
+      };
+      const recorded = capability(head);
+      if ((recorded !== "with\n" && recorded !== "without\n") || capability(base) !== recorded) {
+        throw new Error("collection receipt requires matching valid HTTP/1 capability records");
+      }
+      expected = `single ${oneBinary} ${recorded}`;
+    }
+    if (collection !== expected || SIDES.some((side) => unbuilt[side] === undefined && sums[side] === undefined)) {
+      throw new Error("collection receipt does not match the builds");
+    }
   }
   const observed = single ? /** @type {const} */ (["head"]) : SIDES;
   /** What keeps the rule from holding, each a clause of the verdict. @type {string[]} */

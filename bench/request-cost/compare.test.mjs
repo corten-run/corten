@@ -1280,9 +1280,10 @@ function sums(at, base, head) {
 test("a single verified observation reports only the head readings, and fails on missing evidence", (t) => {
   const at = builds(t);
   sums(at, `${SUM}\n`, `${SUM}\n`);
+  for (const side of [at.base, at.head]) writeFileSync(join(side, "own-http1"), "with\n");
   // A base file must not be mistaken for a second observation or fill a missing head row.
   rmSync(join(at.base, "answers", "get.http"));
-  const options = { description: measuring, collection: `single ${SUM}\n` };
+  const options = { description: measuring, collection: `single ${SUM} with\n` };
   const single = compare(at.base, at.head, options);
   assert.deepEqual([single.status, single.holds], [0, true]);
   assert.match(single.markdown, /Only head's probe was run\. Its evidence is complete\./);
@@ -1300,23 +1301,41 @@ test("a single verified observation reports only the head readings, and fails on
 
 test("a single-observation receipt cannot change the verdict for different, failed, or unverified builds", (t) => {
   const at = builds(t);
-  const collection = `single ${SUM}\n`;
+  const collection = `single ${SUM} with\n`;
   for (const head of [`${OTHER}\n`, null, `${SUM}\n\n`]) {
     sums(at, `${SUM}\n`, head);
     assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match the builds/);
   }
   sums(at, `${SUM}\n`, `${SUM}\n`);
+  for (const side of [at.base, at.head]) writeFileSync(join(side, "own-http1"), "with\n");
   assert.throws(() => compare(at.base, at.head, { collection: `${collection}\n` }), /receipt does not match/);
   writeFileSync(join(at.head, "unbuilt"), "build failed\n");
   assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match/);
 });
 
+test("a single receipt requires both valid saved capabilities, bound to the original reading", (t) => {
+  const at = builds(t);
+  sums(at, `${SUM}\n`, `${SUM}\n`);
+  const collection = `single ${SUM} with\n`;
+  const base = join(at.base, "own-http1");
+  const head = join(at.head, "own-http1");
+  writeFileSync(base, "with\n");
+  assert.throws(() => compare(at.base, at.head, { collection }), /matching valid HTTP\/1 capability records/);
+  writeFileSync(head, "without\n");
+  assert.throws(() => compare(at.base, at.head, { collection }), /matching valid HTTP\/1 capability records/);
+  writeFileSync(base, "without\n");
+  assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match/);
+  for (const file of [base, head]) writeFileSync(file, "with\n\n");
+  assert.throws(() => compare(at.base, at.head, { collection }), /matching valid HTTP\/1 capability records/);
+});
+
 test("the hosted report CLI refuses a missing or replaced collection receipt without a legacy verdict", (t) => {
   const at = builds(t);
   sums(at, `${SUM}\n`, `${SUM}\n`);
+  for (const side of [at.base, at.head]) writeFileSync(join(side, "own-http1"), "with\n");
   const receipt = join(dirname(at.base), "collection");
   const run = () => spawnSync(process.execPath, [join(kit, "compare.mjs"), at.base, at.head, "--collection", receipt], { encoding: "utf8" });
-  writeFileSync(receipt, `single ${SUM}\n`);
+  writeFileSync(receipt, `single ${SUM} with\n`);
   assert.equal(run().status, 0);
   rmSync(join(at.head, "allocations-get.json"));
   const incomplete = run();
@@ -1325,21 +1344,26 @@ test("the hosted report CLI refuses a missing or replaced collection receipt wit
   rmSync(receipt);
   const missing = run();
   assert.deepEqual([missing.status, missing.stdout, missing.stderr], [1, "", "missing collection receipt\n"]);
-  writeFileSync(receipt, "pair\n");
+  writeFileSync(receipt, `pair ${SUM} ${SUM}\n`);
   const replaced = run();
   assert.equal(replaced.status, 1);
   assert.equal(replaced.stdout, "");
   assert.match(replaced.stderr, /collection receipt does not match/);
 });
 
-test("the pair receipt preserves a distinct-build regression and refuses unverified hashes", (t) => {
+test("the pair receipt preserves a distinct-build regression and refuses changed or unverified hashes", (t) => {
   const at = builds(t, (_, head) => { head.count.page = [30_000, 30_000, 30_000]; });
   sums(at, `${SUM}\n`, `${OTHER}\n`);
   const ordinary = compare(at.base, at.head);
   assert.equal(ordinary.status, 1);
-  assert.deepEqual(compare(at.base, at.head, { collection: "pair\n" }), ordinary);
+  const collection = `pair ${SUM} ${OTHER}\n`;
+  assert.deepEqual(compare(at.base, at.head, { collection }), ordinary);
+  sums(at, `${SUM}\n`, `${"3".repeat(64)}\n`);
+  assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match/);
   sums(at, `${SUM}\n`, null);
-  assert.throws(() => compare(at.base, at.head, { collection: "pair\n" }), /receipt does not match/);
+  assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match/);
+  writeFileSync(join(at.head, "unbuilt"), "build failed\n");
+  assert.deepEqual(compare(at.base, at.head, { collection: `pair ${SUM} unbuilt\n` }), compare(at.base, at.head));
 });
 
 test("base and head that are one binary pass under any declaration, whatever their figures, and say nothing was compared", (t) => {
