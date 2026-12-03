@@ -1125,7 +1125,8 @@ mod tests {
             let end = sent.len() - tail.len();
             let start = end - zeros;
             let line = sent.iter().position(|&byte| byte == b'\n').unwrap();
-            let marks: Vec<usize> = (0..=line).filter(|&at| matches!(sent[at], b' ' | b';' | b'=' | b'"' | b'\\' | b'\r')).collect();
+            let marks: Vec<usize> =
+                (0..=line).filter(|&at| matches!(sent[at], b' ' | b';' | b'=' | b'"' | b'\\' | b'\r')).collect();
             let cuts = (1..sent.len()).filter(|&cut| {
                 cut.abs_diff(start) < 64
                     || cut.abs_diff(end) < 64

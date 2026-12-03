@@ -972,7 +972,9 @@ fn judge(hyper: &Outcome, own: &Outcome, long_and_malformed: bool, stricter: Opt
                     if !(empty_refusal(&hypers[earlier.len()..], 431)
                         || long_and_malformed && empty_refusal(&hypers[earlier.len()..], 400)) =>
                 {
-                    return Verdict::Unlisted("hyper's answer to the long method is no 431, or 400 of a malformed head, of its own");
+                    return Verdict::Unlisted(
+                        "hyper's answer to the long method is no 431, or 400 of a malformed head, of its own",
+                    );
                 }
                 LONG_METHOD => empty_refusal(reply, 501).then_some(reply.len()),
                 BARE_LF | CHUNK_LINE => bare_lf_reply(reply, head),
