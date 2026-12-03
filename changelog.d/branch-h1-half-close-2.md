@@ -1,2 +1,2 @@
-- With `own_http1` on, a clean close does not cancel an answer immediately. `send_timeout` bounds quiet streams and handlers even with `deadline(None)`; a reset can still cancel promptly.
+- `own_http1` answers after FIN; detected resets cancel. Quiet streams and `deadline(None)` handlers time out after known FIN unless `send_timeout(None)`. Unread input can hide FIN.
   See [#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406).

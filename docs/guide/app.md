@@ -382,13 +382,16 @@ answers any other ([below](#host-names)). What differs:
    allows this: a half-close neither delimits a request nor means an answer is unwanted. An
    unfinished request head gets no answer; a body cut short fails the handler's read and can
    get a 400. hyper, as Corten runs it, stops answering as soon as it sees the client's end.
-   With `own_http1`, a handler or streamed body still waiting is dropped on a detected read
-   error, not a clean FIN. After a FIN, or when buffered pipelined input may hide a FIN, a wait
-   with no output progress is bounded by `send_timeout` (60 s
-   by default), even with `deadline(None)`. `send_timeout(None)` disables that bound. The app's
+   With `own_http1`, a detected read error drops waiting work, but a clean FIN does not.
+   Once the server reads a FIN, `send_timeout` (60 s by default) bounds a wait with no output
+   progress, even with `deadline(None)`. `send_timeout(None)` disables that bound. The app's
    deadline still applies to the start of an answer and normally fires first (30 s by default).
-   Request bodies are still read as the app asks for them: the server does not read ahead of an
-   unfinished upload to look for a FIN. Blocked writes and flushes have their usual send timeout.
+   The connection keeps at most one read ahead while answering. Buffered requests may hide a
+   FIN until they are processed; buffered input alone never starts the quiet timer. The app's
+   deadline and the timeout for blocked writes and flushes still apply. An active upload owns
+   the read side; once it is given up, the connection watches for the end without parsing more
+   requests. When closing normally, the server shuts the write side and briefly drains unread
+   input so the last answer is not lost to a reset.
 9. A chunked body with a line feed that has no carriage return before it among its trailers.
    Corten's connection fails the body there, so the handler's read fails and the connection is
    closed behind its answer. hyper takes that line feed for a byte of a trailer and goes on
@@ -3101,9 +3104,10 @@ long relayed stream holds no compression context: the encoding is the upstream's
 should be compressed forwards the client's `Accept-Encoding`, and the upstream's encoded body goes
 on as it is, as long as the HTTP client does not decode it (for reqwest, leave its `gzip`, `brotli`
 and `zstd` features off). When the connection drops the body, it also drops the upstream request.
-With `own_http1`, a clean close can look like a half-close, so a quiet relay can keep waiting until
-`send_timeout` ([connection behavior](#cortens-own-connection)). What else to drop (`Set-Cookie`)
-is the route's to decide.
+With `own_http1`, a clean close can look like a half-close. A quiet relay can wait until the
+`send_timeout` after a known FIN; if the FIN is hidden or that timeout is off, this timer does
+not run ([connection behavior](#cortens-own-connection)). The route decides what else to drop
+(such as `Set-Cookie`).
 
 A route that answers some requests itself and passes the rest on (by method, body or tenant,
 while it moves off another service; a cache in front of an upstream) names one answer for both.

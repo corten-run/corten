@@ -11693,9 +11693,9 @@ rules something out.
     ([Choice 77](#choice-deadline-timer)); a request with a browser's lines lost 13 or 14 in
     the second of those rounds. The page's own count fell by about 10,000 on both connections
     in between, when `main` made a page's integers cheaper to write, which is why the same
-    saving reads as a larger share of it. Answering a client that has closed its side
-    ([A client that closes its side](#own-http1-half-close), below) takes the looks for its end
-    away again. `bench/request-cost` on `main` at `72b3003c3` against that change merged onto
+    saving reads as a larger share of it. The first version of answering a client that has
+    closed its side ([A client that closes its side](#own-http1-half-close), below) removed
+    those looks. `bench/request-cost` on `main` at `72b3003c3` against that change merged onto
     it (`a7651f3d7`), three counts of each case on each build, within 1 of each other but in
     the turnover cases (`close`, `switch` and their `-own` cases), medians compared: every
     `-own` case counts fewer, 296 or 297 instructions a
@@ -12013,37 +12013,44 @@ rules something out.
     does not cancel on a clean EOF. The gate lists the difference as its ninth class and
     checks it by a replay (below).
 
-    This connection used to look as hyper does, in six places: before it asked a handler,
-    whenever nothing the client sent waited to be read; while a handler or a body waited;
-    before a body was asked for more, once its task had waited; where a write waited for the
-    client to read, shutdown begun or not; where a body hyper would have read ahead was found
-    to have ended as its handler dropped it, for an answer with nothing behind its head too
-    (`Conn::ended_ahead_and_left`, from the review of
-    [#2277 Read request bodies on Corten's own HTTP/1.1 connection when an app asks (App::own_http1)](https://github.com/corten-run/corten/pull/2277));
-    and before it read for a head where a send had stalled. None of those checks now cancels
-    on a clean EOF. For a handler or an answer body that waits, the connection still polls
-    the read side while it can, so a reset wakes and can cancel work with
-    `Abort::Disconnected`. It keeps at most one extra byte, and only with nothing already
-    buffered. A wider read-ahead changes when subsequent heads and bodies are parsed and gave
-    unlisted differences on the long gate even for clients that did not half-close. The probe
-    does not prefetch a body the app has not asked to read.
-    A ready handler or body does not do that extra read. A FIN does not distinguish a client
-    that is still reading from one that has left. After EOF, a quiet handler or answer body
-    has a lazily started `send_timeout` (60 seconds by default); progress writing to the IO
-    starts the interval over. The same bound applies when pipelined bytes are already buffered,
-    because a FIN may be behind unread input. A blocked write or flush uses its existing send
-    timeout instead. The boxed quiet timer is dropped before the connection waits for a head
-    again. `send_timeout(None)` disables both bounds, and an open, readable connection with no
-    EOF has no quiet-answer timer. No read looks ahead of an unfinished request body, so an
-    app that holds one without reading should keep its deadline or give that work its own bound.
-    The app's deadline still applies until the answer starts and fires first with both defaults
-    (30 seconds against 60). The handler or stream is dropped at the quiet bound even if the
-    app set `deadline(None)`. The regression tests hold the one-connection cap through a quiet
-    body and a handler with no deadline; the handler test checks `Disconnected` after a reset
-    and after a clean close reaches the bound. The existing
-    `finished_work_releases_what_it_holds_when_the_handler_is_dropped` still distinguishes
-    hyper's `Disconnected` from this connection's `Deadline` for a clean close during a call
-    with a shorter app deadline.
+    The second review restored `main`'s (`72b3003c35`) looks and their ordering: before the
+    handler, while the handler or response body waits, before resuming a body, while delivery
+    waits, at the end of a dropped body that hyper would have read ahead (also for an empty
+    answer), and when reading the next head after a blocked send. The separate `Inbox::poll_look`
+    does not change the ordinary read sizing: it uses existing room or, when a head has taken
+    the whole allocation, at most one read's worth beside it. It takes no more while any of
+    that input remains. The intervening one-byte probe split reads that came together, and its
+    timer could cancel a healthy pipeline; neither behavior is kept. A read error, including
+    a reset, ends the connection before more app work. A clean EOF is latched without dropping
+    the answer; the following heads already read can still be parsed.
+
+    Only a known EOF arms a quiet `send_timeout` (60 seconds by default), after output has
+    flushed; output progress restarts the interval and a blocked write or flush has its own
+    timeout. The boxed quiet timer is lazy and is dropped in `Conn::rest`. Buffered pipeline
+    input by itself never starts it. A FIN beyond the read-ahead boundary can stay hidden
+    while the app waits: the handler's deadline still bounds the start of an answer, and the
+    transport timeout still bounds a stalled write, but neither bounds a quiet stream with
+    no detectable EOF. An active upload owns the read side. When the upload fails or is
+    given up, a read error still cancels and a clean end arms the bound if the answer waits;
+    no further bytes are parsed as requests. A request-body read that sees clean EOF still
+    fails as an incomplete body, so the app can send its 400.
+
+    `send_timeout(None)` intentionally removes the quiet bound too. A proxy can signal a
+    client abort by cleanly closing the upstream connection, which the server cannot tell
+    from a half-close. Keep a handler deadline in that configuration and bound any stream
+    that must end. If this leaves too much abandoned work, the reversal is a minimum quiet
+    bound after a known FIN even when no send timeout is configured. With both defaults,
+    the 30-second app deadline fires before the 60-second quiet bound for a handler. The
+    suite checks the connection cap with quiet handlers and streams, including missing
+    fixed-length and chunked bodies, and that live pipelining does not start the bound.
+
+    After an orderly response and write-side shutdown, the connection discards unread input
+    for up to 50 milliseconds, without dispatching it. This follows RFC 9112 section 9.6 and
+    avoids a reset from closing with pending input. The socket test requires a complete
+    answer followed by EOF rather than counting a reset as a close. In the locked
+    `tokio-rustls` 0.26.6 and `rustls` 0.23.46 read path, a TCP EOF without `close_notify` is
+    exposed as `UnexpectedEof` after buffered TLS data; it cancels when the reader observes
+    it. With the alert, the read yields clean EOF and is treated as a half-close.
 
     A full close without a reset may take two writes to detect: the first write after a FIN
     can be accepted and draw the reset that makes the next fail. Corten's own SSE and feed
@@ -12861,11 +12868,12 @@ rules something out.
     again with the client's side left open, and is of the class only where both connections
     closed with nothing sent behind the stream, what hyper sent with the half-close is the
     start of what this connection sent and shorter, and what this connection sent is, byte for
-    byte but `Date`, what hyper sent in the replay before the snapshot. That snapshot is not a
-    message boundary: the replay must either have closed itself by then or send only the
-    complete length-framed reply to the gate's tagged probe request after it (`half_close_held`).
-    A late original reply, including a body that continues across the snapshot, cannot count as
-    the probe. Where the replay itself differs only as the fifth class allows
+    byte but `Date`, what hyper sent in the replay before the snapshot. A cut inside a plausible
+    `Date` value is masked too. The snapshot is not a message boundary: a replay that closed
+    by then must have finished its final response's framing, and one that stayed open must
+    send only the complete length-framed reply to the gate's tagged probe request after it
+    (`half_close_held`). A late original reply, including a body that continues across the
+    snapshot, cannot count as the probe. Where the replay itself differs only as the fifth class allows
     (a CONNECT that this connection refuses after its tunnel would have opened), the stream is
     of the ninth class only where both hold, the half-close against hyper and the refusal
     against the replay (`half_close_held_behind_a_refused_connect`), and the gate counts those
@@ -13855,9 +13863,12 @@ rules something out.
     switch on is found, or its peak comes within what its runs vary by; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
-    that timeout with a known EOF or buffered pipeline bytes, or the bound cuts off a useful
-    half-closed answer often enough to change the policy; an unfinished upload hides a close
-    often enough to warrant reopening the no-read-ahead rule; hyper changes what its
+    that timeout after a known EOF, a live pipeline is cut by the quiet timer, or the bound
+    cuts off useful half-closed answers often enough to change policy; a FIN still hidden by
+    buffered input or an active upload leaves abandoned work often enough to reopen the
+    read-ahead rule; disabling the send timeout behind a proxy makes a minimum quiet bound
+    necessary; the closing drain drops a complete reply or holds connections too long;
+    hyper changes what its
     `half_close` setting does, or
     the gate stops comparing with hyper, which takes the ninth class off its list; the kit's cases
     with the switch on count a case further from the counts above, taken with the call added

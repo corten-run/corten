@@ -1016,12 +1016,55 @@ const HALF_CLOSE: &str = "behind its client's half-close, own answers what hyper
 /// (`Stream::closes`). `replay`: hyper's outcome for the same writes over the same pipe, with
 /// the client's side left open. hyper is silent, or stops, after the half-close where Corten's
 /// connection answers: hyper sent a part of what own sent, from its first byte, and both closed
-/// before anything was sent behind the stream. The replay must match own before the snapshot;
-/// all bytes after it must frame the probe's own reply, not the rest of an original answer.
-fn half_close_held(hyper: &Outcome, replay: &Outcome, own: &Outcome, index: usize) -> bool {
+/// before anything was sent behind the stream. The replay must match own before the snapshot.
+/// If it closed, its final answer must be complete; otherwise the later bytes must be only the
+/// probe's framed reply. The refused-CONNECT composition is held separately below.
+fn half_close_held(sent: &[u8], hyper: &Outcome, replay: &Outcome, own: &Outcome, index: usize) -> bool {
     stops_behind_a_half_close(hyper, own)
         && own.before == replay.before
-        && if replay.closed { replay.after.0.is_empty() } else { replay.closed_after && probe_reply(&replay.after.0, index) }
+        && if replay.closed {
+            replay.after.0.is_empty() && complete_final_reply(sent, &replay.before.0)
+        } else {
+            replay.closed_after && probe_reply(&replay.after.0, index)
+        }
+}
+
+fn complete_final_reply(sent: &[u8], wire: &[u8]) -> bool {
+    let Some((prior, last)) = final_head(wire) else { return false };
+    let mut headers = [httparse::EMPTY_HEADER; 100];
+    let mut response = httparse::Response::new(&mut headers);
+    let Some(head) = response_head(last, &mut response) else { return false };
+    let body = &last[head..];
+    let Some(code) = response.code.filter(|code| *code >= 200) else { return false };
+    if matches!(code, 204 | 304) {
+        return body.is_empty();
+    }
+    // A HEAD answer can carry the length or coding of a body it does not send. Check the
+    // request rather than treating an empty (possibly cut) body as evidence of HEAD.
+    if body.is_empty() {
+        if let Some(start) = unanswered_from(sent, answers(prior).len()) {
+            let mut headers = [httparse::EMPTY_HEADER; 100];
+            let mut request = httparse::Request::new(&mut headers);
+            if matches!(request.parse(&sent[start..]), Ok(httparse::Status::Complete(_))) && request.method == Some("HEAD") {
+                return true;
+            }
+        }
+    }
+    let named = |name: &'static str| response.headers.iter().filter(move |field| field.name.eq_ignore_ascii_case(name));
+    let mut lengths = named("content-length");
+    let mut codings = named("transfer-encoding");
+    match (lengths.next(), codings.next()) {
+        (Some(length), None) => lengths.next().is_none() && length.value == body.len().to_string().as_bytes(),
+        (None, Some(coding)) => {
+            codings.next().is_none()
+                && coding.value.eq_ignore_ascii_case(b"chunked")
+                && chunked(body) == Some(body.len())
+                && chunked_or_cut(body)
+        }
+        // For a close-delimited body, the replay's close frames its end.
+        (None, None) => true,
+        (Some(_), Some(_)) => false,
+    }
 }
 
 /// The probe uses a query that no generated request carries. `seen` includes that query, the
@@ -1057,8 +1100,8 @@ pub(super) fn stops_behind_a_half_close(hyper: &Outcome, own: &Outcome) -> bool 
         && own.closed
         && hyper.after.0.is_empty()
         && own.after.0.is_empty()
-        && own.before.0.len() > hyper.before.0.len()
-        && own.before.0.starts_with(&hyper.before.0)
+        && refusal_prefix(&hyper.before.0)
+            .is_some_and(|prefix| prefix.len() < own.before.0.len() && own.before.0.starts_with(&prefix))
 }
 
 /// The half-close class where the replay differs from own by a refused tunnel alone (the
@@ -2079,7 +2122,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                 if !(replay.after.0.is_empty() && ours.after.0.is_empty()) {
                     sent.extend_from_slice(last_request(index).as_bytes());
                 }
-                if half_close_held(&theirs, &replay, &ours, index) {
+                if half_close_held(&sent, &theirs, &replay, &ours, index) {
                     replayed = true;
                     Verdict::Listed(HALF_CLOSE)
                 } else if half_close_held_behind_a_refused_connect(&sent, &theirs, &replay, &ours) {
@@ -3041,7 +3084,7 @@ fn a_half_close_is_listed_only_where_a_replay_without_it_holds_owns_bytes_exact(
     let body = probe_body(index);
     let probe = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
     let stays = |before: &str| split_reply(before, &probe);
-    let held = |hyper: &Outcome, replay: &Outcome, own: &Outcome| half_close_held(hyper, replay, own, index);
+    let held = |hyper: &Outcome, replay: &Outcome, own: &Outcome| half_close_held(b"", hyper, replay, own, index);
     // hyper is silent behind the half-close, or stops partway through the second answer.
     for hyper in [closed(""), closed(one), closed(&two[..one.len() + 9])] {
         assert!(held(&hyper, &stays(&two), &closed(&two)), "{hyper:?}");
@@ -3052,6 +3095,12 @@ fn a_half_close_is_listed_only_where_a_replay_without_it_holds_owns_bytes_exact(
     let cut = &two[..two.len() - 1];
     assert!(!held(&closed(""), &split_reply(cut, &format!("i{probe}")), &closed(cut)));
     assert!(!held(&closed(""), &split_reply(one, &probe[..probe.len() - 1]), &closed(one)));
+    // A replay that closed on its own cannot corroborate a cut through a length-framed answer.
+    assert!(!held(&closed(one), &closed(cut), &closed(cut)));
+    // A clean earlier cut can land in a Date that capture could not mask as a whole line.
+    let partial_date = closed("HTTP/1.1 200 OK\r\ncontent-length: 0\r\ndate: Thu, 03 Dec 20");
+    let dated = closed("HTTP/1.1 200 OK\r\ncontent-length: 0\r\ndate: -\r\n\r\n");
+    assert!(held(&partial_date, &dated, &dated));
     // Not where own sent what the replay did not, or less, or kept its connection, or where
     // hyper sent bytes own did not, or as much as own.
     assert!(!held(&closed(one), &stays(&two), &closed(&format!("{two}{one}"))));
@@ -3518,7 +3567,7 @@ async fn a_body_dropped_whole_behind_its_clients_half_close_is_answered_wherever
         } else {
             let replay = open_replay(&hyper, &stream).await;
             assert!(
-                half_close_held(&theirs, &replay, &ours, stream.index),
+                half_close_held(&stream.bytes(), &theirs, &replay, &ours, stream.index),
                 "{what}: {ours:?} and hyper's without the half-close {replay:?}"
             );
         }
@@ -3577,7 +3626,10 @@ async fn an_answer_without_a_body_is_sent_to_a_client_that_closed_its_side_behin
         let (theirs, ours) = (exchange(&hyper, &stream(true)).await, exchange(&own, &stream(true)).await);
         assert_eq!(statuses(&theirs), closed, "hyper's, {what}, closed behind");
         assert_eq!(statuses(&ours), &open[..open.len() - 1], "own, {what}, closed behind");
-        assert!(half_close_held(&theirs, &stays, &ours, 0), "{what}: {ours:?} and hyper's to a client that stays {stays:?}");
+        assert!(
+            half_close_held(sent.as_bytes(), &theirs, &stays, &ours, 0),
+            "{what}: {ours:?} and hyper's to a client that stays {stays:?}"
+        );
         if expects {
             assert_eq!(theirs.before.0, CONTINUE, "hyper did not send 100 Continue as expected, {what}: {theirs:?}");
         }

@@ -80,9 +80,9 @@ pub enum Abort {
     /// reaches only if the handler stops awaiting the work (a timeout around it) and answers first.
     Responded,
     /// The client went away before the response was sent: it closed the connection, cancelled the
-    /// fetch, or left a stream. With [`crate::App::own_http1`], a connection the client closed
-    /// is found where a write to it fails: until then its close cannot be told from a client that
-    /// closed only its sending side, which is answered.
+    /// fetch, or left a stream. With [`crate::App::own_http1`], a read or write error can end
+    /// the connection. A clean read-side EOF may be a half-close and does not itself cancel
+    /// the answer; a quiet wait after known EOF can instead end at [`crate::App::send_timeout`].
     Disconnected,
     /// The handler ran past the app's deadline ([`crate::App::deadline`]) and the client got 503,
     /// or 408 when the handler was waiting for the client to send the body (413 while a body over
