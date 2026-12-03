@@ -485,7 +485,8 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
     if (doc.historyHome !== undefined) {
       const { clickedAt, seenAt } = doc.historyHome ?? {};
       const before = prior?.doc;
-      const history = events.filter((e) => e.event === "Page.navigatedWithinDocument" && e.frame === doc.frame
+      // Capture records only main-target history. A wrong frame cannot hide an extra event.
+      const history = events.filter((e) => e.event === "Page.navigatedWithinDocument"
         && e.receivedAt >= before?.observedAt && e.receivedAt <= identity?.finishedAt);
       const [landing] = history;
       const created = bound ? events.filter((e) => e.event === "Runtime.executionContextCreated" && e.default === true
@@ -500,7 +501,7 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
         || created[0].receivedAt > binding.observedAt || binding.observedAt > before.observedAt
         || ![clickedAt, seenAt].every(finite) || before.identityObservation.finishedAt > clickedAt
         || seenAt > doc.observedAt || !landing || history.length !== 1 || landing.receivedAt < clickedAt || landing.receivedAt > seenAt
-        || landing.navigationType !== "historyApi" || landing.loader !== doc.loader || landing.scheme !== "http:"
+        || landing.frame !== doc.frame || landing.navigationType !== "historyApi" || landing.loader !== doc.loader || landing.scheme !== "http:"
         || landing.path !== "/" || landing.urlSha256 !== identity.documentSha256 || matched.length || documents.length
         || landing.urlSha256 !== prior.document.dispatch.homeUrlSha256
         || events.some((e) => e !== created[0] && e.receivedAt >= created[0].receivedAt && e.receivedAt <= identity.finishedAt
