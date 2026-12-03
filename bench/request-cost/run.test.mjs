@@ -469,8 +469,9 @@ function seedReadings(at) {
     const frees = turnover ? 1000 : 0;
     const instructions = 1000 * expect.requests;
     const port = 8080;
+    const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
     const post = scenario?.afterPost ? { postReads: {
-      case: expect.case, port, ...postReadBounds(scenario.request(port)), starts: Array(WARM + expect.requests).fill(0),
+      case: expect.case, port, head, end, starts: Array(WARM + expect.requests).fill(0),
     } } : {};
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },

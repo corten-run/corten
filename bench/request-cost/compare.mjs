@@ -29,7 +29,7 @@
 // description declares (the maintainer's ruling of 2026-11-27, README.md, The hosted job).
 // Without both checksums, or with two, the builds are compared as below.
 //
-// The rule: no case's instructions a request rise by more than +0.5% of base's, by the medians
+// The rule: no case's instruction count rises by more than +0.5% of base's, by the medians
 // the kit gives; no case's exact allocation total rises, with a paced window for turnover.
 // No idle reading rises,
 // by `idleRise` (figures.mjs): the median of head's three growths of allocator live bytes
@@ -617,7 +617,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
   let status = 0;
   let verdict;
   if (way === "counted" && holds) {
-    verdict = `**Passes as counted.** No case's instructions a request rise by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case ${uncompared.size === 0 ? "" : "compared "}its answer. ${read}`;
+    verdict = `**Passes as counted.** No case's instruction count rises by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case ${uncompared.size === 0 ? "" : "compared "}its answer. ${read}`;
   } else if (way === "counted") {
     status = 1;
     verdict = `**Does not pass as counted:** ${why}. ${read} By ${rule} the change is then measured: the description says \`Request path: measured\`, gives what the measured way asks, and keeps these counts.`;
@@ -653,9 +653,9 @@ export function compare(base, head, { description = "", names = { base: "base", 
     ...(oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
     answered,
     ...(pairs.length > 0 ? [`For ${pairs.map(code).join(", ")}, the instructions and allocations are per connection and include both requests, not just the refusal.`] : []),
-    "### Instructions a request",
+    "### Instructions per request or connection",
     table(["Case", "Base", "Head", "Difference", "Percent", "Base's counts", "Head's counts", "Rule"], instructions),
-    "### Allocations a request",
+    "### Allocations per request or connection",
     table(["Case", "Base", "Head", "Difference", "Percent", "Base's calls", "Head's calls", "Rule"], allocations),
     "### Memory idle connections hold",
     `Each run's growth in allocator live bytes over its ${whole(connections)} connections, with resident growth in bytes in parentheses. Only live growth decides: a rise is allowed up to the larger of base's three span and ${FLOOR_WORD} pages.`,
