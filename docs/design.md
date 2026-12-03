@@ -13103,6 +13103,15 @@ rules something out.
     where its head is shown malformed (above) moved no stream: the same canonical run on this
     branch gives those totals with and without `compress`.
 
+    [#2652 Only the router 405 supplies a route Allow header](https://github.com/corten-run/corten/pull/2652)
+    changes the length of an earlier answer, so hyper can send a different amount of the same
+    later refusal before closing. In the paired hosted all-features traces, the same 771 streams
+    remain listed in the same classes. Four refusal prefixes now contain the whole status and
+    pass the direct check: 29 need a whole-refusal replay instead of 33. The default-feature run
+    leaves 257,086 alike and 732 listed: 230, 8, 59, 284, 120, 28, 0 and 3, with 40 whole replays.
+    Both builds still have one limit replay, 973 committed switches alike, and no unlisted
+    difference. The expected totals change, not the corpus, judge, replay checks or bounds.
+
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
     tested `main` tips. An older `rust` result does not cover the long run. If the base advances
