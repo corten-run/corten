@@ -1251,6 +1251,17 @@ mod tests {
     }
 
     #[test]
+    fn a_large_f32_prefill_checks_the_other_grid_neighbor() {
+        let bounds = Bounds::new(0.0f32, 10_000_000.0).step(0.67);
+        let value = 8_388_608.0_f32;
+        assert_eq!(bounds.read(&Entry::typed("8388607.70")), Some(value.next_down()));
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="8388608.37""#);
+        assert_eq!(bounds.read(&Entry::typed("8388608.37")), Some(value));
+    }
+
+    #[test]
     fn zero_grid_witnesses_match_fixed_spelling_and_decimal_parse() {
         for places in 0..=12 {
             let scale = 10_u64.pow(places as u32) as f64;
