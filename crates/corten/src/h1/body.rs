@@ -1083,6 +1083,47 @@ mod tests {
         assert!(chunks(&lined(101)).is_none());
     }
 
+    /// A body's bytes given to one decoder in the pieces `cuts` makes of them: its pieces, or
+    /// whether it was refused or not read to its end.
+    fn read_in(sent: &[u8], cuts: &[usize]) -> Result<Vec<u8>, &'static str> {
+        let (mut decoder, mut body, mut from) = (Decoder::chunked(LIMIT), Vec::new(), 0);
+        for &to in cuts.iter().chain([&sent.len()]) {
+            let mut inbox = Inbox::holding(&sent[from..to]);
+            from = to;
+            loop {
+                match decoder.step(&mut inbox) {
+                    Step::Piece(piece) => body.extend_from_slice(&piece),
+                    Step::End(_) => return Ok(body),
+                    Step::More => break,
+                    Step::Wrong => return Err("refused"),
+                }
+            }
+        }
+        Err("not ended")
+    }
+
+    /// The extensions and the padding are counted through the body across reads, whatever byte a
+    /// read ends on: a quoted value with a quoted pair in it, a second extension behind a `;`,
+    /// and zeros before a later size that bring the body to 16,383 counted bytes are taken, and
+    /// one zero more is refused, cut in two at every byte and given a byte at a time.
+    #[test]
+    fn extensions_are_counted_the_same_wherever_a_read_ends() {
+        // The space before the `;` and the twelve bytes behind it count 13.
+        let body = |zeros: usize| format!("1 ;a=\"b\\\"c\";d=e\r\nx\r\n{}1\r\ny\r\n0\r\n\r\n", "0".repeat(zeros));
+        let zeros = EXTENSIONS as usize - 1 - 13;
+        for (zeros, taken) in [(zeros, true), (zeros + 1, false)] {
+            let sent = body(zeros);
+            let sent = sent.as_bytes();
+            let expected = if taken { Ok(b"xy".to_vec()) } else { Err("refused") };
+            assert_eq!(read_in(sent, &[]), expected, "{zeros} zeros, whole");
+            for cut in 1..sent.len() {
+                assert_eq!(read_in(sent, &[cut]), expected, "{zeros} zeros, cut at {cut}");
+            }
+            let every: Vec<usize> = (1..sent.len()).collect();
+            assert_eq!(read_in(sent, &every), expected, "{zeros} zeros, a byte at a time");
+        }
+    }
+
     /// A body is found the same however its bytes are cut: here every body above that is whole,
     /// given a byte at a time.
     #[test]
