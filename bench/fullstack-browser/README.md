@@ -737,8 +737,8 @@ in the same document without an HTTP navigation. The terminal parser read must
 then match the browser's exact Home history event between the recorded click
 and landing, on the original loader and context. The pre-click path must match
 the original HTTP document's parser inventory, with no intervening history
-event on that frame, even for a query-only change. This proves navigation only; the
-retired-root and pending-work checks still apply.
+event, even for a query-only change. A missing or wrong frame cannot hide such an event.
+This proves navigation only; the retired-root and pending-work checks still apply.
 
 For a retained same-realm root, `retired.mjs` freshly extracts text, rows, forms and component
 IDs from that actual detached node. It never reattaches the root or copies the previous page

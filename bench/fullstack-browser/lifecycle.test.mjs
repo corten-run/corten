@@ -108,6 +108,20 @@ for (const [description, intermediate] of [
       assert.deepEqual({ native: nativeNetworkRequests(snapshot).historyHomes.length, network: replay.outcome, peer: peer.status },
         { native: 0, network: "unknown", peer: "blocked" });
       assert.deepEqual(replay.reasons, ["Leptos Home has no bound same-document history observation"]);
+      for (const frame of [undefined, "unrelated-frame"]) {
+        const altered = structuredClone(evidence);
+        for (const journal of [altered.platformLifecycle, altered.harnessClosedLifecycle]) {
+          const detour = journal.events.find((e) => e.event === "Page.navigatedWithinDocument" && e.receivedAt < clickedAt);
+          assert.ok(detour);
+          if (frame === undefined) delete detour.frame;
+          else detour.frame = frame;
+        }
+        const network = reconcileNativeNetwork(altered);
+        assert.equal(network.outcome, "unknown", `intervening history with frame ${frame ?? "missing"}`);
+        const alteredWorkers = replayWorkerAbsence(altered.platformLifecycle);
+        assert.equal(alteredWorkers.status, "verified");
+        assert.equal(replayPeerApplicability(altered.platformLifecycle, alteredWorkers, network).status, "blocked");
+      }
       return;
     }
     assert.deepEqual(nativeNetworkRequests(snapshot).reasons, []);
@@ -185,8 +199,11 @@ for (const [description, intermediate] of [
     const missingOrigin = mutateJournals((j) => {
       delete j.events.find((e) => e.event === "Network.requestWillBeSent" && e.request === openingDispatch.request).homeUrlSha256;
     });
+    const wrongLandingFrame = mutateJournals((j) => {
+      j.events.find((e) => e.event === "Page.navigatedWithinDocument").frame = "unrelated-frame";
+    });
     const cases = { forgedScope, withInventory, withRelease, disconnected, wrongBeforePath, missingRealm: realmMutations[0], renamedRealm: realmMutations[1],
-      extraOpening, wrongOpeningObserver, wrongOpeningScope, missingCreation, earlyDestruction, otherPort, missingOrigin };
+      extraOpening, wrongOpeningObserver, wrongOpeningScope, missingCreation, earlyDestruction, otherPort, missingOrigin, wrongLandingFrame };
     assert.deepEqual(Object.fromEntries(Object.entries(cases).map(([key, e]) => [key, reconcileNativeNetwork(e).outcome])),
       Object.fromEntries(Object.keys(cases).map((key) => [key, "unknown"])));
     assert.equal(reconcileNativeNetwork({ ...evidence, architecture: "next-pages" }).outcome, "unknown");
