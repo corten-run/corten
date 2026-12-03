@@ -4,7 +4,7 @@ import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
 import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, writeDestination } from "./navigation.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement,
-  replayLeptosDocumentResources, replaySvelteKitDocumentResources } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { replayActionBinding } from "./binding-window.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
@@ -75,6 +75,13 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   if (leptos) assert.equal(leptos.actions.length, profile.steps.length, "Leptos Window listener proof unavailable");
   const svelteKit = app === "sveltekit" && profile.js ? replaySvelteKitDocumentResources(e, profile, nativeSettings, app) : null;
   if (svelteKit) assert.equal(svelteKit.actions.length, profile.steps.length, "SvelteKit document registration proof unavailable");
+  const hotwire = app === "rails" && profile.js ? replayHotwireDocumentResources(e, profile, {
+    observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs, actionTimeoutMs: nativeSettings.actionTimeoutMs,
+  }, app) : null;
+  if (hotwire) {
+    assert.ok(hotwire.actions.length === profile.steps.length && hotwire.cleanup, hotwire.reason ?? "Hotwire resource proof unavailable");
+    assert.equal(jsNavigation?.outcome, "proved", "Hotwire document replacement proof unavailable");
+  }
   const classes = new Map(navigation?.requests.map((r) => [r.request, r.classification]));
   const request = (r, env) => {
     const classification = classes.get(r.id);
@@ -103,7 +110,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   const steps = e.steps.map((row) => {
     assert.deepEqual(row.failures, []); assert.deepEqual(row.lifecycleFailures, []);
     assert.equal(row.resourcesAtDOM?.scope, row.dom?.scope, "DOM and resource scope differ");
-    if (!leptos && !svelteKit && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
+    if (!leptos && !svelteKit && !hotwire && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
     assert.deepEqual(row.resources.unsupported, []);
     const env = { app, architecture: e.architecture, js: profile.js, form: row.formBefore };
     let retired = [];

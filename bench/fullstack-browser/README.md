@@ -549,6 +549,35 @@ Loading Livewire in a Laravel layout does not qualify it. Qualification needs ac
 observed component update POSTs. Rails needs real Turbo presence and Turbo navigation/form
 requests; a plain controller document is not substituted for Hotwire. Architecture disclosure
 uses observed page/runtime markers and requests, not the inventory's historical labels.
+Hotwire binds the Home parser read to the same document and the one completed, non-prefetch
+GET that started after the cleanup click call began and completed before the matching browser
+history event. The native journal permits at most one additional request: a completed same-loader
+Home GET with the exact Turbo prefetch header and its own cleanup ledger row. Replay refuses any
+other request or ambiguous assignment, even for a request started earlier but still in flight
+at cleanup. The prefetch stays in the request ledger; the navigation
+proof alone does not attribute a resource or qualify cleanup.
+The Hotwire resource diagnostic also records the exact module startup stack for its three
+private prefetch listeners and module-level form listener when observed. A later Turbo
+restart uses the same prefetch callback code but lacks the original startup stack. These
+diagnostic receipts do not establish cleanup ownership on their own.
+For the other registrations, the Rails-only observer compares the installed callbacks
+with fields of the live Turbo session, Stimulus application, or connected alert frame.
+An identical callback created by a different instance remains unclassified. These
+claims are saved beside the native registrations and do not remove resources from the ledger.
+Saved replay requires every registration to match one of those owners or an exact module
+startup stack. It matches the scripts to the bodies Chromium received in the same loader and
+binds the final clean Home scope to the browser's terminal inventory. The request, retired-DOM,
+and worker checks still run independently.
+The runner keeps the first snapshot if it sees Turbo's one-shot render frame or progress
+bar timers, then checks for their release before reading DOM, outside the saved timing.
+Unknown timers do not qualify. On same-document Home it retains
+the first detached snapshot and waits for the observed requests within the existing cleanup
+deadline. If that snapshot shows the pinned Turbo prefetch timer, the runner first lets its
+100 ms scheduling window elapse. The hidden-document render timer must bind to the
+native registration at the delivered Turbo module's literal zero-delay call site.
+That timer and any Turbo progress refresh must be gone in the single settled check.
+Both observations must retain the same scope inventory and account for each transient
+detail. The original network and retired-DOM checks still apply.
 The independent SSR parse also retains native markers, including bootstrap scripts that
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.
 Unrecognized markers stay explicitly unverified.

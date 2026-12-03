@@ -8,13 +8,13 @@ import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nati
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
-  replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
-import { installResourceObserver, leptosResourceObserverSource, ResourceAudit } from "./resources.mjs";
-import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, ResourceAudit } from "./resources.mjs";
+import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending } from "./lifecycle.mjs";
 import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, finishBindingWindow, replayActionBinding } from "./binding-window.mjs";
 import { retainPublicJSON } from "./native-responses.mjs";
@@ -179,7 +179,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const traceCortenLanding = app === "corten" && profile.js;
   const traceLeptos = app === "leptos" && profile.js;
   const traceSvelteKit = app === "sveltekit" && profile.js;
-  if (!traceCortenLanding && !traceLeptos && !traceSvelteKit) await context.addInitScript(installResourceObserver);
+  const traceHotwire = app === "rails" && profile.js;
+  if (!traceCortenLanding && !traceLeptos && !traceSvelteKit && !traceHotwire) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings, documentResources;
   const runtimeErrors = [];
@@ -210,13 +211,14 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     }
     lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js,
       ...(traceLeptos ? { leptosHome: true } : {}), ...(leptosWrites ? { leptosWrites } : {}),
-      ...(traceSvelteKit ? { svelteKitData: true } : {}) }); await lifecycle.enable();
+      ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
     if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
     if (traceLeptos) await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
     if (traceSvelteKit) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
+    if (traceHotwire) await lifecycle.observeCortenRegistrations(hotwireResourceObserverSource, "hotwire");
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();
@@ -297,6 +299,13 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           if (leptosForm) row.leptosSubmit = await leptosForm.finish();
         }
         row.resourcesAtDOM = await resources.checkpoint();
+        if (traceHotwire) {
+          const settled = await afterHotwireRenderFrame(page, resources, row.resourcesAtDOM, deadline);
+          if (settled !== row.resourcesAtDOM) {
+            row.hotwireRenderBefore = row.resourcesAtDOM;
+            row.resourcesAtDOM = settled;
+          }
+        }
         row.dom = await observeDOM();
         if (leptosForm) row.domObservedAt = performance.now();
         await nativeForm(page, row.dom.native, app, profile.js, cdp);
@@ -354,12 +363,16 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       }
       if (traceSvelteKit && row.resourcesAtDOM?.unattributedDetails?.length)
         row.svelteKitRuntimeAtDOM = await lifecycle.svelteKitResourceReceipt(row.resourcesAtDOM);
+      if (traceHotwire && row.resourcesAtDOM?.unattributedDetails?.length)
+        row.hotwireRuntimeAtDOM = await lifecycle.hotwireResourceReceipt(row.resourcesAtDOM);
       row.resources = await resources.checkpoint();
       lifecycle.recordDocument(row.dom, row.resources);
       if (traceCortenLanding && row.resources.unattributedDetails?.length)
         row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
       if (traceSvelteKit && row.resources.unattributedDetails?.length)
         row.svelteKitRuntimeResources = await lifecycle.svelteKitResourceReceipt(row.resources);
+      if (traceHotwire && row.resources.unattributedDetails?.length)
+        row.hotwireRuntimeResources = await lifecycle.hotwireResourceReceipt(row.resources);
       row.retired = resources.retired(previousResources, row.resources);
       if (previousResources && previousResources.realm !== row.resources.realm) {
         row.platformRetirement = { realm: previousResources.realm, retiredAt: at };
@@ -412,7 +425,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     evidence.failures.push(...evidence.steps.flatMap((s) => s.lifecycleFailures.map((f) => `${s.action.kind}: ${f}`)));
     const cleanupPhase = await upstream.begin("cleanup");
     evidence.nativeCleanup = await resources.cleanup({ timeoutMs: settings.maxCleanupMs, observationMs: settings.observationMs, network,
-      runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit });
+      runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire });
     evidence.nativeCleanup.upstream = await upstream.end(cleanupPhase);
     const documentLanding = evidence.nativeCleanup.outcome === "unsupported" && evidence.nativeCleanup.retired?.owned === null
       && evidence.nativeCleanup.before?.realm !== evidence.nativeCleanup.after?.realm;
@@ -423,13 +436,17 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       if (traceSvelteKit) evidence.nativeCleanup.svelteKitTerminalResources = terminalResources;
       const historyHome = traceLeptos && path === "/" && before?.scope && before.realm === after.realm && before.scope !== after.scope
         && navigation?.via === "native-header-link" && navigation.path === "/" ? { clickedAt: navigation.at, seenAt: after.at } : null;
-      lifecycle.recordDocument({ observer: documentLanding || traceSvelteKit ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path },
+      lifecycle.recordDocument({ observer: documentLanding || traceSvelteKit || traceHotwire ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path },
         native: await page.evaluate(nativeDOM) }, terminalResources, historyHome);
       if (documentLanding && traceCortenLanding && terminalResources.unattributedDetails?.length)
         evidence.nativeCleanup.cortenRuntimeLanding = await lifecycle.cortenResourceReceipt(terminalResources);
+      if (traceHotwire) {
+        evidence.nativeCleanup.hotwireHomeResources = terminalResources;
+        evidence.nativeCleanup.hotwireRuntimeHome = await lifecycle.hotwireResourceReceipt(terminalResources);
+      }
     } catch (error) { evidence.gaps.push(`Terminal parser observation unavailable: ${error.message}`); }
-    if (!traceLeptos && !traceSvelteKit && !documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
-    if (!traceLeptos && !traceSvelteKit && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
+    if (!traceLeptos && !traceSvelteKit && !traceHotwire && !documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
+    if (!traceLeptos && !traceSvelteKit && !traceHotwire && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
   } catch (e) {
     evidence.failures.push(e.message);
     if (e instanceof LeptosSubmitTeardownError) {
@@ -439,10 +456,13 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   }
   finally {
     if (lifecycle && !evidence.cleanup) try {
-      const beforeSeal = (traceLeptos || traceSvelteKit) && evidence.nativeCleanup?.probe ? async () => {
+      const beforeSeal = (traceLeptos || traceSvelteKit || traceHotwire) && evidence.nativeCleanup?.probe ? async () => {
         const terminal = await resources.checkpoint();
         if (traceLeptos) evidence.nativeCleanup.terminalResources = terminal;
-        else {
+        else if (traceHotwire) {
+          evidence.nativeCleanup.hotwireSettledResources = terminal;
+          evidence.nativeCleanup.hotwireRuntimeSettled = await lifecycle.hotwireResourceReceipt(terminal);
+        } else {
           evidence.nativeCleanup.svelteKitSettledResources = terminal;
           evidence.nativeCleanup.svelteKitRuntimeSettled = await lifecycle.svelteKitResourceReceipt(terminal);
         }
@@ -486,19 +506,22 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (binding) lateHomeTail = await lifecycle.captureLateHomeAnchor(finalNetworkDeadline, binding);
       }
     }
-    if (traceLeptos || traceSvelteKit) {
-      documentResources = (traceLeptos ? replayLeptosDocumentResources : replaySvelteKitDocumentResources)(evidence, profile, settings, app);
+    if (traceLeptos || traceSvelteKit || traceHotwire) {
+      const readResources = traceLeptos ? replayLeptosDocumentResources : traceHotwire ? replayHotwireDocumentResources : replaySvelteKitDocumentResources;
+      documentResources = readResources(evidence, profile, settings, app);
       const cleanup = evidence.nativeCleanup;
       if (cleanup?.outcome === "failed" && documentResources.cleanup && isDeepStrictEqual(cleanup.failures, [unattributedCleanup])) {
         cleanup.outcome = "observed"; cleanup.failures = [];
       } else if (cleanup?.outcome === "observed" && cleanup.before?.realm === cleanup.after?.realm && !documentResources.cleanup) {
         cleanup.outcome = "failed";
-        cleanup.failures = [traceLeptos ? "Leptos Window cleanup lacks a complete native document proof" : "SvelteKit cleanup lacks a complete native document proof"];
+        cleanup.failures = [traceLeptos ? "Leptos Window cleanup lacks a complete native document proof"
+          : traceHotwire ? "Hotwire cleanup lacks a complete native document proof" : "SvelteKit cleanup lacks a complete native document proof"];
       }
       if (cleanup?.outcome === "failed") {
         evidence.gaps.push(...cleanup.failures); evidence.failures.push(...cleanup.failures);
       }
-      if (!documentResources.actions.length) evidence.gaps.push(traceLeptos ? "Leptos Window registrations lack a complete native document proof"
+      if (traceHotwire && documentResources.reason) evidence.gaps.push(documentResources.reason);
+      else if (!documentResources.actions.length) evidence.gaps.push(traceLeptos ? "Leptos Window registrations lack a complete native document proof"
         : "SvelteKit registrations lack a complete native document proof");
     }
     if (profile.js && (evidence.steps.some((row) => row.platformRetirement) || evidence.nativeCleanup?.landingResources)) {
@@ -530,7 +553,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
   if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
-    && !(traceLeptos || traceSvelteKit ? documentResources?.actions.includes(row.action.id)
+    && !(traceLeptos || traceSvelteKit || traceHotwire ? documentResources?.actions.includes(row.action.id)
       : accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id))))
     evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");
   evidence.gaps = [...new Set(evidence.gaps)];
@@ -550,4 +573,19 @@ export async function observedFrame(page, deadline) {
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Native render frame not observed within the action deadline")), Math.max(0, deadline - performance.now())); }),
     ]);
   } finally { clearTimeout(timer); }
+}
+
+export async function afterHotwireRenderFrame(page, resources, sample, deadline) {
+  // Keep the original checkpoint. Wait one frame for the known render callback,
+  // or observe the progress element's short-lived timers until none remain.
+  const frame = hotwireRenderFramePending(sample);
+  let settled = sample;
+  while ((frame && settled === sample) || hotwireProgressPending(settled)) {
+    if (performance.now() >= deadline) throw new Error("Hotwire render checkpoint exceeded the action deadline");
+    await observedFrame(page, deadline);
+    settled = await resources.checkpoint();
+    if (settled.at > deadline || settled.realm !== sample.realm || settled.scope !== sample.scope
+      || settled.document.path !== sample.document.path) throw new Error("Hotwire render scope changed or exceeded the action deadline");
+  }
+  return settled;
 }

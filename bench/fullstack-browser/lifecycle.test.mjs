@@ -5,9 +5,9 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once, EventEmitter } from "node:events";
 import { chromium } from "@playwright/test";
-import { nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
+import { hotwireHiddenClockRegistration, hotwireHomeTimers, hotwireObserverSha256, hotwireRegistrationSet, hotwireTurboStartupFrames, nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
 import { performance } from "node:perf_hooks";
-import { installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { nativeDOM, observeNetwork } from "./observe.mjs";
 import { reconcileNativeNetwork } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
@@ -30,6 +30,130 @@ test("target discovery records only its acknowledged native command boundary", a
   assert.equal(failed.snapshot().coverage.browserTargetDiscovery, false);
   assert.equal(failed.snapshot().events.some((e) => e.event === "Target.setDiscoverTargets"), false);
   assert.equal(failed.snapshot().observationFailures.at(-1)?.phase, "target-discovery");
+});
+
+test("Hotwire Home records exact prefetch evidence and a bounded history address", async () => {
+  for (const enabled of [false, true]) {
+    const page = new EventEmitter();
+    page.send = async () => ({ targetInfo: { targetId: "page", type: "page" } });
+    const journal = new PlatformLifecycle(page, null, { javaScriptEnabled: true, ...(enabled ? { hotwireHome: true } : {}) });
+    await journal.enable();
+    page.emit("Page.frameNavigated", { frame: { id: "page", loaderId: "loader", url: "http://127.0.0.1:8080/marketplace/en-US/item_1" } });
+    page.emit("Page.navigatedWithinDocument", { frameId: "page", navigationType: "historyApi", url: "http://127.0.0.1:8080/?secret=never-store-this" });
+    page.emit("Page.navigatedWithinDocument", { frameId: "page", navigationType: "historyApi", url: "http://127.0.0.1:8080/" });
+    page.emit("Page.navigatedWithinDocument", { frameId: "foreign", navigationType: "historyApi", url: "http://127.0.0.1:8080/" });
+    for (const [requestId, headers] of [
+      ["first", { Accept: "text/html" }],
+      ["second", { "X-Sec-Purpose": "prefetch", Cookie: "never-store-this" }],
+      ["third", { "X-Sec-Purpose": "prefetch", "x-sec-purpose": "never-store-this" }],
+      ["fourth", { "x-sec-purpose": "never-store-this" }],
+      ["fifth", null],
+    ]) page.emit("Network.requestWillBeSentExtraInfo", { requestId, headers, connectTiming: { requestTime: 1 } });
+    const { events } = journal.snapshot();
+    const history = events.filter((e) => e.event === "Page.navigatedWithinDocument");
+    assert.deepEqual(history.map(({ frame, loader, path, urlSha256 }) => [frame, loader, path, urlSha256]), enabled ? [
+      ["page", "loader", null, null], ["page", "loader", "/", createHash("sha256").update("http://127.0.0.1:8080/").digest("hex")],
+    ] : []);
+    assert.deepEqual(events.filter((e) => e.event === "Network.requestWillBeSentExtraInfo").map((e) => e.turboPurpose), enabled
+      ? ["absent", "prefetch", "unavailable", "unavailable", "unavailable"] : Array(5).fill(undefined));
+    assert.ok(!JSON.stringify(events).includes("never-store-this"));
+  }
+});
+
+test("Hotwire retains private registrations from the pinned module startup, not a later restart", () => {
+  const script = { scriptId: "turbo", isModule: true, hasSourceURL: false, url: "http://127.0.0.1:8080/assets/turbo.min-9fd88cd5.js",
+    hash: "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f" };
+  const frame = ([lineNumber, columnNumber], scriptId = "turbo") => ({ scriptId, lineNumber, columnNumber });
+  for (const column of [17429, 17509, 17589]) {
+    const sites = [[18, column], [18, 17117], [18, 33224], [18, 40053], [27, 82]], callers = sites.map((s) => frame(s));
+    assert.deepEqual(hotwireTurboStartupFrames(script, callers, "document"), sites);
+    assert.equal(hotwireTurboStartupFrames(script, callers.slice(0, 4), "document"), null);
+    assert.equal(hotwireTurboStartupFrames(script, [...callers.slice(0, 4), frame([0, 122], "other")], "document"), null);
+    assert.equal(hotwireTurboStartupFrames(script, [...callers, frame([0, 122], "other")], "document"), null);
+    assert.equal(hotwireTurboStartupFrames(script, callers, "window"), null);
+    assert.equal(hotwireTurboStartupFrames({ ...script, url: script.url + "?duplicate" }, callers, "document"), null);
+    assert.equal(hotwireTurboStartupFrames({ ...script, hash: "0".repeat(64) }, callers, "document"), null);
+    assert.equal(hotwireTurboStartupFrames({ ...script, hasSourceURL: true }, callers, "document"), null);
+  }
+  assert.deepEqual(hotwireTurboStartupFrames(script, [frame([27, 2347])], "window"), [[27, 2347]]);
+  assert.equal(hotwireTurboStartupFrames(script, [frame([27, 2347])], "document"), null);
+});
+
+test("Hotwire Home waits out only the pinned prefetch, hidden render and refresh clocks", () => {
+  const clock = { kind: "timers", documentTarget: [1, 1, "one-shot-clock"],
+    source: ["at Window.<anonymous>", "at putLater (/assets/turbo.min-9fd88cd5.js:5:12070)"] };
+  const sample = { at: 140, unattributed: { timers: 1 }, unattributedDetails: [clock] };
+  assert.deepEqual(hotwireHomeTimers(sample), { count: 1, hidden: null, prefetchReleaseAt: 240 });
+  const hidden = { ...clock, source: [clock.source[0], "    at /assets/turbo.min-9fd88cd5.js:5:2741"] };
+  const refresh = { kind: "timers", source: [clock.source[0], "at Re.refresh (/assets/turbo.min-9fd88cd5.js:19:1288)"] };
+  assert.deepEqual(hotwireHomeTimers({ ...sample, unattributed: { timers: 2 }, unattributedDetails: [hidden, refresh] }),
+    { count: 2, hidden, prefetchReleaseAt: null });
+  assert.equal(hotwireHomeTimers({ ...sample, unattributedDetails: [{ ...hidden, documentTarget: [null, null, "one-shot-clock"] }] }), null);
+  assert.equal(hotwireHomeTimers({ ...sample, unattributedDetails: [{ ...hidden,
+    source: [hidden.source[0], hidden.source[1].replace("/assets", "https://other.test/assets")] }] }), null);
+  assert.equal(hotwireHomeTimers({ ...sample, unattributedDetails: [{ ...clock, documentTarget: null }] }), null);
+  assert.equal(hotwireHomeTimers({ ...sample, unattributed: { timers: 2 }, unattributedDetails: [clock, clock] }), null);
+  assert.equal(hotwireHomeTimers({ ...sample, unattributedDetails: [{ ...clock,
+    source: [clock.source[0], clock.source[1].replace(":12070", ":12071")] }] }), null);
+});
+
+test("Hotwire hidden clock must use the verified Turbo module's zero-delay call site", () => {
+  const body = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
+  const url = createHash("sha256").update("http://127.0.0.1:46001/assets/turbo.min-9fd88cd5.js").digest("hex");
+  const verified = { modules: new Map([[body, url]]), ids: new Map([[30, ["listeners", 6]]]) };
+  const hidden = { documentTarget: [31, 7, "one-shot-clock"] };
+  const receipt = { observerSha256: hotwireObserverSha256, registrations: [["timers", ...hidden.documentTarget, 4, 2740, url, body]] };
+  const check = (detail, native, other = []) => hotwireHiddenClockRegistration(detail, native, verified, [detail, ...other]);
+  assert.equal(check(hidden, receipt), true);
+  for (const [i, wrong] of [[1, 32], [2, 8], [4, 5], [5, 12069], [6, "0".repeat(64)], [7, "1".repeat(64)]]) {
+    const changed = structuredClone(receipt); changed.registrations[0][i] = wrong;
+    assert.equal(check(hidden, changed), false);
+  }
+  for (const [i, duplicate] of [[0, 30], [1, 6]]) {
+    const rebound = structuredClone(hidden), native = structuredClone(receipt);
+    rebound.documentTarget[i] = native.registrations[0][i + 1] = duplicate;
+    assert.equal(check(rebound, native), false);
+  }
+  assert.equal(check(hidden, receipt, [{ documentTarget: [32, 7, "one-shot-clock"] }]), false);
+  assert.equal(check(hidden, null), false);
+});
+
+test("Hotwire replay binds every registration to its exact owner or module startup", () => {
+  assert.equal(createHash("sha256").update(hotwireResourceObserverSource).digest("hex"), hotwireObserverSha256);
+  const turbo = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
+  const stimulus = "65673dff8b9041eb1d415c9648f261b64e59031f8dab3fb9ed60b820a10058eb";
+  const site = [[0, 1, 18, 21959], [1, 2, 18, 22024], [2, 2, 18, 13812], [3, 3, 4, 21485], [5, 2, 4, 21485],
+    [7, 1, 4, 17614], [9, 2, 18, 22756], [10, 2, 18, 24176], [11, 3, 4, 20410], [12, 1, 4, 20463],
+    [13, 1, 4, 20521], [14, 3, 4, 17614], [16, 2, 18, 15384], [17, 3, 3, 5707]];
+  const targets = [null, "document", "window", "document-element"];
+  const startup = [17429, 17509, 17589].map((column, i) =>
+    [100 + i, [[18, column], [18, 17117], [18, 33224], [18, 40053], [27, 82]]]);
+  startup.push([103, [[27, 2347]]]);
+  const row = (id, target, line, column) => [id === 18 ? "subscriptions" : "listeners", id, target, targets[target], line, column,
+    (id === 18 ? "2" : "1").repeat(64), id === 18 ? stimulus : turbo];
+  const registrations = [...site.map(([role, ...fields]) => row(role + 1, ...fields)),
+    ...startup.map(([id, [[line, column]]]) => row(id, id === 103 ? 2 : 1, line, column))];
+  const sample = { unattributed: { subscriptions: 1, listeners: 17, connections: 0, timers: 0, pendingTasks: 0 }, unsupported: [],
+    unattributedDetails: registrations.map(([kind, ...fields]) => ({ kind, documentTarget: fields.slice(0, 3) })),
+    hotwireOwnerClaims: site.map(([role]) => [role + 1, role]) };
+  const receipt = { registrations, startup };
+  const proved = hotwireRegistrationSet(sample, receipt, false);
+  assert.equal(proved?.ids.size, 18);
+  assert.equal(proved.modules.size, 2);
+  for (const change of [
+    (s) => { s.hotwireOwnerClaims[0][0] = 999; },
+    (s) => { s.hotwireOwnerClaims[0][1] = s.hotwireOwnerClaims[1][1]; },
+    (s) => { s.unattributed.pendingTasks = 1; },
+    (_, r) => { r.startup[0][1].pop(); },
+    (_, r) => { r.registrations[0][5]++; },
+    (_, r) => { r.registrations[0][7] = stimulus; },
+    (s, r) => { r.registrations[0][2] = 2; s.unattributedDetails[0].documentTarget[1] = 2; },
+  ]) {
+    const s = structuredClone(sample), r = structuredClone(receipt);
+    change(s, r);
+    assert.equal(hotwireRegistrationSet(s, r, false), null);
+  }
+  assert.equal(hotwireRegistrationSet(sample, receipt, true), null);
 });
 
 for (const [description, intermediate] of [

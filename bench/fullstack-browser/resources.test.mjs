@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chromium } from "@playwright/test";
-import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { PlatformLifecycle } from "./lifecycle.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { readRetiredDOM } from "./retired.mjs";
 
@@ -327,6 +327,79 @@ test("SvelteKit registration receipts bind each live listener and one-shot timer
   } finally { await browser.close(); }
 });
 
+test("Hotwire claims the exact current owner, not another callback from the same code", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const turbo = `function create() {
+    const clickCaptured = () => {};
+    window.addEventListener("click", clickCaptured);
+    return { clickCaptured };
+  }
+  window.Turbo = { session: { linkClickObserver: create() } };
+  window.otherObserver = create();
+  class AlertFrame extends HTMLElement {
+    constructor() {
+      super();
+      const linkClicked = () => {};
+      this.delegate = { linkInterceptor: { linkClicked } };
+      document.addEventListener("turbo:click", linkClicked);
+    }
+  }
+  customElements.define("turbo-frame", AlertFrame);`;
+  const stimulus = `const mutationObserver = new MutationObserver(() => {});
+    mutationObserver.observe(document.documentElement, { childList: true, subtree: true });
+    window.Stimulus = { router: { scopeObserver: { valueListObserver: { tokenListObserver: { attributeObserver: { elementObserver: { mutationObserver } } } } } } };`;
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/turbo.mjs" || path === "/stimulus.mjs")
+        return route.fulfill({ contentType: "text/javascript", body: path === "/turbo.mjs" ? turbo : stimulus });
+      return route.fulfill({ contentType: "text/html",
+        body: '<article class=marketplace><turbo-frame id=marketplace-alert></turbo-frame></article><script type=module src="/turbo.mjs"></script><script type=module src="/stimulus.mjs"></script>' });
+    });
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(hotwireResourceObserverSource, "hotwire");
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const sample = await resources.checkpoint(), receipt = await lifecycle.hotwireResourceReceipt(sample);
+    const digest = source => createHash("sha256").update(source).digest("hex");
+    assert.equal(receipt?.observer, sample.observer);
+    assert.deepEqual(receipt.registrations.map(([kind, , , target, , , , hash]) => [kind, target, hash]), [
+      ["listeners", "window", digest(turbo)],
+      ["listeners", "window", digest(turbo)],
+      ["listeners", "document", digest(turbo)],
+      ["subscriptions", "document-element", digest(stimulus)],
+    ]);
+    const [stock, other, frame, observer] = receipt.registrations;
+    assert.deepEqual(stock.slice(3), other.slice(3), "Negative must register the same event from the same call site");
+    const names = snapshot => snapshot.hotwireOwnerClaims.map(([id, slot]) => [id, hotwireResourceOwners[slot][2]]);
+    assert.deepEqual(names(sample), [[stock[1], "turbo.linkClickObserver.clickCaptured"], [frame[1], "frame.linkInterceptor.linkClicked"],
+      [observer[1], "stimulus.router.scopeObserver.valueListObserver.tokenListObserver.attributeObserver.elementObserver.mutationObserver"]]);
+    assert.equal(await lifecycle.svelteKitResourceReceipt(sample), null);
+    await page.evaluate(() => {
+      window.Turbo.session = { linkClickObserver: window.otherObserver };
+      document.querySelector("turbo-frame").remove();
+    });
+    const replaced = await resources.checkpoint();
+    assert.deepEqual(names(replaced), [[observer[1], "stimulus.router.scopeObserver.valueListObserver.tokenListObserver.attributeObserver.elementObserver.mutationObserver"]]);
+    assert.ok(replaced.unattributedDetails.some(({ documentTarget }) => documentTarget?.[0] === frame[1]),
+      "The removed frame listener must remain visible as unclassified work");
+    await page.route("**/clock.mjs", (route) => route.fulfill({
+      contentType: "text/javascript", body: "setTimeout(() => {}, 3600000);",
+    }));
+    await page.evaluate(async () => { await import("/clock.mjs"); });
+    const timed = await resources.checkpoint();
+    const active = timed.unattributedDetails.filter(({ kind }) => kind === "timers");
+    assert.equal(active.length, 1);
+    const clock = await lifecycle.hotwireResourceReceipt({ ...timed, unattributedDetails: active });
+    assert.deepEqual(clock?.registrations, [["timers", ...active[0].documentTarget, 0, 0,
+      digest("http://127.0.0.1/clock.mjs"), digest("setTimeout(() => {}, 3600000);")]]);
+    await page.evaluate(() => window.addEventListener("click", () => {}));
+    assert.equal(await lifecycle.hotwireResourceReceipt(await resources.checkpoint()), null);
+  } finally { await browser.close(); }
+});
+
 test("only connected exact document targets carry identity at the next resource checkpoint", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -630,7 +703,9 @@ test("native cleanup samples a newly committed document only when its root is re
   } finally { await browser.close(); }
 });
 
-test("early root retirement cannot hide an unowned in-flight cleanup fetch", { timeout: 30000 }, async () => {
+for (const scenario of ["ordinary", "Hotwire settled", "Hotwire still in-flight", "Hotwire transient contradiction"])
+test(`${scenario} cleanup stores the early in-flight fetch without accepting unfinished work`, { timeout: 30000 }, async () => {
+  const hotwire = scenario !== "ordinary";
   let release;
   const pending = new Promise((resolve) => { release = resolve; });
   const server = createServer(async (req, res) => {
@@ -638,7 +713,7 @@ test("early root retirement cannot hide an unowned in-flight cleanup fetch", { t
     res.setHeader("content-type", "text/html");
     res.end(`<!doctype html><header><a href="/">Away</a></header><article class="marketplace"></article><script>
       document.querySelector('header a').addEventListener('click', event => {
-        event.preventDefault(); document.querySelector('article').remove(); fetch('/cleanup');
+        event.preventDefault(); history.pushState({}, '', '/'); document.querySelector('article').remove(); fetch('/cleanup');
       }, { once: true });
     </script>`);
   });
@@ -648,21 +723,50 @@ test("early root retirement cannot hide an unowned in-flight cleanup fetch", { t
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
     const page = await context.newPage(), network = observeNetwork(page);
-    await page.goto(`http://127.0.0.1:${server.address().port}`);
-    const resources = new ResourceAudit(page, await context.newCDPSession(page), true);
+    await page.goto(`http://127.0.0.1:${server.address().port}/marketplace/en-US/item_1`);
+    const lifecycle = hotwire ? { async bindRealm() {}, async hotwireResourceReceipt() { return null; } } : null;
+    const resources = new ResourceAudit(page, await context.newCDPSession(page), true, lifecycle);
     // Release only after a snapshot actually observes detachment and pending work.
     // A later completion must not erase that first complete retirement receipt.
     const checkpoint = resources.checkpoint.bind(resources);
+    let detached = 0, contradicted;
     resources.checkpoint = async () => {
       const snapshot = await checkpoint();
-      if (snapshot.scopes.some((s) => !s.connected)) release();
+      const retired = snapshot.scopes.find((s) => !s.connected);
+      if (retired) {
+        if (scenario !== "Hotwire still in-flight") release();
+        if (++detached === 2 && scenario === "Hotwire transient contradiction") {
+          retired.owned.listeners = 1;
+          snapshot.unattributed.timers = 1;
+          snapshot.unattributedDetails.push({ kind: "timers", source: ["at Window.<anonymous>",
+            "at Re.refresh (/assets/turbo.min-9fd88cd5.js:19:1288)"] });
+          contradicted = snapshot;
+        }
+      }
       return snapshot;
     };
-    const cleanup = await resources.cleanup({ timeoutMs: 5000, observationMs: 25, network, runtimeErrors: [] });
-    assert.equal(cleanup.outcome, "failed", JSON.stringify(cleanup));
-    assert.equal(cleanup.after.unattributed.pendingTasks, 1, JSON.stringify(cleanup));
-    assert.match(cleanup.failures.join("; "), /Unattributed native resources/);
-    assert.ok(cleanup.after.unattributedDetails.some((e) => e.kind === "pendingTasks" && e.source.some((s) => s.includes("fetch"))));
+    const cleanup = await resources.cleanup({ timeoutMs: scenario === "Hotwire still in-flight" ? 2000 : 5000,
+      observationMs: 25, network, runtimeErrors: [], hotwire });
+    const early = hotwire ? cleanup.hotwireDetachedResources : cleanup.after;
+    assert.equal(early.unattributed.pendingTasks, 1);
+    assert.ok(early.unattributedDetails.some((e) => e.kind === "pendingTasks" && e.source.some((s) => s.includes("fetch"))));
+    if (scenario === "Hotwire settled") {
+      assert.equal(cleanup.outcome, "observed", cleanup.failures.join("; "));
+      assert.equal(cleanup.after.unattributed.pendingTasks, 0);
+      assert.equal(cleanup.after.scope, early.scope);
+      assert.ok(cleanup.after.at > early.at);
+      assert.ok(cleanup.requests.some((r) => r.path === "/cleanup" && r.completed));
+    } else if (scenario === "Hotwire transient contradiction") {
+      assert.ok(contradicted, "Expected to observe the retired listener at the single settle");
+      assert.equal(cleanup.after, contradicted);
+      assert.equal(cleanup.outcome, "failed");
+      assert.match(cleanup.failures.join("; "), /Unattributed native resources/);
+    } else {
+      assert.equal(cleanup.outcome, "failed");
+      assert.equal(cleanup.after, early);
+      assert.match(cleanup.failures.join("; "), hotwire ? /Native request completion not observed/ : /Unattributed native resources/);
+    }
+    release();
     await context.close();
   } finally {
     release(); if (browser) await browser.close();
