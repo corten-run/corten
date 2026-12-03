@@ -5,7 +5,6 @@
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
 //     GET /pipeline          a route that says `unstaged`, a short str out
-//   short-head: the same API with the request head capped at 300 bytes.
 //   pages, an app without an API:
 //     GET /page              a page of about 12 KB
 //     GET /text              a short str out
