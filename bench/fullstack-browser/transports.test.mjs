@@ -51,9 +51,13 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
   const cdp = { request: { method: "POST", url: origin + path }, type: "Fetch", documentURL: page.url(), initiator: { type: "script", stack: { callFrames: frames } } };
   const receipt = leptosWasmInitiator(cdp);
   assert.deepEqual(receipt, { glueSha256: digest(glue), wasmSha256: digest(wasm) });
-  for (const callFrames of [[], frames.slice(0, 2), [{ ...frames[0], url: "http://other.invalid/pkg/item_page.js?canary=SECRET" }, ...frames.slice(1)],
+  const wrapper = { scriptId: "3", url: "", functionName: "globalThis.fetch" };
+  const stack = (callFrames) => ({ ...cdp, initiator: { ...cdp.initiator, stack: { callFrames } } });
+  assert.deepEqual(leptosWasmInitiator(stack([wrapper, ...frames])), receipt);
+  for (const callFrames of [[], frames.slice(0, 2), [wrapper, wrapper, ...frames], [{ ...wrapper, url: glue }, ...frames],
+    [{ ...frames[0], url: "http://other.invalid/pkg/item_page.js?canary=SECRET" }, ...frames.slice(1)],
     [frames[0], { ...frames[1], scriptId: "1" }, ...frames.slice(2)], [frames[0], frames[1], { ...frames[2], functionName: "ordinary_fetch" }, frames[3]]])
-    assert.equal(leptosWasmInitiator({ ...cdp, initiator: { ...cdp.initiator, stack: { callFrames } } }), null);
+    assert.equal(leptosWasmInitiator(stack(callFrames)), null);
   const exchange = (request, method, urlSha256, at, fields = {}) => [
     { event: "Network.requestWillBeSent", request, method, urlSha256, frame: "f", loader: "l", receivedAt: at, redirectStatus: null, ...fields },
     { event: "Network.responseReceived", request, frame: "f", loader: "l", status: 200, receivedAt: at + 1 },

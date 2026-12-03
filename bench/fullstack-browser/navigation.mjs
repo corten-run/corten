@@ -90,8 +90,12 @@ export function leptosWasmInitiator(event) {
     if (event.request.method !== "POST" || event.type !== "Fetch" || event.initiator?.type !== "script") return null;
     const endpoint = new URL(event.request.url), document = new URL(event.documentURL);
     if (endpoint.pathname !== "/api/marketplace-alert" || endpoint.origin !== document.origin) return null;
-    const frames = event.initiator.stack?.callFrames;
-    if (!Array.isArray(frames) || frames.length < 4 || frames.length > 64) return null;
+    const raw = event.initiator.stack?.callFrames;
+    if (!Array.isArray(raw) || raw.length < 4 || raw.length > 64) return null;
+    // installResourceObserver wraps fetch. Chromium reports that anonymous
+    // harness frame just above the native caller; never search deeper.
+    const frames = raw[0]?.url === "" && raw[0]?.functionName === "globalThis.fetch" ? raw.slice(1) : raw;
+    if (frames.length < 4) return null;
     const [glue, wasm] = frames;
     const expected = (path) => new URL(path, document).href;
     if (glue.url !== expected(leptosClient) || !/^__wbg_fetch_[a-f0-9]{16}$/.test(glue.functionName)
