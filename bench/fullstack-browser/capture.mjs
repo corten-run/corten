@@ -122,6 +122,11 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     detached: null, afterProbe: null, probe: null, dom: null, network: cleanup.requests.map((r) => request(r, { app, js: profile.js })), errors: [] } };
   if (leptos) assert.ok(leptos.cleanup, "Leptos Window cleanup proof unavailable");
   assert.ok(d && !d.enhancementUnavailable, cleanup.domError ?? "Fresh retired DOM/native binding unavailable");
+  if (leptos) {
+    const last = e.steps.at(-1).dom.native.form;
+    assert.equal(last?.leptosAction, "/api/marketplace-alert", "Live Leptos form declaration unavailable");
+    assert.deepEqual(d.form?.enhancement, { path: last.leptosAction, transport: "fetch" }, "Retired Leptos form declaration unavailable");
+  }
   const detached = empty(cleanup.retired.owned), afterProbe = empty(cleanup.probe.afterResources);
   assert.equal(cleanup.probe.beforeSha256, cleanup.probe.immediateSha256); assert.equal(cleanup.probe.beforeSha256, cleanup.probe.afterSha256);
   assert.deepEqual(cleanup.probe.requests, []); assert.deepEqual(cleanup.probe.errors, []);

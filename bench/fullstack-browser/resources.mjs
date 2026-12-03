@@ -432,7 +432,9 @@ export class ResourceAudit {
       await new Promise((r) => setTimeout(r, observationMs)); await network.drain();
       const html = await handle.evaluate((root) => root.outerHTML);
       try {
-        evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...await handle.evaluate(readRetiredDOM, evidence.before.document) };
+        const metadata = leptosHome && evidence.released.realm === evidence.before.realm
+          ? { ...evidence.before.document, leptosDocument: from } : evidence.before.document;
+        evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...await handle.evaluate(readRetiredDOM, metadata) };
       } catch (error) { evidence.domError = error.message; }
       evidence.probe.afterSha256 = hash(html); evidence.probe.afterAt = performance.now();
       const final = await this.checkpoint();

@@ -16,7 +16,18 @@ export function readRetiredDOM(root, metadata) {
     const copy = owner.cloneNode(true); copy.querySelectorAll("input,select").forEach((node) => node.remove()); return norm(copy.textContent);
   };
   const filter = q(".marketplace__listings form"), form = q(".marketplace__alert form");
-  if (new URL(form.action).pathname !== metadata.path) throw new Error("Retired native form action changed");
+  const action = new URL(form.action), method = form.method.toUpperCase();
+  if (action.pathname !== metadata.path) throw new Error("Retired native form action changed");
+  let enhancement = null;
+  if (metadata.leptosDocument !== undefined) {
+    const original = new URL(metadata.leptosDocument);
+    const marker = form.getAttribute("data-leptos-alert-action");
+    // This records the form's declaration, not a listener or a dispatched write.
+    if (original.origin !== root.ownerDocument.location.origin || original.username || original.password
+      || !form.hasAttribute("action") || action.href !== original.href || method !== "POST" || marker !== "/api/marketplace-alert")
+      throw new Error("Retired Leptos form declaration changed");
+    enhancement = { path: marker, transport: "fetch" };
+  }
   const react = Object.keys(form).find((key) => key.startsWith("__reactProps$"));
   const vue = Object.getOwnPropertySymbols(form).find((key) => key.description === "_vei");
   const enhanced = typeof form[react]?.onSubmit === "function" || typeof form[vue]?.onSubmit?.value === "function"
@@ -27,7 +38,7 @@ export function readRetiredDOM(root, metadata) {
   if (names.length !== values.length) throw new Error("Retired details are unpaired");
   return { path: metadata.path, error: null, components: [...new Set(wire.map((node) => node.getAttribute("wire:id")))],
     enhancementUnavailable: enhanced,
-    form: { method: form.method.toUpperCase(), action: new URL(form.action).pathname, fields: [...form.elements].map((node) => node.name).filter(Boolean), enhancement: null },
+    form: { method, action: action.pathname, fields: [...form.elements].map((node) => node.name).filter(Boolean), enhancement },
     page: { locale: metadata.locale, title: norm(q("h1").textContent), subtitle: root.querySelector(".marketplace__subtitle") ? norm(q(".marketplace__subtitle").textContent) : null,
       categories: texts(".marketplace__categories a"), badges: texts(".marketplace__badges li"),
       images: [...root.querySelectorAll(".marketplace__image")].map((node) => ({ src: node.getAttribute("data-src"), label: norm(node.getAttribute("aria-label")) })),
