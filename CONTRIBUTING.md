@@ -331,6 +331,8 @@ The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/de
 after the release suite, with no path filter. It requires one passing test and its report of
 fixed and 250,000 seeded streams. A pull request that changes either connection reports the seed,
 stream counts and listed-difference totals from its candidate's CI log.
+The same step logs a numeric trace for each listed difference. Compare the tested base and
+candidate logs by `stream=` rather than line order, which can vary with worker scheduling.
 The test pins those totals class by class, exactly, with the refusals a replay held, for each
 feature set: one for a build with `compress` (`--all-features`, as CI builds it) and one for a
 build without it, such as the default features. Behind an unused `Upgrade` hyper drops the part of
