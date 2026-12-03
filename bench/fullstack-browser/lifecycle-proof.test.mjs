@@ -16,10 +16,13 @@ test("real no-JS document replacement proves only platform retirement and journa
     else if (req.url === "/r2") { res.writeHead(307, { location: "/before?secret=SECRET" }); res.end(); }
     else if (req.url === "/site.css") { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); }
     else if (req.url === "/module.js") { res.setHeader("content-type", "text/javascript"); res.end('throw new Error("must not execute")'); }
+    else if (req.url === "/page.wasm?secret=WASM-CANARY") {
+      res.setHeader("content-type", "application/wasm"); res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    }
     else {
       res.setHeader("content-type", "text/html");
       if (req.url.startsWith("/before?")) res.setHeader("Link", "</site.css>; rel=preload; as=style; nopush, </alternate?token=HEADER-CANARY>; rel=alternate");
-      res.end('<!doctype html><html lang="en-US"><head><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"></head><body>Actual native document</body></html>');
+      res.end('<!doctype html><html lang="en-US"><head><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"><link rel="preload" as="fetch" type="application/wasm" href="/page.wasm?secret=WASM-CANARY" crossorigin></head><body>Actual native document</body></html>');
     }
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -49,7 +52,32 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.ok(proof.requests.some((r) => r.terminal.event === "Network.loadingFailed"));
       assert.equal(Object.hasOwn(proof, "owned"), false); assert.equal(Object.hasOwn(proof, "dom"), false);
       const classified = classifyNoJSRequests(snapshot);
-      assert.equal(classified.outcome, "classified", JSON.stringify(classified));
+      assert.equal(classified.outcome, "classified", classified.reasons.join("; "));
+      const wasm = classified.requests.filter((r) => r.dispatch.path === "/page.wasm");
+      assert.equal(wasm.length, 2);
+      assert.ok(wasm.every((r) => r.dispatch.type === "Other" && r.dispatch.initiator.type === "parser"
+        && r.classification === "parser-asset" && r.response.mime === "application/wasm" && r.proof.wasmPreload.rel === "preload"));
+      for (const [name, alter] of [
+        ["missing declaration", (decl, doc) => { doc.preloads = doc.preloads.filter((p) => p !== decl); }],
+        ["ambiguous declaration", (decl, doc) => { doc.preloads.push(decl); }],
+        ["cross-origin declaration", (decl) => { decl.sameOrigin = false; }],
+        ["changed declaration URL", (decl) => { decl.urlSha256 = "0".repeat(64); }],
+        ["different destination", (decl) => { decl.as = "image"; }],
+        ["different initiator", (decl, doc, request) => { request.initiator.type = "script"; }],
+        ["redirect arrival", (decl, doc, request) => { request.redirectStatus = 302; }],
+        ["application fetch", (decl, doc, request, response) => { request.type = response.type = "Fetch"; }],
+        ["unavailable response", (decl, doc, request, response) => { response.status = 404; }],
+        ["different media type", (decl, doc, request, response) => { response.mime = "application/octet-stream"; }],
+      ]) {
+        const copy = structuredClone(snapshot);
+        const request = copy.events.find((row) => row.event === "Network.requestWillBeSent" && row.request === wasm[0].dispatch.request);
+        const response = copy.events.find((row) => row.event === "Network.responseReceived" && row.request === request.request);
+        const doc = copy.documents.find((row) => row.loader === request.loader), decl = doc.preloads.find((p) => p.urlSha256 === request.urlSha256);
+        alter(decl, doc, request, response);
+        const replay = classifyNoJSRequests(copy);
+        assert.equal(replay.outcome, "unknown", name);
+        assert.notEqual(replay.requests.find((r) => r.dispatch.request === request.request)?.classification, "parser-asset", name);
+      }
       assert.deepEqual(classified.requests.filter((r) => r.terminal?.event === "native-redirect").map((r) => [r.dispatch.path, r.terminal.status]), [["/r1", 302], ["/r2", 307]]);
       const headerStyle = classified.requests.find((r) => r.dispatch.path === "/site.css" && r.dispatch.document.path === "/before");
       assert.equal(headerStyle?.dispatch.initiator.type, "other");
@@ -58,6 +86,7 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.ok(classified.requests.some((r) => r.classification === "parser-asset" && r.dispatch.path === "/site.css" && r.dispatch.document.path === "/after"));
       assert.ok(classified.requests.some((r) => r.classification === "intentionally-disabled-preload" && r.dispatch.path === "/module.js" && r.terminal.event === "Network.loadingFailed"));
       assert.equal(JSON.stringify(snapshot), original); assert.ok(!original.includes("SECRET")); assert.ok(!original.includes("HEADER-CANARY"));
+      assert.ok(!original.includes("WASM-CANARY"));
 
       for (const [label, alter] of [
         ["missing header", (doc) => { delete doc.stylePreloadSha256; }],

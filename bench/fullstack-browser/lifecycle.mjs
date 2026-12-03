@@ -788,9 +788,16 @@ export function classifyNoJSRequests(journal) {
       && Array.isArray(headerStyles) && headerStyles.length <= 64
       && headerStyles.every((value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))
       && headerStyles.filter((value) => value === r.urlSha256).length === 1;
-    if (r.method === "GET" && (directParser && declaration || headerStyle || r.initiator?.type === "parser" && r.initiator.sameDocumentOrigin === true && stylesheet && ["Image", "Font", "Stylesheet"].includes(r.type))) {
+    // With JS disabled Chromium reports a parser-issued Wasm preload as Other, not Fetch.
+    const wasm = r.type === "Other" && directParser && r.redirectStatus === null && row.terminal.event === "Network.loadingFinished"
+      && row.response?.mime === "application/wasm" && row.response.status === 200
+      && typeof r.urlSha256 === "string" && /^[a-f0-9]{64}$/.test(r.urlSha256)
+      ? observed.preloads.filter((p) => p.rel === "preload" && p.as === "fetch" && p.sameOrigin === true
+        && p.path === r.path && p.urlSha256 === r.urlSha256) : [];
+    if (r.method === "GET" && (directParser && declaration || headerStyle || wasm.length === 1 || r.initiator?.type === "parser" && r.initiator.sameDocumentOrigin === true && stylesheet && ["Image", "Font", "Stylesheet"].includes(r.type))) {
       row.classification = "parser-asset"; row.proof.stylesheetRequest = stylesheet?.dispatch.request ?? null;
       if (headerStyle) row.proof.stylesheetHeaderPreload = true;
+      if (wasm.length === 1) row.proof.wasmPreload = wasm[0];
     } else result.reasons.push(`Request ${r.request} has no independently observed parser asset provenance`);
   }
   result.reasons.push(...networkCoverage(journal, result.requests));
