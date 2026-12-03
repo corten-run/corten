@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 
 const workflow = ".github/workflows/benchmark-evidence.yml";
 const artifactCount = 20;
-const rerunCount = 4;
+const fallbackCount = 4;
 const sha256 = /^[0-9a-f]{64}$/;
 const fullSha = /^[0-9a-f]{40}$/;
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
@@ -47,14 +47,14 @@ export async function selectApparatusTools(get, repository, repositoryId, key) {
       return { artifact: artifact.id, run: run.id };
     }
   }
-  // A successful rerun has its own name. Look up only a few recent attempts,
-  // and never treat an older artifact as output from the newer attempt.
+  // A burst of PR artifacts can hide a main export, and successful reruns have
+  // separate names. Try a few recent main pushes, requiring each exact attempt.
   const { workflow_runs: runs } = await get(`${api}/workflows/benchmark-evidence.yml/runs`, {
-    branch: "main", event: "push", status: "success", per_page: String(rerunCount),
+    branch: "main", event: "push", status: "success", per_page: String(fallbackCount),
   });
   if (!Array.isArray(runs)) return null;
-  for (const run of runs.slice(0, rerunCount)) {
-    if (!trustedRun(run, repositoryId) || run.run_attempt === 1) continue;
+  for (const run of runs.slice(0, fallbackCount)) {
+    if (!trustedRun(run, repositoryId)) continue;
     const name = nameFor(run.run_attempt);
     const { total_count: count, artifacts } = await get(`${api}/runs/${run.id}/artifacts`, {
       name, per_page: "1",

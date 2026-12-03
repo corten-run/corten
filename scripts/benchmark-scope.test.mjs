@@ -1610,6 +1610,16 @@ test("the first-attempt artifact lookup is independent of newer runs that never 
   assert.equal(await earlierAttempt.select(), null, "a successful rerun does not certify the earlier attempt");
 });
 
+test("PR artifacts cannot hide the recent main export from the fallback lookup", async () => {
+  const main = { ...run, run_attempt: 1 };
+  const mainArtifact = { ...artifact, name: `evidence-git-v1-${key}-1` };
+  const prArtifact = { ...mainArtifact, workflow_run: { ...mainArtifact.workflow_run, head_branch: "pr" } };
+  const { calls, select } = stub([main], () => single(mainArtifact), Array(20).fill(prArtifact));
+  assert.deepEqual(await select(), { artifact: artifact.id, run: run.id });
+  assert.deepEqual(calls.map(({ endpoint }) => endpoint.replace(`repos/${repository}/actions/`, "")),
+    ["artifacts", "workflows/benchmark-evidence.yml/runs", "runs/29/artifacts"]);
+});
+
 test("Browser CI skips the artifact lookup when forced cold and never supplies an unsuccessful download to Docker", () => {
   const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   assert.equal(ci.on.workflow_dispatch.inputs.cold_apparatus_tools.type, "boolean");
