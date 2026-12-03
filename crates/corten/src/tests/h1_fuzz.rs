@@ -1057,6 +1057,11 @@ fn complete_final_reply(mut sent: &[u8], mut wire: &[u8], closed: bool) -> bool 
             // last response, framed the same way as the other refusal classes.
             return !sent.is_empty() && code >= 400 && empty_refusal(wire, code);
         }
+        if request.method == Some("CONNECT") && (200..300).contains(&code) {
+            // A tunnel begins behind the head (RFC 9112 6.3): what follows is no body, as
+            // behind a 101.
+            return false;
+        }
         let size = if request.method == Some("HEAD") || matches!(code, 204 | 304) {
             Some(0)
         } else {
@@ -2869,6 +2874,12 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert!(half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent, &tunnel_sent, &refused));
     assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent, &changed, &refused));
     assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &refused, &tunnel_sent, &refused));
+    // Nor is a successful CONNECT held as an answer the half-close class compares: what follows
+    // its head is the tunnel's, not a body its close ends (RFC 9112 6.3), even where own and the
+    // replay sent the same. The same bytes behind a GET are a body the close ends.
+    let opened = outcome(&format!("{prior}HTTP/1.1 200 OK\r\n\r\nopaque"));
+    assert!(!half_close_held(stream.as_bytes(), &outcome(""), &opened, &opened, 8));
+    assert!(half_close_held(format!("{get}{get}").as_bytes(), &outcome(""), &opened, &opened, 8));
     // Hyper's tunnel head must be a complete head with CRLF line ends.
     let bare = outcome(&format!("{prior}{}", tunnel.replace("\r\n", "\n")));
     assert_eq!(switch_difference(stream.as_bytes(), &bare, &refused), None, "a tunnel head with bare LF line ends");

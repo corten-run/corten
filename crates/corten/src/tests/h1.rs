@@ -3687,10 +3687,15 @@ async fn a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_w
     }
 }
 
+/// The quiet bound behind a half-close holds without a send timeout, at 60 s: an answer not
+/// begun is replaced by the connection's 503, which says `connection: close` to an HTTP/1.1
+/// request and nothing of the connection to an HTTP/1.0 one, whose close is its default; an
+/// answer begun is cut.
 #[tokio::test(start_paused = true)]
 async fn a_half_close_keeps_a_quiet_bound_without_a_send_timeout() {
-    for started in [false, true] {
-        let (io, mut client) = PipelineIo::new(1, usize::MAX).await;
+    for (started, version) in [(false, "1.1"), (true, "1.1"), (false, "1.0")] {
+        let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+        client.write_all(format!("GET / HTTP/{version}\r\n{HOST}\r\n").as_bytes()).await.unwrap();
         client.shutdown().await.unwrap();
         let service = tower::service_fn(|_: Request<Body>| {
             let inner = Box::pin(async move {
@@ -3715,11 +3720,169 @@ async fn a_half_close_keeps_a_quiet_bound_without_a_send_timeout() {
             assert_eq!(statuses(&got), [200], "{got}");
             assert!(!got.ends_with("0\r\n\r\n"), "the started stream was cut, not ended: {got}");
         } else {
-            assert_eq!(statuses(&got), [503], "{got}");
-            assert!(got.contains("connection: close\r\n"), "{got}");
+            assert!(got.starts_with(&format!("HTTP/{version} 503 Service Unavailable\r\n")), "{got}");
+            assert_eq!(got.contains("connection: close\r\n"), version == "1.1", "{got}");
             assert!(got.contains("cache-control: private, no-store\r\n"), "no cache keeps it: {got}");
         }
     }
+}
+
+/// A server for `app` on Corten's own connection, on a runtime with no clock (`enable_io()`
+/// alone) in a thread of its own: its address, what stops it, and the thread.
+fn served_without_a_clock(app: App) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>, std::thread::JoinHandle<()>) {
+    let (listening, address) = std::sync::mpsc::channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+        runtime.block_on(async move {
+            let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+            listening.send(listeners[0].local_addr().unwrap()).unwrap();
+            let _server =
+                tokio::spawn(crate::app::run(listeners, crate::app::plain, app.own_http1(true), std::future::pending()));
+            let _ = stopped.await;
+        });
+    });
+    (address.recv_timeout(SOON).unwrap(), stop, thread)
+}
+
+/// On a runtime with no clock, Corten's own connection makes neither the quiet bound's timer nor
+/// the closing drain's (`docs/design.md#own-http1-half-close`), and its task goes on. A handler
+/// without a deadline that waits behind its client's half-close is answered when it answers, and
+/// a request pipelined behind one that asks to close, more than the first read takes, is read
+/// past without waiting, so the answer before it ends in a clean close and no reset follows.
+/// Before, making either timer panicked the connection's task: the first client got an empty
+/// close, and the second its 200 and then a reset for the bytes left unread.
+#[test]
+fn a_runtime_with_no_clock_has_no_quiet_bound_and_no_timed_drain() {
+    use std::io::{Read, Write};
+    let (began, beginning) = std::sync::mpsc::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let gate = Arc::new(std::sync::Mutex::new(Some((began, released))));
+    let wait = move || {
+        let (began, released) = gate.lock().unwrap().take().unwrap();
+        async move {
+            began.send(()).unwrap();
+            released.await.unwrap();
+            "waited"
+        }
+    };
+    let table = Table::new().route("/", get(|| async { "hi" })).route("/wait", get(wait));
+    let (addr, stop, thread) = served_without_a_clock(App::new(Routes::from(table)).deadline(None));
+    let read_all = |client: &mut std::net::TcpStream| {
+        client.set_read_timeout(Some(SOON)).unwrap();
+        let mut got = Vec::new();
+        let read = client.read_to_end(&mut got);
+        (String::from_utf8_lossy(&got).into_owned(), read.map(|_| ()))
+    };
+    let mut client = std::net::TcpStream::connect(addr).unwrap();
+    client.write_all(format!("GET /wait HTTP/1.1\r\n{HOST}\r\n").as_bytes()).unwrap();
+    beginning.recv_timeout(SOON).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    // Time for the connection to read the client's end, where the quiet bound would begin.
+    std::thread::sleep(Duration::from_millis(200));
+    // The handler is gone with the connection's task where that panicked.
+    let _ = release.send(());
+    let (got, read) = read_all(&mut client);
+    assert!(read.is_ok() && statuses(&got) == [200] && got.ends_with("waited"), "{read:?}: {got}");
+
+    let mut client = std::net::TcpStream::connect(addr).unwrap();
+    let sent = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n{}", GET.repeat(200));
+    assert!(sent.len() > crate::h1::FIRST && sent.len() < 24 * 1024, "{}", sent.len());
+    client.write_all(sent.as_bytes()).unwrap();
+    // Time for a reset, which would follow the answer, to arrive.
+    std::thread::sleep(Duration::from_millis(200));
+    let (got, read) = read_all(&mut client);
+    assert!(read.is_ok() && statuses(&got) == [200] && got.ends_with("hi"), "{read:?}: {got}");
+    let reset = socket2::SockRef::from(&client).take_error().unwrap();
+    assert!(reset.is_none(), "the bytes behind the answer were read: {reset:?}");
+    stop.send(()).unwrap();
+    thread.join().unwrap();
+}
+
+/// A read error is found where the send before it waited and the writer has since become ready:
+/// the answer already made is offered to the transport once more, and goes, before the
+/// connection ends. The first answer's write waits; its body then ends, with the writer ready,
+/// in the same poll that reads the second head; and the read the look behind that head makes
+/// fails (`UnexpectedEof`, a TLS stream's end without `close_notify`) before its handler is
+/// polled. Before, the latched error was looked at before any write, and the client got nothing.
+#[tokio::test]
+async fn an_answer_made_before_a_read_error_goes_where_the_writer_has_become_ready() {
+    use std::task::Poll;
+    let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+    let writes = io.writes.clone();
+    writes.lock().unwrap().block_write = true;
+    client.write_all(format!("GET /first HTTP/1.1\r\n{HOST}\r\nGET /second HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+    let go = Arc::new(AtomicBool::new(false));
+    let calls = AtomicUsize::new(0);
+    let service = Does(|_| {
+        if calls.fetch_add(1, SeqCst) == 1 {
+            writes.lock().unwrap().read_error = Some(std::io::ErrorKind::UnexpectedEof);
+            return Response::new(Body::from("second"));
+        }
+        let (go, mut gave) = (go.clone(), false);
+        Response::new(Body::from_stream(futures_util::stream::poll_fn(move |_| match go.load(SeqCst) {
+            false => Poll::Pending,
+            true if std::mem::replace(&mut gave, true) => Poll::Ready(None),
+            true => Poll::Ready(Some(Ok::<_, std::io::Error>(Bytes::from_static(b"first")))),
+        })))
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert!(writes.lock().unwrap().write_waiting, "the first answer's write waits");
+    writes.lock().unwrap().block_write = false;
+    go.store(true, SeqCst);
+    assert!(matches!(poll_once(serving.as_mut()).await, Poll::Ready(None)));
+    assert_eq!(calls.load(SeqCst), 2, "the second head was read");
+    let mut got = String::new();
+    tokio::time::timeout(SOON, client.read_to_string(&mut got)).await.unwrap().unwrap();
+    assert_eq!(statuses(&got), [200], "{got}");
+    assert!(got.ends_with("\r\n\r\n5\r\nfirst\r\n0\r\n\r\n"), "exactly the first answer: {got}");
+}
+
+/// A task that outlived its handler reads the upload, and the answer streams from elsewhere.
+/// When the upload's read fails, the reader is given why (`Broken::Reading`, not the `Closed` a
+/// dropped connection gives), and the answer's stream, which is not that reader, is not polled
+/// again. Before, it was polled once more after the reader had been woken with the error.
+#[tokio::test]
+async fn an_upload_read_error_reaches_its_reader_and_does_not_poll_an_unrelated_answer() {
+    let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+    let writes = io.writes.clone();
+    client.write_all(format!("POST / HTTP/1.1\r\n{HOST}content-length: 4\r\n\r\nx").as_bytes()).await.unwrap();
+    let (read, result) = tokio::sync::oneshot::channel();
+    let read = std::sync::Mutex::new(Some(read));
+    let polled = Arc::new(AtomicUsize::new(0));
+    let service = Does(|request: Request<Body>| {
+        let read = read.lock().unwrap().take().unwrap();
+        tokio::spawn(async move {
+            let mut body = request.into_body();
+            let failed = loop {
+                match http_body_util::BodyExt::frame(&mut body).await {
+                    Some(Ok(_)) => {}
+                    Some(Err(error)) => break Some(error.to_string()),
+                    None => break None,
+                }
+            };
+            read.send(failed).unwrap();
+        });
+        let polled = polled.clone();
+        Response::new(Body::from_stream(futures_util::stream::poll_fn(move |_| {
+            polled.fetch_add(1, SeqCst);
+            std::task::Poll::<Option<Result<Bytes, std::io::Error>>>::Pending
+        })))
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    // The reader takes what came and asks for more.
+    turns().await;
+    let before = polled.load(SeqCst);
+    assert!(before > 0, "the answer's stream was asked and waits");
+    writes.lock().unwrap().reset = true;
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+    assert_eq!(polled.load(SeqCst), before, "the unrelated stream is not polled after the upload's read failed");
+    let failed = tokio::time::timeout(SOON, result).await.unwrap().unwrap();
+    assert_eq!(failed, Some(crate::h1::body::Broken::Reading.to_string()));
 }
 
 #[tokio::test]

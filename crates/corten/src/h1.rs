@@ -527,6 +527,10 @@ struct Conn<I> {
     /// at its last start and the deadline for more progress. Once the connection closes, the
     /// closing drain's deadline ([`Conn::start_drain`]).
     quiet: Option<(u64, Pin<Box<tokio::time::Sleep>>)>,
+    /// The runtime polling the connection has no clock: making a timer panicked once, inside a
+    /// catch ([`timer`]), and none is made again. No quiet wait is bounded, and the closing
+    /// drain reads only what has come.
+    clockless: bool,
     /// The task has waited since the last answer's head was written: the date is brought up to
     /// date before the next is, and a body asked for more is asked after a look for its
     /// client's end ([`Conn::poll_body`]).
@@ -627,6 +631,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             discard_left: PASSED,
             send_timeout,
             quiet: None,
+            clockless: false,
             waited: true,
             vectored,
         }
@@ -978,7 +983,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Pending app work, after output has flushed and either the input ended or an abandoned
     /// upload exhausted the discard allowance: the send timeout, or [`QUIET`] where there is
-    /// none. Ordinary transport stalls have their own timeout.
+    /// none. Ordinary transport stalls have their own timeout. Where the runtime has no clock
+    /// there is no bound ([`timer`]): the wait lasts as long as the app's work does.
     #[inline(never)]
     fn poll_quiet(&mut self, cx: &mut Context<'_>, flushed: bool) -> io::Result<()> {
         if !flushed {
@@ -986,7 +992,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             return Ok(());
         }
         let timeout = self.send_timeout.unwrap_or(QUIET);
-        let (written, timer) = self.quiet.get_or_insert_with(|| (self.gone, Box::pin(tokio::time::sleep(timeout))));
+        if self.quiet.is_none() {
+            match timer(&mut self.clockless, timeout) {
+                Some(timer) => self.quiet = Some((self.gone, timer)),
+                None => return Ok(()),
+            }
+        }
+        let Some((written, timer)) = &mut self.quiet else { return Ok(()) };
         if *written != self.gone {
             *written = self.gone;
             if let Some(until) = tokio::time::Instant::now().checked_add(timeout) {
@@ -1006,8 +1018,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// How [`serve`] ends a connection whose answer cannot go on ([`End`]). Answers already made
     /// go out after a failed read only as far as the transport takes them without waiting, and
-    /// the socket is then closed without the closing drain. Out of line and boxed, so these rare
-    /// endings add no states or code of their own to the serving future's ordinary path.
+    /// the socket is then closed without the closing drain. They are offered to the transport
+    /// once whatever an earlier send found: one that waited may find the writer ready now, and
+    /// the latched error is no reason to drop what it would take. Out of line and boxed, so
+    /// these rare endings add no states or code of their own to the serving future's ordinary
+    /// path.
     #[cold]
     #[inline(never)]
     fn end_with(&mut self, how: End) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>
@@ -1018,9 +1033,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if matches!(how, End::Failed) && !self.read_failed {
                 return;
             }
-            if !self.read_failed || self.deliver().await {
-                self.close().await;
+            if self.read_failed && !matches!(poll_fn(|cx| Poll::Ready(self.poll_send(cx))).await, Poll::Ready(Ok(()))) {
+                return;
             }
+            self.close().await;
         })
     }
 
@@ -1335,11 +1351,16 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Ok(())
     }
 
-    /// A read of the request's body failed in this poll, and the answer's body may be its
-    /// reader: it is asked once more, and so sees the error, and nothing it gives is written.
+    /// A read of the request's body failed in this poll. Where the reader that waited for it is
+    /// in this task ([`Fed::Again`]), it may be the answer's body: that is asked once more, and so
+    /// sees the error, and nothing it gives is written. A reader elsewhere (a task that outlived
+    /// the handler) was woken with the error, and the answer's body, which is not it, is not
+    /// asked again.
     #[cold]
-    fn read_failed_under(cx: &mut Context<'_>, body: &mut Answered) -> io::Error {
-        let _ = Self::poll_piece(cx, body);
+    fn read_failed_under(cx: &mut Context<'_>, body: &mut Answered, fed: Fed) -> io::Error {
+        if fed == Fed::Again {
+            let _ = Self::poll_piece(cx, body);
+        }
         io::ErrorKind::ConnectionAborted.into()
     }
 
@@ -1655,7 +1676,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
             }
             if self.read_failed {
-                return Poll::Ready(Err(Self::read_failed_under(cx, body)));
+                return Poll::Ready(Err(Self::read_failed_under(cx, body, fed)));
             }
             if self.feed.is_none() {
                 self.poll_left(cx)?;
@@ -1705,7 +1726,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let ended_ahead = if unfinished {
             match self.poll_feed(cx, false) {
                 Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
-                _ if self.read_failed => return Poll::Ready(Err(Self::read_failed_under(cx, body))),
+                // A body that has given what follows (`ahead`) waits for nothing.
+                fed if self.read_failed => {
+                    let fed = if ahead.is_none() { fed } else { Fed::Released };
+                    return Poll::Ready(Err(Self::read_failed_under(cx, body, fed)));
+                }
                 fed => fed == Fed::EndedAhead,
             }
         } else {
@@ -1835,9 +1860,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// last answer: these bytes are never dispatched, and neither the socket nor the serving task
     /// is held for more than [`DRAIN`]. Its timer is the quiet bound's, done with by now, so the
     /// closing future holds nothing of its own to drop, and nothing is allocated where no drain is.
+    /// Where the runtime has no clock there is no timer ([`timer`]), and the drain reads only
+    /// what has come, a turn of reads at the most, and never waits.
     #[cold]
     fn start_drain(&mut self, initial: usize) -> usize {
-        self.quiet = Some((self.gone, Box::pin(tokio::time::sleep(DRAIN))));
+        self.quiet = timer(&mut self.clockless, DRAIN).map(|timer| (self.gone, timer));
         self.discard_left - initial
     }
 
@@ -1896,6 +1923,22 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         self.close().await;
     }
+}
+
+/// A timer that fires `after` from now, for the quiet bound or the closing drain. Made inside a
+/// catch, as a deadline's own is (`crate::deadline`): on a runtime built without its clock
+/// (`enable_io()` alone), making one panics, and that would end the connection's task with its
+/// answers. There `clockless` is set, so the panic is caught once a connection and its report
+/// written once, and `None` is all that is made after.
+#[cold]
+#[inline(never)]
+fn timer(clockless: &mut bool, after: Duration) -> Option<Pin<Box<tokio::time::Sleep>>> {
+    if *clockless {
+        return None;
+    }
+    let made = std::panic::catch_unwind(|| Box::pin(tokio::time::sleep(after))).ok();
+    *clockless = made.is_none();
+    made
 }
 
 type Written = (Answered, Option<(Coding, bool)>);
