@@ -11481,7 +11481,8 @@ rules something out.
     driver reads the clock at each park and parks with a timeout, and with none it does
     neither, and no public call takes a set timer out of the wheel short of dropping it; at
     tokio 1.47.0, the least the crate allows since its own connection's close read took
-    `socket2` 0.6 ([Choice 78](#own-http1-half-close)), the wheel has the same one lock and `reset` the same
+    `socket2` 0.6 ([Choice 78](#choice-own-http1),
+    [A client that closes its side](#own-http1-half-close)), the wheel has the same one lock and `reset` the same
     compare-and-swap, so the gain measured here is 1.54.1's and not measured at 1.47; at 1.44.0,
     the least before that, `reset` is the same but the wheel is in shards, each with its own
     lock under a shared read lock, where threads queue less); bet (connections that serve handlers that wait mostly serve more than two such
@@ -13947,20 +13948,26 @@ rules something out.
     [CONTRIBUTING](../CONTRIBUTING.md) item 2.1(5): no kit case exercises a quiet wait after EOF
     or cancellation on a reset. The counts describe ordinary paths, not those waits or their
     cycle cost);
-    measured (the unchanged `bench/request-cost` kit on `72b3003c35` against `ee52628303`,
+    measured (the unchanged `bench/request-cost` kit on `72b3003c35` against `941960ec17`,
     three counts of each case on each build, medians compared. All 45 masked answers matched
     and all 45 allocation counts were the same. The ordinary `-own` rows at depth one counted
-    24 to 32 more instructions a request, `switch-own` 96 more (+0.237%), `post-chunked-own`
-    196 more (45,833 to 46,029, +0.428%) and `pipeline-own` at depth 16 17 more. `close-own`
-    counted 153 more (25,314 to 25,467, +0.604%), over the counted budget of 126: about 67 of
-    them, in one profiled window of 1,000 closes, are the kernel read on each close (`recv`
-    and the C library's cancellation points around it, where Tokio's `try_read` answered from
-    its cached readiness), and most of the rest is in the serving future's own code, its poll
-    and its drop, which the quiet bound, its timer and the read-error latch enlarged. The
-    switch-off rows moved by -5 to +19.
-    Every idle live-byte median was the same but the one before any byte with the switch off,
-    2,048 bytes lower. The kit does not exercise a quiet wait after a known end or a reset
-    racing resumed app work, and these counts do not show cycles);
+    24 to 33 more instructions a request, `switch-own` 64 more (+0.158%), `post-chunked-own`
+    197 more (45,794 to 45,991, +0.430%) and `pipeline-own` at depth 16 17 more. `close-own`
+    counted 134 more (25,272 to 25,406, +0.530%), over the counted budget of 126. One
+    profiled pair of windows of 1,000 closes, on `72b3003c35` and `ee52628303`, put about 67
+    instructions a close of the difference in user space, in the C library's `recv` wrapper
+    and its cancellation points, run by the read on each close where Tokio's `try_read` had
+    answered from its cached readiness. Callgrind counts no kernel work, and that pair is not
+    a breakdown of the three-run median. Most of the rest was in the serving future's own
+    code, its poll and its drop, which the quiet bound, its timer and the read-error latch
+    enlarged. The switch-off rows moved by -15 to +1, and every idle live-byte median was the
+    same. On the same host, nine counts of each `-own` case on `ee52628303` and on
+    `941960ec17` gave the same medians within one instruction a request, but `close-own`
+    (25,414 to 25,401) and `switch-own` (40,567 to 40,543), both lower: the timers made
+    without a clock, the earlier answers offered once more after a read error and the upload
+    read error that polls no other body cost nothing these cases count. The kit does not
+    exercise a quiet wait after a known end or a reset racing resumed app work, and these
+    counts do not show cycles);
     measured (a focused Linux request-cost comparison used a median of three counts per
     case. For `close-own` the base `72b3003c35` took 25,299 instructions per request. Waiting
     to drain only on evidence brought the previous 29,380 down to 25,592 (`30bea8d68`). With
@@ -14254,7 +14261,17 @@ rules something out.
     callgrind window of `close-own` on each for where the difference falls;
     2026-12-03, both canonical release gates at `ee52628303`, each sending 257,818 streams with
     seed 20261124, with the same totals as at `dec943c25b` and no failures, and the library
-    tests with the default features, with all features and with the own connection forced.
+    tests with the default features, with all features and with the own connection forced;
+    2026-12-03, the crates.io index entries of `tokio` 1.44.0 to 1.47.0 for the `socket2` their
+    `net` feature takes, and the regressions for a runtime with no clock, a read error behind
+    a stalled answer, an upload read error beside another answer, a successful CONNECT in the
+    ninth class and the 503 of each HTTP version, each failing before its fix, at `941960ec17`;
+    2026-12-03, `bench/request-cost` on `72b3003c35` against `941960ec17`, above, and nine
+    counts of each `-own` case on `ee52628303` and `941960ec17`;
+    2026-12-03, both canonical release gates at `941960ec17`, each sending 257,818 streams with
+    seed 20261124, with the same totals as at `dec943c25b` and no failures (the all-features
+    build without link-time optimization), and the library tests with the default features,
+    with all features and with the own connection forced.
 
 ## Rules
 
