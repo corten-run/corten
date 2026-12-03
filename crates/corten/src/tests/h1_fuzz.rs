@@ -64,7 +64,8 @@
 //!    woke its connection ([`refused_late`]), and, over a pipe that holds little, a head that
 //!    reached the limit in what own accepted, which own refuses with its 431 and closes behind
 //!    where hyper sends nothing for it and waits, where the two give the same outcome for the
-//!    same writes over a wide pipe ([`waits_where_own_refuses_at_the_limit`]).
+//!    same writes over a wide pipe, or outcomes that differ there by this class alone
+//!    ([`waits_where_own_refuses_at_the_limit`]).
 //! 2. A chunked body with an LF that has no CR before it among its trailers is refused by
 //!    Corten's connection, which fails the body there and closes behind that request's answer,
 //!    and taken by hyper's, which reads the LF for a byte of a trailer and goes on reading
@@ -522,7 +523,8 @@ fn refused_late(stream: &Stream, hyper: &Outcome, own: &Outcome) -> bool {
 /// caller holds the stream to the first class only where the head own refused reached the limit
 /// in what it had accepted ([`refused_head_reaches`]), and the two connections, sent the same
 /// writes over a wide pipe, give the same outcome to the byte (the same 431, or the same 400 where
-/// the head is malformed before the limit and both see it there).
+/// the head is malformed before the limit and both see it there), or differ there by this class
+/// alone (a 400 and a 431 to a head that reaches the limit and is malformed further on).
 fn waits_where_own_refuses_at_the_limit(hyper: &Outcome, own: &Outcome) -> bool {
     if hyper.closed || hyper.closed_after || !hyper.after.0.is_empty() || !(own.closed || own.closed_after) {
         return false;
@@ -1346,8 +1348,10 @@ async fn answered_on(
         let Some(to) = after_requests(&body, ours, |_| {}) else { return false };
         to
     } else {
-        // Corten's answered every request of the stream, and the last one too.
-        if answers(&own.before.0).len() != ours - 1 || unanswered_from(&body, ours - 1) != Some(body.len()) {
+        // Corten's answered every request of the stream, and the last one too, which it read with
+        // any bytes of the stream left behind the others (a byte the stream's edits added to a
+        // body before it, read as the start of its method).
+        if answers(&own.before.0).len() != ours - 1 || read != Some(sent.len()) {
             return false;
         }
         body.len()
@@ -2459,8 +2463,21 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                     && waits_where_own_refuses_at_the_limit(&theirs, &ours)
                     && refused_head_reaches(own_sent, &ours, limit).is_some()
                 {
+                    // The two alike over a wide pipe, or differing there by the first class alone,
+                    // on its own evidence.
                     let wide = Stream { pipe: WIDE, ..stream.clone() };
-                    if exchange(hyper, &wide).await == exchange(own, &wide).await {
+                    let (hyper_wide, own_wide) = (observed_exchange(hyper, &wide).await, observed_exchange(own, &wide).await);
+                    let long_and_malformed = limit_and_grammar(
+                        (&hyper_wide.outcome, &hyper_wide.submitted),
+                        (&own_wide.outcome, &own_wide.submitted),
+                        limit,
+                        &wide_hyper,
+                    )
+                    .await;
+                    if matches!(
+                        differs(&hyper_wide.outcome, &own_wide.outcome, long_and_malformed),
+                        Verdict::Same | Verdict::Listed(LIMIT_OR_GRAMMAR)
+                    ) {
                         replayed = true;
                         found.replayed_limits += 1;
                         Verdict::Listed(LIMIT_OR_GRAMMAR)
@@ -3059,7 +3076,11 @@ async fn a_stream_longer_than_cortens_first_read_begins_one_answer_more_there() 
 /// whose size line the gate's last request finished, outside the grammar, which Corten's refuses
 /// where hyper's reads on, one where the app answers the failed body and one where Corten's cuts
 /// the answer it had begun (the sixth); and a request whose body had not all come, answered
-/// behind a body left unread and closed behind, as hyper's answers it alone (the tenth).
+/// behind a body left unread and closed behind, as hyper's answers it alone (the tenth). And at
+/// one of the nine more seeds, such a head past the limit, malformed further on, refused over a
+/// wide pipe by Corten's with its 431 and by hyper's with its 400 (the first). And from the third
+/// batch: the gate's last request, read behind a body left unread with a byte of that body the
+/// edits pushed past its length, answered as hyper's answers the same bytes alone (the tenth).
 #[test]
 fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
     let streams = [
@@ -3089,6 +3110,8 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (6_101_301_244, 11_684, CHUNK_LINE),
         (6_103_827_163, 21_402, CHUNK_LINE),
         (6_100_000_013, 33_002, ANSWERED_ON),
+        (77_777_777, 33_789, LIMIT_OR_GRAMMAR),
+        (7_300_865_401, 18_093, ANSWERED_ON),
     ];
     for (seed, index, class) in streams {
         let found = watched(seed, bases, vec![std::iter::once(index)], STALLED);

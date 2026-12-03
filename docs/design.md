@@ -13604,12 +13604,13 @@ rules something out.
     where over a wide pipe both send the same 431 and close (23891 of seed 4400556945, 7833 and
     26829 of seed 4402042081, 20637 of seed 4404084143 and 8423 of seed 4404362606). On `main`
     at `72b3003c3`, and with the default flip alone, Corten's connection waited there too, so
-    they were alike; with the half-close change it reads on past the limit. The first
-    class now takes such a stream where the two connections, sent the same writes over a wide
-    pipe, give the same outcome to the byte. In the sixth, 31435 of seed 4401299513, the client
-    closed its side behind a chunked body with a size line outside the grammar, which is 29626's
-    composition again: it failed on `main` too. The ninth class now takes such a stream where the
-    replay is held to Corten's as the stricter class holds hyper.
+    they were alike; with the half-close change it reads on past the limit. The first class now
+    takes such a stream where the two connections, sent the same writes over a wide pipe, give
+    the same outcome to the byte, or outcomes that differ there by the first class alone. In the
+    sixth, 31435 of seed 4401299513, the client closed its side behind a chunked body with a
+    size line outside the grammar, which is 29626's composition again: it failed on `main` too.
+    The ninth class now takes such a stream where the replay is held to Corten's as the stricter
+    class holds hyper.
 
     A second batch of 64 (6100000013 and every 76,543rd after it) failed five streams at five
     seeds, none of them a defect of either change's connection, and each is a fixed case now. Two
@@ -13629,6 +13630,20 @@ rules something out.
     come, and closed behind it, as hyper's connection closes behind an answer to a body not read
     to its end. hyper's, given the same requests in the stream's own writes over its pipe, sends
     the same `405` and closes too, and the tenth class now takes such a stream by that replay.
+    The nine more seeds at 30,000 streams then failed one stream, 33789 of seed 77777777, which
+    they had not failed with the default flip alone: a head past the limit over a 64-byte pipe,
+    with a space before a colon further on, which over a wide pipe Corten's connection refuses
+    with its 431 and hyper's with its 400. That is the first class's own difference, so the
+    first class takes a narrow-pipe stream whose wide replays differ by that class alone too.
+
+    Built at `2144d287f`, the second batch was run again and none failed, and a third batch of
+    64 (7300000019 and every 61,813th after it) failed one stream, 18093 of seed 7300865401: a
+    byte the stream's edits added inside a body left unread pushed that body's last byte past
+    its length, and Corten's connection, which reads such a body to its end, read that byte as
+    the start of the gate's last request's method and answered it behind hyper's close, as
+    hyper's answers the same bytes sent alone. The tenth class asked that the stream end where
+    the request before the last ended, so it now takes the last request as read with whatever
+    the stream left before it, still held to hyper's answer to those bytes.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again
