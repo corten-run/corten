@@ -535,6 +535,15 @@ together. The compiler and source stay in the build stage. The final partial-clo
 proves that a missing blob cannot be fetched with `--no-lazy-fetch` but can without it,
 using neither a network nor a Docker socket.
 
+The hosted Benchmark Evidence suites share just the compiled Git install within one
+workflow run, by immutable artifact ID. Its receipt binds the archive bytes, the
+Playwright base digest and platform, the exact checkout and run, and the build recipe,
+verifier, lock and build-context rules. Each suite still builds the final image and runs
+the partial-clone check. A missing download takes the signed-source build; a downloaded
+install with a mismatched receipt is refused. No PR artifact seeds another run. To
+force a cold setup for comparison or after a tooling security refresh, dispatch that
+workflow with `cold_tools`; the independent framework apparatus build also remains cold.
+
 ## Cluster integration tests
 
 `corten-cluster`'s tests run against real Postgres and NATS JetStream when two variables are
