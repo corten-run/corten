@@ -140,6 +140,29 @@ function bindSameDocumentReads(evidence, network) {
         && !steps.some((row) => row.requests?.some(({ id }) => id === final.id))
         && !c.probe?.requests?.some(({ id }) => id === final.id), "Hotwire Home response does not bind to the observed cleanup");
       used.add(assigned.id);
+      const nativeCleanup = network.requests.filter(({ dispatch }) => dispatch.receivedAt >= c.before.at);
+      const prefetches = nativeCleanup.filter((r) => r !== request);
+      need(nativeCleanup.includes(request) && prefetches.length <= 1 && c.requests.length === nativeCleanup.length,
+        "Hotwire cleanup retains an unassigned request");
+      for (const prefetch of prefetches) {
+        const { dispatch: d, response: res, terminal: finished, body } = prefetch;
+        const extra = j.events.filter((r) => r.event === "Network.requestWillBeSentExtraInfo" && r.request === d.request);
+        need(extra.length === 1 && extra[0].turboPurpose === "prefetch" && extra[0].at === res?.timing?.requestTime
+          && d.frame === doc.frame && d.loader === doc.loader && d.sameDocumentOrigin === true && d.type === "Fetch" && d.method === "GET"
+          && d.redirectStatus === null && d.scheme === "http:" && d.path === "/" && d.urlSha256 === doc.identityObservation.documentSha256
+          && [before.identityObservation.documentSha256, doc.identityObservation.documentSha256].includes(d.document?.urlSha256)
+          && res?.status === 200 && /^text\/html(?:\s*;|$)/i.test(res.mime) && finished?.event === "Network.loadingFinished"
+          && clock.startedAfter(prefetch, c.navigation.at) && clock.observedAfterNativeStart(finished)
+          && ordered(d.receivedAt, finished.receivedAt, c.after.at) && ordered(finished.receivedAt, body?.receivedAt, doc.observedAt),
+        "Hotwire cleanup request is not a completed same-origin Home prefetch");
+        const samePrefetch = (row) => isDeepStrictEqual(semanticRequestKey(row), prefetch.phaseKey);
+        const matches = c.requests.filter(samePrefetch), [row] = matches, linked = ledger.filter(samePrefetch);
+        need(matches.length === 1 && linked.length === 1 && row.transport === "turbo" && isDeepStrictEqual(row.query, {})
+          && !used.has(row.id) && isDeepStrictEqual(row, linked[0])
+          && !steps.some((step) => step.requests?.some(({ id }) => id === row.id)) && !c.probe?.requests?.some(({ id }) => id === row.id),
+        "Hotwire prefetch does not bind uniquely to the cleanup ledger");
+        used.add(row.id);
+      }
       continue;
     }
     if (svelteKit && doc.path === "/") {

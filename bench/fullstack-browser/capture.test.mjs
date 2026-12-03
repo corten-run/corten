@@ -38,6 +38,12 @@ test("projection recomputes final upstream coverage rather than trusting an earl
   assert.throws(() => projectCase({ evidence }, plan.cases[0], "nuxt", settings), /upstream/i);
 });
 
+test("Hotwire projection refuses a claimed pass without native resource ownership", () => {
+  const profile = plan.cases[0], evidence = { ...projectionEvidence(), architecture: "hotwire" };
+  assert.equal(profile.js, true);
+  assert.throws(() => projectCase({ evidence }, profile, "rails", settings), /Hotwire resource checkpoints unavailable/);
+});
+
 test("Leptos projection requires the same exact server-action refusals as saved replay", () => {
   const profile = plan.cases.find((p) => p.js && p.source === "fixture"), evidence = projectionEvidence();
   const project = () => projectCase({ evidence }, profile, "leptos", settings);

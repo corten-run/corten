@@ -551,9 +551,10 @@ requests; a plain controller document is not substituted for Hotwire. Architectu
 uses observed page/runtime markers and requests, not the inventory's historical labels.
 Hotwire binds the Home parser read to the same document and the one completed, non-prefetch
 GET that started after the cleanup click call began and completed before the matching browser
-history event. The native journal distinguishes a second GET by its exact Turbo prefetch header,
-but replay still refuses if identical responses make the cleanup ledger assignment ambiguous.
-The prefetch stays in the request ledger; this proof does not attribute a resource or qualify cleanup.
+history event. The native journal permits at most one additional request: a completed same-loader
+Home GET with the exact Turbo prefetch header and its own cleanup ledger row. Replay refuses any
+other request or ambiguous assignment. The prefetch stays in the request ledger; the navigation
+proof alone does not attribute a resource or qualify cleanup.
 The Hotwire resource diagnostic also records the exact module startup stack for its three
 private prefetch listeners and module-level form listener when observed. A later Turbo
 restart uses the same prefetch callback code but lacks the original startup stack. These

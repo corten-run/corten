@@ -619,6 +619,17 @@ test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in th
     assert.equal(result.outcome, "unknown");
     assert.deepEqual(result.reasons, ["Hotwire Home response does not bind to the observed cleanup"]);
   });
+  for (const [method, path] of [["POST", "/"], ["GET", "/unrelated"]]) await t.test(`prefetch purpose cannot account for ${method} ${path}`, () => {
+    const { evidence, journal } = homeFixture();
+    const [d, , , , body] = requestEvents(journal, "speculative");
+    const urlSha256 = hash(origin + path);
+    Object.assign(d, { method, path, urlSha256 });
+    Object.assign(body, { method, urlSha256, originId: nativeOriginId(body, d, 0) });
+    for (const row of [evidence.requestLedger.at(-1), evidence.nativeCleanup.requests.at(-1)]) Object.assign(row, { method, path, urlSha256 });
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire cleanup request is not a completed same-origin Home prefetch"]);
+  });
   for (const [name, alter] of Object.entries({
     "unknown purpose": ({ journal }) => { purpose(journal, "speculative").turboPurpose = "unavailable"; },
     "two ordinary GETs": ({ journal }) => { purpose(journal, "speculative").turboPurpose = "absent"; },
@@ -633,6 +644,7 @@ test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in th
     },
     "wrong landing scope": ({ evidence }) => { evidence.nativeCleanup.hotwireHomeResources.scope = "other scope"; },
     "unmatched prefetch response": ({ evidence }) => { evidence.requestLedger.pop(); },
+    "prefetch removed from cleanup": ({ evidence }) => { evidence.nativeCleanup.requests.pop(); },
     "request already in progress at click": ({ evidence }) => { evidence.nativeCleanup.navigation.at += 2; },
   })) await t.test(name, () => {
     const { evidence, journal } = homeFixture(); alter({ evidence, journal });
