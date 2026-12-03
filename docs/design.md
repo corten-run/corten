@@ -12044,11 +12044,14 @@ rules something out.
     suite checks the connection cap with quiet handlers and streams, including missing
     fixed-length and chunked bodies, and that live pipelining does not start the bound.
 
-    After an orderly response and write-side shutdown, the connection discards unread input
-    for up to 50 milliseconds, without dispatching it. This follows RFC 9112 section 9.6 and
-    avoids closing immediately with pending input; a peer still sending past the bound can
-    still see a reset. The socket test requires a complete answer followed by EOF rather than
-    counting a reset as a close. In the locked
+    After an orderly response and write-side shutdown, the connection tries one read without
+    waiting. It drains without dispatching only if bytes have arrived or the inbox already
+    held unread input. The drain is bounded by 50 milliseconds and 24 KiB read from the
+    transport. This follows the staged close in RFC 9112 section 9.6 without holding a quiet
+    connection for a timer on every close. Bytes that arrive after the first read on the
+    no-wait path, or after the drain's bound, can still cause a reset. The socket test
+    requires a complete answer followed by EOF rather than counting a reset as a close.
+    In the locked
     `tokio-rustls` 0.26.6 and `rustls` 0.23.46 read path, a TCP EOF without `close_notify` is
     exposed as `UnexpectedEof` after buffered TLS data; it cancels when the reader observes
     it. With the alert, the read yields clean EOF and is treated as a half-close.

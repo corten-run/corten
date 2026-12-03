@@ -900,10 +900,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         Ok(())
     }
 
-    #[inline(never)]
     fn poll_discard(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        self.poll_discard_up_to(cx, usize::MAX)
+    }
+
+    #[inline(never)]
+    fn poll_discard_up_to(&mut self, cx: &mut Context<'_>, limit: usize) -> Poll<io::Result<usize>> {
         let mut scratch = [std::mem::MaybeUninit::uninit(); 4096];
-        let mut buf = ReadBuf::uninit(&mut scratch);
+        let len = limit.min(scratch.len());
+        let mut buf = ReadBuf::uninit(&mut scratch[..len]);
         ready!(Pin::new(&mut self.io).poll_read(cx, &mut buf))?;
         Poll::Ready(Ok(buf.filled().len()))
     }
@@ -1613,19 +1618,31 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     }
 
     /// Flushes and shuts the write side (over TLS, sending its last record), each subject to
-    /// the send timeout. Then discard unread input for a short fixed time, as RFC 9112 section 9.6
-    /// describes: dropping the socket with bytes unread can reset even a complete answer.
+    /// the send timeout. Then try one read: wait to drain only where there is already evidence
+    /// of unread input. Dropping a socket with unread bytes can reset even a complete answer
+    /// (RFC 9112 section 9.6).
     async fn close(&mut self) {
         if self.send().await.is_err() || poll_fn(|cx| Pin::new(&mut self.io).poll_shutdown(cx)).await.is_err() || self.eof {
             return;
         }
-        let _ = tokio::time::timeout(Duration::from_millis(50), poll_fn(|cx| self.poll_drain(cx))).await;
+        let read = poll_fn(|cx| Poll::Ready(self.poll_discard(cx))).await;
+        let initial = match read {
+            Poll::Ready(Ok(count)) if count > 0 => count,
+            Poll::Pending if !self.inbox.is_empty() => 0,
+            _ => return,
+        };
+        // Never dispatch these bytes. Hold neither the socket nor the serving task indefinitely.
+        let mut remaining = PASSED - initial;
+        let _ = tokio::time::timeout(Duration::from_millis(50), poll_fn(|cx| self.poll_drain(cx, &mut remaining))).await;
     }
 
-    fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll_drain(&mut self, cx: &mut Context<'_>, remaining: &mut usize) -> Poll<()> {
         for _ in 0..TURN {
-            match ready!(self.poll_discard(cx)) {
-                Ok(count) if count > 0 => {}
+            if *remaining == 0 {
+                return Poll::Ready(());
+            }
+            match ready!(self.poll_discard_up_to(cx, *remaining)) {
+                Ok(count) if count > 0 => *remaining -= count,
                 Ok(_) | Err(_) => return Poll::Ready(()),
             }
         }

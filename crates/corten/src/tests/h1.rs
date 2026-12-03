@@ -1454,6 +1454,7 @@ struct PipelineWrites {
     write_waiting: bool,
     reset: bool,
     shut: bool,
+    drain_reads: usize,
     drained: usize,
 }
 
@@ -1485,6 +1486,7 @@ impl AsyncRead for PipelineIo {
         let read = std::pin::Pin::new(&mut self.pipe).poll_read(cx, buf);
         let mut writes = self.writes.lock().unwrap();
         if writes.shut {
+            writes.drain_reads += 1;
             writes.drained += buf.filled().len() - before;
         }
         read
@@ -1610,6 +1612,54 @@ async fn closing_drains_unread_input_after_shutdown_without_waiting_indefinitely
     client.read_to_string(&mut got).await.unwrap();
     assert_eq!(statuses(&got), [200], "{got}");
     assert!(got.ends_with("closing"), "{got}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_closing_connection_waits_only_when_input_has_arrived() {
+    use std::task::Poll;
+    for pipeline in [false, true] {
+        let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+        let writes = io.writes.clone();
+        let request = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let (answer, released) = tokio::sync::oneshot::channel();
+        let released = std::cell::RefCell::new(Some(released));
+        let service = tower::service_fn(|_: Request<Body>| {
+            let released = released.take().unwrap();
+            let inner = Box::pin(async move {
+                released.await.unwrap();
+                Ok::<_, std::convert::Infallible>(Response::new(Body::from("closing")))
+            });
+            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        });
+        let ending = AtomicBool::new(false);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        if pipeline {
+            // Arrives after the first request was parsed, and fits in the read-ahead buffer.
+            // The first read after shutdown sees no bytes, but the inbox is evidence to wait.
+            client.write_all(GET.as_bytes()).await.unwrap();
+        }
+        answer.send(()).unwrap();
+        let closing = poll_once(serving.as_mut()).await;
+        {
+            let writes = writes.lock().unwrap();
+            assert!(writes.shut);
+            assert_eq!(writes.drained, 0);
+            assert_eq!(writes.drain_reads, if pipeline { 2 } else { 1 });
+        }
+        if pipeline {
+            assert!(closing.is_pending());
+            client.shutdown().await.unwrap();
+            assert!(matches!(poll_once(serving.as_mut()).await, Poll::Ready(None)));
+        } else {
+            assert!(matches!(closing, Poll::Ready(None)), "a read that found nothing did not start a timer");
+        }
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).await.unwrap();
+        assert_eq!(statuses(&wire), [200]);
+        assert!(wire.ends_with("closing"));
+    }
 }
 
 #[tokio::test]
