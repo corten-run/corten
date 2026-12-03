@@ -29,7 +29,7 @@
 // description declares (the maintainer's ruling of 2026-11-27, README.md, The hosted job).
 // Without both checksums, or with two, the builds are compared as below.
 //
-// The rule: no case's instructions a request rise by more than +0.5% of base's, by the medians
+// The rule: no case's instruction count rises by more than +0.5% of base's, by the medians
 // the kit gives; no case's exact allocation total rises, with a paced window for turnover.
 // No idle reading rises,
 // by `idleRise` (figures.mjs): the median of head's three growths of allocator live bytes
@@ -59,9 +59,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
-import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
+import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { Answers, cases, unexpected } from "./requests.mjs";
+import { cases, postReadBounds, recorded } from "./requests.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -159,7 +159,15 @@ export function figure(text, expect, refused) {
   }
   if (found === null || typeof found !== "object" || Object.hasOwn(found, "unsupported") || Object.entries(expect).some(([key, value]) => found[key] !== value)) return null;
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
-  const turnover = cases[String(expect.case)]?.turnover;
+  const scenario = cases[String(expect.case)];
+  const turnover = scenario?.turnover;
+  const witnessed = (/** @type {any} */ receipt) => {
+    if (!scenario?.afterPost) return true;
+    if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
+    const { head, bodyEnd, end } = postReadBounds(scenario.request(receipt.port));
+    return receipt.head === head && receipt.end === end && Array.isArray(receipt.starts) &&
+      receipt.starts.length === WARM + found.requests && receipt.starts.every((/** @type {unknown} */ offset) => whole(offset) && Number(offset) < bodyEnd - head);
+  };
   const swept = (/** @type {any} */ reading) => {
     const proof = watchSweep(reading.watchProfiles, found.requests);
     return proof?.valid && reading.watchFrees?.warm === proof.warm.watch && reading.watchFrees?.counted === proof.counted.watch ? proof.counted : null;
@@ -168,7 +176,7 @@ export function figure(text, expect, refused) {
     const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
-    if (!sound || found.allocations < found.requests) return null;
+    if (!sound || found.allocations < found.requests || !witnessed(found.postReads)) return null;
     if (turnover) {
       if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
       const sweep = swept(found);
@@ -209,6 +217,7 @@ export function figure(text, expect, refused) {
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
   const sound = windows.every((window, at) => {
     if (!window || !whole(window.instructions) || window.instructions < found.requests || counts[at] !== Math.round(window.instructions / found.requests) || !Number.isFinite(window.seconds) || window.seconds < 0 || !whole(window.others) || !whole(window.threads)) return false;
+    if (!witnessed(window.postReads)) return false;
     if (!turnover) return true;
     const sweep = swept(window);
     return whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others &&
@@ -316,8 +325,7 @@ function captured(directory, name) {
   }
   try {
     if (bytes.length === 0) return { bytes, why: "no capture" };
-    if (cases[name]?.turnover !== "switch" && new Answers().push(bytes)[0]?.length !== bytes.length) return { bytes, why: "not one whole answer and no more" };
-    return { bytes, why: unexpected(name, bytes) };
+    return { bytes, why: recorded(name, bytes).why };
   } catch (error) {
     return { bytes, why: /** @type {Error} */ (error).message };
   }
@@ -473,7 +481,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
     return [found.base.figure, found.head.figure];
   };
 
-  const instructions = [...namesOfCases.map((name) => ({ name, file: `count-${name}.json`, label: code(name) })), ...DEEP.map((name) => ({ name, file: `count-16-${name}.json`, label: `${code(name)}, 16 at a time` }))].map(({ name, file, label }) => {
+  const labelFor = (/** @type {string} */ name) => cases[name]?.afterPost ? `${code(name)} (per connection)` : code(name);
+  const instructions = [...namesOfCases.map((name) => ({ name, file: `count-${name}.json`, label: labelFor(name) })), ...DEEP.map((name) => ({ name, file: `count-16-${name}.json`, label: `${code(name)}, 16 at a time` }))].map(({ name, file, label }) => {
     const [b, h] = figuresFor(file, `${label}'s instructions`);
     const waived = waiveComparison(name, h !== null);
     // The counts, the longest window, and the most that threads other than the serving one ran in a window.
@@ -487,7 +496,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
     const high = over(b.median, h.median);
     // The budget in instructions is the most a case may rise by: 0.5% of base's, rounded down.
-    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions a request than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
+    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions ${cases[name]?.afterPost ? "per connection" : "a request"} than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
     return [label, whole(b.median), whole(h.median), signed(h.median - b.median), percent(b.median, h.median, 3), runs(b), runs(h), high ? "over the budget" : ""];
   });
 
@@ -501,13 +510,13 @@ export function compare(base, head, { description = "", names = { base: "base", 
       const parts = turnover ? ` (allocations/frees: serving ${whole(side.serving.allocations)}/${whole(side.serving.frees)}, others ${whole(side.others.allocations)}/${whole(side.others.frees)}; warm/count watch frees ${side.watchFrees.warm}/${side.watchFrees.counted})` : "";
       return `${whole(side.allocations)} and ${whole(side.frees)} frees${parts}`;
     };
-    if (!b || !h) return [code(name), each(b), each(h), "", "", calls(b), calls(h), waived ? "not compared" : "no figure"];
+    if (!b || !h) return [labelFor(name), each(b), each(h), "", "", calls(b), calls(h), waived ? "not compared" : "no figure"];
     const before = b.allocations;
     const after = h.allocations;
     const more = after - before;
     const difference = `in ${whole(h.requests)}`;
-    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} requests (${whole(before)} to ${whole(after)})`);
-    return [code(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
+    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} ${cases[name]?.afterPost ? "connections" : "requests"} (${whole(before)} to ${whole(after)})`);
+    return [labelFor(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
   });
 
   // An idle reading is decided by its growths in bytes, not by the figures a connection, which
@@ -608,7 +617,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
   let status = 0;
   let verdict;
   if (way === "counted" && holds) {
-    verdict = `**Passes as counted.** No case's instructions a request rise by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case ${uncompared.size === 0 ? "" : "compared "}its answer. ${read}`;
+    verdict = `**Passes as counted.** No case's instruction count rises by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case ${uncompared.size === 0 ? "" : "compared "}its answer. ${read}`;
   } else if (way === "counted") {
     status = 1;
     verdict = `**Does not pass as counted:** ${why}. ${read} By ${rule} the change is then measured: the description says \`Request path: measured\`, gives what the measured way asks, and keeps these counts.`;
@@ -637,14 +646,16 @@ export function compare(base, head, { description = "", names = { base: "base", 
     verdict = `**One binary: nothing compared.** Base and head built the same probe, byte for byte (SHA-256 ${code(oneBinary)}), so any figures below are the runner's readings of one binary and decide nothing, whatever the description declares (README.md, The hosted job). As two builds the rule would ${holds ? "pass" : `not pass: ${why}`}. ${read}`;
   }
 
+  const pairs = namesOfCases.filter((name) => cases[name]?.afterPost);
   const markdown = [
     `## What a request costs: ${code(short(names.head))} against ${code(short(names.base))}`,
     verdict,
     ...(oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
     answered,
-    "### Instructions a request",
+    ...(pairs.length > 0 ? [`For ${pairs.map(code).join(", ")}, the instructions and allocations are per connection and include both requests, not just the refusal.`] : []),
+    "### Instructions per request or connection",
     table(["Case", "Base", "Head", "Difference", "Percent", "Base's counts", "Head's counts", "Rule"], instructions),
-    "### Allocations a request",
+    "### Allocations per request or connection",
     table(["Case", "Base", "Head", "Difference", "Percent", "Base's calls", "Head's calls", "Rule"], allocations),
     "### Memory idle connections hold",
     `Each run's growth in allocator live bytes over its ${whole(connections)} connections, with resident growth in bytes in parentheses. Only live growth decides: a rise is allowed up to the larger of base's three span and ${FLOOR_WORD} pages.`,

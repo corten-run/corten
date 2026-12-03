@@ -12,8 +12,8 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
-import { median } from "./figures.mjs";
-import { cases } from "./requests.mjs";
+import { WARM, median } from "./figures.mjs";
+import { cases, postReadBounds } from "./requests.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
@@ -78,12 +78,16 @@ function printed(file, measured, page = 4_096) {
     warm: [{ thread: 2, instructions: 24_243, free: 244, watch: 240 }],
     counted: [{ thread: 2, instructions: 100_243, free: of.requests, watch: of.requests }],
   };
+  const scenario = cases[of.case];
+  const port = 8080;
+  const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
+  const post = scenario?.afterPost ? { postReads: { case: of.case, port, head, end, starts: Array(WARM + of.requests).fill(0) } } : {};
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }) };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -94,7 +98,7 @@ function printed(file, measured, page = 4_096) {
       serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
       others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -170,6 +174,43 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   const lines = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings"], { encoding: "utf8" });
   assert.equal(lines.status, 0, lines.stderr);
   assert.deepEqual(lines.stdout.trimEnd().split("\n"), all.map(({ file, script, options }) => [file, script, ...options].join(" ")));
+});
+
+test("every retained post-body window proves the receive boundaries on all its own connections", () => {
+  const name = "post-long-many-fields";
+  const other = "post-long-many-fields-own";
+  const port = 8080;
+  const { head, end } = postReadBounds(cases[name].request(port));
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    const windows = run.windows ?? [run];
+    const complete = windows.map((window) => window.postReads);
+    for (const window of windows) delete window.postReads;
+    assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": no proof");
+    for (const [i, window] of windows.entries()) window.postReads = complete[i];
+    assert.notEqual(figure(JSON.stringify(run), expect[file]), null, file + ": complete");
+    const last = windows.at(-1);
+    const original = last.postReads;
+    for (const wrong of [
+      null, { ...original, case: other }, { ...original, port: 0 }, { ...original, head: head + 1 },
+      { ...original, end: end - 1 }, { ...original, starts: original.starts.slice(1) },
+      { ...original, starts: [...original.starts.slice(1), 400] }, { ...original, starts: [...original.starts.slice(1), null] },
+    ]) {
+      last.postReads = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("post-body differences are reported per connection, not per one of its requests", (t) => {
+  const name = "post-long-many-fields";
+  const { base, head } = builds(t, (_, build) => {
+    build.count[name] = [30_000, 30_100, 30_200];
+    build.allocations[name] = [17_000, 17_000];
+  });
+  const report = compare(base, head, { description: counting });
+  assert.match(report.markdown, /\x60post-long-many-fields\x60 \(per connection\) runs [\d,]+ more instructions per connection/);
+  assert.match(report.markdown, /\x60post-long-many-fields\x60 makes 1,000 more allocations in 1,000 connections/);
 });
 
 test("a figure is a run's whole JSON, of the run asked for: cut short, of another run or with a number the kit could not have measured, it is none", () => {
@@ -300,8 +341,11 @@ test("a change inside the budget passes as counted, and the table gives every ru
   const { markdown, status, holds } = compare(base, head, { description: counting, names: { base: "a".repeat(40), head: "b".repeat(40) } });
   assert.deepEqual([status, holds], [0, true]);
   assert.match(markdown, /^## What a request costs: `bbbbbbbbb` against `aaaaaaaaa`$/m);
-  assert.equal(verdict(markdown), `**Passes as counted.** No case's instructions a request rise by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case its answer. ${readCounted}`);
+  assert.equal(verdict(markdown), `**Passes as counted.** No case's instruction count rises by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case its answer. ${readCounted}`);
+  assert.match(markdown, /^### Instructions per request or connection$/m);
+  assert.match(markdown, /^### Allocations per request or connection$/m);
   assert.ok(markdown.split("\n").includes(`Both builds give the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in all ${CASES} cases.`), markdown);
+    assert.match(markdown, /For `post-long-many-fields`, `post-long-method-byte`, `post-long-many-fields-own`, `post-long-method-byte-own`, the instructions and allocations are per connection and include both requests/);
   // Each count, the longest window's seconds and the most the other threads ran in a window.
   assert.ok(markdown.includes("| `get` | 20,000 | 20,100 | +100 | +0.500% | 20000 20000 20001 (0.9 s; others 243 in 1) | 20100 20100 20101 (0.9 s; others 243 in 1) |  |"), markdown);
   assert.ok(markdown.includes("| `post` | 20,001 | 19,000 | -1,001 | -5.005% | 20001 20001 20002 (0.9 s; others 243 in 1) | 19000 19001 19000 (0.9 s; others 243 in 1) |  |"), markdown);
@@ -1039,7 +1083,7 @@ test("a case with own_http1 on that base's probe could not run is not compared, 
     assert.ok(verdict(markdown).endsWith(` Not compared, so neither passed nor failed: ${list}, which base's probe could not run (\`${WITHOUT}\`).`), markdown);
   }
   const { markdown } = compare(base, head, { description: counting });
-  assert.ok(verdict(markdown).startsWith(`**Passes as counted.** No case's instructions a request rise by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case compared its answer. ${readCounted} Not compared`), markdown);
+  assert.ok(verdict(markdown).startsWith(`**Passes as counted.** No case's instruction count rises by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case compared its answer. ${readCounted} Not compared`), markdown);
   assert.ok(markdown.includes("| `get-own` | none | 30,000 |  |  | none | 30000 30000 30000 (0.9 s; others 243 in 1) | not compared |"), markdown);
   assert.ok(markdown.includes("| `pipeline-own`, 16 at a time | none | 8,000 |  |  | none | 8000 8000 8000 (0.9 s; others 243 in 1) | not compared |"), markdown);
   assert.ok(markdown.includes("| `post-own` | none | 20.00 |  |  | none | 20,000 and 16,000 frees | not compared |"), markdown);

@@ -17,8 +17,9 @@ import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as compare from "./compare.mjs";
+import { WARM } from "./figures.mjs";
 import { counted } from "./probe.mjs";
-import { cases, unexpected } from "./requests.mjs";
+import { cases, postReadBounds, unexpected } from "./requests.mjs";
 import { answer } from "./test-answer.mjs";
 
 const kit = dirname(fileURLToPath(import.meta.url));
@@ -463,13 +464,19 @@ function seedReadings(at) {
     warm: [{ thread: 2, instructions: 24_243, free: 240, watch: 240 }], counted: [{ thread: 2, instructions: 100_243, free: 1000, watch: 1000 }],
   } };
   for (const { file, expect } of compare.readings()) {
-    const turnover = cases[expect.case]?.turnover;
+    const scenario = cases[expect.case];
+    const turnover = scenario?.turnover;
     const frees = turnover ? 1000 : 0;
     const instructions = 1000 * expect.requests;
+    const port = 8080;
+    const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
+    const post = scenario?.afterPost ? { postReads: {
+      case: expect.case, port, head, end, starts: Array(WARM + expect.requests).fill(0),
+    } } : {};
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
-    }) } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
-      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }),
+    }), ...post } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
+      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...post,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
   }

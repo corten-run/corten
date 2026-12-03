@@ -34,7 +34,8 @@ item 2 asks for cycles under load as well, which this kit does not give.
 
 ## The cases
 
-Each case measures one request. The `api` and `pages` configurations keep every `App` default
+Each case measures one request unless the table names a request pair. The `api` and `pages`
+configurations keep every `App` default
 unless a case asks for Corten's own connection or access logging. The former has an API and no
 pages; the latter has pages and no API. The `public-page` configuration serves the same document as `pages` at the
 same address, but the handler returns `Public<HtmlResult>` and `kept_answers(0)` disables the
@@ -59,6 +60,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `empty-leading-lines`, `empty-leading-lines-own` | Same as `options-star` | 34 CRLFs before a `get` that asks for close | Hyper: length-framed 200 with `3`; Corten: empty 400. Both close |
 | `long-method-head`, `long-method-head-own` | `short-head`: `api` with a 300-byte request head limit | Exactly 300 method bytes, with no request-line suffix | Hyper: empty 431; Corten: empty 501. Both close |
 | `short-method-head`, `short-method-head-own` | Same as `long-method-head` | A 20-byte method and an unfinished target, stopping at the 300-byte head limit | An empty 431 followed by close |
+| `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | A staged POST with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
+| `post-long-method-byte`, `post-long-method-byte-own` | Same as `long-method-head` | The same POST, then the over-limit method with a control byte beyond the head limit | The same 200, then Hyper's empty 400 or Corten's empty 501, then clean EOF |
 | `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
@@ -130,6 +133,18 @@ fields of one sample are not an atomic snapshot. Under Valgrind the client inste
 actual reads of the accepted socket in Valgrind's syscall log. After the run it checks the
 whole log against the planned cuts, including every request's end. A piece may take several
 reads, but a read across a cut gives no figure. Neither check adds code to the serving thread.
+
+The post-body turnover cases send the POST head first, wait for that head to be read, then
+writes the body and the following request together. The count includes **both requests and one
+socket's full life**, not the cost of an isolated refusal. In each counted run the syscall trace
+must establish, separately for every accepted socket, that a read beginning in the POST body
+also brought in the complete following request. Sending the bytes together is not proof of that
+read. Each saved count window carries the case, port, verified head and final offsets, and one
+body-relative start offset for that last read on every warm-up and counted socket, in order.
+The reader refuses missing or out-of-range proof. In these figures the JSON field `requests`
+counts the pairs, one pair per socket. The answer capture requires exactly two strictly framed
+responses in order and clean EOF;
+an absent, partial, or extra reply is not an answer for the case. The row does not measure latency.
 
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
 `App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate
@@ -637,11 +652,15 @@ On one runner it does what [Running it](#running-it) says, the first three by
    request that adds the switch (on `17aa12549`, `69bfdbebf`, `554e0c57f` and `2f8984ddc`),
    so the estimate is 236 to 438 seconds of readings, not total job time. Just before starting
    `timeout`, the job samples the clock. It skips starting a reading if the sample is at or
-   past `STOP_AT`, 24 minutes from the first step. Otherwise it gives the reading the
+   past `STOP_AT`, 36 minutes from the first step. A prior hosted run reached the old 24-minute
+   cutoff while collecting turnover allocations; on that runner a standalone turnover
+   instruction row took about 13 seconds per build and a paced allocation row about 12.
+   The later cutoff leaves room for those remaining rows and the post-body pairs without
+   dropping either build's readings. Otherwise the job gives the reading the
    remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
    the sample, and a stopped run can take 10 more seconds to end. The six minutes left for
    the table are a reserve, not a guarantee. The checkout, the toolchain and the builds are
-   not held to those 24 minutes: the workflow's 30-minute job limit bounds everything, and
+   not held to those 36 minutes: the workflow's 42-minute job limit bounds everything, and
    if setup or builds spend it there is no table. Turnover runs last inside those limits.
    A failed reading, including a turnover allocation window with a non-multiple, gets one
    retry (at most two attempts) in the same job if time remains. The job keeps the status
@@ -684,7 +703,8 @@ the paced window described under [Allocations](#how-a-number-is-read). Both kind
 reading must carry the sweep proof.
 
 An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
-after it, and must match the case. A switch capture instead contains the 101 head and exactly
+after it, and must match the case. The post-body pair instead has two length-framed answers in
+order, each checked against its request. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
 the complete saved bytes with the case oracle. Anything else is no figure or no answer, and a

@@ -2,11 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import zlib from "node:zlib";
-import { Answers, OWN, cases, countCases, masked, named, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|many-request-fields)(?:-own)?|get-10-log-own)$/;
+  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -110,6 +110,27 @@ test("masking replaces the date and the tag and nothing else", () => {
   assert.equal(String(masked(body)), String(body));
 });
 
+test("a post-body capture keeps both complete answers in order and masks only their own heads", () => {
+  const name = "post-long-many-fields";
+  const first = answer("23", "Date: first\r\nETag: \"post\"\r\n");
+  const second = answer("", "Connection: close\r\nDate: second\r\nETag: \"refused\"\r\n", "431 Request Header Fields Too Large");
+  const join = (/** @type {Buffer[]} */ ...frames) => Buffer.concat(frames);
+  assert.deepEqual(recorded(name, join(first, second)), { bytes: join(masked(first), masked(second)), why: null });
+  for (const raw of [first, second, join(first, second, first), join(first, second.subarray(0, -1)), join(first, second, Buffer.from("tail"))]) {
+    assert.match(String(recorded(name, raw).why), /expected two complete answers and no more/);
+  }
+  assert.match(String(recorded(name, join(second, first)).why), /first answer.*not a 200/);
+  assert.match(String(recorded(name, join(answer("3"), second)).why), /first answer.*not the body/);
+  assert.match(String(recorded(name, join(answer("23", "Connection: close\r\n"), second)).why), /first answer.*unexpected Connection: close/);
+  assert.match(String(recorded(name, join(answer("23", "Content-Length: 2\r\n"), second)).why), /first answer.*Content-Length/);
+  assert.match(String(recorded(name, join(answer("23", "Transfer-Encoding: chunked\r\n"), second)).why), /first answer.*Content-Length/);
+  assert.match(String(recorded(name, join(first, answer("", "Connection: close\r\n", "501 Not Implemented"))).why), /not a 431/);
+  for (const [name, status] of [["post-long-method-byte", "400 Bad Request"], ["post-long-method-byte-own", "501 Not Implemented"]]) {
+    assert.equal(recorded(name, join(first, answer("", "Connection: close\r\n", status))).why, null);
+    assert.match(String(recorded(name, join(first, second)).why), /not a (400|501)/);
+  }
+});
+
 test("standalone head cases check exact status, body, framing and connection field", () => {
   const close = "Connection: close\r\n";
   const expected = [
@@ -191,6 +212,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "empty-leading-lines": ["api", `${"\r\n".repeat(34)}GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "long-method-head": ["short-head", "A".repeat(300), "close"],
     "short-method-head": ["short-head", `${"A".repeat(20)} /${"x".repeat(278)}`, "close"],
+    "post-long-many-fields": ["short-head", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\n\r\n${" ".repeat(398)}20\r\n${"A".repeat(298)} / HTTP/1.1\r\n${host}${Array.from({ length: 101 }, (_, i) => `x-${i}: 1\r\n`).join("")}\r\n`, "close", "after-post"],
+    "post-long-method-byte": ["short-head", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\n\r\n${" ".repeat(398)}20\r\n${"A".repeat(298)}\x01 / HTTP/1.1\r\n\r\n`, "close", "after-post"],
     "many-request-fields": ["api", `GET / HTTP/1.1\r\n${host}${Array.from({ length: 100 }, (_, i) => `x-${i}: 1\r\n`).join("")}\r\n`, "close"],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
     close: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
@@ -198,7 +221,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "get-log": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "log"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
-  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless", "empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"];
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless", "empty-leading-lines", "long-method-head", "short-method-head", "post-long-many-fields", "post-long-method-byte", "many-request-fields"];
   assert.deepEqual(OWN, own);
   const all = {
     ...expected,
@@ -208,7 +231,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, turnover }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
     ),
     all,
   );
@@ -217,7 +240,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     const { own: on, ...rest } = /** @type {typeof cases[string]} */ (cases[`${name}-own`]);
     assert.equal(on, true, name);
     const changed = name === "empty-leading-lines" ? { status: 400, body: "" }
-      : name === "long-method-head" ? { status: 501, body: "" } : {};
+      : ["long-method-head", "post-long-many-fields", "post-long-method-byte"].includes(name) ? { status: 501, body: "" } : {};
     assert.deepEqual(rest, { ...cases[name], ...changed }, name);
   }
   // The names other than `localhost`: 40 bytes, 4,096 whose last is the only one not a letter,
