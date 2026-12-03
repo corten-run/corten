@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { allApps as apps } from "./apps.mjs";
 import { admitCount, beginCount, checkCountCollection, countFinish, countIdentity, readCount } from "./count-admission.mjs";
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
@@ -1445,6 +1446,106 @@ function importClosure(/** @type {string} */ entry) {
   visit(entry);
   return [...seen];
 }
+
+test("standalone build rounds refuse to mix source commits or build budgets", () => {
+  const root = mkdtempSync(join(tmpdir(), "build-round-"));
+  try {
+    const checkout = resolve(import.meta.dirname, "../..");
+    const extract = join(root, "extracted");
+    const source = join(import.meta.dirname, "build.mjs");
+    for (const file of [...importClosure(source),
+      join(import.meta.dirname, "apps/fastapi/templates/item.html"),
+      join(import.meta.dirname, "apps/express/views/item.ejs")]) {
+      const copy = join(root, relative(checkout, file));
+      mkdirSync(dirname(copy), { recursive: true });
+      copyFileSync(file, copy);
+    }
+    const gitEnv = fixtureGitEnv();
+    const git = (/** @type {string[]} */ args) => {
+      const r = spawnSync("git", args, { cwd: root, env: gitEnv, encoding: "utf8", timeout: 10_000 });
+      assert.equal(r.status, 0, r.stderr);
+    };
+    git(["init", "-q"]);
+    git(["add", "."]);
+    const commit = ["-c", "user.name=Build fixture", "-c", "user.email=build@example.invalid",
+      "-c", "commit.gpgsign=false", "commit", "-qm"];
+    git([...commit, "initial inputs"]);
+    // Load the real CLI, with only Docker replaced: nothing can build or remove a real image.
+    const fakeDocker = "data:text/javascript;base64," + Buffer.from(`
+      import { appendFileSync } from "node:fs";
+      import { spawn, spawnSync } from "node:child_process";
+      import { mock } from "node:test";
+      mock.module("node:child_process", { exports: { spawn, spawnSync(command, args, options) {
+        if (command !== "docker") return spawnSync(command, args, options);
+        appendFileSync(process.env.BUILD_TRACE, args[0] + "\\n");
+        const info = { "{{.NCPU}}": "8", "{{.MemTotal}}": "17179869184", "{{.Driver}}": "overlayfs" };
+        const stdout = args[0] === "info" ? info[args[2]] :
+          args[0] === "start" ? "BENCH ms 100\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n" :
+          args[0] === "container" ? "1024" : "";
+        if (stdout === undefined) throw new Error("Unexpected Docker info probe");
+        return { status: 0, stdout, stderr: "" };
+      } } });
+    `).toString("base64");
+    const trace = join(root, "calls.txt");
+    const result = join(root, "bench/fullstack/results/local-test/build.json");
+    const run = (/** @type {string} */ app, /** @type {string} */ cores = "0-3", directory = root) => {
+      writeFileSync(trace, "");
+      return spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", fakeDocker,
+        join(directory, relative(checkout, source)), "local-test", app, "2"], {
+        cwd: directory, encoding: "utf8", timeout: 15_000,
+        env: { ...gitEnv, BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten,fastapi,express",
+          BENCH_BUILD_CPUS: cores, BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "", BUILD_TRACE: trace },
+      });
+    };
+    const first = run("fastapi");
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(JSON.parse(readFileSync(result, "utf8")).fastapi.complete, true);
+    const initial = readFileSync(result, "utf8");
+    const incompatible = (/** @type {ReturnType<typeof run>} */ r) => {
+      assert.equal(r.status, 1, r.stderr);
+      assert.match(r.stderr, /different build inputs; use a new round name/);
+      assert.doesNotMatch(readFileSync(trace, "utf8"), /\b(?:rmi|build|create|start)\b/);
+    };
+    incompatible(run("express", "2-5"));
+    assert.equal(readFileSync(result, "utf8"), initial);
+    const compatible = run("express");
+    assert.equal(compatible.status, 0, compatible.stderr);
+    const together = readFileSync(result, "utf8");
+    assert.deepEqual(Object.keys(JSON.parse(together)), ["fastapi", "express"]);
+    git([...commit, "other checkout", "--allow-empty"]);
+    incompatible(run("fastapi"));
+    assert.equal(readFileSync(result, "utf8"), together);
+    const legacy = JSON.stringify({ fastapi: { complete: true } });
+    writeFileSync(result, legacy);
+    incompatible(run("express"));
+    assert.equal(readFileSync(result, "utf8"), legacy);
+    writeFileSync(result, "{");
+    const malformed = run("express");
+    assert.equal(malformed.status, 1, malformed.stderr);
+    assert.match(malformed.stderr, /saved build results cannot be read/);
+    assert.equal(readFileSync(result, "utf8"), "{");
+    const view = "bench/fullstack/apps/express/views/item.ejs";
+    const input = join(root, view);
+    const clean = readFileSync(input);
+    writeFileSync(input, Buffer.concat([clean, Buffer.from("\n")]));
+    const dirty = run("express");
+    assert.equal(dirty.status, 1, dirty.stderr);
+    assert.match(dirty.stderr, /checkout without tracked changes/);
+    assert.equal(readFileSync(trace, "utf8"), "");
+    // An extracted launcher tree need not contain Git metadata, even under another checkout.
+    for (const file of [...importClosure(source).map((f) => relative(checkout, f)), view]) {
+      const dest = join(extract, file);
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(join(checkout, file), dest);
+    }
+    const archiveRun = run("express", "0-3", extract);
+    assert.equal(archiveRun.status, 0, archiveRun.stderr);
+    const archive = JSON.parse(readFileSync(join(extract, relative(root, result)), "utf8"));
+    assert.equal(archive.express.inputs.commit, null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const stepEvent = (/** @type {string} */ line) => {
   const [, step = "", what] = line.split(" ");
