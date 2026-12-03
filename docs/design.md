@@ -11693,7 +11693,21 @@ rules something out.
     ([Choice 77](#choice-deadline-timer)); a request with a browser's lines lost 13 or 14 in
     the second of those rounds. The page's own count fell by about 10,000 on both connections
     in between, when `main` made a page's integers cheaper to write, which is why the same
-    saving reads as a larger share of it. These are
+    saving reads as a larger share of it. Answering a client that has closed its side
+    ([A client that closes its side](#own-http1-half-close), below) takes the looks for its end
+    away again. `bench/request-cost` on `main` at `72b3003c3` against that change merged onto
+    it (`a7651f3d7`), three counts of each case on each build, within 1 of each other but in
+    the turnover cases (`close`, `switch` and their `-own` cases), medians compared: every
+    `-own` case counts fewer, 296 or 297 instructions a
+    request (`get-own` 16,375 against 16,672, `pipeline-own` 9,141 against 9,437,
+    `page-browser-own` 209,017 against 209,313), 308 on `switch-own`, 418 to 421 where a body
+    is read or the connection closes behind each request (`post-chunked-own` 45,375 against
+    45,794, `unstaged-any-long-split-own`, `close-own`), and 41 on `pipeline-own` 16 at a time
+    (6,988 against 7,029); every case with the switch off is within 1 of `main` but `close`
+    (10 fewer) and `switch` (5 more, inside the spread of its three counts, 42,277 to 42,314 on
+    `main`). Allocations and every idle figure are the same on both builds, but the idle
+    reading before any byte with the switch on, 2,048 bytes lower on the change. These are
+    fewer instructions, not a speed claimed. These are
     instructions, allocations and bytes, which measure work and memory and not speed. The change
     is one [Choice 76](#choice-counted-or-measured) has measured and not counted: with the switch
     on a connection writes to its socket at other times than hyper's does, no case of the kit
@@ -12045,8 +12059,11 @@ rules something out.
     waits, and an answer that streams with a wait between its pieces, each answered whole, in
     order, with the bytes both connections send a client that sends the same and stays, and the
     connection closed behind; a whole request with half of one behind it, and half of one
-    alone, answer the whole one and nothing else. Before the change the first seven cases
-    failed (MEASURED-BEFORE); the two unfinished ones passed, since they are not answered either way.
+    alone, answer the whole one and nothing else. Run on `main` at `72b3003c3` (the test added
+    to it and committed nowhere), seven of the eight cases failed: the four single requests had
+    no answer, the four pipelined two, the streamed answer was cut short, and the
+    whole request with half of one behind it was not answered as a client that stays is. Half
+    of a request alone passed, as it is not answered either way.
     The fixed tests that held the old rule against hyper now hold this connection to hyper
     replayed without the half-close, and hyper to its own rule:
     `a_request_that_comes_with_its_clients_end_is_answered_by_corten_and_not_by_hyper`,
@@ -13041,20 +13058,45 @@ rules something out.
 
     With a client that closes its side answered
     ([#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406)),
-    the long release gate built with all features at `06e60815c` and with this change on it,
-    each with the stream trace, sent the same 257,818 streams. Of the 257,077 alike before,
-    999 are listed in the sixth class after, one of them (stream 120458) held by the replay of
-    a refused CONNECT as well, and 256,078 are alike; the app answers in 182,854 where it
-    answered in 183,631. No other stream moves: the 741 listed before are listed after, each in
-    the class it had, with the same 33 refusals held by a replay, and none failed on either.
-    HALF_CLOSE_DEFAULT_ACCOUNTING
-    Stream 120458 sends a request the app answers 404, one with two `Host` lines that it
-    answers 400 and an HTTP/1.0 CONNECT behind them over a pipe that holds 512 bytes, and
-    closes its side: hyper sends the 404 and the 400 and is silent behind the end, and this
+    the canonical long release gate (no LTO, 16 codegen units) on `main` at `72b3003c3` and with
+    this change merged onto it, each with the stream trace, sent the same 257,818 streams. Built
+    with all features, of the 257,047 alike on `main`, 999 are listed in the ninth class with
+    the change, one of them (stream 120458) held by the replay of a refused CONNECT as well,
+    and 256,048 are alike; the app answers in 182,829 where it answered in 183,606. No other
+    stream moves: the 771 listed on `main` are listed with the change, each in the class it
+    had, with the same 33 refusals and one limit refusal held by a replay, and none failed on
+    either. Built with the default features, without `compress`, the same 999 streams move
+    from the 257,082 alike on `main`, 256,083 stay alike (the app answering in 182,864 where it
+    answered in 183,641), the 736 listed on `main` keep their classes, with 40 refusals and one
+    limit refusal held by a replay, and none failed. These are the pinned sets: with
+    `compress` 256,048 alike and 1,770 listed (230, 8, 59, 323, 120, 28, 0, 3 and 999; 33 and 1
+    held by replays, and one half-close behind a refused CONNECT), and without it 256,083 alike
+    and 1,735 listed (230, 8, 59, 288, 120, 28, 0, 3 and 999; 40, 1 and 1). The ninth class is
+    999 of 257,818 streams, under its bound of one in 200. The same 999 streams were the class when the change
+    was first run, on `main` at `06e60815c`, before the third, fourth and fifth stricter rules
+    were merged. Stream 120458 sends a request the app answers 404, one with two `Host` lines
+    that it answers 400 and an HTTP/1.0 CONNECT behind them over a pipe that holds 512 bytes,
+    and closes its side: hyper sends the 404 and the 400 and is silent behind the end, and this
     connection answers the CONNECT too, with the HTTP/1.0 501 it sends a client that stays,
-    which the replay holds as the fifth class.
-    The first run of the change failed there alone, before the judge took both classes
-    together.
+    which the replay holds as the fifth class. The first run of the change failed there alone,
+    before the judge took both classes together.
+
+    The issue names ten streams another branch's gate failed by the old rule. Each was run by
+    its seed with 30,000 generated streams (`H1_FUZZ_SEED`, `H1_FUZZ_STREAMS`), release, all
+    features, with the trace, on `main` at `72b3003c3` and with the change. On `main` nine
+    failed: six for this connection answering fewer requests than hyper (42/31316,
+    6703246602/37611, 5301638436/24691, 7705898224/30760, 3115466710/26722, 7706029295/29003)
+    and three for the same answers with other bytes (9100395967/19271, 5300000011/37267,
+    3114418122/34039); 5303604546/18889 was alike. With the change none fails: seven are alike
+    and three (18889, 37267, 34039) are of the ninth class, held by their replays. These runs
+    also failed other streams, on `main` and with the change. Stream 27073 of seed 5300000011
+    failed on `main` with this connection laxer and is of the ninth class with the change.
+    Four fail on both: 27547 of seed 42, 30349 of 6703246602 and 32237 of 5301638436, whose
+    clients keep their side open, so they are no part of this change, and 29626 of
+    3115466710, whose client closes its side behind a chunked body with a size line outside
+    the grammar: this connection fails that body (the sixth class) where hyper without the
+    half-close reads it, so the replay differs from it by the sixth class as well and the judge,
+    which takes the ninth together with the fifth alone, fails it closed.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -13748,6 +13790,20 @@ rules something out.
     batch can run ahead of a flush, and further batches can run while the transport takes their bytes;
     the names browsers send with a request without a body stay much the same as those three
     browsers sent);
+    reasoned (a client that has closed its side is answered what it sent whole: RFC 9112 9.6
+    has a half-close delimit nothing and say nothing of whether an answer is wanted, the
+    maintainer decided so on 2026-11-29 in
+    [#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406),
+    and a client that has gone is bounded by a failed write or the send timeout without a look
+    for its end, which the fixed test of a client that goes or reads nothing holds on base and
+    head alike; hyper 1.12.0's `half_close` setting takes away the same looks);
+    measured (what answering a client that has closed its side costs: `bench/request-cost`
+    as it is on `main`, callgrind over a socket with jemalloc preloaded, `main` at `72b3003c3`
+    against the change merged onto it at `a7651f3d7`, three counts of each case and three runs
+    of each idle figure over 5,000 connections, every answer the same on both; the change is
+    counted, [CONTRIBUTING](../CONTRIBUTING.md) item 2.1's fifth kind, since what it removes
+    runs only with the switch on and every `-own` case runs it, and it passes as counted; the
+    counts do not measure cycles or time);
     value (fast and proven fast, with a number behind the claim and none claimed that was not
     taken, Value 1; correctness before speed, which is why a body is read by hyper's rules,
     state for state, and more strictly only where RFC 9112 is and a proxy could disagree, why
@@ -13984,7 +14040,17 @@ rules something out.
     status, against `crates/corten/src/h1/head.rs` and `h1.rs` with the HTTP/1.0 framing,
     exact-length, `204` and upload-cancelling changes of
     [#2380 Keep HTTP/1.0 keep-alive on Corten's own connection](https://github.com/corten-run/corten/pull/2380),
-    and `tests::h1_outcomes` on both connections there.
+    and `tests::h1_outcomes` on both connections there;
+    2026-12-03, a client that has closed its side answered: hyper 1.12.0's
+    `mid_message_detect_eof` and its `half_close` setting read in `proto/h1/conn.rs` and
+    `dispatch.rs` against RFC 9112 9.6; the fixed socket tests of the rule on `main` at
+    `72b3003c3` and with the change; the canonical long release gate on that `main` and with
+    the change merged onto it, built with all features and with the default ones, each with the
+    stream trace (999 streams moved to the ninth class, none other moved, none failed); the
+    ten streams named in
+    [#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406),
+    each by its seed with 30,000 generated streams, on both; and `bench/request-cost` on both,
+    above.
 
 ## Rules
 

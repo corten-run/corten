@@ -2378,9 +2378,9 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // and the half-closes whose replay differs by a refused CONNECT. Account:
         // docs/design.md#choice-own-http1.
         let (features, expected) = if cfg!(feature = "compress") {
-            ("with `compress` (as `--all-features` builds it, and CI)", (257_047, 771, [230, 8, 59, 323, 120, 28, 0, 3, 0], 33, 1, 0))
+            ("with `compress` (as `--all-features` builds it, and CI)", (256_048, 1_770, [230, 8, 59, 323, 120, 28, 0, 3, 999], 33, 1, 1))
         } else {
-            ("without `compress` (as the default features build it)", (257_082, 736, [230, 8, 59, 288, 120, 28, 0, 3, 0], 40, 1, 0))
+            ("without `compress` (as the default features build it)", (256_083, 1_735, [230, 8, 59, 288, 120, 28, 0, 3, 999], 40, 1, 1))
         };
         let limit_or_grammar = all.listed
             - all.bare_lfs
