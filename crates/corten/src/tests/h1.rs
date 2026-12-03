@@ -3269,9 +3269,9 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
 /// Each is answered whole and in order, with the bytes hyper's connection and this one send a
 /// client that sends the same and stays. Before the change each was left unanswered or cut
 /// short where the connection looked for its client's end (hyper's rule, which this test does
-/// not run on hyper's connection, which keeps it). An unfinished head alone passed on base
-/// `72b3003c35`. A whole request followed by an unfinished head got a 200 on base, but did
-/// not pass the comparison with a client that stays. Neither case answers the unfinished head.
+/// not run on hyper's connection, which keeps it). Both unfinished-head cases also passed
+/// on base `72b3003c35`: a partial head alone got nothing, and a whole request followed
+/// by a partial head got the same complete 200 as a client that stays.
 #[tokio::test]
 async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() {
     let post = |fields: &str, body: &str| format!("POST /read HTTP/1.1\r\n{HOST}{fields}\r\n{body}");

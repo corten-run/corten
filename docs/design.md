@@ -12064,10 +12064,10 @@ rules something out.
     order, with the bytes both connections send a client that sends the same and stays, and the
     connection closed behind; a whole request with half of one behind it, and half of one
     alone, answer the whole one and nothing else. Run on `main` at `72b3003c35` (the test added
-    to it and committed nowhere), seven of the eight cases failed: the four single requests had
-    no answer, the pipeline had two, and the streamed answer was cut short. The whole request
-    followed by an unfinished head got a 200 but did not match the answer to a client that
-    stays. The unfinished head alone passed and got no answer on either build.
+    to it and committed nowhere), the four single requests had no answer, the pipeline had two,
+    and the streamed answer was cut short. Both unfinished-head cases passed: the whole request
+    followed by an unfinished head got the same complete 200 as a client that stays, and the
+    unfinished head alone got no answer.
     The fixed tests that held the old rule against hyper now hold this connection to hyper
     replayed without the half-close, and hyper to its own rule:
     `a_request_that_comes_with_its_clients_end_is_answered_by_corten_and_not_by_hyper`,
