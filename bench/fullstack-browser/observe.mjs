@@ -158,13 +158,21 @@ export async function observeLeptosSubmit(page, formReceipt) {
         if (event instanceof SubmitEvent && event.isTrusted && event.target === form
           && buttons.length === 1 && event.submitter === buttons[0] && buttons[0].form === form
           && declared?.method === observed.method && declared.action === observed.action
-          && declared.endpoint === observed.endpoint) submit = { event, declared };
+          && declared.endpoint === observed.endpoint && event.cancelable) submit = { event, declared, prevented: null };
+      };
+      // Snapshot during propagation. The Event can acquire defaultPrevented
+      // later, even after its default action has already run.
+      const cancellation = (event) => {
+        if (submit?.event === event && event.eventPhase === Event.BUBBLING_PHASE)
+          submit.prevented = event.defaultPrevented;
       };
       form.addEventListener("submit", read, { capture: true, passive: true });
+      window.addEventListener("submit", cancellation, { passive: true });
       return { observed, finish: () => {
         form.removeEventListener("submit", read, true);
-        return count === 1 && submit && current()
-          ? { ...submit.declared, at: performance.timeOrigin + submit.event.timeStamp, prevented: submit.event.defaultPrevented } : null;
+        window.removeEventListener("submit", cancellation);
+        return count === 1 && submit && submit.prevented !== null && current()
+          ? { ...submit.declared, at: performance.timeOrigin + submit.event.timeStamp, prevented: submit.prevented } : null;
       } };
     });
     const observed = await observer.evaluate((binding) => binding?.observed ?? null);
@@ -176,7 +184,7 @@ export async function observeLeptosSubmit(page, formReceipt) {
           try {
             const receipt = await observer.evaluate((binding) => binding.finish());
             return receipt && { formNode, formActionSha256: sha256(receipt.action), method: receipt.method,
-              endpoint: receipt.endpoint, documentSha256: sha256(receipt.url), at: receipt.at, prevented: receipt.prevented };
+              endpoint: receipt.endpoint, documentSha256: sha256(receipt.url), at: receipt.at, prevented: receipt.prevented, preventionBasis: "window-bubble" };
           } catch { return null; }
           finally { await observer.dispose().catch(() => {}); }
         } };

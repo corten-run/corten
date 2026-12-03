@@ -8,8 +8,9 @@ import ts from "../typescript.mjs";
 import { EventEmitter, once } from "node:events";
 import { performance } from "node:perf_hooks";
 import { nativeForm, observeLeptosSubmit, observeNetwork, sanitizeNative } from "./observe.mjs";
-import { leptosAssetScript, leptosPayloadSha256, leptosWasmInitiator, leptosWriteEndpoint, singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
+import { leptosActionProbesProved, leptosAssetScript, leptosPayloadSha256, leptosWasmInitiator, leptosWriteEndpoint, singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
+import { mutationProbes } from "./probes.mjs";
 import { parseNativeFunction, resolveNativeURL, scopedDestination } from "./scopes.mjs";
 import { classifyCancellation, nativeOriginId, NativeNetworkAudit } from "./cancellations.mjs";
 
@@ -22,23 +23,23 @@ const env = { app: "react-router", architecture: "react-router", js: true, form 
 const post = { id: "observed", method: "POST", path: form.router.wirePath, status: 200, transport: "router", input: { email: "a@b.test", target_price: "1,25" }, components: [],
   resource: "fetch", type: "text/x-script; charset=utf-8", completed: true, failure: null, nativeData: singleFetchData(action, "POST") };
 
-test("Leptos enhanced writes require an observed submit, exact endpoint, and all four bound action fields", async () => {
+test("Leptos enhanced writes require an observed submit, exact endpoint, and all four bound action fields", async (t) => {
   const base = { method: "POST", action: "/marketplace/fr-FR/item_2", leptosAction: "/api/marketplace-alert" };
   const origin = "http://127.0.0.1:38080", first = "/marketplace/fr-FR/item_1";
   const digest = (url) => createHash("sha256").update(url).digest("hex");
-  const page = { url: () => origin + base.action + "?offers=all" };
+  const page = { url: () => origin + base.action };
   const inspect = (form, js = true, app = "leptos") => nativeForm(page, { form: { ...form }, markers: { leptos: true } }, app, js);
   const observed = await inspect(base);
-  const formNode = "6191f181-2fb0-4a0c-8aad-83ac8e65aec3", formActionSha256 = digest(page.url());
+  const formNode = "6191f181-2fb0-4a0c-8aad-83ac8e65aec3", formActionSha256 = digest(page.url() + "?seller=&sort=asc");
   Object.assign(observed.enhancement, { formNode, formActionSha256 });
   const { path, transport } = observed.enhancement;
-  const step = { path: base.action, input: { email: "a@b.test", target_price: "1,25" } };
+  const step = { path: base.action, query: {}, input: { email: "a@b.test", target_price: "1,25" } };
   const payload = (body, type = "application/x-www-form-urlencoded") => leptosPayloadSha256({
     method: () => "POST", headers: () => ({ "content-type": type }), postData: () => body,
   });
   const fields = "item_id=item_2&target_price=1%2C25&tag=fr-FR&email=a%40b.test";
   const submitReceipt = { formNode, formActionSha256, method: "POST", endpoint: path,
-    documentSha256: observed.enhancement.documentSha256, at: 2000, prevented: true };
+    documentSha256: observed.enhancement.documentSha256, at: 2000, prevented: true, preventionBasis: "window-bubble" };
   const row = { formBefore: observed, leptosSubmit: submitReceipt, at: 70, dispatchStartedAt: 99, timing: { settledObservedMs: 20 }, resourcesAtDOM: { at: 120 } };
   const posted = { method: "POST", path, query: {}, transport, resource: "fetch", urlSha256: digest(origin + path), status: 200, completed: true, failure: null,
     leptos: { documentSha256: submitReceipt.documentSha256, at: 2001, payloadSha256: payload(fields) } };
@@ -76,10 +77,10 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     [{ ...frames[0], url: "http://other.invalid/pkg/item_page.js?canary=SECRET" }, ...frames.slice(1)],
     [frames[0], { ...frames[1], scriptId: "1" }, ...frames.slice(2)], [frames[0], frames[1], { ...frames[2], functionName: "ordinary_fetch" }, frames[3]]])
     assert.equal(leptosWasmInitiator(stack(callFrames), scripts), null);
-  const exchange = (request, method, urlSha256, at, fields = {}) => [
-    { event: "Network.requestWillBeSent", request, method, urlSha256, frame: "f", loader: "l", receivedAt: at, at: at / 1000, redirectStatus: null, ...fields },
-    { event: "Network.responseReceived", request, frame: "f", loader: "l", status: 200, receivedAt: at + 1, timing: { requestTime: 1.01 } },
-    { event: "Network.loadingFinished", request, receivedAt: at + 2 },
+  const exchange = (request, method, urlSha256, at, fields = {}, clock = fields.at ?? at / 1000) => [
+    { event: "Network.requestWillBeSent", request, method, urlSha256, frame: "f", loader: "l", receivedAt: at, at: clock, redirectStatus: null, ...fields },
+    { event: "Network.responseReceived", request, frame: "f", loader: "l", status: 200, receivedAt: at + 1, at: clock + .001, timing: { requestTime: clock, receiveHeadersEnd: .5 } },
+    { event: "Network.loadingFinished", request, receivedAt: at + 2, at: clock + .002 },
   ];
   const dispatch = { type: "Fetch", sameDocumentOrigin: true, document: { urlSha256: submitReceipt.documentSha256 }, initiator: { type: "script" }, wall: 2001, at: 1.01, leptosInitiator: receipt };
   const ns = { event: "native-network-observer", namespaceKind: "observer-assigned", targetId: "f", observerSession: "test-session" };
@@ -96,6 +97,31 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     { steps: [firstStep, previous, current], clock: { timeOrigin: 1900, startedAt: 20 }, platformLifecycle });
   assert.equal(path, base.leptosAction);
   assert.equal(read(), base.leptosAction);
+  assert.equal(read({ ...row, leptosSubmit: { ...submitReceipt, preventionBasis: undefined } }), null);
+  await t.test("requires ordered native response and terminal clocks", () => {
+    for (const request of ["js", "wasm", "post"]) for (const [event, invalid] of [
+      ["Network.responseReceived", undefined], ["Network.loadingFinished", undefined],
+      ["Network.responseReceived", 0], ["Network.loadingFinished", 0],
+    ]) {
+      const changed = structuredClone(journal);
+      const selected = changed.events.find((r) => r.request === request && r.event === event);
+      if (invalid === undefined) delete selected.at;
+      else selected.at = invalid;
+      assert.equal(read(row, posted, initial, changed), null, `${request} ${event}: ${invalid}`);
+    }
+    const notification = structuredClone(journal);
+    notification.events[1].at = notification.events[2].at + .001;
+    assert.equal(read(row, posted, initial, notification), path, "response notification may lag behind transfer completion");
+    notification.events[1].timing.receiveHeadersEnd = 2.5;
+    assert.equal(read(row, posted, initial, notification), null, "actual headers cannot arrive after transfer completion");
+  });
+  await t.test("refuses matching digests for the wrong fallback action", () => {
+    for (const wrong of ["https://other.invalid" + base.action + "?seller=&sort=asc", origin + first + "?seller=&sort=asc", page.url() + "?seller=&sort=desc"]) {
+      const formActionSha256 = digest(wrong);
+      assert.equal(read({ ...row, formBefore: { ...observed, enhancement: { ...observed.enhancement, formActionSha256 } },
+        leptosSubmit: { ...submitReceipt, formActionSha256 } }), null);
+    }
+  });
   const earlyParse = structuredClone(journal);
   earlyParse.events[10].receivedAt = 35.5; // GET dispatched, no response headers yet.
   assert.equal(read(row, posted, initial, earlyParse), null);
@@ -271,6 +297,108 @@ test("only the observed Leptos form node with its unchanged declaration can supp
         assert.equal(receipt.formActionSha256, binding.form.enhancement.formActionSha256);
       }
     }
+  } finally {
+    await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("late preventDefault does not cancel the real Chromium form default action", { timeout: 30000 }, async () => {
+  const path = "/marketplace/fr-FR/item_2", endpoint = "/api/marketplace-alert";
+  const server = createServer((req, res) => {
+    if (req.method === "POST" || req.url === "/sink") { req.resume(); res.end("fallback"); return; }
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><iframe name="sink" src="/sink"></iframe><section class="marketplace__alert">
+      <form method="post" action="${path}?seller=&amp;sort=asc" target="sink" data-leptos-alert-action="${endpoint}">
+        <button type="submit">Notify me</button>
+      </form></section><script>
+        document.querySelector("form").addEventListener("submit", event => setTimeout(() => {
+          event.preventDefault();
+          window.late = event.eventPhase === Event.NONE && event.defaultPrevented;
+        }, 0));
+      </script>`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}${path}`);
+    const form = await nativeForm(page, { form: { method: "POST", action: path, leptosAction: endpoint }, markers: { leptos: true } }, "leptos", true);
+    const binding = await observeLeptosSubmit(page, form);
+    assert.ok(binding);
+    await Promise.all([page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === path),
+      page.locator("form button").click()]);
+    await page.waitForFunction(() => window.late === true);
+    assert.equal((await binding.finish())?.prevented, false);
+  } finally {
+    await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Leptos probes refuse a vulnerable server action or parser error even when the HTML fallback denies", { timeout: 30000 }, async () => {
+  const path = "/marketplace/fr-FR/item_2", endpoint = "/api/marketplace-alert";
+  const profile = { js: true, key: "action-control", locale: "fr-FR",
+    steps: [{ kind: "accepted-write", input: { target_price: "1,25" } }, { itemId: "item_2" }] };
+  const requests = [], alerts = [];
+  let actionStatus = 200;
+  const server = createServer(async (req, res) => {
+    if (req.method === "POST") {
+      let body = "";
+      for await (const part of req) body += part;
+      if (req.url === endpoint) {
+        requests.push({ body: Object.fromEntries(new URLSearchParams(body)), type: req.headers["content-type"],
+          accept: req.headers.accept, origin: req.headers.origin, fetchSite: req.headers["sec-fetch-site"] });
+        res.statusCode = actionStatus;
+        if (actionStatus === 200 && req.headers.cookie) alerts.push({ item_id: "item_2", email: "rejected-action-control@example.test", target_minor: 125 });
+      } else res.statusCode = req.url.endsWith("/item_missing") ? 404 : 403;
+      res.end(); return;
+    }
+    if (req.url === "/state") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ alerts: req.headers.cookie ? alerts : [] })); return;
+    }
+    res.setHeader("content-type", "text/html");
+    res.setHeader("set-cookie", "session=proof; Path=/");
+    res.end(`<!doctype html><section class="marketplace__alert">
+      <form method="post" action="${path}" data-leptos-alert-action="${endpoint}">
+        <input type="hidden" name="tag" value="fr-FR"><input type="hidden" name="item_id" value="item_2">
+        <input name="email"><input name="target_price"><button type="submit">Notify me</button>
+      </form></section>`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const base = `http://127.0.0.1:${server.address().port}`, context = await browser.newContext(), page = await context.newPage();
+    await page.goto(base + path);
+    for (actionStatus of [200, 422, 403]) {
+      alerts.length = requests.length = 0;
+      const probes = await mutationProbes({ app: "leptos", browser, context, page, base, profile, readback: { path: "/state" } });
+      assert.deepEqual(probes.attempts.map((r) => r.status), [403, 403, 404, actionStatus, actionStatus]);
+      assert.equal(probes.failures.length, actionStatus === 403 ? 0 : 2);
+      assert.equal(leptosActionProbesProved(probes, profile), actionStatus === 403);
+      assert.equal(alerts.length, actionStatus === 200 ? 2 : 0);
+      const headers = { body: { tag: "fr-FR", item_id: "item_2", email: "rejected-action-control@example.test", target_price: "1,25" },
+        type: "application/x-www-form-urlencoded", accept: "application/json" };
+      assert.deepEqual(requests, [{ ...headers, origin: "https://attacker.invalid", fetchSite: undefined },
+        { ...headers, origin: base, fetchSite: "cross-site" }]);
+      if (actionStatus === 403) for (const mutate of [
+        (m) => { m.attempts.pop(); },
+        (m) => { m.attempts[3].path = path; },
+        (m) => { m.attempts[3].payloadSha256 = "a".repeat(64); },
+        (m) => { m.attempts[3].readback.alerts.push({ item_id: "item_2", email: "rejected-action-control@example.test", target_minor: 125 }); },
+      ]) {
+        const saved = structuredClone(probes); mutate(saved);
+        assert.equal(leptosActionProbesProved(saved, profile), false);
+      }
+    }
+    await page.locator("form").evaluate((f) => f.removeAttribute("data-leptos-alert-action"));
+    const missing = await mutationProbes({ app: "leptos", browser, context, page, base, profile, readback: { path: "/state" } });
+    assert.deepEqual(missing.attempts.map((r) => r.status), [403, 403, 404]);
+    assert.equal(missing.failures.length, 1);
+    const unenhanced = await mutationProbes({ app: "leptos", browser, context, page, base, profile: { ...profile, js: false }, readback: { path: "/state" } });
+    assert.deepEqual(unenhanced.attempts.map((r) => r.status), [403, 403, 404]);
+    assert.deepEqual(unenhanced.failures, []);
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
   }
