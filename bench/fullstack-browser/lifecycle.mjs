@@ -37,6 +37,30 @@ export function svelteKitDataDestination(value) {
 // pin against the exact source it sends, and replay checks the saved receipt.
 export const leptosObserverSha256 = "e898ea24c6bd3a29b312a94a756eb6f44133a1c82a3681a29b5dadf5ced4ba1a";
 const hotwireTurboSha256 = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
+// Target, event, and the exact callback field (or MutationObserver instance).
+// "frame" is the connected alert frame of the snapshot, never a retained frame.
+export const hotwireResourceOwners = Object.freeze([
+  ["document", "readystatechange", "turbo.pageObserver.interpretReadyState"],
+  ["window", "pagehide", "turbo.pageObserver.pageWillUnload"],
+  ["window", "turbo:before-cache", "turbo.cacheObserver.removeTemporaryElements"],
+  ["document-element", "click", "turbo.formLinkClickObserver.linkInterceptor.clickCaptured"],
+  ["document-element", "click", "turbo.formLinkClickObserver.linkInterceptor.clickBubbled"],
+  ["window", "click", "turbo.linkClickObserver.clickCaptured"],
+  ["window", "click", "turbo.linkClickObserver.clickBubbled"],
+  ["document", "submit", "turbo.formSubmitObserver.submitCaptured"],
+  ["document", "submit", "turbo.formSubmitObserver.submitBubbled"],
+  ["window", "scroll", "turbo.scrollObserver.onScroll"],
+  ["window", "turbo:before-fetch-response", "turbo.streamObserver.inspectFetchResponse"],
+  ["document-element", "click", "turbo.frameRedirector.linkInterceptor.clickBubbled"],
+  ["document", "turbo:click", "turbo.frameRedirector.linkInterceptor.linkClicked"],
+  ["document", "turbo:before-visit", "turbo.frameRedirector.linkInterceptor.willVisit"],
+  ["document-element", "submit", "turbo.frameRedirector.formSubmitObserver.submitCaptured"],
+  ["document-element", "submit", "turbo.frameRedirector.formSubmitObserver.submitBubbled"],
+  ["window", "popstate", "turbo.history.onPopState"],
+  ["document-element", null, "stimulus.router.scopeObserver.valueListObserver.tokenListObserver.attributeObserver.elementObserver.mutationObserver"],
+  ["document", "turbo:click", "frame.linkInterceptor.linkClicked"],
+  ["document", "turbo:before-visit", "frame.linkInterceptor.willVisit"],
+].map(Object.freeze));
 export function hotwireTurboStartupFrames(script, callers, target) {
   if (script?.hash !== hotwireTurboSha256 || script.isModule !== true || script.hasSourceURL !== false
     || !/^http:\/\/127\.0\.0\.1(?::[1-9]\d{0,4})?\/assets\/turbo\.min-9fd88cd5\.js$/.test(script.url)
@@ -367,7 +391,7 @@ export class PlatformLifecycle {
       if (!this.cortenRegistrations.has(executionContextId)) this.cortenRegistrations.set(executionContextId, []);
       const rows = this.cortenRegistrations.get(executionContextId);
       if (rows.length <= 64) rows.push({ target: [registration, target, kind], frames: stackTrace?.callFrames
-        ?.slice(0, this.moduleRegistrationMode === "hotwire" ? 8 : 3)
+        ?.slice(0, this.moduleRegistrationMode === "hotwire" ? 10 : 3)
         .map(({ scriptId, lineNumber, columnNumber }) => ({ scriptId, lineNumber, columnNumber })) ?? [] });
     });
     await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
@@ -388,7 +412,9 @@ export class PlatformLifecycle {
     if (!traces?.length || traces.length > 64 || !Array.isArray(active) || !active.length || active.length > 64
       || active.some((row) => !Array.isArray(row.documentTarget))) return null;
     const wanted = active.map(({ documentTarget }) => traces.filter(({ target }) => target.every((v, i) => v === documentTarget[i])));
-    if (wanted.some((rows) => rows.length !== 1 || rows[0].frames.length < 3)) return null;
+    const hotwire = this.moduleRegistrationMode === "hotwire";
+    const observerFrames = hotwire ? 4 : 2;
+    if (wanted.some((rows) => rows.length !== 1 || rows[0].frames.length <= observerFrames)) return null;
     const frames = wanted.map(([row]) => row.frames);
     try {
       // Enumerates existing scripts, including the init script and the module
@@ -397,22 +423,23 @@ export class PlatformLifecycle {
       await this.cortenDebugger;
       const scripts = this.cortenScripts.get(binding.context);
       if (!scripts || scripts.size > 128) return null;
-      const runtimes = frames.map(([, , caller]) => scripts.get(caller.scriptId));
+      const runtimes = frames.map((calls) => scripts.get(calls[observerFrames].scriptId));
       const [runtime] = runtimes;
       if (runtimes.some((script) => !script?.isModule || script.hasSourceURL || script.executionContextId !== binding.context || !script.url
         || !this.moduleRegistrationMode && script !== runtime)
-        || frames.some(([entry, wrapper]) => entry.scriptId !== wrapper.scriptId || scripts.get(entry.scriptId)?.executionContextId !== binding.context
-          || scripts.get(entry.scriptId)?.hash !== this.cortenObserverHash)) return null;
+        || frames.some((calls) => calls.slice(0, observerFrames).some((call) => call.scriptId !== calls[0].scriptId)
+          || scripts.get(calls[0].scriptId)?.executionContextId !== binding.context
+          || scripts.get(calls[0].scriptId)?.hash !== this.cortenObserverHash)) return null;
       const context = this.contexts.get(binding.context);
       if (!context?.live || context.uniqueId !== binding.uniqueId || this.frames.get(binding.frame)?.loader !== binding.loader) return null;
       if (this.moduleRegistrationMode) {
-        const startup = this.moduleRegistrationMode === "hotwire" ? active.flatMap(({ kind, documentTarget }, i) => {
-          const sites = kind === "listeners" && hotwireTurboStartupFrames(runtimes[i], frames[i].slice(2), documentTarget[2]);
+        const startup = hotwire ? active.flatMap(({ kind, documentTarget }, i) => {
+          const sites = kind === "listeners" && hotwireTurboStartupFrames(runtimes[i], frames[i].slice(observerFrames), documentTarget[2]);
           return sites ? [[documentTarget[0], sites]] : [];
         }) : [];
         return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
-          registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber,
-            frames[i][2].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
+          registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][observerFrames].lineNumber,
+            frames[i][observerFrames].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
       }
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
         urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };

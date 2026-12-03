@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chromium } from "@playwright/test";
-import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { PlatformLifecycle } from "./lifecycle.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { readRetiredDOM } from "./retired.mjs";
 
@@ -327,10 +327,27 @@ test("SvelteKit registration receipts bind each live listener and one-shot timer
   } finally { await browser.close(); }
 });
 
-test("Hotwire diagnostic binds a document subscription without accepting an unrelated Window listener", { timeout: 30000 }, async () => {
+test("Hotwire claims the exact current owner, not another callback from the same code", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
-  const turbo = 'window.addEventListener("click", () => {});';
-  const stimulus = 'window.subscription = new MutationObserver(() => {}); subscription.observe(document.documentElement, { childList: true, subtree: true });';
+  const turbo = `function create() {
+    const clickCaptured = () => {};
+    window.addEventListener("click", clickCaptured);
+    return { clickCaptured };
+  }
+  window.Turbo = { session: { linkClickObserver: create() } };
+  window.otherObserver = create();
+  class AlertFrame extends HTMLElement {
+    constructor() {
+      super();
+      const linkClicked = () => {};
+      this.delegate = { linkInterceptor: { linkClicked } };
+      document.addEventListener("turbo:click", linkClicked);
+    }
+  }
+  customElements.define("turbo-frame", AlertFrame);`;
+  const stimulus = `const mutationObserver = new MutationObserver(() => {});
+    mutationObserver.observe(document.documentElement, { childList: true, subtree: true });
+    window.Stimulus = { router: { scopeObserver: { valueListObserver: { tokenListObserver: { attributeObserver: { elementObserver: { mutationObserver } } } } } } };`;
   try {
     const context = await browser.newContext(), page = await context.newPage();
     await page.route("http://127.0.0.1/**", (route) => {
@@ -338,11 +355,11 @@ test("Hotwire diagnostic binds a document subscription without accepting an unre
       if (path === "/turbo.mjs" || path === "/stimulus.mjs")
         return route.fulfill({ contentType: "text/javascript", body: path === "/turbo.mjs" ? turbo : stimulus });
       return route.fulfill({ contentType: "text/html",
-        body: '<article class=marketplace></article><script type=module src="/turbo.mjs"></script><script type=module src="/stimulus.mjs"></script>' });
+        body: '<article class=marketplace><turbo-frame id=marketplace-alert></turbo-frame></article><script type=module src="/turbo.mjs"></script><script type=module src="/stimulus.mjs"></script>' });
     });
     const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
     await lifecycle.enable(); await lifecycle.enableDomains();
-    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "hotwire");
+    await lifecycle.observeCortenRegistrations(hotwireResourceObserverSource, "hotwire");
     const resources = new ResourceAudit(page, cdp, true, lifecycle);
     await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
     const sample = await resources.checkpoint(), receipt = await lifecycle.hotwireResourceReceipt(sample);
@@ -350,9 +367,24 @@ test("Hotwire diagnostic binds a document subscription without accepting an unre
     assert.equal(receipt?.observer, sample.observer);
     assert.deepEqual(receipt.registrations.map(([kind, , , target, , , , hash]) => [kind, target, hash]), [
       ["listeners", "window", digest(turbo)],
+      ["listeners", "window", digest(turbo)],
+      ["listeners", "document", digest(turbo)],
       ["subscriptions", "document-element", digest(stimulus)],
     ]);
+    const [stock, other, frame, observer] = receipt.registrations;
+    assert.deepEqual(stock.slice(3), other.slice(3), "Negative must register the same event from the same call site");
+    const names = snapshot => snapshot.hotwireOwnerClaims.map(([id, slot]) => [id, hotwireResourceOwners[slot][2]]);
+    assert.deepEqual(names(sample), [[stock[1], "turbo.linkClickObserver.clickCaptured"], [frame[1], "frame.linkInterceptor.linkClicked"],
+      [observer[1], "stimulus.router.scopeObserver.valueListObserver.tokenListObserver.attributeObserver.elementObserver.mutationObserver"]]);
     assert.equal(await lifecycle.svelteKitResourceReceipt(sample), null);
+    await page.evaluate(() => {
+      window.Turbo.session = { linkClickObserver: window.otherObserver };
+      document.querySelector("turbo-frame").remove();
+    });
+    const replaced = await resources.checkpoint();
+    assert.deepEqual(names(replaced), [[observer[1], "stimulus.router.scopeObserver.valueListObserver.tokenListObserver.attributeObserver.elementObserver.mutationObserver"]]);
+    assert.ok(replaced.unattributedDetails.some(({ documentTarget }) => documentTarget?.[0] === frame[1]),
+      "The removed frame listener must remain visible as unclassified work");
     await page.evaluate(() => window.addEventListener("click", () => {}));
     assert.equal(await lifecycle.hotwireResourceReceipt(await resources.checkpoint()), null);
   } finally { await browser.close(); }

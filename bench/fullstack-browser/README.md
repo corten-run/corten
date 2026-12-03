@@ -558,6 +558,10 @@ The Hotwire resource diagnostic also records the exact module startup stack for 
 private prefetch listeners and module-level form listener when observed. A later Turbo
 restart uses the same prefetch callback code but lacks the original startup stack. These
 diagnostic receipts do not establish cleanup ownership on their own.
+For the other registrations, the Rails-only observer compares the installed callbacks
+with fields of the live Turbo session, Stimulus application, or connected alert frame.
+An identical callback created by a different instance remains unclassified. These
+claims are saved beside the native registrations and do not remove resources from the ledger.
 The independent SSR parse also retains native markers, including bootstrap scripts that
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.
 Unrecognized markers stay explicitly unverified.

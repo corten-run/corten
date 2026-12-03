@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { readRetiredDOM } from "./retired.mjs";
-import { replacedRealm } from "./lifecycle.mjs";
+import { hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
 import { leptosCleanupAction, unattributedCleanup } from "./document-navigation.mjs";
 
 class DocumentRootNotReady extends Error {
@@ -311,6 +311,66 @@ export function installResourceObserver(mode = false) {
 
 export const leptosResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("leptos");`;
 
+function installHotwireResourceObserver(install, roles) {
+  const registrations = new Map(), doc = document, win = window;
+  const get = Object.getOwnPropertyDescriptor;
+  const own = (object, key) => object == null ? undefined : get(object, key)?.value;
+  const read = (object, path) => path.reduce(own, object);
+  const paths = roles.map(([, , field]) => field.split("."));
+  const debug = console.debug;
+  let pending, turbo, stimulus;
+  // The ordinary observer binds this private trace sink during installation.
+  // Its synchronous debug row links a WeakRef to the native registration id.
+  console.debug = function (...args) {
+    const [event, registration, , target] = args;
+    if (pending && event === "sveltekit-document-registration" && target === pending.target
+      && Number.isSafeInteger(registration) && registration > 0 && registrations.size < 64)
+      registrations.set(registration, { target, type: pending.type, identity: new WeakRef(pending.identity) });
+    return Reflect.apply(debug, this, args);
+  };
+  try { install("sveltekit"); } finally { console.debug = debug; }
+  const targetKind = (target) => target === win ? "window" : target === doc ? "document"
+    : target === doc.documentElement ? "document-element" : null;
+  function begin(target, type, identity) {
+    const previous = pending, kind = targetKind(target);
+    pending = kind && identity && ["object", "function"].includes(typeof identity) ? { target: kind, type, identity } : null;
+    return previous;
+  }
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (...args) {
+    const previous = begin(this, args[0], args[1]);
+    try { return Reflect.apply(add, this, args); } finally { pending = previous; }
+  };
+  const watch = MutationObserver.prototype.observe;
+  MutationObserver.prototype.observe = function (...args) {
+    const previous = begin(args[0], null, this);
+    try { return Reflect.apply(watch, this, args); } finally { pending = previous; }
+  };
+  const audit = win.__fullstackBrowserAudit, checkpoint = audit.checkpoint;
+  Object.defineProperty(audit, "checkpoint", { configurable: false, writable: false, value: function (allowRootNotReady) {
+    const sample = checkpoint(allowRootNotReady);
+    if (!sample.scope || !sample.unattributedDetails.length) return sample;
+    const session = read(win, ["Turbo", "session"]), app = own(win, "Stimulus");
+    turbo ??= session; stimulus ??= app;
+    const root = audit.root(sample.scope);
+    const frames = root?.isConnected && root.matches("article.marketplace") ? root.querySelectorAll("turbo-frame#marketplace-alert") : [];
+    const owners = { turbo: session === turbo ? turbo : null, stimulus: app === stimulus ? stimulus : null,
+      frame: frames.length === 1 && frames[0].isConnected ? own(frames[0], "delegate") : null };
+    const live = paths.map(([owner, ...path]) => read(owners[owner], path));
+    const claims = [];
+    for (const detail of sample.unattributedDetails) {
+      const registration = detail.documentTarget?.[0], saved = registrations.get(registration), identity = saved?.identity.deref();
+      if (!identity) continue;
+      const matches = roles.flatMap(([target, type], i) => saved.target === target && saved.type === type && identity === live[i] ? [i] : []);
+      if (matches.length === 1) claims.push([registration, matches[0]]);
+    }
+    return { ...sample, hotwireOwnerClaims: claims };
+  } });
+}
+
+export const hotwireResourceObserverSource = `(${installHotwireResourceObserver.toString().replaceAll("\r\n", "\n")})(`
+  + `${installResourceObserver.toString().replaceAll("\r\n", "\n")}, ${JSON.stringify(hotwireResourceOwners)});`;
+
 export class ResourceAudit {
   constructor(page, cdp, javaScriptEnabled, lifecycle = null) {
     this.page = page; this.cdp = cdp; this.javaScriptEnabled = javaScriptEnabled; this.events = [];
@@ -341,7 +401,7 @@ export class ResourceAudit {
     const found = after.scopes.find((s) => s.scope === before.scope);
     return { scope: before.scope, owned: found?.owned ?? null, connected: found?.connected ?? null, basis: "Document-start native primitive ledger", probeAvailable: Boolean(found) };
   }
-  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false }) {
+  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false }) {
     const evidence = { outcome: "failed", before: null, navigation: null, retired: null, probe: null, after: null, failures: [] };
     let handle;
     const offset = network.rows.length;
@@ -350,6 +410,7 @@ export class ResourceAudit {
     try {
       evidence.before = await this.checkpoint();
       if (svelteKit) evidence.svelteKitRuntimeBefore = await this.lifecycle.svelteKitResourceReceipt(evidence.before);
+      if (hotwire) evidence.hotwireRuntimeBefore = await this.lifecycle.hotwireResourceReceipt(evidence.before);
       handle = await this.retain(evidence.before);
       if (!handle) throw new Error("No native marketplace scope remains to retire");
       const anchor = this.page.locator('header a[href="/"]').first();
@@ -399,6 +460,8 @@ export class ResourceAudit {
       evidence.retired = this.retired(evidence.before, after);
       if (svelteKit && after?.realm === evidence.before.realm)
         evidence.svelteKitRuntimeAfter = await this.lifecycle.svelteKitResourceReceipt(after);
+      if (hotwire && after?.realm === evidence.before.realm)
+        evidence.hotwireRuntimeAfter = await this.lifecycle.hotwireResourceReceipt(after);
       if (!evidence.retired?.probeAvailable) {
         if (evidence.retired && evidence.before.realm !== after?.realm) {
           // Commit proves replacement, not completion of the landing document's parser work.
@@ -440,6 +503,7 @@ export class ResourceAudit {
       await this.page.waitForLoadState("networkidle"); await network.drain();
       evidence.released = await this.checkpoint();
       if (svelteKit) evidence.svelteKitRuntimeReleased = await this.lifecycle.svelteKitResourceReceipt(evidence.released);
+      if (hotwire) evidence.hotwireRuntimeReleased = await this.lifecycle.hotwireResourceReceipt(evidence.released);
       evidence.retired = this.retired(evidence.before, evidence.released);
       probeOffset = network.rows.length;
       const errorsAt = runtimeErrors.length;
@@ -459,7 +523,8 @@ export class ResourceAudit {
       } catch (error) { evidence.domError = error.message; }
       evidence.probe.afterSha256 = hash(html); evidence.probe.afterAt = performance.now();
       const final = await this.checkpoint();
-      if (probe.windowEvents) evidence.probe.resources = final;
+      if (probe.windowEvents || hotwire) evidence.probe.resources = final;
+      if (hotwire) evidence.probe.hotwireRuntime = await this.lifecycle.hotwireResourceReceipt(final);
       evidence.probe.afterResources = final.scopes.find((s) => s.scope === evidence.before.scope)?.owned ?? null;
       evidence.probe.requests = structuredClone(network.rows.slice(probeOffset)); evidence.probe.errors = runtimeErrors.slice(errorsAt);
       if (!evidence.retired.owned || Object.values(evidence.retired.owned).some(Boolean) || Object.values(probe.owned).some(Boolean) || !evidence.probe.afterResources || Object.values(evidence.probe.afterResources).some(Boolean)) throw new Error("Retired native scope still owns browser resources");
