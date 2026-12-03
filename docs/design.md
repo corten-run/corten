@@ -13909,18 +13909,20 @@ rules something out.
     [CONTRIBUTING](../CONTRIBUTING.md) item 2.1(5): no kit case exercises a quiet wait after EOF
     or cancellation on a reset. The counts describe ordinary paths, not those waits or their
     cycle cost);
-    measured (historical: the unchanged `bench/request-cost` kit compared `72b3003c35` and
-    `cca2d12d9` with the original read order restored. All 45 masked answers matched. The three-window
-    instruction medians rose by 31 to 90 per depth-one request on the ordinary `-own` rows
-    other than `post-chunked-own` (45,834 to 46,220, +0.842%) and `close-own` (25,294 to
-    29,410, +16.273%). Those two exceed the counted budget. `pipeline-own` at depth 16 rose
-    by 15, and the switch-off medians moved by -3 to +8. All 45 allocation counts were
-    unchanged. Across three runs of 5,000 connections per idle case and build, four live-byte
-    medians were unchanged; the silent switch-off median rose by 2,048 bytes and the silent
-    switch-on median fell by 2,048 bytes, both within the four-page rule. The own close case
-    includes normal teardown; the kit does not exercise a quiet wait after known EOF or a
-    reset racing resumed app work. These instruction and allocation counts do not show cycles
-    or decide the measured change);
+    measured (the unchanged `bench/request-cost` kit on `72b3003c35` against `ee52628303`,
+    three counts of each case on each build, medians compared. All 45 masked answers matched
+    and all 45 allocation counts were the same. The ordinary `-own` rows at depth one counted
+    24 to 32 more instructions a request, `switch-own` 96 more (+0.237%), `post-chunked-own`
+    196 more (45,833 to 46,029, +0.428%) and `pipeline-own` at depth 16 17 more. `close-own`
+    counted 153 more (25,314 to 25,467, +0.604%), over the counted budget of 126: about 67 of
+    them, in one profiled window of 1,000 closes, are the kernel read on each close (`recv`
+    and the C library's cancellation points around it, where Tokio's `try_read` answered from
+    its cached readiness), and most of the rest is in the serving future's own code, its poll
+    and its drop, which the quiet bound, its timer and the read-error latch enlarged. The
+    switch-off rows moved by -5 to +19.
+    Every idle live-byte median was the same but the one before any byte with the switch off,
+    2,048 bytes lower. The kit does not exercise a quiet wait after a known end or a reset
+    racing resumed app work, and these counts do not show cycles);
     measured (a focused Linux request-cost comparison used a median of three counts per
     case. For `close-own` the base `72b3003c35` took 25,299 instructions per request. Waiting
     to drain only on evidence brought the previous 29,380 down to 25,592 (`30bea8d68`). With
@@ -14207,7 +14209,12 @@ rules something out.
     `dec943c25b`, each sending 257,818 streams with seed 20261124: with the default features
     256,083 alike, 1,735 listed and 40 refusal replays, and with all features 256,048 alike,
     1,770 listed and 33 refusal replays, each with 999 half-close cases, 973 matched switches
-    and no failures.
+    and no failures;
+    2026-12-03, `bench/request-cost` on `72b3003c35` against `ee52628303`, above, and one
+    callgrind window of `close-own` on each for where the difference falls;
+    2026-12-03, both canonical release gates at `ee52628303`, each sending 257,818 streams with
+    seed 20261124, with the same totals as at `dec943c25b` and no failures, and the library
+    tests with the default features, with all features and with the own connection forced.
 
 ## Rules
 
