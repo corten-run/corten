@@ -155,7 +155,8 @@ export async function observeLeptosSubmit(page, formReceipt) {
     } finally {
       const session = cdp;
       cdp = null;
-      await session.detach().catch(() => {});
+      // Transport detach cannot prove listener removal or hold up context closure.
+      void Promise.resolve().then(() => session.detach()).catch(() => {});
     }
   };
   // The page's JavaScript can rewrite both an Event instance and its main-world

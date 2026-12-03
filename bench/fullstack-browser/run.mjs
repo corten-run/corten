@@ -409,6 +409,8 @@ export async function run(args) {
           }
           summary.cells[app][index] = retainCell(store, app, index, cell);
           console.log(`${app} ${profile.key}: ${cell.outcome}; ${cell.evidence.steps.length} real actions; qualification=${cell.qualificationPassed}`);
+          if (cell.evidence.cleanup?.contextClosed !== true)
+            throw new BrowserIsolationError("Browser context closure unconfirmed; refusing another case");
         } catch (e) {
           if (e instanceof BrowserIsolationError) throw e;
           summary.cells[app][index] = { case: profile.key, outcome: "failed", reason: e.message, qualificationPassed: false, evidence: null };

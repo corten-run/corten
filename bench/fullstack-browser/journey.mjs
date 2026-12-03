@@ -424,7 +424,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (!traceLeptos && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
   } catch (e) {
     evidence.failures.push(e.message);
-    if (e instanceof LeptosSubmitTeardownError) await closeCaseContext();
+    if (e instanceof LeptosSubmitTeardownError) {
+      evidence.steps.at(-1).failures.push(e.message);
+      await closeCaseContext();
+    }
   }
   finally {
     if (lifecycle && !evidence.cleanup) try {
