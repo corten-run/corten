@@ -12,9 +12,9 @@ import { commandRunner, failureReceipt, ownedContainer } from "./output.mjs";
 import { readFailedCheck } from "./check-result.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 import { collectTimedPhase, verifyTimedPhase } from "./timed.mjs";
-import { apparatus, digest, runtimeAware, runtimeRawSchema, sourceProof, workerCommand, workerRawSchema } from "./apparatus.mjs";
+import { apparatus, digest, runtimeAware, runtimeRawSchema, runtimeReceiptFile, sourceProof, workerCommand, workerRawSchema } from "./apparatus.mjs";
 import { admission, preflightArtifacts, preflightBinding, preflightCases, preflightSchema, requiredRoundArtifacts } from "./preflight.mjs";
-import { collectRuntimeReceipt, observeRuntime, runtimeReceiptFile } from "./runtime-version.mjs";
+import { collectRuntimeReceipt, observeRuntime } from "./runtime-version.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");

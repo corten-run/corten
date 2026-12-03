@@ -11,9 +11,8 @@ import { summarizeSamples, memoryMiB } from "./stats.mjs";
 import { assertPinned, assertSameEvidence, k6Fields, k6Image, verifyK6Provenance } from "../load-tool.mjs";
 import { timedRawSchema, verifyTimedPhase, verifyTimedContinuity } from "./timed.mjs";
 import { isDeepStrictEqual } from "node:util";
-import { runtimeAware, workerAware, workerCommand, verifyControl, verifySource, verifyWorkers } from "./apparatus.mjs";
+import { runtimeAware, workerAware, workerCommand, verifyControl, verifyRuntimeReceipt, verifySource, verifyWorkers } from "./apparatus.mjs";
 import { verifyArtifactIndex, verifyPreflight } from "./preflight.mjs";
-import { runtimeReceiptFile, verifyRuntimeReceipt } from "./runtime-version.mjs";
 import { receiptPrefix } from "./check.mjs";
 
 export const rawSchema = "catalog-saved-evidence/v2";
@@ -152,8 +151,12 @@ export function replayCatalog(summary, { readJson, readText }, commit, expectedC
   const workers = workerAware(summary);
   const documentHeaders = report.group.documentHeaders;
   if (documentHeaders) assert.ok(workers, "document-header contract requires worker-aware native evidence");
-  if (workers) { verifySource(summary, { readJson, readText }); verifyArtifactIndex(summary, { readJson, readText }); }
-  const runtimeObservations = runtimeAware(summary) ? verifyRuntimeReceipt(readJson(runtimeReceiptFile), summary) : undefined;
+  let runtimeObservations;
+  if (workers) {
+    verifySource(summary, { readJson, readText });
+    const runtimeReceipt = verifyArtifactIndex(summary, { readText });
+    if (runtimeAware(summary)) runtimeObservations = verifyRuntimeReceipt(JSON.parse(runtimeReceipt), summary);
+  }
   const timed = (workers || summary.savedEvidence.schema === timedRawSchema) && !gated;
   assert.ok(summary.timingDisposition === undefined || gated, "unknown timing disposition");
   if (timed) {

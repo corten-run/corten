@@ -5,8 +5,8 @@ import { verifyTimedPhase } from "./timed.mjs";
 import { loggedReceipt, replayCatalog } from "./raw.mjs";
 import { stdoutReceipt } from "./check.mjs";
 import { summarizeSamples } from "./stats.mjs";
-import { digest, runtimeRawSchema, verifyControl } from "./apparatus.mjs";
-import { collectRuntimeReceipt, runtimeReceiptFile } from "./runtime-version.mjs";
+import { digest, runtimeRawSchema, runtimeReceiptFile, verifyControl } from "./apparatus.mjs";
+import { collectRuntimeReceipt } from "./runtime-version.mjs";
 import { inspectCatalog, renderCatalog } from "./report.mjs";
 import { preflightArtifacts, requiredRoundArtifacts, verifyArtifactIndex, verifyPreflight } from "./preflight.mjs";
 import { groupDescriptor } from "./group.mjs";
@@ -68,6 +68,14 @@ test("versioned runtime evidence covers the exact Catalog images and is required
   assert.doesNotMatch(renderCatalog(inspectCatalog(f.summary, f.commit)), /Runtime evidence/);
   const changedVersion = structuredClone(receipt);
   changedVersion.apps.fastapi.observation.version = "3.15.3";
+  let reads = 0;
+  const reader = {
+    readText: (path) => path === key && reads++ > 0 ? JSON.stringify(changedVersion) : f.reader.readText(path),
+    readJson: (path) => path === key ? changedVersion : f.reader.readJson(path),
+  };
+  assert.deepEqual(replayCatalog(f.summary, reader, f.commit).runtimeObservations, receipt.apps,
+    "replay must parse the receipt bytes it hashed, not a subsequent read");
+  assert.equal(reads, 1);
   f.put(key, changedVersion);
   assert.throws(() => replayCatalog(f.summary, f.reader, f.commit), /round artifact digest differs/);
   for (const mutate of [

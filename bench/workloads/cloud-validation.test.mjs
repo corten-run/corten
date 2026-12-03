@@ -659,11 +659,10 @@ test("complete fixed native graph and pinned TypeScript evaluate captured bytes 
 test("catalog timed replay uses exact captured source and missing or changed closure stays blocked", { timeout: 15000 }, async (t) => {
   const path = "bench/catalog/timed.mjs";
   assert.equal(validationPaths.filter((p) => p === path).length, 1);
-  assert.equal(validationPaths.filter((p) => p === "bench/catalog/runtime-version.mjs").length, 1);
+  assert.equal(validationPaths.includes("bench/catalog/runtime-version.mjs"), false, "capture does not depend on the probe producer");
   assert.equal(validationPaths.includes("bench/catalog/load-outcome.js"), false, "k6-only producer code is not a native replay dependency");
   const h = await fakeNative(t, `import {timedRawSchema} from "../../catalog/timed.mjs";
-    import {runtimeRawSchema} from "../../catalog/apparatus.mjs";
-    import {verifyRuntimeReceipt} from "../../catalog/runtime-version.mjs";
+    import {runtimeRawSchema, verifyRuntimeReceipt} from "../../catalog/apparatus.mjs";
     export function validateCampaign() {
       const commit = "a".repeat(40), imageId = "sha256:" + "b".repeat(64);
       const observation = {status: "observed", imageId, engine: "node", version: "26.13.1"};
@@ -686,6 +685,15 @@ test("catalog timed replay uses exact captured source and missing or changed clo
   git(h.repo, "rm", "--cached", "--", path);
   git(h.repo, "-c", "user.name=Synthetic test", "-c", "user.email=synthetic@example.invalid", "-c", "core.hooksPath=", "commit", "-qm", "Missing timed replay source");
   assert.throws(() => captureFixture(git(h.repo, "rev-parse", "HEAD"), { root: h.repo }), /validation unavailable/);
+});
+
+test("successor capture and worker can replay a measured commit without the Catalog probe", { timeout: 15000 }, async (t) => {
+  const probe = "bench/catalog/runtime-version.mjs";
+  const h = await fakeNative(t, 'import "../../catalog/raw.mjs"; export function validateCampaign() { return { historical: true }; }');
+  assert.throws(() => git(h.repo, "cat-file", "-e", `${h.input.commit}:${probe}`));
+  const snapshot = captureFixture(h.input.commit, { root: h.repo });
+  assert.equal(snapshot.sources.some(({ path }) => path === probe), false);
+  assert.deepEqual(await validationTask(h.input, { snapshot }).result, { historical: true });
 });
 
 test("unchanged native campaign API evaluates captured real sources and rejects an empty archive", { timeout: 15000 }, async (t) => {

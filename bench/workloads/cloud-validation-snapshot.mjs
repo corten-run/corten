@@ -20,7 +20,6 @@ export const validationPaths = Object.freeze([
   "bench/catalog/raw.mjs",
   "bench/catalog/record-attempt.mjs",
   "bench/catalog/report.mjs",
-  "bench/catalog/runtime-version.mjs",
   "bench/catalog/stats.mjs",
   "bench/catalog/timed.mjs",
   "bench/catalog/verify.mjs",

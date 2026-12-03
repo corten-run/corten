@@ -6,6 +6,8 @@ import { isDeepStrictEqual } from "node:util";
 
 export const workerRawSchema = "catalog-saved-evidence/v4";
 export const runtimeRawSchema = "catalog-saved-evidence/v5";
+export const runtimeReceiptFile = "runtime-observations.json";
+export const runtimeReceiptSchema = "catalog-runtime-observations/v1";
 export const workerPhaseSchema = "catalog-timed-phase/v2";
 export const apparatus = Object.freeze({ schema: "node-cluster-2/v1", workers: 2, coordinator: 1,
   quota: 2, memoryBytes: 512 * 2 ** 20, sampleMs: 500, maxGapMs: 2000, processPeakLimitPct: 80, containerPeakLimitPct: 160 });
@@ -38,6 +40,59 @@ export function verifySource(summary, reader) {
   same(Object.keys(proof.files), roundApparatusSources(summary), "apparatus source inventory differs");
   for (const hash of Object.values(proof.files)) assert.match(hash, /^[a-f0-9]{64}$/);
 }
+
+// Replay admits only normalized image observations, never runs the probe.
+const runtimeEngines = new Map([
+  ...["astro", "express", "nextjs", "nuxt", "react-router", "sveltekit", "tanstack-start"].map(app => [app, "node"]),
+  ["aspnet", "dotnet"], ["django", "python"], ["fastapi", "python"], ["laravel", "php"], ["phoenix", "elixir"],
+  ["rails", "ruby"], ["spring", "java"],
+]);
+export const runtimeEngine = (app) => runtimeEngines.get(app);
+const matches = (pattern, value) => typeof value === "string" && pattern.exec(value)?.[0] === value;
+const exact = (row, keys) => row !== null && typeof row === "object" && !Array.isArray(row)
+  && Object.keys(row).length === keys.length && keys.every((key) => Object.hasOwn(row, key));
+const triplet = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+const dotted = /^\d{1,4}(?:\.\d{1,4}){1,3}$/;
+const javaBuild = /^\d{1,4}(?:\.\d{1,4}){0,4}\+\d{1,4}$/;
+const major = /^\d{1,4}$/;
+export const runtimeImageId = (image) => matches(/^sha256:[a-f0-9]{64}$/, image);
+const probeFailures = ["unbound-image", "probe-output-limit", "probe-deadline", "probe-failed", "unrecognized-version"];
+export function validRuntimeObservation(row, app, image) {
+  const engine = runtimeEngine(app);
+  if (row?.status === "unavailable") {
+    return exact(row, ["status", "reason"]) && (engine ? probeFailures.includes(row.reason) : row.reason === "no-runtime-probe");
+  }
+  const base = ["status", "imageId", "engine"];
+  if (!engine || row?.status !== "observed" || row.imageId !== image || row.engine !== engine) return false;
+  switch (engine) {
+    case "dotnet":
+      return exact(row, [...base, "netCoreInstalled", "aspNetCoreInstalled"])
+        && matches(triplet, row.netCoreInstalled) && matches(triplet, row.aspNetCoreInstalled);
+    case "java":
+      return exact(row, [...base, "version", "distributor"]) && row.distributor === "temurin" && matches(javaBuild, row.version);
+    case "php":
+      return exact(row, [...base, "version", "frankenphp"]) && matches(triplet, row.version) && matches(triplet, row.frankenphp);
+    case "elixir": {
+      const build = Object.hasOwn(row, "otpBuild");
+      return exact(row, [...base, "version", "otpMajor", "erts", ...(build ? ["otpBuild"] : [])])
+        && matches(triplet, row.version) && matches(major, row.otpMajor) && matches(dotted, row.erts)
+        && (!build || matches(dotted, row.otpBuild) && row.otpBuild.split(".")[0] === row.otpMajor);
+    }
+    default:
+      return exact(row, [...base, "version"]) && matches(triplet, row.version);
+  }
+}
+export function verifyRuntimeReceipt(receipt, summary) {
+  assert.ok(exact(receipt, ["schema", "commit", "apps"]) && receipt.schema === runtimeReceiptSchema
+    && receipt.commit === summary.commit && exact(receipt.apps, summary.group.apps), "runtime observation inventory differs");
+  for (const app of summary.group.apps) {
+    const row = receipt.apps[app], image = summary.apps[app].imageId;
+    assert.ok(exact(row, ["imageId", "observation"]) && runtimeImageId(image) && row.imageId === image
+      && validRuntimeObservation(row.observation, app, image), "runtime observation fields or image binding differ");
+  }
+  return receipt.apps;
+}
+
 export function verifyControl(control, native = false) {
   assert.ok(count(control.epoch), "worker epoch missing");
   assert.ok([200, 503].includes(control.status), "worker status missing");

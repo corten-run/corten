@@ -9,8 +9,7 @@ import { aggregate, cpuSettings, expectedPageChecks, phases, leanApps, leanProfi
 import { records } from "./fixtures.mjs";
 import { groupDescriptor, inspectGroupEvidence } from "./group.mjs";
 import { dirname } from "node:path";
-import { workerAware } from "./apparatus.mjs";
-import { runtimeReceiptFile } from "./runtime-version.mjs";
+import { runtimeReceiptFile, workerAware } from "./apparatus.mjs";
 
 const inventory = Object.keys(allApps).filter((name) => allApps[name].pages !== false);
 const keys = ["fixture-page", "fixture-json", "api-page", "api-json"];
