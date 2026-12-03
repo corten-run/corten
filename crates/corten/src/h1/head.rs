@@ -103,36 +103,22 @@ const LONGEST_METHOD: usize = "UPDATEREDIRECTREF".len();
 /// Why a head that reaches `limit` is refused: a method that has not ended within it, and is
 /// longer than any method HTTP knows, is one no server implements, which RFC 9112 3 answers with
 /// a 501 ("a method longer than any that it implements"); anything else is a head too large
-/// (431), as hyper answers both. Under a limit of [`LONGEST_METHOD`] bytes or fewer, a method
-/// the limit cuts could be one HTTP knows (`GET` fills a limit of 3), so it is the 431. Looked
-/// at only once the head is refused, and only of a head with no empty lines before it
-/// ([`behind_lines`]).
+/// (431). `bytes` and `limit` are what is left behind the empty lines dropped before the head,
+/// which count against the limit, so the method is measured against what they leave it: the
+/// same bytes and the same rest of the limit however the lines and the method were read. Where
+/// that rest is [`LONGEST_METHOD`] bytes or fewer, a method that fills it could be one HTTP
+/// knows (`GET` fills 3, and behind 30 bytes of lines in a limit of 32 fills the rest), so the
+/// head is shown too large and not its method too long: the 431. Looked at only once the head
+/// is refused.
 #[cold]
 pub(crate) fn too_large(bytes: &[u8], limit: usize) -> Refusal {
     let method = bytes.iter().take(limit).take_while(|&&byte| super::body::is_tchar(byte)).count();
     if method >= limit && limit > LONGEST_METHOD {
+        #[cfg(test)]
+        LONG_METHODS.set(LONG_METHODS.get() + 1);
         Refusal::NotImplemented
     } else {
         Refusal::TooLarge
-    }
-}
-
-/// The refusal of a head behind `dropped` bytes of empty lines. They count against the limit,
-/// so a method behind them that fills the rest of it has not filled the limit, and is not shown
-/// to be longer than any (behind 30 of a limit of 32, `GET` would fill it): the 501 of
-/// [`too_large`] is for a method that fills the whole limit from the head's first byte, and is
-/// a head too large (431) here, as hyper answers it.
-#[cold]
-#[inline(never)]
-pub(crate) fn behind_lines(refused: Refusal, dropped: u8) -> Refusal {
-    match refused {
-        Refusal::NotImplemented if dropped != 0 => Refusal::TooLarge,
-        Refusal::NotImplemented => {
-            #[cfg(test)]
-            LONG_METHODS.set(LONG_METHODS.get() + 1);
-            refused
-        }
-        refused => refused,
     }
 }
 

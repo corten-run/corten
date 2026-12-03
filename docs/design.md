@@ -12303,18 +12303,23 @@ rules something out.
     method longer than any it implements answer 501; a head that reaches the limit with no byte
     but a token's in it from its first byte is that, and is told from any other head too large by
     looking at its bytes once it is refused. A method that ends before the limit leaves the 431 as
-    it was, and so does one behind empty lines (`head::behind_lines`): they count against the
-    limit, so it has filled less than the limit, which does not show it longer than any (behind
-    30 bytes of them in a limit of 32, `GET` would fill the rest, and an earlier form of this
-    rule answered it 501). Nor is it under a limit of 17 bytes or fewer, the length of the longest
-    method in IANA's registry (`UPDATEREDIRECTREF`): there the bytes at the limit may still begin
-    a method HTTP knows (under a limit of 3, `GET` fills it), so a head that fills it is the 431
-    hyper sends. Http11Probe's `MAL-LONG-METHOD` (100,000 bytes of method) asks for a 400 or a 501.
-    The same test sends it to both connections. The gate writes such heads where a stream's
-    bytes are a run of letters and digits as long as the limit, so it is the gate's eighth class:
-    a 501 of the connection's own where hyper sends its own 431, the bytes before both alike, the
-    refused request's method as long as the limit with no empty line before it, read from the
-    stream's bytes, and the connection's own count of these refusals (`LONG_METHOD`).
+    it was. Behind empty lines, which count against the limit, the method is measured against
+    what they leave of it: they are at most 32 bytes and are dropped as they come, so the bytes
+    behind them and the rest of the limit are the same whether the stream came whole or a byte at
+    a time, and so is the answer (an earlier form of this rule answered such a method 431, as
+    hyper does, which RFC 9112 3 does not ask). The 501 needs that rest to be longer than 17 bytes,
+    the length of the longest method in IANA's registry (`UPDATEREDIRECTREF`). That is RFC 9112
+    3's own condition and not hyper's: a method that fills 17 bytes or fewer may still be, or
+    begin, one a server implements (`GET` fills a limit of 3, and the 2 bytes 30 bytes of lines
+    leave of a limit of 32), so filling it shows the head too large, which is the 431 (RFC 6585
+    5), and not the method longer than any. Http11Probe's `MAL-LONG-METHOD` (100,000 bytes of
+    method) asks for a 400 or a 501. The same test sends it to both connections, and sends methods
+    behind empty lines that leave 30, 18 and 17 bytes of a limit of 32 whole and a byte at a time
+    (501, 501 and 431). The gate writes such heads where a stream's bytes are a run of letters and
+    digits as long as the limit, so it is the gate's eighth class: a 501 of the connection's own
+    where hyper sends its own 431, the bytes before both alike, the refused request's method as
+    long as what the empty lines before it leave of the limit, read from the stream's bytes, and
+    the connection's own count of these refusals (`LONG_METHOD`).
 
     The app is given what hyper gives it, inside the `Body` a handler has today. A
     fixed-length body that arrived whole with its head is handed over as one ready frame

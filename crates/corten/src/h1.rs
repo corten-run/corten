@@ -651,14 +651,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             }
             _ => Ok(None),
         };
-        let found = match found {
-            Ok(found) => found,
-            Err(refused) => return Err(head::behind_lines(refused, self.dropped)),
-        };
-        let Some(scanned) = found else {
+        let Some(scanned) = found? else {
             // A head that reaches the limit unfinished is refused without waiting for the rest.
             if bytes.len() >= self.limit {
-                return Err(head::behind_lines(head::too_large(bytes, self.limit), self.dropped));
+                return Err(head::too_large(bytes, self.limit));
             }
             self.partial = usize::from(self.dropped) + bytes.len();
             self.together = self.inbox.filled;
@@ -692,9 +688,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// unread bytes, and its unfinished head's ([`Conn::nothing_unread`], `partial`). `true` where
     /// hyper, looking again for the end of a head it found unfinished, finds one among them.
     /// While they are held, `limit` is without them, as they count against it in hyper, and a
-    /// method behind them is not the 501 ([`head::behind_lines`]); a head found behind them gives
-    /// them back ([`Conn::parse`]). Nothing is done where the first byte
-    /// unread, below a CR, is neither a CR nor an LF.
+    /// method behind them is measured against what they leave of it ([`head::too_large`]); a
+    /// head found behind them gives them back ([`Conn::parse`]). Nothing is done where the first
+    /// byte unread, below a CR, is neither a CR nor an LF.
     #[cold]
     #[inline(never)]
     fn drop_empty_lines(&mut self) -> Result<bool, Refusal> {
