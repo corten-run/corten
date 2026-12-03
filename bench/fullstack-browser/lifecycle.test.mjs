@@ -100,15 +100,22 @@ test("Hotwire Home waits out only the pinned prefetch, hidden render and refresh
 test("Hotwire hidden clock must use the verified Turbo module's zero-delay call site", () => {
   const body = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
   const url = createHash("sha256").update("http://127.0.0.1:46001/assets/turbo.min-9fd88cd5.js").digest("hex");
-  const modules = new Map([[body, url]]);
+  const verified = { modules: new Map([[body, url]]), ids: new Map([[30, ["listeners", 6]]]) };
   const hidden = { documentTarget: [31, 7, "one-shot-clock"] };
   const receipt = { observerSha256: hotwireObserverSha256, registrations: [["timers", ...hidden.documentTarget, 4, 2740, url, body]] };
-  assert.equal(hotwireHiddenClockRegistration(hidden, receipt, modules), true);
+  const check = (detail, native, other = []) => hotwireHiddenClockRegistration(detail, native, verified, [detail, ...other]);
+  assert.equal(check(hidden, receipt), true);
   for (const [i, wrong] of [[1, 32], [2, 8], [4, 5], [5, 12069], [6, "0".repeat(64)], [7, "1".repeat(64)]]) {
     const changed = structuredClone(receipt); changed.registrations[0][i] = wrong;
-    assert.equal(hotwireHiddenClockRegistration(hidden, changed, modules), false);
+    assert.equal(check(hidden, changed), false);
   }
-  assert.equal(hotwireHiddenClockRegistration(hidden, null, modules), false);
+  for (const [i, duplicate] of [[0, 30], [1, 6]]) {
+    const rebound = structuredClone(hidden), native = structuredClone(receipt);
+    rebound.documentTarget[i] = native.registrations[0][i + 1] = duplicate;
+    assert.equal(check(rebound, native), false);
+  }
+  assert.equal(check(hidden, receipt, [{ documentTarget: [32, 7, "one-shot-clock"] }]), false);
+  assert.equal(check(hidden, null), false);
 });
 
 test("Hotwire replay binds every registration to its exact owner or module startup", () => {

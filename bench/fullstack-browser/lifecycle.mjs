@@ -184,10 +184,13 @@ export function hotwireHomeTimers(sample) {
   }
   return { count: sites.size, hidden, prefetchReleaseAt: sites.has("5:12070") ? sample.at + 100 : null };
 }
-export function hotwireHiddenClockRegistration(hidden, receipt, verifiedModules) {
+export function hotwireHiddenClockRegistration(hidden, receipt, verified, details) {
   // This exact Turbo module location calls setTimeout with a literal zero.
-  const url = verifiedModules?.get(hotwireTurboSha256);
+  const url = verified?.modules.get(hotwireTurboSha256);
+  const [id, target] = hidden.documentTarget;
   return Boolean(url && receipt?.observerSha256 === hotwireObserverSha256 && receipt.startup === undefined
+    && !verified.ids.has(id) && ![...verified.ids.values()].some((row) => row[1] === target)
+    && !details.some((row) => row !== hidden && (row?.documentTarget?.[0] === id || row?.documentTarget?.[1] === target))
     && isDeepStrictEqual(receipt.registrations, [["timers", ...hidden.documentTarget, 4, 2740, url, hotwireTurboSha256]]));
 }
 const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);

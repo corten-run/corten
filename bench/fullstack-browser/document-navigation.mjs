@@ -303,7 +303,7 @@ export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, ob
     && tasks?.length === possible.pendingTasks
     && knownTimers && (knownTimers.prefetchReleaseAt === null || knownTimers.prefetchReleaseAt <= after.at)
     && (knownTimers.hidden ? moduleDocumentBinding(j, detached, hidden, c.navigation.at, after.at, false)
-      && hotwireHiddenClockRegistration(knownTimers.hidden, hidden, realms.get(detached.realm)?.modules) : hidden === undefined)
+      && hotwireHiddenClockRegistration(knownTimers.hidden, hidden, realms.get(detached.realm), detached.unattributedDetails) : hidden === undefined)
     && hotwireTransientInventory(detached, after, knownTimers.count, tasks.length)
     && tasks.every((task) => /\/assets\/turbo\.min-9fd88cd5\.js:5:7238\)?$/.test(task.source?.[1] ?? "")))) return proof;
   return { ...proof, cleanup: true, reason: null };
