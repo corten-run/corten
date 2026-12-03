@@ -15,7 +15,7 @@ export function answer(name) {
   if (turnover === "switch") return Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: -\r\n\r\n\x88\x00", "latin1");
   if (status === 204) return Buffer.from(`HTTP/1.1 204 No Content\r\nallow: ${allow}\r\ndate: -\r\n\r\n`);
   const input = prefills[/** @type {keyof typeof prefills} */ (name)];
-  const document = input ? `<!DOCTYPE html><html><body><main><label>Amount${input}</label></main></body></html>` : page;
+  const document = input ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title></head><body><main><label>Amount${input}</label></main></body></html>` : page;
   const sent = typeof body === "string" ? Buffer.from(body) : encoding ? zlib.zstdCompressSync(document) : Buffer.from(document);
   const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : type ? `content-type: ${type}\r\n` : turnover === "close" ? "connection: close\r\n" : keep10 ? "connection: keep-alive\r\n" : "";
   return Buffer.concat([Buffer.from(`HTTP/${keep10 ? "1.0" : "1.1"} ${status === 501 ? "501 Not Implemented" : "200 OK"}\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}${policy}date: -\r\n\r\n`), sent]);

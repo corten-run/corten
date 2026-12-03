@@ -27,7 +27,7 @@ test("prefill cases require HTML with the exact value and rendered bounds", () =
     ["prefill-f32-exact", "gauge", "335545.25", "0", "1000000", "0.05", "335545.24"],
     ["prefill-f64", "amount", "0.35", "0.35", "10", "1", "0.3"],
   ]) {
-    const body = `<!DOCTYPE html><html><body><main><label>Amount<input type="number" name="${field}" value="${value}" min="${min}" max="${max}" step="${step}"></label></main></body></html>`;
+    const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><script type="importmap">{"imports":{}}</script><script type="module" src="/assets/corten.js"></script></head><body><main><label>Amount<input type="number" name="${field}" value="${value}" min="${min}" max="${max}" step="${step}"></label></main></body></html>`;
     assert.equal(unexpected(name, answer(body, html)), null);
     assert.match(String(unexpected(name, answer(body.replace(`value="${value}"`, `value="${wrong}"`), html))), /not the body/);
     assert.match(String(unexpected(name, answer(body.replace(`step="${step}"`, 'step="any"'), html))), /not the body/);

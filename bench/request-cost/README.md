@@ -86,8 +86,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 `NumberField`, without requiring a separate widget dependency. The `f32` value takes the
 large zero-origin grid repair; the already-exact `f32` returns before checking rounding
 neighbors. The `f64` value takes the step-index estimate. They keep separate counts so a cost
-in one does not cancel a saving in another. The kit requires the
-same rendered answer on both builds; it does not measure native submission or browser work.
+in one does not cancel a saving in another. The kit requires each build's answer to contain
+the expected input in the probe's only main content. It reports full-answer differences
+for review; it does not measure native submission or browser work.
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
 an app has it unless it asks. All but `get-handed-own` repeat switch-off

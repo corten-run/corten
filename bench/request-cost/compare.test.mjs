@@ -928,6 +928,22 @@ test("matching off-grid prefills cannot qualify a counted comparison", (t) => {
   assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
 });
 
+test("a correct-looking second main cannot qualify an off-grid prefill", (t) => {
+  const { base, head } = builds(t);
+  const wire = answer("prefill-f32").latin1Slice();
+  const split = wire.indexOf("\r\n\r\n");
+  const body = wire.slice(split + 4);
+  const first = body.slice(body.indexOf("<main"), body.indexOf("</body>"));
+  const decoy = body.replace(first, first.replace('value="335545.10"', 'value="335545.09"') + first);
+  const headText = wire.slice(0, split).replace(/content-length: \d+/, `content-length: ${decoy.length}`);
+  for (const side of [base, head]) {
+    writeFileSync(join(side, "answers", "prefill-f32.http"), `${headText}\r\n\r\n${decoy}`, "latin1");
+  }
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+});
+
 test("equal screen captures with a non-JSON type cannot qualify a comparison", (t) => {
   const { base, head } = builds(t);
   const wrong = answer("screen-json").latin1Slice().replace("application/json", "text/plain");

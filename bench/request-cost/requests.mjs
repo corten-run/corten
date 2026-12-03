@@ -67,6 +67,12 @@ const PAGE = /^<!DOCTYPE html>.*<td>119<\/td><td>A row of the page, about as lon
 export const screenDocument = get("/listing");
 const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<\/head><body><main>Ashen<\/main><\/body><\/html>$/s;
 
+// Only the probe's head tags may vary before its sole body/main/label. No second body or
+// main can hide an earlier, wrong input. Script text in this probe contains no literal '<'.
+const PREFILL_START = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Number field prefill<\/title>(?:(?:<meta |<link )[^<>]*>|<script(?: [^<>]*)?>[^<]*<\/script>)*<\/head><body><main(?: [^<>]*)?><label>Amount/;
+const PREFILL_END = /<\/label><\/main><\/body><\/html>$/;
+const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + input.source + PREFILL_END.source);
+
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
  * it must get: the body (as Latin-1 text, the whole of it or what it matches) and the
@@ -96,15 +102,15 @@ const off = {
   "page-public": { configuration: "public-page", request: get("/page"), body: PAGE },
   "prefill-f32": {
     configuration: "prefills", request: get("/prefill-f32"), type: "text/html; charset=utf-8",
-    body: /^<!DOCTYPE html>.*<main(?: [^>]*)?><label>Amount<input type="number" name="gauge" value="335545\.10" min="0" max="1000000" step="0\.05"><\/label><\/main><\/body><\/html>$/s,
+    body: prefill(/<input type="number" name="gauge" value="335545\.10" min="0" max="1000000" step="0\.05">/),
   },
   "prefill-f32-exact": {
     configuration: "prefills", request: get("/prefill-f32-exact"), type: "text/html; charset=utf-8",
-    body: /^<!DOCTYPE html>.*<main(?: [^>]*)?><label>Amount<input type="number" name="gauge" value="335545\.25" min="0" max="1000000" step="0\.05"><\/label><\/main><\/body><\/html>$/s,
+    body: prefill(/<input type="number" name="gauge" value="335545\.25" min="0" max="1000000" step="0\.05">/),
   },
   "prefill-f64": {
     configuration: "prefills", request: get("/prefill-f64"), type: "text/html; charset=utf-8",
-    body: /^<!DOCTYPE html>.*<main(?: [^>]*)?><label>Amount<input type="number" name="amount" value="0\.35" min="0\.35" max="10" step="1"><\/label><\/main><\/body><\/html>$/s,
+    body: prefill(/<input type="number" name="amount" value="0\.35" min="0\.35" max="10" step="1">/),
   },
   // The same with a browser's header lines: the page is compressed, the short answers are not.
   "get-browser": { configuration: "api", request: get("/baseline11?a=1&b=2", BROWSER), body: "3" },
