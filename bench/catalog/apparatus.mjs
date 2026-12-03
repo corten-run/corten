@@ -5,11 +5,13 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
 export const workerRawSchema = "catalog-saved-evidence/v4";
+export const runtimeRawSchema = "catalog-saved-evidence/v5";
 export const workerPhaseSchema = "catalog-timed-phase/v2";
 export const apparatus = Object.freeze({ schema: "node-cluster-2/v1", workers: 2, coordinator: 1,
   quota: 2, memoryBytes: 512 * 2 ** 20, sampleMs: 500, maxGapMs: 2000, processPeakLimitPct: 80, containerPeakLimitPct: 160 });
 export const workerCommand = ["node", "--max-old-space-size=64", "/bench/catalog/upstream.mjs", "--fixed-workers"];
-export const workerAware = (summary) => summary.savedEvidence?.schema === workerRawSchema;
+export const runtimeAware = (summary) => summary.savedEvidence?.schema === runtimeRawSchema;
+export const workerAware = (summary) => runtimeAware(summary) || summary.savedEvidence?.schema === workerRawSchema;
 export const digest = (text) => createHash("sha256").update(text).digest("hex");
 const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
@@ -20,9 +22,12 @@ export const apparatusSources = ["apparatus.mjs", "upstream.mjs", "upstream-work
   .map((p) => `bench/catalog/${p}`).concat(["bench/load-tool.mjs", "bench/fullstack/apps.mjs", "bench/fullstack/inventory.mjs",
     "bench/fullstack/conformance.mjs", "bench/fullstack/passes.mjs", "bench/workloads/registry.mjs", "bench/marketplace/contract.mjs",
     "scripts/steady.mjs", "bench/fullstack/apps/axum-maud/static/style.css", "bench/fullstack/apps/axum-maud/static/components.css", "package.json", "package-lock.json"]);
-export function sourceProof(commit) {
+export const runtimeApparatusSources = [...apparatusSources, "bench/catalog/runtime-version.mjs"];
+export const roundApparatusSources = (summary) => runtimeAware(summary) ? runtimeApparatusSources : apparatusSources;
+export function sourceProof(commit, schema = workerRawSchema) {
   return { schema: "catalog-apparatus-source/v1", commit,
-    files: Object.fromEntries(apparatusSources.map((path) => [path, digest(readFileSync(new URL(`../../${path}`, import.meta.url)))])) };
+    files: Object.fromEntries(roundApparatusSources({ savedEvidence: { schema } }).map((path) =>
+      [path, digest(readFileSync(new URL(`../../${path}`, import.meta.url)))])) };
 }
 export function verifySource(summary, reader) {
   same(summary.measurement.apparatus, apparatus, "worker apparatus differs");
@@ -30,7 +35,7 @@ export function verifySource(summary, reader) {
   const raw = reader.readText("apparatus-source.json"), proof = JSON.parse(raw);
   assert.equal(digest(raw), summary.savedEvidence.apparatusSourceSha256, "apparatus source digest differs");
   assert.equal(proof.schema, "catalog-apparatus-source/v1"); assert.equal(proof.commit, summary.commit, "apparatus source commit differs");
-  same(Object.keys(proof.files), apparatusSources, "apparatus source inventory differs");
+  same(Object.keys(proof.files), roundApparatusSources(summary), "apparatus source inventory differs");
   for (const hash of Object.values(proof.files)) assert.match(hash, /^[a-f0-9]{64}$/);
 }
 export function verifyControl(control, native = false) {

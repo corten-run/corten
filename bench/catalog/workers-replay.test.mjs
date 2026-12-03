@@ -5,7 +5,8 @@ import { verifyTimedPhase } from "./timed.mjs";
 import { loggedReceipt, replayCatalog } from "./raw.mjs";
 import { stdoutReceipt } from "./check.mjs";
 import { summarizeSamples } from "./stats.mjs";
-import { digest, verifyControl } from "./apparatus.mjs";
+import { digest, runtimeRawSchema, verifyControl } from "./apparatus.mjs";
+import { collectRuntimeReceipt, runtimeReceiptFile } from "./runtime-version.mjs";
 import { inspectCatalog, renderCatalog } from "./report.mjs";
 import { preflightArtifacts, requiredRoundArtifacts, verifyArtifactIndex, verifyPreflight } from "./preflight.mjs";
 import { groupDescriptor } from "./group.mjs";
@@ -42,6 +43,50 @@ test("v4 round replays both positive and attributed negative outcomes with first
     assert.equal(inspectCatalog(f.summary, f.commit).attemptComplete, true);
     assert.match(renderCatalog(report), negative ? /not a baseline/ : /COMPLETE/);
   }
+});
+
+test("versioned runtime evidence covers the exact Catalog images and is required for its schema only", async () => {
+  const key = runtimeReceiptFile, old = workerRound();
+  assert.equal(replayCatalog(old.summary, old.reader, old.commit).runtimeObservations, undefined);
+  const f = workerRound(null, { schema: runtimeRawSchema, index: false }), calls = [];
+  const receipt = await collectRuntimeReceipt(f.summary, (app, { image }) => {
+    calls.push({ app, image });
+    if (app === "fastapi") return "Python 3.15.2";
+    throw new Error("private output");
+  });
+  const matched = { status: "observed", imageId: f.summary.apps.fastapi.imageId, engine: "python", version: "3.15.2" };
+  assert.equal(new Set(calls.map(({ app }) => app)).size, calls.length);
+  assert.ok(!calls.some(({ app }) => app === "corten"), "no container for an unsupported native runtime");
+  assert.ok(calls.every(({ app, image }) => image === f.summary.apps[app].imageId));
+  assert.deepEqual(receipt.apps.fastapi.observation, matched);
+  assert.deepEqual(receipt.apps.corten.observation, { status: "unavailable", reason: "no-runtime-probe" });
+  assert.deepEqual(receipt.apps.express.observation, { status: "unavailable", reason: "probe-failed" });
+  f.put(key, receipt); indexRound(f);
+  const report = replayCatalog(f.summary, f.reader, f.commit);
+  assert.deepEqual(report.runtimeObservations, receipt.apps);
+  assert.match(renderCatalog(report), /Runtime evidence: 1\/\d+ observed/);
+  assert.doesNotMatch(renderCatalog(inspectCatalog(f.summary, f.commit)), /Runtime evidence/);
+  const changedVersion = structuredClone(receipt);
+  changedVersion.apps.fastapi.observation.version = "3.15.3";
+  f.put(key, changedVersion);
+  assert.throws(() => replayCatalog(f.summary, f.reader, f.commit), /round artifact digest differs/);
+  for (const mutate of [
+    (r) => { delete r.apps.fastapi; },
+    (r) => { r.apps.foreign = r.apps.fastapi; },
+    (r) => { r.commit = "0".repeat(40); },
+    (r) => { r.apps.fastapi.imageId = "sha256:" + "0".repeat(64); },
+    (r) => { r.apps.fastapi.observation.imageId = "sha256:" + "0".repeat(64); },
+    (r) => { r.apps.fastapi.observation.engine = "node"; },
+    (r) => { r.apps.fastapi.observation.version += "\n"; },
+    (r) => { r.apps.fastapi.observation.savedCanary = "savedCanary"; },
+    (r) => { r.apps.fastapi.observation = { status: "unavailable", reason: "no-runtime-probe" }; },
+  ]) {
+    const changed = structuredClone(receipt);
+    mutate(changed); f.put(key, changed); indexRound(f);
+    assert.throws(() => replayCatalog(f.summary, f.reader, f.commit), (e) => /runtime observation/.test(e.message) && !e.message.includes("savedCanary"));
+  }
+  f.files.delete(key);
+  assert.throws(() => replayCatalog(f.summary, f.reader, f.commit), /runtime-observations\.json/);
 });
 
 test("wide generator raw replay checks twelve CPUs for k6, four for checker, and headroom for successful targets", () => {

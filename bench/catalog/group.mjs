@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { contractSha256, definition, registrySchema, selectedApps } from "../workloads/registry.mjs";
+import { workerAware } from "./apparatus.mjs";
 // Keep this version check local: the observation reader imports this contract.
 const timedSchema = "catalog-saved-evidence/v3";
 
@@ -69,7 +70,7 @@ export function inspectGroupEvidence(summary, phases, aggregate) {
   assert.deepEqual(summary.group, group, "catalog group descriptor/contract differs");
   assert.deepEqual(summary.options.apps, group.apps, "group requires the exact registry apps");
   const warnings = [];
-  const timed = [timedSchema, "catalog-saved-evidence/v4"].includes(summary.savedEvidence?.schema);
+  const timed = workerAware(summary) || summary.savedEvidence?.schema === timedSchema;
   let targetFailed = false;
   const missing = (message) => warnings.push(message);
   if (!/^[0-9a-f]{40}$/.test(summary.commitAfter ?? "") || summary.commitAfter !== summary.commit

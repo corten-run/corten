@@ -1,7 +1,8 @@
 // One fixed qualification attempt, using the unchanged native warmup/sat256 recipe.
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { apparatus, digest, workerHeadroom } from "./apparatus.mjs";
+import { apparatus, digest, runtimeAware, workerHeadroom } from "./apparatus.mjs";
+import { runtimeReceiptFile } from "./runtime-version.mjs";
 import { verifyTimedPhase } from "./timed.mjs";
 import { cpuSettings } from "./contract.mjs";
 
@@ -14,6 +15,7 @@ export const preflightArtifacts = () => preflightCases.flatMap(({ source }) => [
 export function requiredRoundArtifacts(summary) {
   const gated = summary.timingDisposition === "gated-functional";
   const keys = ["fixture.json", "tools.json", "cleanup.json", "apparatus-source.json", "upstream.log",
+    ...(runtimeAware(summary) ? [runtimeReceiptFile] : []),
     ...(gated ? [] : ["preflight.json", ...preflightArtifacts()])];
   for (const app of summary.group.apps) {
     keys.push(`image-${app}.json`, `build-${app}.log`);
