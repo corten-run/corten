@@ -25,6 +25,17 @@ impl Middleware for EarlyAnswer {
     }
 }
 
+#[derive(Clone)]
+struct RemoveAllow;
+
+impl Middleware for RemoveAllow {
+    async fn call(&self, request: Request, next: impl Next) -> Response {
+        let mut response = next.run(request).await;
+        assert_eq!(response.headers_mut().remove(header::ALLOW).unwrap(), "GET,HEAD");
+        response
+    }
+}
+
 async fn options(router: Router) -> Response {
     router.oneshot(Request::builder().method(Method::OPTIONS).uri("/").body(Body::empty()).unwrap()).await.unwrap()
 }
@@ -45,4 +56,11 @@ async fn allow_belongs_to_the_endpoint_that_answered() {
     let own = HeaderValue::from_static("OPTIONS");
     let answer = options(app().middleware(EarlyAnswer(StatusCode::METHOD_NOT_ALLOWED, Some(own.clone()))).router()).await;
     assert_eq!(answer.headers()[header::ALLOW], own);
+}
+
+#[tokio::test]
+async fn middleware_can_remove_the_allow_from_the_router_answer() {
+    let answer = options(App::new(url::router()).middleware(RemoveAllow).router()).await;
+    assert_eq!(answer.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(!answer.headers().contains_key(header::ALLOW));
 }
