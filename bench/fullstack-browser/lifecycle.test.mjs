@@ -129,6 +129,23 @@ for (const [description, intermediate] of [
     const openingDispatch = replay.requests.find(({ dispatch }) => dispatch.type === "Document" && dispatch.loader === before.loader).dispatch;
     assert.equal(openingDispatch.homeUrlSha256, receipt.urlSha256);
     assert.equal(peer.status, "verified", peer.blocked.join("; "));
+    // A same-realm away-and-back after the last parser read can leave the
+    // sampled URL and all cleanup checkpoints looking like Home.
+    for (const frame of [receipt.frame, "unrelated-frame", undefined]) {
+      const altered = structuredClone(evidence);
+      for (const journal of [altered.platformLifecycle, altered.harnessClosedLifecycle]) {
+        const readAt = journal.documents.at(-1).identityObservation.finishedAt;
+        const third = (journal.boundaries.endedAt - readAt) / 3;
+        assert.ok(third > 0);
+        journal.events.push(
+          { ...receipt, frame, path: "/elsewhere", urlSha256: createHash("sha256").update(origin + "/elsewhere").digest("hex"), receivedAt: readAt + third },
+          { ...receipt, frame, receivedAt: readAt + 2 * third });
+        journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+      }
+      const network = reconcileNativeNetwork(altered);
+      assert.equal(network.outcome, "unknown", `late history with frame ${frame ?? "missing"}`);
+      assert.deepEqual(network.reasons, ["Leptos Home has no bound same-document history observation"]);
+    }
     assert.ok(replayPeerApplicability(snapshot, workers, { ...replay }).blocked.includes("native-parser-document-network-unmatched"));
     const stripped = structuredClone(snapshot);
     stripped.documents.pop();
