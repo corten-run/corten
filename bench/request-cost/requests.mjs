@@ -169,7 +169,8 @@ const off = {
   },
   "long-method-head": {
     configuration: "short-head", turnover: "close", status: 431, body: "",
-    request: (port) => Buffer.from(`${"A".repeat(300)} / HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+    // Fill the head without leaving bytes unread when the server closes.
+    request: () => Buffer.alloc(300, "A"),
   },
   "many-request-fields": {
     configuration: "api", turnover: "close", status: 431, body: "",
@@ -288,6 +289,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, status = tu
     if (keep10 || turnover === "close") {
       const connection = keep10 ? "keep-alive" : "close";
       if (!one("connection:", connection, true)) return `expected a single Connection: ${connection}`;
+    } else if (fieldValues(head, "connection:").some((value) => value.split(",").some((token) => token.trim().toLowerCase() === "close"))) {
+      return "unexpected Connection: close on a kept connection";
     }
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }

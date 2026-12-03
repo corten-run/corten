@@ -134,6 +134,7 @@ test("standalone head cases check exact status, body, framing and connection fie
   const fields = "Content-Type: text/plain; charset=utf-8\r\n";
   for (const name of ["connect-portless", "connect-portless-own"]) {
     assert.equal(unexpected(name, answer("Bad request.", fields, "400 Bad Request")), null);
+    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /unexpected Connection: close/);
     assert.match(String(unexpected(name, answer("Not implemented.", fields, "501 Not Implemented"))), /not a 400/);
     assert.match(String(unexpected(name, answer("Bad request.", fields + "Content-Length: 12\r\n", "400 Bad Request"))), /Content-Length/);
   }
@@ -185,7 +186,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`],
     "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}\r\n`],
     "empty-leading-lines": ["api", `${"\r\n".repeat(34)}GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
-    "long-method-head": ["short-head", `${"A".repeat(300)} / HTTP/1.1\r\n${host}\r\n`, "close"],
+    "long-method-head": ["short-head", "A".repeat(300), "close"],
     "many-request-fields": ["api", `GET / HTTP/1.1\r\n${host}${Array.from({ length: 100 }, (_, i) => `x-${i}: 1\r\n`).join("")}\r\n`, "close"],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
     close: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],

@@ -169,7 +169,7 @@ per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use 
 adds one answer capture, three depth-one instruction windows and one allocation window per
 case per build, with no new depth-16 or idle runs.
 
-The four turnover cases use one staged route in a separate probe configuration: a route that
+The four `/socket` turnover cases use one staged route in a separate probe configuration: a route that
 says `unstaged` cannot take `Option<Upgrade>`, so both answers carry the stages' security
 headers, and the plain answer its `Content-Type` and `Vary`. With an upgrade it calls
 `Upgrade::websocket` and writes only an empty close frame before dropping the stream. The frame
@@ -182,13 +182,20 @@ controls for connection turnover without a protocol switch. Each adds one answer
 depth-one instruction windows and one allocation window per build. There are no depth-16 or
 idle runs for them.
 
+The six head turnover cases also count accepting the connection and closing it. The client
+reads through server EOF, with the 300-byte method stopping at the size limit so no excess
+bytes are left for the server to discard. Each case adds one answer capture, three
+depth-one instruction windows and one allocation window per build, and no depth-16 or idle
+runs.
+
 A request that ends its connection also makes work for Corten's clock: it holds a weak
 reference to the connection's watch and frees it on its next tick. The turnover figures
 include that work and the clock's allocator calls, not just the serving thread's work.
 [How a number is read](#how-a-number-is-read) explains how the kit checks the counts of
 matching cleanup calls on either side of the boundary, without identifying individual frees.
 
-Every request has a `Host` line and nothing else it does not need. An app that answers to any host
+Except for the unfinished method at the head limit, every request has a `Host` line and nothing
+else it does not need. An app that answers to any host
 reads its `Host` by itself and not against names, and finds it on a later line by other searches
 than on the first: the cases of `HOSTS=*` count those reads, with `Host` first and last, with a
 name of 6 bytes, fewer than the eight a name needs to be read in line, and with names longer than
