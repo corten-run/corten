@@ -577,7 +577,15 @@ test("a first direct main push or manual CI dispatch checks admission before hea
     for (const [name, job] of Object.entries(jobs)) {
       if (name === "scope") continue;
       assert.ok([job.needs].flat().includes("scope"), name);
-      assert.doesNotMatch(job.if, /always\(|failure\(|cancelled\(|success\(/, name);
+      let condition = job.if;
+      if (file === "benchmark-evidence.yml" && name === "evidence") {
+        // Tooling availability is not admission. Only this job bypasses implicit success,
+        // and it must still stop on cancellation or a non-successful scope result.
+        const admitEvidence = "${{ !cancelled() && needs.scope.result == 'success' && ";
+        assert.ok(condition.startsWith(admitEvidence), name);
+        condition = condition.slice(admitEvidence.length);
+      }
+      assert.doesNotMatch(condition, /always\(|failure\(|cancelled\(|success\(/, name);
     }
   }
 });
@@ -1976,7 +1984,7 @@ test("PR and multi-commit push diffs see inputs beyond the hosted path-filter li
 // the runner's default Node or losing that job's artifacts.
 const toolchainJobs = {
   "catalog.yml": { node: ["scope", "harness", "parity", "json-harness", "json-aot"], upload: ["parity", "json-aot"] },
-  "benchmark-evidence.yml": { node: ["scope", "evidence", "kernel"], upload: [] },
+  "benchmark-evidence.yml": { node: ["scope", "evidence-tools", "evidence", "kernel"], upload: ["evidence-tools"] },
   "request-cost.yml": { node: ["request-cost"], upload: [] },
 };
 
@@ -2025,6 +2033,8 @@ test("Catalog, Benchmark Evidence and Request Cost take Node from .node-version 
     [without("catalog.yml", "parity", "actions/setup-node@"), /catalog\.yml parity sets up no Node/],
     [without("catalog.yml", "json-aot", "actions/upload-artifact@"), /catalog\.yml json-aot uploads no artifact/],
     [without("benchmark-evidence.yml", "kernel", "actions/setup-node@"), /benchmark-evidence\.yml kernel sets up no Node/],
+    [without("benchmark-evidence.yml", "evidence-tools", "actions/setup-node@"), /benchmark-evidence\.yml evidence-tools sets up no Node/],
+    [without("benchmark-evidence.yml", "evidence-tools", "actions/upload-artifact@"), /benchmark-evidence\.yml evidence-tools uploads no artifact/],
     [edit("catalog.yml", "json-harness", "actions/setup-node@", (step) => { step.with = { "node-version": 24 }; }), /catalog\.yml json-harness/],
     [edit("benchmark-evidence.yml", "evidence", "actions/setup-node@", (step) => { step.with["node-version"] = 26; }), /benchmark-evidence\.yml evidence/],
     [edit("catalog.yml", "json-aot", "actions/upload-artifact@", (step) => { step.uses = "actions/upload-artifact@v6"; }), /catalog\.yml json-aot/],

@@ -28,10 +28,10 @@ test("browser CI keeps its pinned Playwright base and prepares immutable-source 
   assert.ok(step.run.includes('if [[ "$PARTS" == *" group-apparatus "* ]]; then'));
   assert.doesNotMatch(step.run, /safe\.directory/);
   const dockerfile = readFileSync(new URL("test-tools.Dockerfile", import.meta.url), "utf8");
-  assert.match(dockerfile, /^ARG PLAYWRIGHT_IMAGE\r?\nFROM \$\{PLAYWRIGHT_IMAGE\} AS playwright\r?\nFROM playwright AS build/m);
+  assert.match(dockerfile, /^ARG PLAYWRIGHT_IMAGE\r?\nARG GIT_TOOLING=git-built\r?\nFROM \$\{PLAYWRIGHT_IMAGE\} AS playwright\r?\nFROM playwright AS build/m);
   assert.doesNotMatch(dockerfile, /launchpad|add-apt-repository/);
   assert.match(dockerfile, /RUN sh \/tmp\/verify-git\.sh\r?\nRUN --network=none tar -xf git\.tar/);
-  assert.match(dockerfile, /FROM playwright\r?\nCOPY --from=build \/out\/ \/\r?\nRUN --network=none/);
+  assert.match(dockerfile, /FROM build AS git-built\r?\n[\s\S]*FROM \$\{GIT_TOOLING\} AS git-install\r?\n\r?\nFROM playwright\r?\nCOPY --from=git-install \/out\/ \/\r?\nRUN --network=none/);
   assert.match(dockerfile, /if git --no-replace-objects --no-lazy-fetch [^\n]+then exit 1/);
 });
 
@@ -97,16 +97,90 @@ test("CI requires gpgv success and the pinned Git signing subkey and primary", {
   }
 });
 
-test("benchmark evidence supplies the installed, locked Playwright base explicitly", () => {
+test("Benchmark Evidence downloads only the exported Git artifact or builds cold", () => {
   const workflow = parse(readFileSync(new URL("../../.github/workflows/benchmark-evidence.yml", import.meta.url), "utf8"));
-  const steps = workflow.jobs.evidence.steps;
-  const build = steps.findIndex((entry) => entry.run?.includes("test-tools.Dockerfile"));
+  const shared = workflow.jobs["evidence-tools"], { steps } = workflow.jobs.evidence;
+  const upload = shared.steps.find(step => step.id === "upload");
+  assert.equal(upload.if, "steps.export.outcome == 'success'");
+  assert.equal(upload.with.path, '${{ runner.temp }}/evidence-git/git-install.tar.gz');
+  assert.equal(shared.outputs.artifact, '${{ steps.upload.outputs.artifact-id }}');
+  const download = steps.find(step => step.id === "download");
+  assert.equal(download["continue-on-error"], true);
+  assert.equal(download.with["artifact-ids"], '${{ needs.evidence-tools.outputs.artifact }}');
+  assert.equal(download.with["run-id"], undefined);
+  assert.equal(download.with["github-token"], undefined);
+  const build = steps.findIndex((entry) => entry.run?.includes("benchmark-evidence-tools.sh reuse"));
   const install = steps.findIndex((entry) => entry.run === "npm ci");
   // Tool replay also reads the bench package's locked classic TypeScript archive.
   const bench = steps.findIndex((entry) => entry.run === "npm --prefix bench ci");
   assert.ok(install >= 0 && bench > install && bench < build);
-  assert.match(steps[build].run, /image="mcr\.microsoft\.com\/playwright:v\$\(node -p 'require\("@playwright\/test\/package\.json"\)\.version'\)-noble"/);
-  assert.match(steps[build].run, /docker build --build-arg PLAYWRIGHT_IMAGE="\$image" -f bench\/workloads\/test-tools\.Dockerfile/);
+  assert.match(steps[build].run, /if \[\[ "\$DOWNLOAD_OUTCOME" == success \]\]; then\n[^\n]+ reuse [^\n]+\nelse\n[^\n]+\n[^\n]+ cold\nfi/);
+  assert.ok(steps.slice(build + 1).some(step => step.run?.includes('npm run "check:groups:evidence:$SUITE"')));
+});
+
+test("Benchmark Evidence binds the exact build inputs before letting Docker read the Git archive", { skip: process.platform !== "linux" }, t => {
+  const root = new URL("../../", import.meta.url), cwd = mkdtempSync(join(tmpdir(), "ci-evidence-git-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const inputs = ["bench/workloads/test-tools.Dockerfile", "scripts/benchmark-evidence-git.sh",
+    "scripts/benchmark-evidence-tools.sh", "package-lock.json", ".dockerignore"];
+  for (const path of inputs) {
+    const dest = join(cwd, path);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(new URL(path, root), dest);
+  }
+  const script = inputs[2], artifact = join(cwd, "artifact"), archive = join(artifact, "git-install.tar.gz");
+  const calls = join(cwd, "calls"), output = join(cwd, "output");
+  const base = "mcr.microsoft.com/playwright@sha256:" + "a".repeat(64);
+  const env = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, CALLS: calls, OUTPUT_ARCHIVE: archive,
+    GITHUB_SHA: "b".repeat(40), GITHUB_RUN_ID: "100", GITHUB_OUTPUT: output, BASE: base };
+  writeFileSync(join(cwd, "docker"), `#!/bin/sh
+set -eu
+printf '%s\\n' "$*" >> "$CALLS"
+case "$1" in
+  image) printf '%s\\n' "$BASE" ;;
+  buildx) printf 'stand-in archive' > "$OUTPUT_ARCHIVE" ;;
+esac
+`, { mode: 0o700 });
+  mkdirSync(artifact);
+  const call = (args, overrides) => {
+    const r = spawnSync("bash", [script, ...args], { cwd, env: { ...env, ...overrides }, encoding: "utf8", timeout: 8000 });
+    assert.ifError(r.error);
+    return r;
+  };
+  const exported = call(["export", artifact]);
+  assert.equal(exported.status, 0, exported.stderr);
+  const row = Object.fromEntries(readFileSync(output, "utf8").trimEnd().split("\n").map(line => line.split("=")));
+  assert.equal(row.base, base);
+  assert.match(readFileSync(calls, "utf8"), /buildx build --platform linux\/amd64 [^\n]+ --target git-export /);
+  const reuse = ["reuse", artifact, base, row.binding, row.sha256];
+  const valid = call(reuse);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.match(readFileSync(calls, "utf8"), /pull --platform linux\/amd64 mcr\.microsoft\.com\/playwright@sha256:[a-f0-9]{64}/);
+  assert.match(readFileSync(calls, "utf8"), /--build-arg GIT_TOOLING=git-reused/);
+  const cold = call(["cold"]);
+  assert.equal(cold.status, 0, cold.stderr);
+  assert.match(readFileSync(calls, "utf8"), /build --platform linux\/amd64 --build-arg PLAYWRIGHT_IMAGE=mcr\.microsoft\.com\/playwright:v[^ \n]+-noble -f/);
+  const previous = readFileSync(calls, "utf8");
+  const refuse = (args, overrides) => {
+    const r = call(args, overrides);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /does not match this run and its build inputs/);
+    assert.equal(readFileSync(calls, "utf8"), previous);
+  };
+  refuse(reuse, { GITHUB_RUN_ID: "101" });
+  refuse(reuse, { GITHUB_SHA: "c".repeat(40) });
+  refuse(["reuse", artifact, base.replace(/a$/, "b"), row.binding, row.sha256]);
+  refuse(["reuse", artifact, "sha256:" + "a".repeat(64), row.binding, row.sha256]);
+  for (const path of inputs.slice(0, 2).concat(inputs.slice(3))) {
+    const original = readFileSync(join(cwd, path));
+    writeFileSync(join(cwd, path), Buffer.concat([original, Buffer.from("\n")]));
+    refuse(reuse);
+    writeFileSync(join(cwd, path), original);
+  }
+  writeFileSync(archive, "changed archive");
+  refuse(reuse);
+  unlinkSync(archive);
+  refuse(reuse);
 });
 
 test("Django qualification checks its Playwright install and resource cleanup without Docker", () => {
