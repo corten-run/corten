@@ -157,6 +157,17 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
     const disabled = new Set((classified?.requests ?? []).filter((r) => r.classification === "intentionally-disabled-preload"
       && r.dispatch.method === "GET" && !r.response && r.terminal?.blockedReason === "csp" && r.terminal.errorText === "" && r.terminal.canceled === false)
       .map((r) => r.dispatch.request));
+    const historyHomes = j.documents?.filter((d) => d.historyHome !== undefined) ?? [];
+    if (historyHomes.length) {
+      const [doc] = historyHomes, c = evidence.nativeCleanup, last = evidence.steps?.at(-1), target = c?.after;
+      need(historyHomes.length === 1 && evidence.architecture === "leptos" && evidence.environment?.js === true
+        && c?.navigation?.via === "native-header-link" && c.navigation.path === "/" && target?.document?.path === "/"
+        && doc?.realm === target.realm && doc.scope === target.scope && c.before?.realm === target.realm
+        && c.before.scope === last?.resources?.scope && c.before.realm === last.resources.realm
+        && [c.before.at, c.navigation.at, target.at].every(finite) && c.before.at <= c.navigation.at && c.navigation.at <= target.at
+        && isDeepStrictEqual(doc.historyHome, { clickedAt: c.navigation.at, seenAt: target.at }),
+      "Same-document Home parser observation does not match the Leptos cleanup");
+    }
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
     const bodies = events.filter((e) => ["native-document-body", "native-response-body"].includes(e.event)), byDispatch = new Map(), used = new Set(), origins = new Set();
     for (const body of bodies) {

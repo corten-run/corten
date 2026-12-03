@@ -81,6 +81,14 @@ export class PlatformLifecycle {
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
       const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
     });
+    if (this.contextConfiguration.leptosHome) cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
+      const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
+      if (frameId !== this.target?.target) return;
+      const home = destination?.protocol === "http:" && destination.hostname === "127.0.0.1" && destination.href === destination.origin + "/";
+      record("Page.navigatedWithinDocument", { frame: frameId, loader: loader ?? null,
+        navigationType: ["historyApi", "fragment", "other"].includes(navigationType) ? navigationType : null,
+        path: home ? "/" : null, scheme: home ? "http:" : null, urlSha256: home ? urlHash(destination.href) : null });
+    });
     cdp.on("Page.frameDetached", (e) => record("Page.frameDetached", { frame: e.frameId, reason: e.reason }));
     cdp.on("Network.webSocketCreated", (e) => record("Network.webSocketCreated", { request: e.requestId, ...address(e.url) }));
     cdp.on("Network.webSocketHandshakeResponseReceived", (e) => record("Network.webSocketHandshakeResponseReceived", { request: e.requestId, at: e.timestamp, status: e.response.status }));
@@ -231,12 +239,13 @@ export class PlatformLifecycle {
         urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };
     } catch { return null; }
   }
-  recordDocument(dom, resources) {
+  recordDocument(dom, resources, historyHome = null) {
     const binding = this.realms.get(resources?.realm);
     if (!binding || !dom?.observer || dom.scope !== resources.scope) return;
     const doc = { observedAt: performance.now(), observer: dom.observer, realm: resources.realm, scope: resources.scope,
       frame: binding.frame, loader: binding.loader, path: dom.url.path, hasMetaCsp: dom.native?.hasMetaCsp ?? null,
-      preloads: structuredClone(dom.native?.preloads ?? []), assets: structuredClone(dom.native?.assets ?? []) };
+      preloads: structuredClone(dom.native?.preloads ?? []), assets: structuredClone(dom.native?.assets ?? []),
+      ...(historyHome ? { historyHome } : {}) };
     this.documents.push(doc);
     const startedAt = performance.now();
     const pending = boundedSend(this.cdp, "Runtime.evaluate", { expression: `(${parserURLs.toString()})()`, uniqueContextId: binding.uniqueId, returnByValue: true, silent: true }).then((result) => {
@@ -469,7 +478,27 @@ function networkCoverage(journal, requests, sockets = [], routeReads = []) {
     const documents = bound ? finishedDocuments.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
       && d.path === doc.path && d.urlSha256 === identity.documentSha256) : [];
     const prior = previous.get(doc.frame), document = documents[0];
-    if (matched.length === 1 && documents.length === 1
+    if (doc.historyHome !== undefined) {
+      const { clickedAt, seenAt } = doc.historyHome ?? {};
+      const before = prior?.doc;
+      const history = events.filter((e) => e.event === "Page.navigatedWithinDocument" && e.frame === doc.frame
+        && e.receivedAt >= clickedAt && e.receivedAt <= identity?.finishedAt);
+      const [landing] = history;
+      if (!bound || journal.contextConfiguration?.leptosHome !== true || journal.contextConfiguration.javaScriptEnabled !== true
+        || doc !== journal.documents.at(-1) || doc.path !== "/" || doc.frame !== journal.target?.target
+        || !before || before.path === "/" || before.loader !== doc.loader || before.realm !== doc.realm || before.scope === doc.scope
+        || before.identityObservation?.uniqueId !== identity.uniqueId || !inventories.has(prior.document)
+        || ![clickedAt, seenAt].every(finite) || before.identityObservation.finishedAt > clickedAt
+        || seenAt > doc.observedAt || !landing || history.length !== 1 || landing.receivedAt > seenAt
+        || landing.navigationType !== "historyApi" || landing.loader !== doc.loader || landing.scheme !== "http:"
+        || landing.path !== "/" || landing.urlSha256 !== identity.documentSha256 || matched.length || documents.length
+        || events.some((e) => e.receivedAt >= before.observedAt && e.receivedAt <= identity.finishedAt
+          && (["Page.frameNavigated", "Page.frameDetached"].includes(e.event) && e.frame === doc.frame
+            || e.event === "Runtime.executionContextsCleared"
+            || e.event === "Runtime.executionContextCreated" && e.frame === doc.frame && e.default === true
+            || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId))))
+        reasons.push("Leptos Home has no bound same-document history observation");
+    } else if (matched.length === 1 && documents.length === 1
       && (!prior || prior.document !== document || prior.doc.identityObservation.documentSha256 === identity.documentSha256)) {
       inventories.add(document);
       previous.set(doc.frame, { doc, document });

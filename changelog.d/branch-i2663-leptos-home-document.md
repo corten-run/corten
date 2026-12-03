@@ -1,0 +1,1 @@
+- Fullstack Browser verifies the Leptos Home cleanup link's history navigation without expecting a new HTTP document. [#2663 Fullstack Browser expects a new document for the Leptos same-document Home cleanup](https://github.com/corten-run/corten/issues/2663).

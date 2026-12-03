@@ -713,6 +713,13 @@ samples and response header/terminal timing reject reversed or future
 native timestamps independently of host receipt order. Historical journals lacking these new
 receipts remain unknown without rewriting their saved captures.
 
+For Leptos with JavaScript enabled, the cleanup header link can render Home
+in the same document without an HTTP navigation. The terminal parser read must
+then match the browser's exact Home history event between the recorded click
+and landing, on the original loader and context. The original HTTP document
+still needs its own parser inventory. This proves navigation only; the
+retired-root and pending-work checks still apply.
+
 For a retained same-realm root, `retired.mjs` freshly extracts text, rows, forms and component
 IDs from that actual detached node. It never reattaches the root or copies the previous page
 model. Its route/locale metadata identifies the original observed document. Unavailable fresh

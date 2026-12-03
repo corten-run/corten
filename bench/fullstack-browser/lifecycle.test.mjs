@@ -5,9 +5,11 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once, EventEmitter } from "node:events";
 import { chromium } from "@playwright/test";
-import { PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
+import { nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { nativeDOM, observeNetwork } from "./observe.mjs";
+import { reconcileNativeNetwork } from "./ledger.mjs";
 
 test("target discovery records only its acknowledged native command boundary", async () => {
   const page = new EventEmitter(), targets = new EventEmitter(), calls = [];
@@ -27,6 +29,83 @@ test("target discovery records only its acknowledged native command boundary", a
   assert.equal(failed.snapshot().coverage.browserTargetDiscovery, false);
   assert.equal(failed.snapshot().events.some((e) => e.event === "Target.setDiscoverTargets"), false);
   assert.equal(failed.snapshot().observationFailures.at(-1)?.phase, "target-discovery");
+});
+
+test("Leptos Home history receipt retains the original native loader without inventing a GET", { timeout: 15000 }, async () => {
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><header><a href="/">Home</a></header><article class="marketplace" id="old">Item</article><script>
+      document.querySelector('a').onclick = (event) => {
+        event.preventDefault();
+        history.pushState({}, '', event.currentTarget.href);
+        document.querySelector('article').replaceWith(document.createElement('main'));
+      };
+    </script>`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    await context.addInitScript(installResourceObserver);
+    const page = await context.newPage(), cdp = await context.newCDPSession(page);
+    const journal = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: true, leptosHome: true });
+    const network = observeNetwork(page);
+    await journal.enable(); network.attachCDP(cdp, journal);
+    await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+    const audit = new ResourceAudit(page, cdp, true, journal);
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    await page.goto(origin + "/marketplace/en-US/item_1");
+    const recordDocument = async (sample, historyHome = null) => journal.recordDocument({ observer: sample.observer,
+      scope: sample.scope, url: { path: new URL(page.url()).pathname }, native: await page.evaluate(nativeDOM) }, sample, historyHome);
+    const old = await audit.checkpoint(); await recordDocument(old);
+    const before = journal.frames.get(journal.target.target), observed = once(cdp, "Page.navigatedWithinDocument");
+    const clickedAt = performance.now();
+    await page.getByRole("link", { name: "Home", exact: true }).click();
+    const [row] = await observed;
+    assert.equal(row.navigationType, "historyApi");
+    assert.equal(await page.locator("#old").count(), 0);
+    assert.equal(journal.frames.get(journal.target.target), before);
+    assert.equal(journal.events.some((r) => r.event === "Network.requestWillBeSent" && r.path === "/"), false);
+    const receipts = journal.events.filter((r) => r.event === "Page.navigatedWithinDocument");
+    assert.equal(receipts.length, 1);
+    const { receivedAt, ...receipt } = receipts[0];
+    assert.ok(receivedAt > before.receivedAt);
+    assert.deepEqual(receipt, { event: "Page.navigatedWithinDocument", path: "/", scheme: "http:",
+      urlSha256: createHash("sha256").update(origin + "/").digest("hex"), frame: before.frame, loader: before.loader,
+      navigationType: "historyApi" });
+    const home = await audit.checkpoint();
+    assert.equal(home.realm, old.realm); assert.notEqual(home.scope, old.scope);
+    await recordDocument(home, { clickedAt, seenAt: home.at });
+    await network.drain();
+    const snapshot = await journal.finishObservation({ observationMs: 25 });
+    assert.deepEqual(nativeNetworkRequests(snapshot).reasons, []);
+    const evidence = { architecture: "leptos", environment: { js: true }, platformLifecycle: snapshot, steps: [{ resources: old }],
+      requestLedger: network.rows, nativeCleanup: { before: old, after: home, navigation: { via: "native-header-link", path: "/", at: clickedAt } } };
+    const replay = reconcileNativeNetwork(evidence);
+    assert.equal(replay.outcome, "reconciled", replay.reasons.join("; "));
+    assert.equal(reconcileNativeNetwork({ ...evidence, architecture: "next-pages" }).outcome, "unknown");
+    assert.equal(reconcileNativeNetwork({ ...evidence, nativeCleanup: { ...evidence.nativeCleanup,
+      navigation: { ...evidence.nativeCleanup.navigation, at: clickedAt + 1 } } }).outcome, "unknown");
+    for (const alter of [
+      (j, i) => { j.events.splice(i, 1); },
+      (j, i) => { j.events[i].loader = "wrong-loader"; },
+      (j, i) => { j.events[i].urlSha256 = "0".repeat(64); },
+      (j, i) => { j.events[i].receivedAt = home.at + 1; },
+      (j, i) => { j.events[i].receivedAt = clickedAt - 1; },
+      (j, i) => { j.events.push({ ...j.events[i] }); },
+      (j, i) => { j.events.push({ ...j.events[i], path: null, urlSha256: null, navigationType: "fragment" }); },
+      (j, i) => { j.events.push({ event: "Runtime.executionContextsCleared", receivedAt: j.events[i].receivedAt }); },
+      (j) => { j.documents.shift(); },
+      (j) => { delete j.contextConfiguration.leptosHome; },
+    ]) {
+      const saved = structuredClone(snapshot);
+      alter(saved, saved.events.findIndex((e) => e.event === "Page.navigatedWithinDocument"));
+      assert.ok(nativeNetworkRequests(saved).reasons.includes("Leptos Home has no bound same-document history observation"));
+    }
+  } finally {
+    await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test("only the specific unique-context protocol rejection is terminal evidence", async () => {
