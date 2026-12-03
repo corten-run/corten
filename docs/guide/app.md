@@ -2250,10 +2250,11 @@ wait for, a database whose readers lag its writer) can leave the page as it was 
 lifetime ends.
 
 If a write at `/items/7/edit` updates the list but returns a patch rather than a redirect to
-the list, give its handler a `KeptAnswers` argument. Once the change is visible to readers, call
-`kept.changed(&items::List)` using the typed route you would use for a link. A scheduled job
-can do the same with the second argument of
-`app.task_with_kept_answers("reprice", |signal, kept| reprice(signal, kept))`. The next
+the list, build the app with `App::with_kept_invalidation(|kept| App::new(routes(kept)))`,
+passing the handle into the routes' state. The handler takes `State(kept): State<KeptAnswers>`.
+Once the change is visible to readers, call `kept.changed(&items::List)` using the same typed
+route as a link. A job can capture a clone of the same handle in its `App::task` closure.
+Keep that work out of `Public` handlers, which need not run on a cache hit. The next
 lookup no longer serves the old kept copy; an answer already in flight can finish but cannot
 refill the store with a view from before the call. This drops all variants at that path,
 including other queries.

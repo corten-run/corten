@@ -592,37 +592,18 @@ fn marks_for(bound: usize) -> usize {
 #[derive(Clone)]
 pub(crate) struct Answers(Arc<Store>);
 
-/// This process's kept answers. A handler takes it as an argument; an
-/// [app task](crate::App::task_with_kept_answers) can take it at startup.
-/// A `Public` handler cannot take it: a kept answer may skip that handler.
-///
-/// ```compile_fail,E0277
-/// use corten::{prelude::*, KeptAnswers};
-/// use std::time::Duration;
-/// #[corten::routes]
-/// mod url {
-///     #[route("/items", get = crate::items)]
-///     pub struct Items;
-/// }
-/// async fn items(kept: KeptAnswers) -> Public<&'static str> {
-///     kept.changed(&url::Items);
-///     Public::new(Duration::from_secs(60), "items")
-/// }
-/// # fn main() { let _ = url::router(); }
-/// ```
+/// The answers one app keeps in this process. Given once by [`crate::App::with_kept_invalidation`],
+/// then held in route state or captured by a task. It is not taken from the request's extensions.
 #[derive(Clone)]
-pub struct KeptAnswers(pub(crate) Option<Answers>);
-
-/// The serving app's handle when the route receives a rebuilt request with a different signal.
-#[derive(Clone)]
-pub(crate) struct RebuiltKept {
-    pub(crate) observed: crate::Signal,
-    pub(crate) kept: KeptAnswers,
-}
+pub struct KeptAnswers(Arc<OnceLock<Answers>>);
 
 impl KeptAnswers {
-    pub(crate) fn from_signal(signal: &crate::Signal) -> Self {
-        Self(signal.shared().filter(|shared| !shared.dev).and_then(|shared| shared.kept.clone()))
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(OnceLock::new()))
+    }
+
+    pub(crate) fn bind(&self, answers: Answers) {
+        assert!(self.0.set(answers).is_ok(), "corten: the invalidation handle already has an app");
     }
 
     /// Drop what this process kept at the link's path, for every query, host and language.
@@ -640,7 +621,7 @@ impl KeptAnswers {
     /// }
     /// ```
     pub fn changed(&self, to: &(impl crate::OnSite + ?Sized)) {
-        let Some(answers) = &self.0 else { return };
+        let Some(answers) = self.0.get() else { return };
         let text;
         let link = if let Some(link) = to.as_text() {
             link
@@ -654,23 +635,6 @@ impl KeptAnswers {
         } else {
             answers.early();
         }
-    }
-}
-
-impl<S: Send + Sync> crate::extract::FromRequestParts<S> for KeptAnswers {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let extensions = &parts.extensions;
-        let signal = extensions.get::<crate::Signal>();
-        if let Some(rebuilt) = extensions.get::<RebuiltKept>() {
-            let observed = signal.or_else(|| extensions.get::<crate::signal::Detached>().map(|detached| &detached.0));
-            // A second app installs its own signal when the first forwards the raw request.
-            if observed.is_some_and(|observed| observed.is(&rebuilt.observed)) {
-                return Ok(rebuilt.kept.clone());
-            }
-        }
-        Ok(signal.map_or(Self(None), Self::from_signal))
     }
 }
 
@@ -2306,7 +2270,8 @@ mod tests {
     #[test]
     fn an_explicit_change_rejects_old_fills_without_displacing_a_new_one() {
         let answers = Answers::new(1 << 20).expect("a bound");
-        let kept = KeptAnswers(Some(answers.clone()));
+        let kept = KeptAnswers::new();
+        kept.bind(answers.clone());
         let target = crate::Local::parse("/items?from=change#top").unwrap();
         let before_counts = Written::of(&answers.0, "/items?page=2");
         kept.changed(&target);

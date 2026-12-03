@@ -4697,16 +4697,22 @@ fn routes_with_kept_items() -> Table {
     Table::new().route("/items", crate::route::get(listing).0).route("/other", crate::route::get(listing).0)
 }
 
+fn edit_kept_items(kept: crate::KeptAnswers) -> crate::router::MethodSet<()> {
+    crate::router::post(move || {
+        kept.changed(&InvalidatedItems);
+        async { StatusCode::NO_CONTENT }
+    })
+}
+
 #[tokio::test]
 async fn an_explicit_change_drops_a_different_path_and_all_its_queries() {
-    let routes = routes_with_kept_items().route("/note", crate::router::post(|| async { StatusCode::NO_CONTENT })).route(
-        "/edit",
-        crate::router::post(|kept: crate::KeptAnswers| async move {
-            kept.changed(&InvalidatedItems);
-            StatusCode::NO_CONTENT
-        }),
-    );
-    let router = App::new(Routes::from(routes)).router();
+    let router = App::with_kept_invalidation(|kept| {
+        let routes = routes_with_kept_items()
+            .route("/note", crate::router::post(|| async { StatusCode::NO_CONTENT }))
+            .route("/edit", edit_kept_items(kept));
+        App::new(Routes::from(routes))
+    })
+    .router();
     let kept = |path| {
         let router = &router;
         async move { fetch(router, "GET", path, &[]).await.1.contains_key(header::AGE) }
@@ -4733,11 +4739,13 @@ async fn an_app_task_names_the_path_in_the_store_the_server_uses() {
     let (change, changed) = oneshot::channel::<()>();
     let (record, recorded) = oneshot::channel();
     let (notice, noticed) = oneshot::channel();
-    let app = App::new(Routes::from(routes_with_kept_items())).task_with_kept_answers("change", |signal, kept| async move {
-        changed.await.unwrap();
-        kept.changed(&InvalidatedItems);
-        record.send(()).unwrap();
-        notice.send(signal.aborted().await).unwrap();
+    let app = App::with_kept_invalidation(|kept| {
+        App::new(Routes::from(routes_with_kept_items())).task("change", |signal| async move {
+            changed.await.unwrap();
+            kept.changed(&InvalidatedItems);
+            record.send(()).unwrap();
+            notice.send(signal.aborted().await).unwrap();
+        })
     });
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
@@ -4781,14 +4789,11 @@ impl crate::Middleware for RebuildWrite {
 #[tokio::test]
 async fn an_explicit_change_uses_the_app_store_after_middleware_rebuilds_the_write() {
     for rebuild in [Rebuilds::Fresh, Rebuilds::Replaced] {
-        let routes = routes_with_kept_items().route(
-            "/edit",
-            crate::router::post(|kept: crate::KeptAnswers| async move {
-                kept.changed(&InvalidatedItems);
-                StatusCode::NO_CONTENT
-            }),
-        );
-        let router = App::new(Routes::from(routes)).middleware(RebuildWrite(rebuild)).router();
+        let router = App::with_kept_invalidation(|kept| {
+            App::new(Routes::from(routes_with_kept_items().route("/edit", edit_kept_items(kept))))
+                .middleware(RebuildWrite(rebuild))
+        })
+        .router();
         assert!(!fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
         assert!(fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
         assert_eq!(fetch(&router, "POST", "/edit", &[("sec-fetch-site", "same-origin")]).await.0, StatusCode::NO_CONTENT);
@@ -4797,15 +4802,41 @@ async fn an_explicit_change_uses_the_app_store_after_middleware_rebuilds_the_wri
 }
 
 #[tokio::test]
+async fn an_earlier_extractor_taking_the_signal_does_not_lose_the_cache() {
+    struct TakesSignal;
+
+    impl crate::extract::FromRequestParts<()> for TakesSignal {
+        type Rejection = std::convert::Infallible;
+
+        async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
+            assert!(parts.extensions.remove::<crate::Signal>().is_some());
+            Ok(Self)
+        }
+    }
+
+    let router = App::with_kept_invalidation(|kept| {
+        let routes = routes_with_kept_items().route(
+            "/edit",
+            crate::router::post(move |_: TakesSignal| {
+                kept.changed(&InvalidatedItems);
+                async { StatusCode::NO_CONTENT }
+            }),
+        );
+        App::new(Routes::from(routes)).middleware(RebuildWrite(Rebuilds::Replaced))
+    })
+    .router();
+    assert!(!fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
+    assert!(fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
+    assert_eq!(fetch(&router, "POST", "/edit", &[("sec-fetch-site", "same-origin")]).await.0, StatusCode::NO_CONTENT);
+    assert!(!fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
+}
+
+#[tokio::test]
 async fn a_forwarded_rebuilt_write_changes_only_the_app_serving_it() {
     for rebuild in [Rebuilds::Fresh, Rebuilds::Replaced] {
-        let inner = App::new(Routes::from(routes_with_kept_items().route(
-            "/edit",
-            crate::router::post(|kept: crate::KeptAnswers| async move {
-                kept.changed(&InvalidatedItems);
-                StatusCode::NO_CONTENT
-            }),
-        )))
+        let inner = App::with_kept_invalidation(|kept| {
+            App::new(Routes::from(routes_with_kept_items().route("/edit", edit_kept_items(kept))))
+        })
         .router();
         let forwarded = inner.clone();
         let outer = App::new(Routes::from(routes_with_kept_items().route(
@@ -5828,6 +5859,15 @@ impl http_body::Body for Frames {
 /// answer is kept meanwhile, the original reader gets its own body without displacing it.
 #[tokio::test]
 async fn a_body_read_across_a_write_does_not_displace_the_fresh_answer() {
+    body_read_across_a_write(false).await;
+}
+
+#[tokio::test]
+async fn a_body_read_across_an_explicit_change_does_not_displace_the_fresh_answer() {
+    body_read_across_a_write(true).await;
+}
+
+async fn body_read_across_a_write(explicit: bool) {
     use tokio::sync::oneshot;
 
     let (runs, writes) = (Runs::default(), Runs::default());
@@ -5854,29 +5894,43 @@ async fn a_body_read_across_a_write_does_not_displace_the_fresh_answer() {
             )
         }
     };
-    let save = move |signal: crate::Signal| {
-        writes.ran();
-        async move { signal.counted_as() }
+    let (router, write) = if explicit {
+        let app = App::with_kept_invalidation(|kept| {
+            let save = move |signal: crate::Signal| {
+                writes.ran();
+                kept.changed(&InvalidatedItems);
+                async move { signal.counted_as() }
+            };
+            App::new(Routes::from(
+                Table::new().route("/items", crate::route::get(page).0).route("/edit", crate::router::post(save)),
+            ))
+        });
+        (app.router(), "/edit")
+    } else {
+        let save = move |signal: crate::Signal| {
+            writes.ran();
+            async move { signal.counted_as() }
+        };
+        (App::new(Routes::from(Table::new().route("/items", crate::route::get(page).0.post(save)))).router(), "/items")
     };
-    let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0.post(save)))).router();
     let old = tokio::spawn({
         let router = router.clone();
-        async move { fetch(&router, "GET", "/", &[]).await }
+        async move { fetch(&router, "GET", "/items", &[]).await }
     });
     tokio::time::timeout(Duration::from_secs(5), started).await.expect("the router reads the admitted body").unwrap();
-    let (status, _, counted) = fetch(&router, "POST", "/", &[("sec-fetch-site", "same-origin")]).await;
+    let (status, _, counted) = fetch(&router, "POST", write, &[("sec-fetch-site", "same-origin")]).await;
     assert_eq!((status, counted.as_ref()), (StatusCode::OK, &b"path"[..]));
 
-    let (status, headers, fresh) = fetch(&router, "GET", "/", &[]).await;
+    let (status, headers, fresh) = fetch(&router, "GET", "/items", &[]).await;
     assert_eq!((status, runs.count(), headers.contains_key(header::AGE)), (StatusCode::OK, 2, false));
     assert!(String::from_utf8_lossy(&fresh).contains("<p>fresh</p>"));
-    let (_, headers, hit) = fetch(&router, "GET", "/", &[]).await;
+    let (_, headers, hit) = fetch(&router, "GET", "/items", &[]).await;
     assert_eq!((runs.count(), headers.contains_key(header::AGE), hit), (2, true, fresh.clone()));
 
     release.send(()).unwrap();
     let (status, headers, body) = old.await.unwrap();
     assert_eq!((status, headers.contains_key(header::AGE), body.as_ref()), (StatusCode::OK, false, &b"<p>old</p>"[..]));
-    let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    let (status, headers, body) = fetch(&router, "GET", "/items", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, fresh, "a stale fill is never served to a later reader");
     assert_eq!(

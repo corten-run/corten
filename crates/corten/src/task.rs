@@ -9,14 +9,9 @@ use std::{
     time::Duration,
 };
 
-use crate::{Abort, KeptAnswers, Signal};
+use crate::{Abort, Signal};
 
-type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
-
-pub(crate) enum Start {
-    Plain(Box<dyn FnOnce(Signal) -> Run + Send>),
-    WithKept(Box<dyn FnOnce(Signal, KeptAnswers) -> Run + Send>),
-}
+type Start = Box<dyn FnOnce(Signal) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
 /// A task given to [`crate::App::task`], not started yet.
 pub(crate) struct Task {
@@ -34,15 +29,11 @@ impl Running {
     /// Starts every task; one that panics is logged with its name and ends there (restarting it
     /// is the app's choice).
     /// `signal` is the app's, which work its handlers finish shares ([`Finishing::signal`]).
-    pub(crate) fn start(tasks: Vec<Task>, signal: Signal, kept: KeptAnswers) -> Self {
+    pub(crate) fn start(tasks: Vec<Task>, signal: Signal) -> Self {
         let tasks = tasks
             .into_iter()
             .map(|task| {
-                let run = match task.start {
-                    Start::Plain(start) => start(signal.clone()),
-                    Start::WithKept(start) => start(signal.clone(), kept.clone()),
-                };
-                let run = Logged { name: task.name, run, signal: signal.clone() };
+                let run = Logged { name: task.name, run: (task.start)(signal.clone()), signal: signal.clone() };
                 (task.name, tokio::spawn(run))
             })
             .collect();
@@ -190,16 +181,16 @@ mod tests {
         let text = logged(|| {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
             runtime.block_on(async {
-                let early = Task { name: "pricing worker", start: Start::Plain(Box::new(|_| Box::pin(async {}))) };
+                let early = Task { name: "pricing worker", start: Box::new(|_| Box::pin(async {})) };
                 let waits = Task {
                     name: "refresh",
-                    start: Start::Plain(Box::new(|signal: Signal| {
+                    start: Box::new(|signal: Signal| {
                         Box::pin(async move {
                             signal.aborted().await;
                         })
-                    })),
+                    }),
                 };
-                let running = Running::start(vec![early, waits], Signal::default(), KeptAnswers(None));
+                let running = Running::start(vec![early, waits], Signal::default());
                 tokio::task::yield_now().await;
                 let grace = Duration::from_secs(5);
                 running.finish(tokio::time::Instant::now() + grace, grace).await;

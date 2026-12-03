@@ -21,7 +21,7 @@ use crate::{
     security::{Applied, Csp, NonceSlot, Origin, Policy},
     signal::{self, Watch},
     sse::Event,
-    task::{Finishing, Running, Start, Task},
+    task::{Finishing, Running, Task},
     Mode, Signal,
 };
 
@@ -514,6 +514,7 @@ pub struct App<M = ()> {
     layout_reads: Vec<Arc<dyn crate::layout::Erased>>,
     /// How many bytes of `Public` answers the app keeps ([`App::kept_answers`]).
     kept: usize,
+    invalidation: Option<crate::KeptAnswers>,
     middleware: M,
 }
 
@@ -665,6 +666,7 @@ impl App {
             access_log: false,
             layout_reads: Vec::new(),
             kept: crate::kept::BOUND,
+            invalidation: None,
             middleware: (),
         }
     }
@@ -707,12 +709,52 @@ impl App {
             access_log: self.access_log,
             layout_reads: self.layout_reads,
             kept: self.kept,
+            invalidation: self.invalidation,
             middleware,
         }
     }
 }
 
 impl<M: Middleware> App<M> {
+    /// Make an app and give its setup a handle to the answers it will keep. Put the handle in
+    /// the routes' state or capture it in a task. It has no effect until the router is built.
+    /// Call once for the app whose answers the handle will drop.
+    ///
+    /// ```
+    /// use corten::{prelude::*, KeptAnswers};
+    ///
+    /// #[corten::routes(state = KeptAnswers)]
+    /// mod url {
+    ///     #[route("/items", get = crate::items)]
+    ///     pub struct Items;
+    ///
+    ///     #[route("/edit", post = crate::edit)]
+    ///     pub struct Edit;
+    /// }
+    ///
+    /// async fn items() -> Public<&'static str> {
+    ///     Public::new(std::time::Duration::from_secs(60), "items")
+    /// }
+    ///
+    /// async fn edit(State(kept): State<KeptAnswers>) -> corten::http::StatusCode {
+    ///     // Once the change is visible to readers:
+    ///     kept.changed(&url::Items);
+    ///     corten::http::StatusCode::NO_CONTENT
+    /// }
+    ///
+    /// # fn main() {
+    /// let app = App::with_kept_invalidation(|kept| App::new(url::router(kept)));
+    /// # let _ = app;
+    /// # }
+    /// ```
+    pub fn with_kept_invalidation(make: impl FnOnce(crate::KeptAnswers) -> Self) -> Self {
+        let kept = crate::KeptAnswers::new();
+        let mut app = make(kept.clone());
+        assert!(app.invalidation.is_none(), "corten: kept invalidation is set twice for one app");
+        app.invalidation = Some(kept);
+        app
+    }
+
     /// Writes one `INFO` event with target `corten::access` for each response, outside every
     /// stage and app layer. Off unless set, in the app `corten new` writes too.
     ///
@@ -1168,18 +1210,7 @@ impl<M: Middleware> App<M> {
         F: FnOnce(Signal) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.tasks.push(Task { name, start: Start::Plain(Box::new(move |signal| Box::pin(task(signal)))) });
-        self
-    }
-
-    /// As [`App::task`], with the app's [kept answers](crate::KeptAnswers) so the task can
-    /// drop the pages a change affects after it commits.
-    pub fn task_with_kept_answers<F, Fut>(mut self, name: &'static str, task: F) -> Self
-    where
-        F: FnOnce(Signal, crate::KeptAnswers) -> Fut + Send + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
-    {
-        self.tasks.push(Task { name, start: Start::WithKept(Box::new(move |signal, kept| Box::pin(task(signal, kept)))) });
+        self.tasks.push(Task { name, start: Box::new(move |signal| Box::pin(task(signal))) });
         self
     }
 
@@ -1415,11 +1446,7 @@ impl<M: Middleware> App<M> {
     /// address as a [`crate::PeerAddr`] in its extensions, which [`crate::ClientIp`] starts from,
     /// and writes each answer's `Content-Length` from its body's `size_hint`, as hyper's HTTP/1
     /// server does: the router sets the header only on a `HEAD`, whose body it drops.
-    pub fn router(self) -> Router {
-        self.build_router(None)
-    }
-
-    fn build_router(mut self, task_kept: Option<&mut crate::KeptAnswers>) -> Router {
+    pub fn router(mut self) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // An API inside another takes what it leaves unset from the nearest one around it, which
@@ -1733,9 +1760,8 @@ impl<M: Middleware> App<M> {
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
-        if let Some(task_kept) = task_kept.filter(|_| !dev) {
-            task_kept.0 = shared.kept.clone();
-        }
+        let invalidation =
+            self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
             table = table.telling();
         }
@@ -1761,11 +1787,11 @@ impl<M: Middleware> App<M> {
         for wrap in self.layers {
             router = wrap(router);
         }
-        if self.access_log {
-            router.access_log(outside)
-        } else {
-            router
+        let router = if self.access_log { router.access_log(outside) } else { router };
+        if let Some((handle, answers)) = invalidation {
+            handle.bind(answers);
         }
+        router
     }
 }
 
@@ -1945,10 +1971,8 @@ where
     let connections = Connections { drain: app.drain(), ..app.connections };
     let finishing = app.finishing.clone();
     // Built first: a startup panic (a misplaced area) starts no task.
-    let mut kept = crate::KeptAnswers(None);
-    let task_kept = tasks.iter().any(|task| matches!(task.start, Start::WithKept(_))).then_some(&mut kept);
-    let router = app.build_router(task_kept);
-    let running = Running::start(tasks, finishing.signal().clone(), kept);
+    let router = app.router();
+    let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
     serve_router(listeners, wrap, router, connections, async {
         stop.await;
