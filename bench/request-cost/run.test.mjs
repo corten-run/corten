@@ -191,16 +191,18 @@ test("an OPTIONS capture that stalls after the client's FIN expires without skip
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const file = join(directory, "options-star.http");
+  const fin = join(directory, "options.fin");
   writeFileSync(file, "stale");
   const clock = `data:text/javascript,${encodeURIComponent(`
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     AbortSignal.timeout = (ms) => timeout(ms === 10000 ? 1000 : ms);
   `)}`;
   const run = await running("count.mjs", ["--answers", directory, "--cases", "options-star,get"],
-    { STAND_IN_OPTIONS: "stall" }, { imports: [clock], timeout: 8_000 });
+    { STAND_IN_OPTIONS: "stall", STAND_IN_OPTIONS_FIN: fin }, { imports: [clock], timeout: 8_000 });
   assert.ifError(run.error);
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /options-star: capture did not finish within 10 s/);
+  assert.equal(readFileSync(fin, "utf8"), "3 replies before FIN\n");
   assert.equal(existsSync(file), false);
   assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
 });
