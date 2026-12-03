@@ -782,10 +782,18 @@ fn f32_cap_needs_check(min: f32, max: f32, step: f32, places: usize) -> bool {
     if f64::from(max.abs()) * (scale as f64) < 8_388_608.0 {
         return false;
     }
-    // Below 2^24 every whole cap is drawn exactly. At up to nine places the
-    // scaled cap fits i64, and scaling either f32 grid operand is exact in f64.
+    // Below 2^24 every whole cap is drawn exactly.
     let whole = max as i32;
-    if places <= 9 && max.abs() < 16_777_216.0 && whole as f32 == max {
+    if max.abs() < 16_777_216.0 && whole as f32 == max {
+        if places > 9 {
+            // The preceding grid point is less than one drawn step below the
+            // cap. The lower half-spacing is an exact f32 power of two: if
+            // step is strictly smaller, its round-tripping decimal is too.
+            // Keep the cap in that case; at equality still check the grid.
+            return step >= (max - max.next_down()) * 0.5;
+        }
+        // At up to nine places the scaled cap fits i64, and scaling either
+        // f32 grid operand is exact in f64.
         let from = f64::from(min) * scale as f64;
         let gap = f64::from(step) * scale as f64;
         // The printed operands have at most 'places' decimals, hence integral
@@ -1566,6 +1574,37 @@ mod tests {
         assert!(!f32_cap_needs_check(0.0626, cap, 0.5, 4));
         assert!(f32_cap_needs_check(0.0625, cap, 0.5, 4)); // exact upper midpoint
         assert!(f32_cap_needs_check(0.0624, cap, 0.5, 4));
+    }
+
+    #[test]
+    fn a_fine_grid_keeps_the_exact_whole_cap_without_testing_both_neighbors() {
+        let bounds = Bounds::new(1e-13_f32, 1000.0).step(1e-6);
+        for point in ["999.9999990000001", "1000.0000000000001"] {
+            assert_eq!(point.parse::<f32>(), Ok(bounds.max()));
+        }
+        assert!(!f32_cap_needs_check(bounds.min(), bounds.max(), bounds.step_size(), 13));
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(5.0)).write_attr(" value", &mut out);
+        bounds.render_attrs(&mut out);
+        assert_eq!(out, r#" value="5.0000000000001" min="0.0000000000001" max="1000" step="0.000001""#);
+    }
+
+    #[test]
+    fn a_fine_origin_still_repairs_a_cap_up_to_its_even_upper_midpoint() {
+        let cap = 2048.0_f32;
+        for (min, step, upper, repairs) in [
+            // Between the lower and upper half-spacings: the lower point misses.
+            (1e-13_f32, 0.0001_f32, "2048.0000000000001", true),
+            // 7,474,453 steps give 2048.000122 before adding the origin.
+            (7.03125e-8, 0.000274, "2048.0001220703125", true),
+            (7.03126e-8, 0.000274, "2048.0001220703126", false),
+        ] {
+            assert_eq!(upper.parse::<f32>(), Ok(if repairs { cap } else { cap.next_up() }));
+            let mut out = String::new();
+            Bounds::new(min, cap).step(step).render_attrs(&mut out);
+            let expected = if repairs { upper } else { "2048" };
+            assert_eq!(out, format!(r#" min="{min}" max="{expected}" step="{step}""#));
+        }
     }
 
     #[test]
