@@ -218,6 +218,8 @@ jobs:
       # Keep the workspace feature selection so Cargo reuses the release suite's library harness.
       - name: Run the full HTTP/1.1 differential gate
         shell: bash
+        env:
+          H1_FUZZ_TRACE: '1'
         run: |
           env -u H1_FUZZ_ONLY -u H1_FUZZ_SEED -u H1_FUZZ_STREAMS \
             cargo test --locked --release --workspace --all-features --lib -- \
