@@ -1631,8 +1631,7 @@ test("Request Cost runs for pull requests alone, in one job that always scopes, 
   assert.deepEqual(steps.slice(scope + 4, scope + 6).map(step => step.run.match(/^bash bench\/request-cost\/job\.sh .*$/m)?.[0]),
     ['bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"', 'bash bench/request-cost/job.sh read "$RUNNER_TEMP/request-cost" "$cpu" --reuse-identical']);
   const report = steps.at(-1).run;
-  assert.ok(report.includes('observation=()\nif [ -f "$builds/single-observation" ]; then observation=(--single-observation "$builds/single-observation"); fi'));
-  assert.match(report, /^node bench\/request-cost\/compare\.mjs .* "\$\{observation\[@\]\}" >/m);
+  assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$builds\/collection" >/m);
   // A fork's run has a token that reads and no secrets, and a description is whatever its author
   // typed: it is read from the event's file, never written into a script.
   assert.doesNotMatch(source, /secrets\.|github\.token|GITHUB_TOKEN/);

@@ -147,7 +147,7 @@ test("hosted identical probes capture one set of observations without copying it
   assert.equal(built.status, 0, built.stderr);
   const read = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical");
   assert.equal(read.status, 0, read.stderr);
-  assert.equal(left("single-observation"), left("head/sha256"));
+  assert.equal(left("collection"), `single ${left("head/sha256")}`);
   assert.deepEqual(called(), [`${head} --answers ${join(builds, "head", "answers")} --cases ${kept}`, `${head} --json --cases get`, `${head} --json --silent`]);
   assert.equal(left("base/count-get.json"), null);
   assert.notEqual(left("head/count-get.json"), null);
@@ -157,14 +157,15 @@ test("hosted distinct probes still capture two sets and clear the prior marker",
   const { builds, base, head, job, called, left } = fixture(t);
   const built = job({ STAND_IN_DIFFERS: head }, "build", builds);
   assert.equal(built.status, 0, built.stderr);
-  writeFileSync(join(builds, "single-observation"), left("head/sha256") ?? assert.fail("missing checksum"));
+  writeFileSync(join(builds, "collection"), `single ${left("head/sha256")}`);
   const read = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical");
   assert.equal(read.status, 0, read.stderr);
-  assert.equal(left("single-observation"), null);
+  assert.equal(left("collection"), "pair\n");
   assert.deepEqual(called().filter((call) => call.endsWith("--json --cases get")), [`${base} --json --cases get`, `${head} --json --cases get`]);
 });
 
 for (const [name, spoil, expected] of [
+  ["a missing probe", "missing-probe", /the head build has no executable probe/],
   ["a missing digest", "missing-digest", /the head probe does not match its build checksum/],
   ["a stale digest", "stale-digest", /the head probe does not match its build checksum/],
   ["a malformed capability record", "bad-capability", /identical probes do not have matching valid HTTP\/1 capability records/],
@@ -174,6 +175,8 @@ for (const [name, spoil, expected] of [
     const { builds, base, head, job, called, left } = fixture(t);
     const built = job({}, "build", builds);
     assert.equal(built.status, 0, built.stderr);
+    writeFileSync(join(builds, "collection"), `single ${left("head/sha256")}`);
+    if (spoil === "missing-probe") rmSync(join(builds, "bin", head));
     if (spoil === "missing-digest") rmSync(join(builds, "head/sha256"));
     if (spoil === "stale-digest") writeFileSync(join(builds, "head/sha256"), `${"1".repeat(64)}\n`);
     if (spoil === "bad-capability") {
@@ -184,7 +187,7 @@ for (const [name, spoil, expected] of [
     assert.equal(read.status, 1, read.stderr);
     assert.match(read.stderr, /** @type {RegExp} */ (expected));
     assert.deepEqual(called(), []);
-    assert.equal(left("single-observation"), null);
+    assert.equal(left("collection"), null);
   });
 }
 

@@ -96,10 +96,8 @@ jobs:
         run: |
           builds=$RUNNER_TEMP/request-cost
           jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/description.md"
-          observation=()
-          if [ -f "$builds/single-observation" ]; then observation=(--single-observation "$builds/single-observation"); fi
           status=0
-          node bench/request-cost/compare.mjs "$builds/base" "$builds/head" --description "$RUNNER_TEMP/description.md" --base "$(cat "$builds/base/commit")" --head "$(cat "$builds/head/commit")" "${observation[@]}" > "$RUNNER_TEMP/table.md" || status=$?
+          node bench/request-cost/compare.mjs "$builds/base" "$builds/head" --description "$RUNNER_TEMP/description.md" --base "$(cat "$builds/base/commit")" --head "$(cat "$builds/head/commit")" --collection "$builds/collection" > "$RUNNER_TEMP/table.md" || status=$?
           {
             cat "$RUNNER_TEMP/table.md"
             echo

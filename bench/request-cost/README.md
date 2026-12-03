@@ -756,7 +756,9 @@ checked SHA-256 and exact HTTP/1 capability records match, the checkout's kit an
 only head's probe. The verdict is `One binary: nothing compared.`, with the checksum; a
 complete single observation passes regardless of the description, and missing or refused
 evidence is reported and fails the single-observation run. There are no synthetic base
-readings, deltas or A/A claims. To study runner spread explicitly, use `job.sh read` without
+readings, deltas or A/A claims. The hosted report requires the read job's collection receipt
+for either path; a missing or conflicting receipt cannot select the legacy report.
+To study runner spread explicitly, use `job.sh read` without
 `--reuse-identical`: the earlier two-set report still reads those A/A figures without applying
 the comparison thresholds. [Design Choice 76](../../docs/design.md#choice-counted-or-measured)
 records the reason. Builds that are two binaries are compared as above, whatever the change is: a change

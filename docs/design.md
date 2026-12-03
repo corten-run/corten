@@ -10678,19 +10678,21 @@ rules something out.
     gives each question as it was put, with its choices. How a pull request goes on that the
     job counts, that changes only documents and that fails on the runner between two builds of
     one binary: "Pass when one binary (Recommended)", so where base's and head's probes have
-    one checksum the job compares nothing and passes, and two binaries are compared as before.
+    one checksum the job compares nothing. At the time, the identical-binary job passed with
+    the earlier two-set report; two binaries were compared as before.
     When a job that ends with no verdict may be run again: "When nothing was compared
     (Recommended)". Which run decides when each push counts again: "The head's run
     (Recommended)". How the maintainer deciding otherwise on one pull request shows on a red
     required check: "Ruleset bypass (Recommended)". The kit's page says what each does in the
     job ([The hosted job](../bench/request-cost/README.md#the-hosted-job)). The first takes
     away nothing a count could see: one binary run twice by one kit has no difference that is
-    the change's. Its two sets of readings are kept as evidence for the idle floor.
+    the change's. Those two-set readings remain evidence for the idle floor.
 
     For [#2710 Request Cost times a byte-identical probe twice and runs out of time before every allocation row](https://github.com/corten-run/corten/issues/2710),
     the hosted job still compares nothing on identical probes, but it keeps one complete set
-    of readings instead of an incidental A/A. The original A/A observations remain evidence;
-    use the kit's explicit two-set mode to look for new runner spread. A single set cannot
+    of readings instead of an incidental A/A. Incomplete evidence or a missing collection
+    receipt fails the check as a collection failure, not a performance comparison. Use
+    `job.sh read` without `--reuse-identical` to look for new runner spread. A single set cannot
     establish such spread or an allocation or idle delta. The two-binary comparison, release
     trend and placement A/A are unchanged. See [The hosted job](../bench/request-cost/README.md#the-hosted-job).
 
@@ -10863,7 +10865,7 @@ rules something out.
     count no longer resolves it; a placement
     run read on the kit's probe shows what a few tens of instructions between two commits are
     worth (the three read on it under [Choice 78](#choice-own-http1) declared no recorded
-    spread, and none was planned to answer that); the hosted job counts one binary more than
+    spread, and none was planned to answer that); an explicit two-set reading counts one binary more than
     a quarter of the budget apart in a case, comparing medians of three windows for a turnover
     case, which fails no job and means its count no longer resolves the budget there (two binaries
     of the same crates that differ so are where the
@@ -10871,9 +10873,9 @@ rules something out.
     refuses a turnover allocation reading because an allocator function's calls on the serving
     thread or across all threads are not a whole multiple of the requests counted on a change
     that did not touch allocation; two accepted readings of one turnover case on one binary differ in an
-    allocation total; the hosted job reads a rise in idle allocator live growth between two builds of the same crates, which since the first of
-    the required check's rulings fails no job where they are one binary, the verdict saying what
-    the rule would have read, and so shows the runner reading more than the floor allows, which
+    allocation total; an explicit two-set reading finds a rise in idle allocator live growth
+    between identical probes. The report does not apply a comparison verdict to one binary;
+    it shows what the rule would have read. That shows the runner reading more than the floor allows, which
     a change of two binaries is held to (under the earlier resident-memory rule, the first run of
     [#2245 Say the request-cost check is required on main, pass one binary uncompared, and report ambiguous build exits](https://github.com/corten-run/corten/pull/2245),
     of one binary, read before any byte 16,384 resident bytes over base's with 16,384 allowed, at

@@ -7,8 +7,8 @@
 //          the runs to take on each build, a line each: the file a run's output goes to, then
 //          the kit's script and its options (all but the probe's binary, --cpu and --port)
 //        node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>]
-//          the table and the verdict, in Markdown; --single-observation <receipt> reads only
-//          head when job.sh verified both probes and wrote the matching checksum
+//          the table and the verdict, in Markdown; --collection <receipt> requires the mode
+//          written by job.sh, which names one observation only for matching verified probes
 //        node compare.mjs <diagnostic directory from job.sh diagnose> --allocator
 //          only the matched observer-on diagnostic report; an unfinished collection or missing
 //          figures fail this command; the separate collection does not replace the gate's readings
@@ -419,11 +419,11 @@ export function allocatorReport(directory) {
 /**
  * The table and the verdict for two builds' directories (or one observed set from identical probes).
  * @param {string} base @param {string} head
- * @param {{ description?: string, names?: { base: string, head: string }, singleObservation?: string }} [given]
- *   The pull request's description, build names and the read job's explicit reuse receipt, if any.
+ * @param {{ description?: string, names?: { base: string, head: string }, collection?: string }} [given]
+ *   The pull request's description, build names and hosted collection receipt, if any.
  * @returns {{ markdown: string, status: 0 | 1, holds: boolean }}
  */
-export function compare(base, head, { description = "", names = { base: "base", head: "head" }, singleObservation } = {}) {
+export function compare(base, head, { description = "", names = { base: "base", head: "head" }, collection } = {}) {
   const at = { base, head };
   const runs = readings();
   const namesOfCases = Object.keys(cases);
@@ -436,9 +436,10 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const unbuilt = { base: failed(base), head: failed(head) };
   const sums = { base: unbuilt.base === undefined ? checksum(base) : undefined, head: unbuilt.head === undefined ? checksum(head) : undefined };
   const oneBinary = sums.base === sums.head ? sums.base : undefined;
-  const single = singleObservation !== undefined;
-  if (single && (oneBinary === undefined || singleObservation !== `${oneBinary}\n`)) {
-    throw new Error("single-observation receipt does not match the two successful builds");
+  const single = collection !== undefined && oneBinary !== undefined;
+  if (collection !== undefined && (collection !== (single ? `single ${oneBinary}\n` : "pair\n") ||
+      SIDES.some((side) => unbuilt[side] === undefined && sums[side] === undefined))) {
+    throw new Error("collection receipt does not match the builds");
   }
   const observed = single ? /** @type {const} */ (["head"]) : SIDES;
   /** What keeps the rule from holding, each a clause of the verdict. @type {string[]} */
@@ -686,29 +687,34 @@ export function compare(base, head, { description = "", names = { base: "base", 
 function main() {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, "single-observation": { type: "string" } } });
+    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" } } });
   } catch (error) {
     parsed = null;
     console.error(/** @type {Error} */ (error).message);
   }
-  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--single-observation <receipt>] | node compare.mjs <diagnostic directory> --allocator";
-  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values["single-observation"] === undefined) {
+  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] | node compare.mjs <diagnostic directory> --allocator";
+  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined) {
     for (const { file, script, options } of readings({ allocator: parsed.values.allocator })) console.log([file, script, ...options].join(" "));
     return;
   }
   const [base, head] = parsed?.positionals ?? [];
   const valid = parsed?.values.allocator
-    ? parsed.positionals.length === 1 && [parsed.values.description, parsed.values.base, parsed.values.head, parsed.values["single-observation"]].every((value) => value === undefined)
+    ? parsed.positionals.length === 1 && [parsed.values.description, parsed.values.base, parsed.values.head, parsed.values.collection].every((value) => value === undefined)
     : head && parsed?.positionals.length === 2;
   if (!parsed || !base || !valid || parsed.values.readings) {
     console.error(usage);
     process.exitCode = 2;
     return;
   }
-  const { description, allocator, base: baseName, head: headName, "single-observation": receipt } = parsed.values;
+  const { description, allocator, base: baseName, head: headName, collection: receipt } = parsed.values;
   const names = { base: baseName ?? "base", head: headName ?? "head" };
+  if (receipt !== undefined && !existsSync(receipt)) {
+    console.error("missing collection receipt");
+    process.exitCode = 1;
+    return;
+  }
   const { markdown, status } = allocator ? allocatorReport(base)
-    : compare(base, head, { description: description === undefined ? "" : readFileSync(description, "utf8"), names, singleObservation: receipt === undefined ? undefined : readFileSync(receipt, "utf8") });
+    : compare(base, head, { description: description === undefined ? "" : readFileSync(description, "utf8"), names, collection: receipt === undefined ? undefined : readFileSync(receipt, "utf8") });
   process.stdout.write(markdown);
   process.exitCode = status;
 }

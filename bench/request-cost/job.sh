@@ -17,7 +17,7 @@
 #   Each runs on base then head, the probe held to <cpu>. Clears both builds' previous evidence
 #   first. A build with `unbuilt` is not run at all, whatever it left.
 #   With --reuse-identical, check fresh checksums and, for matching probes, the capability
-#   records. Record single-observation and collect head alone only when both agree.
+#   records. Record the selected collection mode and collect head alone only when both agree.
 #   Just before launching timeout, sample the clock and skip the run if it is at or past
 #   STOP_AT (seconds since the epoch, required); otherwise the limit is the time left at that
 #   sample, at most 120 seconds, with 10 seconds' grace before KILL. A run that fails or is
@@ -120,7 +120,7 @@ read|diagnose)
     kept=${groups%% *}
     turnover=${groups#* }
     IFS=, read -r -a cases <<< "$kept,$turnover"
-    rm -f -- "$builds/single-observation"
+    rm -f -- "$builds/collection"
     # Clear both sides before looking for a probe or checking the cutoff. Keep unrelated captures,
     # commits, checksums and build logs.
     for side in base head; do
@@ -159,9 +159,11 @@ read|diagnose)
           echo "::error::identical probes do not have matching valid HTTP/1 capability records" >&2
           exit 1
         fi
-        cp -- "$builds/head/sha256" "$builds/single-observation"
+        printf 'single %s\n' "$(cat "$builds/head/sha256")" > "$builds/collection"
         sides=(head)
         echo "Both builds produced the same verified probe; collecting one set of readings."
+      else
+        printf 'pair\n' > "$builds/collection"
       fi
     fi
     capture_answers() {
