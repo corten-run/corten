@@ -96,16 +96,14 @@
 //!
 //! **A client that closes its sending side** can still read its answers. A clean EOF is
 //! remembered, complete requests are answered in order under the usual connection-ending
-//! rules, and a quiet wait after that EOF is subject to the send timeout. A read error ends the
-//! connection. The look for it comes before the handler or a resumed body is polled, while
-//! app work waits, and while delivery is blocked, where unread input does not prevent it.
-//! Before dropping a normally closing connection, shut its write side and briefly drain
-//! unread input, without dispatching it.
+//! rules, and a quiet wait after EOF or the abandoned-upload discard limit is subject to the
+//! send timeout. A read error ends the connection, first failing any active body read. The
+//! look for an error comes before the handler or a resumed body is polled, while app work
+//! waits, and while delivery is blocked, where unread input does not prevent it.
+//! On orderly close, shut the write side and drain briefly only with evidence of unread input.
 //!
-//! What no look makes the same is how much each connection has written by the time it can
-//! learn of the end. Where nothing waits (the body gives every piece at once and the client
-//! takes every write) each goes on writing until its task next yields, and the two yield after
-//! different amounts: of an answer neither finishes, either may have sent more.
+//! When a read or write fails, how much went out before the failure still depends on when the
+//! task yields or waits, which differs from hyper. Clean EOF alone does not cut the answer.
 //!
 //! **What a connection that waits for a request holds.** Its two buffers, each as large as its
 //! client made it and no larger than a bound: the read buffer begins at [`FIRST`] bytes and
@@ -513,9 +511,13 @@ struct Conn<I> {
     stalled: bool,
     /// A read found a clean end. Bytes already read remain available to the parser.
     eof: bool,
+    /// Reported to an active body reader before aborting a wait on that failed transport.
+    upload_read_failed: bool,
+    /// Bytes still allowed after an upload was given up; never reset, as `ends` is terminal.
+    discard_left: usize,
     send_timeout: Option<Duration>,
-    /// A quiet wait after EOF, allocated only when needed: bytes written at its last start and
-    /// the deadline for more progress.
+    /// A quiet wait after EOF or the discard cap, allocated only when needed: bytes written
+    /// at its last start and the deadline for more progress.
     quiet: Option<(u64, Pin<Box<tokio::time::Sleep>>)>,
     /// The task has waited since the last answer's head was written: the date is brought up to
     /// date before the next is, and a body asked for more is asked after a look for its
@@ -563,6 +565,8 @@ enum Fed {
     /// client's end from then on; this connection, which read nothing ahead, learns of both
     /// only now, and the caller that is about to write looks first ([`Conn::poll_body`]).
     EndedAhead,
+    /// The feed ended or was given up while no app reader was waiting to be polled here.
+    Released,
     /// Reading the transport failed. The HTTP loop drops the connection without reporting
     /// the OS error, so an ordinary body piece does not need to carry an `io::Error` slot.
     Disconnected,
@@ -596,6 +600,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             unflushed: false,
             stalled: false,
             eof: false,
+            upload_read_failed: false,
+            discard_left: PASSED,
             send_timeout,
             quiet: None,
             waited: true,
@@ -859,7 +865,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// connection keeps is freed ([`KEPT_READ`], [`OUT_KEPT`], [`LINES_KEPT`]). (While part of a
     /// head waits for the rest, or an answer for its client to take it, that buffer stays.)
     fn rest(&mut self) {
-        self.quiet = None;
         self.inbox.settle();
         if self.indices.capacity() > LINES_KEPT {
             self.indices = Vec::new();
@@ -889,22 +894,42 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// parsed. An active body owns the reader; once it is given up, no bytes are parsed again.
     fn poll_left(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
         if !self.eof && self.feed.is_none() {
-            let read = if self.ends {
-                self.poll_discard(cx)
-            } else if self.nothing_unread() {
-                self.inbox.poll_look(&mut self.io, cx)
-            } else {
-                return Ok(());
-            };
-            if let Poll::Ready(read) = read {
-                self.eof = read? == 0;
+            if self.ends {
+                return self.look_past_upload(cx);
+            }
+            if self.nothing_unread() {
+                if let Poll::Ready(read) = self.inbox.poll_look(&mut self.io, cx) {
+                    self.eof = read? == 0;
+                }
             }
         }
         Ok(())
     }
 
-    fn poll_discard(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
-        self.poll_discard_up_to(cx, usize::MAX)
+    #[cold]
+    fn look_past_upload(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        if self.upload_read_failed {
+            return Ok(());
+        }
+        for _ in 0..TURN {
+            if self.discard_left == 0 {
+                return Ok(());
+            }
+            match self.poll_discard_up_to(cx, self.discard_left) {
+                Poll::Ready(Ok(0)) => {
+                    self.eof = true;
+                    return Ok(());
+                }
+                Poll::Ready(Ok(count)) => self.discard_left -= count,
+                Poll::Ready(Err(error)) => return Err(error),
+                Poll::Pending => return Ok(()),
+            }
+        }
+        // A successful read need not register another wake, even when more input is ready.
+        if self.discard_left != 0 {
+            cx.waker().wake_by_ref();
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -916,11 +941,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Poll::Ready(Ok(buf.filled().len()))
     }
 
-    /// Pending app work, after output has been flushed. Ordinary transport stalls have their
-    /// own timeout, and a live client with buffered input does not start this clock.
+    /// Pending app work, after output has flushed and either the input ended or an abandoned
+    /// upload exhausted the discard allowance. Ordinary transport stalls have their own timeout.
     #[inline(never)]
     fn poll_quiet(&mut self, cx: &mut Context<'_>, flushed: bool) -> io::Result<()> {
-        if !self.eof || !flushed {
+        if !flushed {
             self.quiet = None;
             return Ok(());
         }
@@ -983,7 +1008,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// without one nothing is read). A body that is not framed as its head said, and one whose
     /// client closed its side before its end, fails there: the app's read of it does, and the
     /// connection ends with this request's answer, since where the next request begins is not
-    /// known. [`Fed::Again`] when the one that waited is this task.
+    /// known. A transport error also fails the read before this connection ends. [`Fed::Again`]
+    /// when the one that waited is this task.
     fn feed(&mut self, mut cx: Option<&mut Context<'_>>) -> Fed {
         loop {
             let Some(feed) = &self.feed else { return Fed::Nothing };
@@ -1011,7 +1037,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                                 self.ends = true;
                                 (feed.fail(Broken::Reading, Some(cx)), true)
                             }
-                            Poll::Ready(Err(_)) => return Fed::Disconnected,
+                            Poll::Ready(Err(_)) => {
+                                self.ends = true;
+                                self.upload_read_failed = true;
+                                (feed.fail(Broken::Reading, Some(cx)), true)
+                            }
                         }
                     }
                 }
@@ -1019,7 +1049,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if over {
                 self.feed = None;
             }
-            return if again { Fed::Again } else { Fed::Nothing };
+            return if again {
+                Fed::Again
+            } else if over {
+                Fed::Released
+            } else {
+                Fed::Nothing
+            };
         }
     }
 
@@ -1056,7 +1092,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 // not run, and so has read nothing).
                 match self.pass(cx, ready, took) {
                     Ok(true) => Fed::EndedAhead,
-                    Ok(false) => Fed::Nothing,
+                    Ok(false) => Fed::Released,
                     Err(_) => Fed::Disconnected,
                 }
             }
@@ -1065,9 +1101,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// A body the app dropped before its end: read past, if that takes no waiting, no more than
     /// `pieces` pieces of it and no more than [`PASSED`] bytes; otherwise the connection ends
-    /// with this request's answer, which says so if its head is not written yet, and the rest of
-    /// the body is not read. hyper's rule (`poll_drain_or_close_read`), which bounds what a
-    /// client can make the server read for a request the app has answered already.
+    /// with this request's answer, which says so if its head is not written yet. The remaining
+    /// bytes are no longer parsed. This is hyper's rule (`poll_drain_or_close_read`); any later
+    /// reads go through the separate, bounded discard path.
     ///
     /// A piece is what had arrived of the body, to the body's end or its chunk's; the line that
     /// ends a chunked body, with its trailers, is a piece of its own. Where a read of this
@@ -1179,11 +1215,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Poll::Pending
     }
 
-    /// What the connection does while an answer's body waits: `Err` when the client is gone, and
-    /// the request with it. The client's end is looked for before anything more is written, as
-    /// hyper reads before it writes. For [`Conn::poll_body`] alone, which has looked already in
-    /// this poll of the task where the task has waited (`waited`, which nothing changes while
-    /// the body is polled): then nothing is looked for here.
+    /// While an answer's body waits, check for a read error before writing more, as hyper
+    /// reads before it writes. If [`Conn::poll_body`] already looked on this poll (`waited`),
+    /// do not look twice. Flush the answer so far and bound any quiet wait.
     fn poll_meanwhile(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
         if !self.waited {
             self.poll_left(cx)?;
@@ -1201,8 +1235,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             }
             Poll::Pending => false,
         };
-        if self.eof {
+        self.bound_wait(cx, flushed)
+    }
+
+    fn bound_wait(&mut self, cx: &mut Context<'_>, flushed: bool) -> io::Result<()> {
+        if self.eof || self.discard_left == 0 {
             self.poll_quiet(cx, flushed)?;
+        } else if self.upload_read_failed {
+            // The reader has had a chance to see its error. Do not park after a failed read.
+            return Err(io::ErrorKind::ConnectionAborted.into());
         }
         Ok(())
     }
@@ -1234,8 +1275,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 
     /// Look for a read failure each time before polling the handler. A clean end keeps the
-    /// handler and the answers before it. A handler that waits after EOF is held to the quiet
-    /// bound once those earlier answers are flushed.
+    /// handler and the answers before it. A handler still waiting after EOF or the discard cap
+    /// is held to the quiet bound once those earlier answers are flushed.
     ///
     /// A handler that waits for its request's body is given the next piece of it and polled
     /// again ([`Conn::poll_feed`]), [`TURN`] times at the most before other tasks run.
@@ -1268,25 +1309,25 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 answering.set(None);
                 return Poll::Ready(Ok(self.write_head(answer, asked, closing, turn)));
             }
-            let had_feed = self.feed.is_some();
-            let fed = self.poll_feed(cx, true);
-            if fed != Fed::Again {
-                if fed == Fed::Disconnected {
-                    return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+            match self.poll_feed(cx, true) {
+                Fed::Again => {
+                    // At the body's end look before polling the handler again.
+                    if self.feed.is_none() {
+                        self.poll_left(cx)?;
+                    }
                 }
-                // If the app gave the upload up, keep listening for the transport's end
-                // without reading another request.
-                if had_feed && self.ends {
+                Fed::Released | Fed::EndedAhead => {
+                    // A dropped body no longer owns the reader, even if its framing ended
+                    // normally and there is no app reader to wake.
                     self.poll_left(cx)?;
+                    break;
                 }
-                break;
-            }
-            // At the body's end look before polling the handler again.
-            if self.feed.is_none() {
-                self.poll_left(cx)?;
+                Fed::Nothing => break,
+                Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
             }
             turns += 1;
-            if turns == TURN {
+            // Give a failed read to its awaited body before a flush can drop this task.
+            if turns == TURN && !self.upload_read_failed {
                 cx.waker().wake_by_ref();
                 break;
             }
@@ -1457,8 +1498,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     ///
     /// At the request body's end, look for a read error before polling the response body again.
     /// This is where hyper looks after reading the last piece; for Corten only a read error
-    /// cancels the rest of the response. A clean end can arm a quiet timeout if the body still
-    /// has nothing to send.
+    /// cancels the rest of the response. An awaited upload read sees its error first. A clean
+    /// end or the discard cap can arm a quiet timeout if the body still has nothing to send.
     ///
     /// `late`: the request's body was found to have ended in this poll of the task, as its
     /// handler dropped it with its answer. hyper reads that end only once it has written and
@@ -1486,8 +1527,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             }
             if self.feed.is_none() {
                 self.poll_left(cx)?;
-                if self.eof {
-                    self.poll_quiet(cx, !self.stalled)?;
+                if fed != Fed::Again {
+                    self.bound_wait(cx, !self.stalled)?;
                 }
             }
             if fed != Fed::Again {
@@ -1639,7 +1680,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// of unread input. Dropping a socket with unread bytes can reset even a complete answer
     /// (RFC 9112 section 9.6).
     async fn close(&mut self) {
-        if self.send().await.is_err() || poll_fn(|cx| Pin::new(&mut self.io).poll_shutdown(cx)).await.is_err() || self.eof {
+        if self.send().await.is_err()
+            || poll_fn(|cx| Pin::new(&mut self.io).poll_shutdown(cx)).await.is_err()
+            || self.eof
+            || self.discard_left == 0
+            || self.upload_read_failed
+        {
             return;
         }
         let read = poll_fn(|cx| Poll::Ready(self.try_close_read(cx))).await;
@@ -1649,7 +1695,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             _ => return,
         };
         // Never dispatch these bytes. Hold neither the socket nor the serving task indefinitely.
-        let mut remaining = PASSED - initial;
+        let mut remaining = self.discard_left - initial;
         let _ = tokio::time::timeout(Duration::from_millis(50), poll_fn(|cx| self.poll_drain(cx, &mut remaining))).await;
     }
 
@@ -1663,7 +1709,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 read => Poll::Ready(read),
             };
         }
-        self.poll_discard(cx)
+        self.poll_discard_up_to(cx, 1)
     }
 
     fn poll_drain(&mut self, cx: &mut Context<'_>, remaining: &mut usize) -> Poll<()> {
@@ -1870,24 +1916,27 @@ where
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_connection_waiting_for_its_next_head_drops_the_quiet_answer_timer() {
+    #[tokio::test(start_paused = true)]
+    async fn the_reader_bounds_a_wait_after_discarding_an_abandoned_upload() {
         use tokio::io::AsyncWriteExt;
-        let (io, mut client) = tokio::io::duplex(64);
-        let mut conn = Conn::new(io, 64 * 1024, Some(Duration::from_secs(60)));
-        let mut cx = Context::from_waker(std::task::Waker::noop());
-        client.write_all(b"G").await.unwrap();
-        conn.poll_left(&mut cx).unwrap();
-        conn.poll_quiet(&mut cx, true).unwrap();
-        assert!(conn.quiet.is_none(), "buffered input is not EOF");
-        assert_eq!(conn.inbox.data(), b"G");
-        conn.inbox.skip(1);
-        client.shutdown().await.unwrap();
-        conn.poll_left(&mut cx).unwrap();
-        conn.poll_quiet(&mut cx, true).unwrap();
-        assert!(conn.eof && conn.quiet.is_some());
-        conn.rest();
-        assert!(conn.eof && conn.quiet.is_none());
+        let timeout = Duration::from_secs(1);
+        for (bytes, fin) in [(1, true), (5, true), (200_000, true), (200_000, false)] {
+            let (io, mut client) = tokio::io::duplex(bytes);
+            let mut conn = Conn::new(io, 32 * 1024, Some(timeout));
+            conn.ends = true; // The upload was given up; its bytes are no longer parsed.
+            client.write_all(&vec![b'x'; bytes]).await.unwrap();
+            if fin {
+                client.shutdown().await.unwrap();
+            }
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            conn.poll_left(&mut cx).unwrap();
+            assert_eq!(conn.discard_left, PASSED.saturating_sub(bytes));
+            assert_eq!(conn.eof, fin && bytes < PASSED, "an available EOF is not hidden by a positive read");
+            conn.bound_wait(&mut cx, true).unwrap();
+            assert!(conn.quiet.is_some());
+            tokio::time::advance(timeout + Duration::from_millis(1)).await;
+            assert_eq!(conn.bound_wait(&mut cx, true).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        }
     }
 
     #[test]

@@ -12021,19 +12021,29 @@ rules something out.
     the whole allocation, at most one read's worth beside it. It takes no more while any of
     that input remains. The intervening one-byte probe split reads that came together, and its
     timer could cancel a healthy pipeline; neither behavior is kept. A read error, including
-    a reset, ends the connection before more app work. A clean EOF is latched without dropping
-    the answer; the following heads already read can still be parsed.
+    a reset, ends the connection, with an awaited body read given its error first. A clean EOF
+    is latched without dropping the answer; the following heads already read can still be parsed.
 
-    Only a known EOF arms a quiet `send_timeout` (60 seconds by default), after output has
-    flushed; output progress restarts the interval and a blocked write or flush has its own
-    timeout. The boxed quiet timer is lazy and is dropped in `Conn::rest`. Buffered pipeline
-    input by itself never starts it. A FIN beyond the read-ahead boundary can stay hidden
-    while the app waits: the handler's deadline still bounds the start of an answer, and the
-    transport timeout still bounds a stalled write, but neither bounds a quiet stream with
-    no detectable EOF. An active upload owns the read side. When the upload fails or is
-    given up, a read error still cancels and a clean end arms the bound if the answer waits;
-    no further bytes are parsed as requests. A request-body read that sees clean EOF still
-    fails as an incomplete body, so the app can send its 400.
+    A known EOF arms a quiet `send_timeout` (60 seconds by default) after output has flushed;
+    output progress restarts the interval and a blocked write or flush has its own timeout.
+    The timer is lazy and the connection's end drops it. Bytes buffered or still in the
+    transport can hide FIN or reset while the app waits, and unread input alone does not arm
+    the timer. The handler's deadline and the stalled-write bound still apply, but these do
+    not bound a quiet stream with no detectable EOF. After EOF is latched no further reads
+    look for a later reset; it can be found by a write, or the quiet bound can end the wait.
+    In the loopback fixture below, a 100 ms bound gave a 101.71 ms median EOF for a quiet
+    half-closed handler. As with the send timeout, cutting a close-delimited response can
+    look like a completed response, notably with HTTP/1.0. That consequence is accepted.
+
+    An active upload owns the read side. A read error is given to its waiting body reader,
+    so the handler can observe the failure before the connection ends. Clean EOF during an
+    upload also fails the body read, and the app can send a 400. When a handler drops the
+    body and waits, the connection checks for EOF or a read error as soon as the feed is
+    gone, including when it passed the body to its end. For an abandoned upload that prevents
+    parsing another request, discard in batches until pending, end, error, or the existing
+    24 KiB pass allowance for those extra reads is spent. A positive read alone cannot leave
+    the connection waiting for a wake. At the cap, stop reading and arm the same quiet bound,
+    even without a known EOF: the connection closes behind this answer anyway.
 
     `send_timeout(None)` intentionally removes the quiet bound too. A proxy can signal a
     client abort by cleanly closing the upstream connection, which the server cannot tell
@@ -12044,17 +12054,20 @@ rules something out.
     suite checks the connection cap with quiet handlers and streams, including missing
     fixed-length and chunked bodies, and that live pipelining does not start the bound.
 
-    After an orderly response and write-side shutdown, the connection tries one read without
-    waiting. It drains without dispatching only if bytes have arrived or the inbox already
-    held unread input. The drain is bounded by 50 milliseconds and 24 KiB read from the
-    transport. This follows the staged close in RFC 9112 section 9.6 without holding a quiet
-    connection for a timer on every close. Bytes that arrive after the first read on the
-    no-wait path, or after the drain's bound, can still cause a reset. The socket test
-    requires a complete answer followed by EOF rather than counting a reset as a close.
-    In the locked
-    `tokio-rustls` 0.26.6 and `rustls` 0.23.46 read path, a TCP EOF without `close_notify` is
-    exposed as `UnexpectedEof` after buffered TLS data; it cancels when the reader observes
-    it. With the alert, the read yields clean EOF and is treated as a half-close.
+    After an orderly response and write-side shutdown, the connection tries to read one byte
+    without waiting, unless its reader has already ended or spent the allowance. It drains
+    without dispatching only if there is a byte to read or the inbox already held unread input.
+    The drain is bounded by 50 milliseconds and the rest of the 24 KiB allowance. Plain TCP
+    uses the non-registering socket read; TLS and other wrappers are polled through their own
+    reader. They use the same drain rule on the bytes returned by the reader: for TLS, those
+    are plaintext bytes, not the presence of an incomplete record. This follows the staged
+    close in RFC 9112 section 9.6 without holding a quiet connection for a timer on every close.
+    Bytes that arrive after the first read on the no-wait path, or after the limit, can still
+    cause a reset. The socket test requires a complete answer followed by EOF rather than
+    counting a reset as a close. Reading the locked `tokio-rustls` 0.26.6 and `rustls` 0.23.46
+    sources shows that a TCP EOF without `close_notify` is exposed as `UnexpectedEof` after
+    buffered TLS data; with the alert the read yields clean EOF. This TLS distinction was
+    checked in source, not run in a TLS test.
 
     A full close without a reset may take two writes to detect: the first write after a FIN
     can be accepted and draw the reset that makes the next fail. Corten's own SSE and feed
@@ -12105,17 +12118,17 @@ rules something out.
     `cf85a0cd5`, stream 40809 at `65961e2e9`, and three at `c39d881dd`). The look before a
     handler cost 285 to 287 instructions a request sent alone (`7076a0c95` against
     `8dbd3db5f`), the one where a write waits 14 or 15 with the rest of its round, and the one
-    before a body 3. The historical comparison above removed all six EOF checks. The new
-    check runs only while app work waits and distinguishes errors from EOF. The ninth class
-    or a fixed test holds the changed answers to the new rule.
+    before a body 3. The historical comparison above removed all six EOF checks. The
+    current code keeps those read points but distinguishes errors from clean EOF. The ninth
+    class or a fixed test holds the changed answers to the new rule.
 
     What stays different where nothing waits: a body that gives every piece at once, to a
     client that takes every write and closes its side partway, is cut by hyper where its task
     next yields and looks. Over a pipe of 64 MiB, with a client that read 2,000 bytes, closed
     its side and read to the end, a review read 2,602,639 bytes from this connection and all
     40,976,668 from hyper for 2,000 pieces of 20 KiB, and 2,109,360 against 1,055,271 for
-    40,000 pieces of 512 bytes. With no look this connection now sends all of either answer
-    to a client that reads (`a_large_response_to_a_departing_reader_is_a_valid_prefix` holds
+    40,000 pieces of 512 bytes. With a clean EOF no longer cutting the answer, this connection
+    sends all of either answer to a client that keeps reading (`a_large_response_to_a_departing_reader_is_a_valid_prefix` holds
     it to the whole answer and hyper to a prefix). A TCP read can take the requests before
     it sees their client's end, so hyper too may answer the last request then;
     `answers_made_are_sent_before_the_connection_closes` holds this connection to all five
@@ -12873,10 +12886,10 @@ rules something out.
     closed with nothing sent behind the stream, what hyper sent with the half-close is the
     start of what this connection sent and shorter, and what this connection sent is, byte for
     byte but `Date`, what hyper sent in the replay before the snapshot. A cut inside a plausible
-    `Date` value is masked too. The snapshot is not a message boundary: a replay that closed
-    by then must have finished its final response's framing, and one that stayed open must
-    send only the complete length-framed reply to the gate's tagged probe request after it
-    (`half_close_held`). A late original reply, including a body that continues across the
+    `Date` value is masked too. The snapshot is not a message boundary: for a replay that
+    closed by then, check every response's framing from byte zero against the requests
+    actually sent. One that stayed open must send only the complete length-framed reply to
+    the gate's tagged probe request after the snapshot (`half_close_held`). A late original reply, including a body that continues across the
     snapshot, cannot count as the probe. Where the replay itself differs only as the fifth class allows
     (a CONNECT that this connection refuses after its tunnel would have opened), the stream is
     of the ninth class only where both hold, the half-close against hyper and the refusal
@@ -13842,8 +13855,8 @@ rules something out.
     [CONTRIBUTING](../CONTRIBUTING.md) item 2.1(5): no kit case exercises a quiet wait after EOF
     or cancellation on a reset. The counts describe ordinary paths, not those waits or their
     cycle cost);
-    measured (the unchanged `bench/request-cost` kit compared `72b3003c35` and `cca2d12d9`
-    with the original read order restored. All 45 masked answers matched. The three-window
+    measured (historical: the unchanged `bench/request-cost` kit compared `72b3003c35` and
+    `cca2d12d9` with the original read order restored. All 45 masked answers matched. The three-window
     instruction medians rose by 31 to 90 per depth-one request on the ordinary `-own` rows
     other than `post-chunked-own` (45,834 to 46,220, +0.842%) and `close-own` (25,294 to
     29,410, +16.273%). Those two exceed the counted budget. `pipeline-own` at depth 16 rose
@@ -13891,10 +13904,10 @@ rules something out.
     switch on is found, or its peak comes within what its runs vary by; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
-    that timeout after a known EOF, a live pipeline is cut by the quiet timer, or the bound
-    cuts off useful half-closed answers often enough to change policy; a FIN still hidden by
-    buffered input or an active upload leaves abandoned work often enough to reopen the
-    read-ahead rule; disabling the send timeout behind a proxy makes a minimum quiet bound
+    that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
+    timer, or the bound cuts off useful half-closed answers often enough to change policy;
+    a FIN still hidden by buffered input or an active upload leaves abandoned work often
+    enough to reopen the read-ahead rule; disabling the send timeout behind a proxy makes a minimum quiet bound
     necessary; the closing drain drops a complete reply or holds connections too long;
     hyper changes what its
     `half_close` setting does, or

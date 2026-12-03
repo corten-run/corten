@@ -1453,6 +1453,7 @@ struct PipelineWrites {
     block_write: bool,
     write_waiting: bool,
     reset: bool,
+    reset_on_progress: bool,
     shut: bool,
     drain_reads: usize,
     drained: usize,
@@ -1485,6 +1486,9 @@ impl AsyncRead for PipelineIo {
         let before = buf.filled().len();
         let read = std::pin::Pin::new(&mut self.pipe).poll_read(cx, buf);
         let mut writes = self.writes.lock().unwrap();
+        if writes.reset_on_progress && buf.filled().len() > before {
+            writes.reset = true;
+        }
         if writes.shut {
             writes.drain_reads += 1;
             writes.drained += buf.filled().len() - before;
@@ -1564,6 +1568,93 @@ async fn a_reset_is_seen_before_resuming_a_handler_or_body() {
         assert!(matches!(poll_once(serving.as_mut()).await, Poll::Ready(None)), "streaming: {streaming}");
         assert_eq!(polls.load(SeqCst), 1, "streaming: {streaming}: reset wins over ready work");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_handler_checks_for_eof_after_dropping_its_buffered_body() {
+    use std::task::Poll;
+    for framing in
+        ["transfer-encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", "content-length: 5\r\nexpect: 100-continue\r\n\r\nhello"]
+    {
+        for reset in [false, true] {
+            let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+            let writes = io.writes.clone();
+            client.write_all(format!("POST / HTTP/1.1\r\n{HOST}{framing}").as_bytes()).await.unwrap();
+            if !reset {
+                client.shutdown().await.unwrap();
+            }
+            let service = tower::service_fn(|request: Request<Body>| {
+                drop(request);
+                writes.lock().unwrap().reset = reset;
+                let inner = std::future::pending::<Result<Response, std::convert::Infallible>>();
+                crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            });
+            let ending = AtomicBool::new(false);
+            let quiet = Duration::from_millis(100);
+            let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, Some(quiet), &ending));
+            let first = poll_once(serving.as_mut()).await;
+            if reset {
+                assert!(matches!(first, Poll::Ready(None)), "a reset behind the dropped body cancels at once");
+            } else {
+                assert!(first.is_pending(), "a clean EOF does not end the handler at once");
+                tokio::time::advance(quiet + Duration::from_millis(1)).await;
+                assert!(matches!(poll_once(serving.as_mut()).await, Poll::Ready(None)), "the wait began with the first poll");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_answer_checks_for_fin_or_reset_behind_discarded_bytes() {
+    use std::task::Poll;
+    for reset in [false, true] {
+        let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+        let writes = io.writes.clone();
+        client.write_all(format!("POST / HTTP/1.1\r\n{HOST}transfer-encoding: chunked\r\n\r\n").as_bytes()).await.unwrap();
+        let service =
+            Does(|_| Response::new(Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>())));
+        let ending = AtomicBool::new(false);
+        let quiet = Duration::from_millis(100);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, Some(quiet), &ending));
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        assert!(!writes.lock().unwrap().writes.is_empty(), "the answer started after abandoning the upload");
+        client.write_all(b"5\r\nhello\r\n0\r\n\r\n").await.unwrap();
+        if reset {
+            writes.lock().unwrap().reset_on_progress = true;
+            assert!(matches!(poll_once(serving.as_mut()).await, Poll::Ready(None)), "discarded input cannot hide a read error");
+        } else {
+            client.shutdown().await.unwrap();
+            assert!(poll_once(serving.as_mut()).await.is_pending());
+            tokio::time::advance(quiet + Duration::from_millis(1)).await;
+            assert!(
+                matches!(poll_once(serving.as_mut()).await, Poll::Ready(None)),
+                "the same poll must find EOF and start the timer"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reset_during_an_upload_is_reported_to_the_body_reader() {
+    let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+    let writes = io.writes.clone();
+    client.write_all(format!("POST / HTTP/1.1\r\n{HOST}content-length: 4\r\n\r\nx").as_bytes()).await.unwrap();
+    let observed = std::cell::Cell::new(false);
+    let service = tower::service_fn(|request: Request<Body>| {
+        let observed = &observed;
+        let inner = Box::pin(async move {
+            observed.set(crate::body::to_bytes(request.into_body(), 4).await.is_err());
+            Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+        });
+        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert!(!observed.get());
+    writes.lock().unwrap().reset = true;
+    let _ = poll_once(serving.as_mut()).await;
+    assert!(observed.get(), "the application observed the upload error before the connection ended");
 }
 
 #[tokio::test]

@@ -1240,8 +1240,9 @@ impl<M: Middleware> App<M> {
     /// written as it closes, is held to it too. `None` removes it, for a server that only a proxy
     /// which reads answers as they come reaches; with [`App::header_timeout`] also `None`, the
     /// clock and its per-request work are gone. With [`App::own_http1`] on, this also bounds
-    /// a quiet wait for the handler or response body after a clean read-side EOF. Buffered
-    /// input can hide EOF; it does not start the timer. `None` disables the quiet bound too.
+    /// a quiet wait for the handler or response body after a clean read-side EOF or after
+    /// the server reaches its discard limit on an abandoned upload. Unread bytes can hide
+    /// EOF, but do not otherwise start the timer. `None` disables the quiet bound too.
     /// If a proxy signals a client abort by cleanly closing its upstream connection, the
     /// server cannot tell that close from a half-close. Keep a handler deadline if you
     /// disable the send timeout behind such a proxy, and bound any stream that must end.

@@ -1029,41 +1029,60 @@ fn half_close_held(sent: &[u8], hyper: &Outcome, replay: &Outcome, own: &Outcome
         }
 }
 
-fn complete_final_reply(sent: &[u8], wire: &[u8]) -> bool {
-    let Some((prior, last)) = final_head(wire) else { return false };
-    let mut headers = [httparse::EMPTY_HEADER; 100];
-    let mut response = httparse::Response::new(&mut headers);
-    let Some(head) = response_head(last, &mut response) else { return false };
-    let body = &last[head..];
-    let Some(code) = response.code.filter(|code| *code >= 200) else { return false };
-    if matches!(code, 204 | 304) {
-        return body.is_empty();
-    }
-    // A HEAD answer can carry the length or coding of a body it does not send. Check the
-    // request rather than treating an empty (possibly cut) body as evidence of HEAD.
-    if body.is_empty() {
-        if let Some(start) = unanswered_from(sent, answers(prior).len()) {
-            let mut headers = [httparse::EMPTY_HEADER; 100];
-            let mut request = httparse::Request::new(&mut headers);
-            if matches!(request.parse(&sent[start..]), Ok(httparse::Status::Complete(_))) && request.method == Some("HEAD") {
-                return true;
+/// Walk response frames and the requests they answer from the beginning. A status-line
+/// spelling in an echoed body is just data and cannot start a new response.
+fn complete_final_reply(mut sent: &[u8], mut wire: &[u8]) -> bool {
+    loop {
+        let mut headers = [httparse::EMPTY_HEADER; 100];
+        let mut response = httparse::Response::new(&mut headers);
+        let Some(head) = response_head(wire, &mut response) else { return false };
+        let Some(code) = response.code else { return false };
+        let body = &wire[head..];
+        if code < 200 {
+            if code == 101 || body.is_empty() {
+                return false;
             }
+            wire = body;
+            continue; // An interim answer does not consume a request.
         }
+        let mut fields = [httparse::EMPTY_HEADER; 100];
+        let mut request = httparse::Request::new(&mut fields);
+        let parsed = matches!(request.parse(sent), Ok(httparse::Status::Complete(_)));
+        if !parsed {
+            // A parser refusal can answer bytes that never formed a request. It must be the
+            // last response, framed the same way as the other refusal classes.
+            return !sent.is_empty() && code >= 400 && empty_refusal(wire, code);
+        }
+        let size = if request.method == Some("HEAD") || matches!(code, 204 | 304) {
+            Some(0)
+        } else {
+            response_body_size(&response, body)
+        };
+        let Some(rest) = size.and_then(|size| body.get(size..)) else { return false };
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(next) = unanswered_from(sent, 1) else { return false };
+        sent = &sent[next..];
+        wire = rest;
     }
+}
+
+fn response_body_size(response: &httparse::Response<'_, '_>, body: &[u8]) -> Option<usize> {
     let named = |name: &'static str| response.headers.iter().filter(move |field| field.name.eq_ignore_ascii_case(name));
     let mut lengths = named("content-length");
     let mut codings = named("transfer-encoding");
     match (lengths.next(), codings.next()) {
-        (Some(length), None) => lengths.next().is_none() && length.value == body.len().to_string().as_bytes(),
-        (None, Some(coding)) => {
-            codings.next().is_none()
-                && coding.value.eq_ignore_ascii_case(b"chunked")
-                && chunked(body) == Some(body.len())
-                && chunked_or_cut(body)
+        (Some(length), None) if lengths.next().is_none() && length.value.iter().all(u8::is_ascii_digit) => {
+            std::str::from_utf8(length.value).ok()?.parse().ok()
+        }
+        (None, Some(coding)) if codings.next().is_none() && coding.value.eq_ignore_ascii_case(b"chunked") => {
+            let end = chunked(body)?;
+            chunked_or_cut(&body[..end]).then_some(end)
         }
         // For a close-delimited body, the replay's close frames its end.
-        (None, None) => true,
-        (Some(_), Some(_)) => false,
+        (None, None) => Some(body.len()),
+        _ => None,
     }
 }
 
@@ -2117,11 +2136,9 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         let verdict = match verdict {
             Verdict::Unlisted(_) | Verdict::Laxer(_) if stream.closes => {
                 let stays = Stream { closes: false, ..stream.clone() };
-                let replay = exchange(hyper, &stays).await;
-                let mut sent = stream.bytes();
-                if !(replay.after.0.is_empty() && ours.after.0.is_empty()) {
-                    sent.extend_from_slice(last_request(index).as_bytes());
-                }
+                let replayed_exchange = observed_exchange(hyper, &stays).await;
+                let replay = replayed_exchange.outcome;
+                let sent = replayed_exchange.submitted;
                 if half_close_held(&sent, &theirs, &replay, &ours, index) {
                     replayed = true;
                     Verdict::Listed(HALF_CLOSE)
@@ -3084,7 +3101,8 @@ fn a_half_close_is_listed_only_where_a_replay_without_it_holds_owns_bytes_exact(
     let body = probe_body(index);
     let probe = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
     let stays = |before: &str| split_reply(before, &probe);
-    let held = |hyper: &Outcome, replay: &Outcome, own: &Outcome| half_close_held(b"", hyper, replay, own, index);
+    let sent = b"GET /seen HTTP/1.1\r\nhost: localhost\r\n\r\nGET /echo HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let held = |hyper: &Outcome, replay: &Outcome, own: &Outcome| half_close_held(sent, hyper, replay, own, index);
     // hyper is silent behind the half-close, or stops partway through the second answer.
     for hyper in [closed(""), closed(one), closed(&two[..one.len() + 9])] {
         assert!(held(&hyper, &stays(&two), &closed(&two)), "{hyper:?}");
@@ -3097,6 +3115,13 @@ fn a_half_close_is_listed_only_where_a_replay_without_it_holds_owns_bytes_exact(
     assert!(!held(&closed(""), &split_reply(one, &probe[..probe.len() - 1]), &closed(one)));
     // A replay that closed on its own cannot corroborate a cut through a length-framed answer.
     assert!(!held(&closed(one), &closed(cut), &closed(cut)));
+    // A valid-looking final status line cannot hide an earlier truncated frame.
+    let short_first = format!("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhi{one}");
+    let both = closed(&short_first);
+    assert!(!half_close_held(sent, &closed(""), &both, &both, index));
+    // The echo body can contain bytes that look like the start of a response head.
+    let contains_status = closed("HTTP/1.1 200 OK\r\ncontent-length: 7\r\n\r\nHTTP/1.");
+    assert!(half_close_held(sent, &closed(""), &contains_status, &contains_status, index));
     // A clean earlier cut can land in a Date that capture could not mask as a whole line.
     let partial_date = closed("HTTP/1.1 200 OK\r\ncontent-length: 0\r\ndate: Thu, 03 Dec 20");
     let dated = closed("HTTP/1.1 200 OK\r\ncontent-length: 0\r\ndate: -\r\n\r\n");
