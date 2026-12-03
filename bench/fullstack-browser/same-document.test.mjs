@@ -59,7 +59,8 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
     if (commit) binding = { realm: `realm-${num}`, uniqueId: `unique-${num}`, context: num, frame: "page", loader: `loader-${num}`, observedAt: start + 8 };
     const { frame, loader, realm, uniqueId, context } = binding;
     const docURL = commit ? url : previousURL;
-    const at = clock(start + 2), requestTime = clock(start + 3);
+    const home = data && path === "/";
+    const at = clock(start + (home ? 3.5 : 2)), requestTime = clock(start + (home ? 4 : 3));
     const dispatch = { request, frame, loader, type, method: "GET", scheme, path: requestPath, urlSha256, at,
       ...(data ? { svelteKitDestination: { path, urlSha256: pageHash } } : {}),
       document: { path: docURL.pathname, scheme, urlSha256: hash(docURL.href) }, sameDocumentOrigin: true,
@@ -67,7 +68,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
     add("Network.requestWillBeSent", start + 2, dispatch);
     add("Network.requestWillBeSentExtraInfo", start + 3, { request, at: requestTime });
     add("Network.responseReceived", start + 4, { request, frame, loader, type, status: 200, mime,
-      hasCsp: false, at: clock(start + 4), timing: { requestTime, receiveHeadersEnd: 0.5 } });
+      hasCsp: false, at: clock(start + (home ? 5 : 4)), timing: { requestTime, receiveHeadersEnd: 0.5 } });
     if (commit) {
       add("Page.frameNavigated", start + 5, { frame, loader, scheme, path, parent: null, navigationType: "Navigation" });
       add("Runtime.executionContextCreated", start + 7, { frame, context, uniqueId, default: true });
@@ -368,9 +369,16 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     e.requestLedger.push(structuredClone(row));
   };
   const unrelatedPost = unrelatedRequest(false), earlierGet = unrelatedRequest(true);
+  const delayedHome = (e) => {
+    const events = e.platformLifecycle.events;
+    const dispatch = events.find((row) => row.svelteKitDestination?.path === "/");
+    dispatch.at = 1.287;
+    const body = events.find((row) => row.event === "native-response-body" && row.request === dispatch.request);
+    body.dispatchAt = dispatch.at; body.originId = nativeOriginId(body, dispatch, 0);
+  };
   for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation,
     detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome,
-    unrelatedPost, earlierGet, homeContentType("application/json-other"),
+    unrelatedPost, earlierGet, delayedHome, homeContentType("application/json-other"),
     homeData(null), homeData({ framework: "sveltekit", type: "redirect", nodes: ["data"] }),
     homeData({ framework: "sveltekit", type: "data", nodes: "data" }),
     homeData({ framework: "sveltekit", type: "data", nodes: ["data"], extra: true })]) {
@@ -379,7 +387,7 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {
       const result = reconcileNativeNetwork(input, false);
       assert.equal(result.outcome, change ? "unknown" : "reconciled", result.reasons.join("; "));
-      if (change === unrelatedPost || change === earlierGet) assert.deepEqual(result.reasons, ["Unproved request in SvelteKit Home cleanup"]);
+      if ([unrelatedPost, earlierGet, delayedHome].includes(change)) assert.deepEqual(result.reasons, ["Unproved request in SvelteKit Home cleanup"]);
       if (!change) assert.equal(reconciledRouteOrigins(result, input.platformLifecycle, encodedSha256(input.platformLifecycle)).size, 5);
     }
   }

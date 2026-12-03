@@ -47,17 +47,21 @@ function sameDocumentQuery(action) {
 
 // This exact compiled Home route module is the only additional request proved
 // by the production control, not a general allowance for SvelteKit scripts.
-function svelteKitHomeNetwork(c, before, history, data, requests) {
-  if (requests.some(({ dispatch, terminal }) => dispatch.receivedAt < c.before.at
-    && terminal.receivedAt >= c.navigation.at)) return false;
-  const rows = requests.filter((r) => c.before.at <= r.dispatch.receivedAt && r !== data);
+function svelteKitHomeNetwork(c, before, history, data, requests, clock) {
+  const click = c.navigation.at;
+  // nativeNetworkRequests has already verified the initial clock bracket.
+  // An event delivered after the click can still have happened before it.
+  const earliestHost = (row) => clock.startedAt + (row.at - clock.at) * 1000;
+  const latestHost = (row) => Math.min(row.receivedAt, clock.receivedAt + (row.at - clock.at) * 1000);
+  if (!(earliestHost(data.dispatch) >= click)) return false;
+  const rows = requests.filter((r) => r !== data && (r.dispatch.receivedAt >= c.before.at || latestHost(r.terminal) >= click));
   if (rows.length > 1 || c.requests.length !== rows.length + 1) return false;
   return rows.every(({ dispatch: d, response, terminal, phaseKey }) =>
     d.frame === before.frame && d.loader === before.loader && d.sameDocumentOrigin === true
     && d.document?.urlSha256 === before.identityObservation.documentSha256 && d.redirectStatus === null
     && d.method === "GET" && d.type === "Script" && d.path === "/_app/immutable/nodes/2.zP343s41.js"
     && response?.status === 200 && response.mime === "text/javascript" && terminal?.event === "Network.loadingFinished"
-    && c.navigation.at <= d.receivedAt && terminal.receivedAt <= history.receivedAt
+    && earliestHost(d) >= click && terminal.receivedAt <= history.receivedAt
     && c.requests.filter((row) => row.bodySha256 === "90fef162076ab058c2c51d42048cf79d1f59e7803e9cfff8fafa17033efa92d4"
       && isDeepStrictEqual(semanticRequestKey(row), phaseKey)).length === 1);
 }
@@ -107,7 +111,8 @@ function bindSameDocumentReads(evidence, network) {
         && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
         && !steps.some((r) => r.requests?.some(({ id }) => id === final.id)),
       "SvelteKit Home data response does not bind to the observed cleanup");
-      need(svelteKitHomeNetwork(c, before, svelteKitHistory, request, network.requests), "Unproved request in SvelteKit Home cleanup");
+      const clock = j.events.find((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
+      need(svelteKitHomeNetwork(c, before, svelteKitHistory, request, network.requests, clock), "Unproved request in SvelteKit Home cleanup");
       used.add(assigned.id);
       continue;
     }
