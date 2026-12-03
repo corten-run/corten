@@ -1853,7 +1853,9 @@ three runs:
     Old rows remain readable. A checkout must have no tracked edits. The full-stack launcher
     hashes a fresh upload once before unpacking it. On a reused host, `--from` requires that
     stamp and uses the existing extracted files without uploading the caller's current tree.
-    Use a new round for new source. A standalone archive without a stamp can start a build
+    On that path conformance records the image commit as unknown, not the caller's commit.
+    Other suites do not accept `--from`. Use a new round for new source.
+    A standalone archive without a stamp can start a build
     round but cannot extend one. Matching these fields
     does not make results from different hosts, Docker contexts, network conditions or caches
     comparable. Each build call has a 90-minute

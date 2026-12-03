@@ -862,6 +862,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
         assert.equal(stamp, "a".repeat(64) + "\n");
         assert.equal(readFileSync(join(dirname(remoteLog), "round.mjs"), "utf8"), "previously extracted source\n");
         assert.ok(!ok.calls.some((call) => call.startsWith("scp ") || call.includes("tar -xzf src.tgz")));
+        assert.match(readFileSync(join(remote, "bench", "round-r1.sh"), "utf8"), /CONFORM_IMAGES_FROM=unknown(?: |\n)/);
       } else {
         const upload = readFileSync(join(remote, "bench", "src.tgz"));
         assert.equal(stamp, createHash("sha256").update(upload).digest("hex") + "\n");
@@ -879,6 +880,10 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.match(unstamped.stderr, /Cannot resume without a stamped source upload/);
     notStarted(unstamped, "unstamped");
     assert.equal(unstamped.progress, unfinished(other));
+    const otherSuite = launch({ extra: ["--suite", "browser", "--from", "browser"] });
+    assert.notEqual(otherSuite.status, 0, otherSuite.stdout);
+    assert.match(otherSuite.stderr, /--from is only for a full-stack round/);
+    assert.deepEqual(otherSuite.calls, []);
     // Another launch holds the lock (or a stopped one left it): refused before the unit is even
     // stopped, with how to clear it, and the lock is left as it is.
     const held = launch({ progress: unfinished(other), held: "another-launch" });
