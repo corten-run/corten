@@ -350,10 +350,7 @@ answers any other ([below](#host-names)). What differs:
    connection, as HTTP has it do when a connection is closed on it, sees no difference. For
    the same reason an answer to such a request may say `connection: close` on one and close
    without saying so on the other, where the body turns out to be wrong, or its client leaves,
-   in the part one of them had read and the other had not. A request whose body is dropped can
-   go unanswered when its client has closed its sending side, where hyper answers it. For
-   example, earlier requests can push the body's end beyond hyper's first read, so hyper
-   answers before it sees the end while Corten sees it and does not answer.
+   in the part one of them had read and the other had not.
 6. A client that pipelines requests and reads no answer holds a little more of the server's
    memory than with hyper: the same flood of such clients took a 4 GiB container to 2,390 MiB
    with the switch on and 2,276 MiB with it off once both had stopped growing (medians of nine
@@ -375,16 +372,16 @@ answers any other ([below](#host-names)). What differs:
    the answers to the requests that arrived with its own and had not yet been sent are lost with
    it, where hyper had written each as it was made. Those two questions are answered by the
    app's code only for a body type the app wrote and gave to `Body::new`.
-8. A client that closes its side of the connection before its answer is whole. Neither
-   connection goes on answering such a client once it knows: the answers before the one being
-   made are sent, for as long as `send_timeout` lets them wait, and that one is given up. Where
-   the answer waited for anything (its handler, its body's next piece, the client to read) both
-   cut it at the same byte in every sequence tested. Where nothing waited, a body of megabytes
-   whose every piece was ready and a client that took every write, each learns of the end only
-   when its task next yields, which the two do after different amounts, and may have finished
-   the answer by then: of 41 MB in 20 KiB pieces a run read all from hyper and 2.6 MB from
-   Corten's connection, and of 20 MB in 512-byte pieces 1.1 MB from hyper and 2.1 MB from
-   Corten's.
+8. A client that closes its sending side of the connection (a TCP half-close) and goes on
+   reading. Corten's connection answers every request it sent whole, in order, each answer to
+   its end, and then closes the connection, as
+   [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6) has it: a
+   half-close does not say the client wants no answer. A request it had not finished sending is
+   not answered, and a body it had not finished fails where the handler reads it. hyper's
+   connection, as Corten runs it, answers nothing more once it sees that end, and cuts an
+   answer it has begun. A client that has gone altogether is found by either connection where
+   a write to it fails, or given up at `send_timeout` if it reads nothing; until then a handler
+   or a streamed body that waits runs on, as it would for a client that is still waiting.
 9. A chunked body with a line feed that has no carriage return before it among its trailers.
    Corten's connection fails the body there, so the handler's read fails and the connection is
    closed behind its answer. hyper takes that line feed for a byte of a trailer and goes on
@@ -405,14 +402,9 @@ answers any other ([below](#host-names)). What differs:
     handler drops it hyper has read one piece of it ahead and Corten's connection none (item
     10), so the two know different things then. Where the rest came in more than one write,
     hyper finds a piece that is not the body's end and closes the connection behind the
-    answer; Corten's connection finds all of it and keeps the connection. And where the client
-    has closed its side by then, hyper, which has not read the body's end and so has not
-    looked for its client's, sends the answer, and Corten's connection sends none to a client
-    that has left. With either, a body is read to the end its framing gives it or its
-    connection is closed.
-12. Where an answer is cut for a client that has left, over a socket that takes little. An
-    answer made from its request's body that waits behind another answer: hyper may have sent
-    part of its head when it finds the client gone, and Corten's connection sends none of it.
+    answer; Corten's connection finds all of it and keeps the connection. With either, a body
+    is read to the end its framing gives it or its connection is closed.
+12. A refusal cut under backpressure.
     After a request with an unused `Upgrade`, or a `CONNECT` it did not tunnel, hyper can cut
     its refusal of the next head short under backpressure. The own connection never transfers
     the socket for that unused offer, so it flushes the refusal as it does for an ordinary

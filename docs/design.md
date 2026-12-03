@@ -11953,136 +11953,105 @@ rules something out.
     waits for a request, and the test of what a waiting connection holds counts it
     (`a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room`).
 
-    **A client that closes its side.** hyper answers nothing more to a client that has closed
-    its side of the connection: it looks at the socket each time it has read a head with nothing
-    behind it, and while a request is being answered, and a request whose client has left is
-    dropped unanswered (its `half_close` setting, which Corten leaves off, would have it
-    answer). Corten's connection does the same, in four places. It looks before it asks a
-    handler, whenever nothing the client sent waits to be read; while a handler or a body waits;
-    before a body is asked for more, each time the connection's task is polled for one after it
-    has waited; and where a write waits for the client to read, since an answer is unfinished
-    until all of it has gone, and hyper looks there too, shutdown begun or not. The answers
-    before that request are sent first, for as long as the send timeout lets a write wait, and
-    of that one nothing more is written. What no look makes the same is how much of an answer
-    each connection has written by the time it can learn of the end, where nothing waits
-    (below). It first looked only while a handler waited, and the
-    gate found the rest as soon as one of its handlers did wait: a request read behind one
-    whose handler waited was answered after its client had left (24 streams of the long run),
-    and a look made only where the connection's task had waited since its last read still
-    answered a request that came with its client's end behind it (8 streams). The look that is
-    left is one for every request sent alone, a second pass through the socket's readiness. It
-    costs 285 to 287 instructions a request, counted on either side of it (`7076a0c95` and
-    `8dbd3db5f`, which differ in nothing else that is compiled: the shortest request 9,024 and
-    9,310, the staged `GET` 16,797 and 17,084, the same with a browser's lines 23,540 and
-    23,826), and 23 a request where sixteen came together. hyper makes the same look, so it is
-    not work hyper's connection is spared, and it takes a fifth of what this connection saved
-    on the shortest request (15.0% fewer became 11.9%) and all of it on a text answer with a
-    browser's lines. Leaving it out was weighed and not chosen: Corten's connection would answer
-    a request hyper does not, which is the one direction the gate allows no difference in, and
-    the gate's list would have to grow by a class that says so. What it would buy is in the
-    counts here for whoever reopens it. The third place, a write that waits, came from a second
-    review, which found that this Choice said the two connections did the same where they did
-    not: an answer that was ready went on to its end for a client that had closed its side,
-    where hyper cut it. With the reviewer's sequence (a pipe that holds 4,096 bytes, an answer
-    of 1 MiB, a client that reads 2,000 bytes, closes its side and reads to the end), the
-    reviewer read 6,096 bytes from hyper and all 1,049,276 from this connection, which made the
-    guide's "the differences known are the ones listed here" false too. It now looks there as
-    hyper does, and only
-    once a send has waited, so an answer whose write does not wait pays for it a flag set and
-    read and no pass through the socket's readiness. Counted with the other fixes of its round
-    and not apart from them, the requests the kit sends alone moved by 14 or 15 instructions
-    with the switch on (`2764ce975` to `553b27040`: the shortest 9,318 to 9,332, the staged
-    `GET` 17,079 to 17,093), the 12 KB page, whose one piece goes through that send, by 70
-    (42,130 to 42,200), and the requests with a browser's lines by 13 or 14 the other way
-    (23,822 to 23,808), for a reason that was not looked for.
-    `an_answer_that_waits_for_its_client_is_cut_when_the_client_closes_its_side` sends that
-    sequence to both connections, for an answer of a known length and for streams, with the
-    client's end at once and a millisecond later, and holds the two to the same count of bytes.
+    <a id="own-http1-half-close"></a>**A client that closes its side.** A client that has
+    closed its side of the connection (a TCP half-close: it sends no more and may still read)
+    is answered every request it sent whole, in the order it sent them, and the connection
+    closes behind the last of those answers. [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)
+    is the ground: a half-close does not delimit a request and does not mean the client no
+    longer wants an answer, and the [maintainer decided on 2026-11-29](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
+    that a complete request gets its answer after one and the connection then closes
+    ([#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406)).
+    Requests pipelined ahead of the end are each answered too. The client sent each of them
+    whole before it closed its side, the RFC gives a server nothing by which to tell which of
+    them it no longer wants, and a client that wants no more answers closes the connection,
+    which the next write finds. The connection learns of the end only where it reads, for a
+    head or for a body the app asked for: a head unfinished there is not answered, as before;
+    a body unfinished there fails the app's read, as any body cut short does; and with nothing
+    behind the last whole request the connection closes. hyper answers nothing more to such a
+    client: it looks at the socket each time it has read a head with nothing behind it, and
+    while a request is answered, and drops the request it finds the end behind. Its
+    `half_close` setting, which Corten leaves off on hyper's connection, takes those looks
+    away (in hyper 1.12.0's `proto/h1/conn.rs` the look returns at once when the setting is
+    on, and the setting is used nowhere else), so this connection now does what hyper does
+    with that setting. Against hyper's default the gate lists the difference as its sixth
+    class, held exact by a replay (below).
 
-    The fourth place, before a body is asked for more, came from a third review, which found
-    the same sentence untrue once more: a piece of a body that was ready when the connection's
-    task was next polled was written with no look, so an answer whose last piece came with its
-    client's end was finished, where hyper, which reads before it writes each time its task is
-    woken, cut it. With the reviewer's sequence (a body of `first` and a 20 KiB piece 50 ms
-    later, over a pipe that takes all of it, a client that closes its side at 50 ms and reads
-    to the end) hyper sent 673 bytes and this connection 21,166, read again here before the
-    fix. The gate could not meet it: its app had a handler that waits and no body that does.
-    The connection now looks before it asks a body for more whenever its task has waited since
-    the answer's head was written, which the flag that brings `Date` up to date already says,
-    so a body asked in the turn its handler answered pays a read of that flag and no pass
-    through the socket's readiness. Counted at `ffb331816` against that head with the look
-    taken out (a build made for the count and not committed), that is 3 instructions on each
-    request the kit sends alone, 10 on the 12 KB page and 3 or 4 a request where sixteen came
-    together: the shortest request 9,341 and 9,344, the staged `GET` 17,094 and 17,097, the
-    page 32,179 and 32,189. As the fix was first written, with whether the poll had looked
-    passed down to the body's wait, it counted 7 and 12 (`c9b910952`); the wait reads the
-    connection's own flag now. No case of the kit has a body that waits, so these figures
-    hold none of what the look costs where it is made, one more pass through the socket's
-    readiness each time the task of a body that has waited is polled.
-    `a_bodys_piece_that_is_ready_with_its_clients_end_is_not_sent` sends both connections a
-    body of two pieces and one of three, 50 ms apart, with the client's end a millisecond
-    before a piece, with it and a millisecond after, and holds the two to the same count of
-    bytes and to the pieces hyper sends. The gate's app now has a route whose body waits
-    (`/drip`: `first`, then 20 KiB a millisecond later); with it the long run failed on 45
-    streams before the fix, each a request to that route with its client's end behind it, and
-    on none after.
+    This connection used to look as hyper does, in six places: before it asked a handler,
+    whenever nothing the client sent waited to be read; while a handler or a body waited;
+    before a body was asked for more, once its task had waited; where a write waited for the
+    client to read, shutdown begun or not; where a body hyper would have read ahead was found
+    to have ended as its handler dropped it, for an answer with nothing behind its head too
+    (`Conn::ended_ahead_and_left`, from the review of
+    [#2277 Read request bodies on Corten's own HTTP/1.1 connection when an app asks (App::own_http1)](https://github.com/corten-run/corten/pull/2277));
+    and before it read for a head where a send had stalled. All six are removed. Five only
+    withheld an answer. The one where a write waits was weighed as the bound on work for a
+    client that has really gone, which the issue asked to keep if it is one, and it is not:
+    a client that has gone altogether makes the next write fail (over TCP its host answers
+    the write with a reset), and one that sends nothing back is given up at the send timeout,
+    as any client that reads nothing is, with no look; a client that has closed only its side
+    and reads nothing is waited for the same, as one that keeps its side open and reads
+    nothing is. So no look is kept. Kept, that one would cut an answer a client that closed
+    its side is still reading, which the decision rules out, and the sixth class could not be
+    held exact, since hyper sends all of it without the half-close. What the removal costs: a
+    handler, or an answer's body that waits, runs on for a client that has gone until a write
+    to it fails or the send timeout passes, where the look stopped it when the task was next
+    woken. The connection's buffers stay bounded as before, and it runs no more handlers than
+    its buffer of answers lets run ahead of a client that reads nothing
+    (`handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection_and_not_on_hypers`).
+    `a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_without_bound`
+    pipelines 2,000 requests for a 64 KiB page, closes its side, and then either drops the
+    socket with answers unread or reads nothing; under `max_connections(1)` and a send timeout
+    of one second, a second client is answered in both cases, within the timeout where the
+    first went, and fewer than a quarter of the 2,000 are handled. It passed before the change
+    too, as it is meant to: it is there so that taking the last look out is seen to take away
+    no bound.
 
-    The same review reasoned that shutdown undid a look, and a test written before any change
-    showed it. Where shutdown began while an answer of 3,000 bytes waited in a pipe that holds
-    1,024, and the client then closed its side, hyper sent the 1,024 the pipe held and this
-    connection all 3,697 bytes of the answer: a connection told of shutdown where it waited
-    for a request sent what was unsent with no look. (That is the first sequence of the test
-    in which the client leaves, and the test stops at its first difference; the others were
-    not read before the fix.) The review's remedy was to ask about shutdown behind the read
-    that makes the look. By the code that covers a client's end that came before shutdown and
-    not one that comes after it, while the unsent bytes still wait, which is the sequence that
-    failed; this was reasoned and that remedy was not built. The look is made where the unsent
-    bytes go out instead, as it is for an answer that waits at any other time, and no request
-    pays for it, since it is on the path of a connection that is ending: with it taken out
-    the kit's ten cases of that time counted the same, to the 1 their repeats differ by
-    (`db425e336`).
-    `an_answer_that_waits_when_shutdown_begins_is_cut_when_its_client_closes_its_side` holds
-    the two to the same count of bytes for a client that stays, one that leaves after shutdown
-    began, one that left before, and one that leaves in the same turn of the server in either
-    order, for an answer short enough that its connection has gone on to wait for a request
-    and one that has not.
+    `a_client_that_closes_its_side_behind_whole_requests_is_answered_each` holds the rule on
+    TCP: a request without a body, with a body of a length, with a chunked one, with one sent
+    behind `Expect: 100-continue` without waiting, three pipelined behind one whose handler
+    waits, and an answer that streams with a wait between its pieces, each answered whole, in
+    order, with the bytes both connections send a client that sends the same and stays, and the
+    connection closed behind; a whole request with half of one behind it, and half of one
+    alone, answer the whole one and nothing else. Before the change the first seven cases
+    failed (MEASURED-BEFORE); the two unfinished ones passed, since they are not answered either way.
+    The fixed tests that held the old rule against hyper now hold this connection to hyper
+    replayed without the half-close, and hyper to its own rule:
+    `a_request_that_comes_with_its_clients_end_is_answered_by_corten_and_not_by_hyper`,
+    `an_answer_that_waits_for_its_client_is_sent_whole_after_its_half_close_where_hyper_cuts_it`
+    (a pipe that holds 4,096 bytes, an answer of 1 MiB, a client that reads 2,000 bytes,
+    closes its side and reads to the end: hyper sends what the pipe held, this connection all
+    of it), `a_bodys_piece_that_is_ready_with_its_clients_end_is_sent_by_corten_and_not_by_hyper`,
+    `an_answer_that_waits_when_shutdown_begins_is_finished_by_corten_for_a_client_that_closes_its_side`,
+    `the_answers_to_a_client_that_closes_its_side_and_reads_late_wait_for_it_on_both_connections`,
+    `a_client_that_closes_its_side_by_its_bodys_end_is_answered_as_one_that_stays`, and
+    `a_switch_whose_client_closes_its_side_behind_it_is_switched_by_corten`.
 
-    Two things about a client that has left are the same on both connections or are not, and
-    are said here as a run shows them. The answers before the one given up wait for their
-    client for as long as the send timeout lets a write wait, which is forever where an app
-    has set that timeout to `None`. A third security review reasoned that hyper drops the
-    connection there, where this one waits. No run showed that:
-    `the_answers_before_one_given_up_wait_for_their_client_on_both_connections` has a client
-    pipeline requests whose first answer is longer than the pipe holds, close its side and
-    read nothing for a second, in four orders of three routes, and both connections wait and
-    then send the same bytes, every answer but the last. (That test passed when it was
-    written, before any fix of its round, as a fourth review confirmed at `506c25c8c`: it pins
-    the bytes a client gets from both connections, and is evidence for no fix.) hyper's flush
-    waits with the requests
-    behind it unread, and it looks for no client's end past them; Corten's connection has made
-    every answer by then, finds the end where its write waits and takes the last one back. So
-    this is the wait any client that stops reading is given, by either. What does differ is
-    where an answer is cut when nothing waits: a body that gives every piece at once, to a
-    client that takes every write and closes its side partway. Each connection goes on writing
-    until its task next yields, the two yield after different amounts, and no look changes
-    that. Over a pipe of 64 MiB, with a client that read 2,000 bytes, closed its side and read
-    to the end, the review read all 40,976,668 bytes of 2,000 pieces of 20 KiB from hyper and
-    2,602,639 from this connection, and of 40,000 pieces of 512 bytes 1,055,271 from hyper and
-    2,109,360 from this one; a throwaway test here read the same four figures, and the whole
-    answer from both for a client that stayed. Neither finishes such an answer for certain and
-    either may send more of it, so it is listed in the guide as a difference and not fixed: to
-    cut where hyper cuts, the connection would have to write in hyper's sizes and yield where
-    hyper yields, which is hyper's write path and not a look. The gate has met no such stream:
-    its app's answers are 20 KiB and a little, short beside the megabyte and more either
-    connection wrote there before it stopped.
+    The history of the looks, kept short. Each was added where a run or a review found this
+    connection answering, or writing more of an answer, where hyper did not: before a handler
+    and while one waited (24 and then 8 streams of the long run at `7076a0c95` and
+    `423722c21`), where a write waits (a second review: 6,096 bytes from hyper against all
+    1,049,276 from this connection, for a client that read 2,000 and closed its side), before
+    a body is asked for more (a third review: 673 bytes against 21,166, and 45 streams of the
+    long run once the gate's app had a body that waits), during shutdown (3,697 bytes against
+    the 1,024 the pipe held), and at a body's end that hyper read ahead (one stream at
+    `cf85a0cd5`, stream 40809 at `65961e2e9`, and three at `c39d881dd`). The look before a
+    handler cost 285 to 287 instructions a request sent alone (`7076a0c95` against
+    `8dbd3db5f`), the one where a write waits 14 or 15 with the rest of its round, and the one
+    before a body 3; this change takes all of them away, and the counts below say what that
+    gives back on the kit's cases. Every one of those findings is now a difference listed by
+    the sixth class or held by a fixed test the other way round.
 
-    A TCP read can take the requests before it sees their client's end, even on an established
-    connection. Then both connections may answer the last request as well.
-    `answers_made_are_sent_before_the_connection_closes` holds both TCP cases to a closed
-    connection and a whole, ordered prefix of four or five answers. It holds both connections
-    to exactly four when a pipe gives them all five requests and the end together. Tests:
-    `a_request_whose_client_has_closed_its_side_by_its_turn_is_not_answered`,
-    `a_request_that_comes_with_its_clients_end_is_answered_by_neither`.
+    What stays different where nothing waits: a body that gives every piece at once, to a
+    client that takes every write and closes its side partway, is cut by hyper where its task
+    next yields and looks. Over a pipe of 64 MiB, with a client that read 2,000 bytes, closed
+    its side and read to the end, a review read 2,602,639 bytes from this connection and all
+    40,976,668 from hyper for 2,000 pieces of 20 KiB, and 2,109,360 against 1,055,271 for
+    40,000 pieces of 512 bytes. With no look this connection now sends all of either answer
+    to a client that reads (`a_large_response_to_a_departing_reader_is_a_valid_prefix` holds
+    it to the whole answer and hyper to a prefix). A TCP read can take the requests before
+    it sees their client's end, so hyper too may answer the last request then;
+    `answers_made_are_sent_before_the_connection_closes` holds this connection to all five
+    answers over TCP and over a pipe, and hyper's to four or five over TCP and four over a pipe.
 
     **A request's body** (`crates/corten/src/h1/body.rs`; its framing in
     `crates/corten/src/h1/head.rs`). As this Choice was first made, a request whose head had a
@@ -12266,14 +12235,7 @@ rules something out.
     out to be wrong, or its client leaves, in the part one had read and the other had not,
     one says `connection: close` and the other closes without saying it. Nothing is answered
     twice or out of order by that, and the bytes before the cut are the same.
-    `a_long_unread_body_is_cut_where_hypers_reads_end` fixes both sides of it. So does a client
-    that closes its side behind a dropped body: where the requests before it take so much of
-    hyper's first read that the read ends inside the body, hyper had not read the body's end
-    ahead and answers the request, and this connection, which measures the request alone
-    against that read, answers nothing
-    (`a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_read_it`). This is the
-    difference the handoff had, drawn from the other end: hyper's reads were then counted
-    from the request with the body, by a read made behind the bytes handed over.
+    `a_long_unread_body_is_cut_where_hypers_reads_end` fixes both sides of it.
 
     What ends a body early ends it as hyper ends it. A client that closes its side with a body
     unfinished fails the app's read; the app's answer is sent, the client still being able to
@@ -12281,70 +12243,30 @@ rules something out.
     have (`a_client_that_leaves_with_a_body_unfinished_is_answered_as_hyper_answers_it`, with
     the client's end at every byte of a body of each framing, for a handler that reads, one
     that does not and one that takes a piece). A client that has closed its side by the time
-    its body has been read to its end has left, as one behind a request with no body has, and
-    is written nothing more: hyper looks for the client's end when it has read a body's last
-    piece and before it writes, and so does this connection, before the handler is asked
-    again, before an answer's body that waited for the request's is asked again, and, where
-    the app held a body past an end that hyper had already read (it reads a piece ahead, and
-    here nothing is), where the body is found to have ended as its handler drops it. The
-    first of those was written with the reader. The other two were not: the gate's long run
-    met the second in one stream of 254,698 at `cf85a0cd5` (an answer that gives its
-    request's body back whole, to a client that sent an `Expect` and closed its side behind
-    the body: hyper wrote the answer's head alone and this connection all of the answer), and
-    the test written for it met the third, which no stream of the gate could then have met.
-    A client that waited to be told to send its body, had sent it anyway and has left is not
-    told: the `100 Continue` written in the turn that found it gone is taken back, as hyper
-    drops what it has not flushed (the gate's next long run, at `5bdc15425`, with a handler
-    that holds its body, met that in two streams of 255,448).
-    `a_client_gone_by_its_bodys_end_is_written_no_more` sends six bodies, of each framing,
-    with `Expect` and without, to ten handlers (two that read it whole, one that reads none,
-    one that takes a piece, one that takes a piece and holds the body, one that drops it and
-    waits, two that give it back, a task that outlives its handler, and one that reads none
-    and whose answer comes in two pieces) for a client that has left and for one that stays,
-    and holds the two connections to the same bytes; the gate has a handler that holds its
-    body now, and three more fixed streams. The last of the ten is the other side of the
-    rule. An answer that began before its request's body was read to its end has its
-    beginning sent by hyper: where a handler never asks for the body and its answer's body
-    gives a piece and then waits, hyper has written and flushed the answer's head and that
-    piece before it reads the request's body to its end and finds the client gone. This
-    connection read past the dropped body before it wrote, found the client's end where the
-    answer's body waited, and took all of the answer back; the long run at `4887f7e42` met
-    that in one stream of 255,448. Where the request's body is found to have ended in the
-    turn that writes the answer's beginning, what that turn wrote now goes out before the
-    client's end is looked for (`Conn::poll_waiting`). The end hyper read ahead is that also
-    where a read of this connection's cut the body's first piece. Its reads are shorter than
-    hyper's first, of 8,192 bytes: its first is of at most 2,560 and can be shorter when
-    the app has set a lower head limit. So a body that came whole in one write within
-    hyper's first read can be
-    cut here and its rest read only as the body is dropped, and that end was taken for one
-    found as the handler dropped it: the answer was written to a client that had closed its
-    side behind the body, which hyper answers nothing. The gate of the branch that switches
-    protocols met that at `65961e2e9`, in its stream 40809 of seed 20261124 (a limit of 700 and
-    a `405` to a `POST` with a body of 559 bytes). What follows such a cut, to the piece's end, is
-    now of the piece hyper read ahead where the request, head and body, is no longer than that
-    read (`Conn::pass`), and
-    `a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_read_it` holds it
-    at both limits, across each read's end, and past hyper's first read. That end was looked
-    for only where the answer's body is asked for, so an answer with nothing to write behind
-    its head (to a `HEAD`, a 304, an empty body) was sent to a client that had closed its side
-    behind a body ended in the piece hyper read ahead, which hyper answers nothing. The gate's
-    long run at `c39d881dd` met that in three streams of 255,174 (59355, 180563 and 230152 of
-    seed 20261124), and they fail as well with this connection's code at `0a90cf296`. Such an
-    answer is now given up as any other is (`Conn::ended_ahead_and_left`), and
-    `an_answer_without_a_body_is_not_sent_to_a_client_gone_behind_a_body_hyper_read_to_its_end`
-    sends each, reduced, to a client that closes only its sending side and to one that stays.
-    It holds both connections to the expected final statuses and to the `100 Continue` bytes
-    in the `Expect` case.
-
-    [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6) notes that
-    a client's write half-close does not mean it no longer wants a reply. That argues against
-    the existing rule as a whole (A client that closes its side, above), not just its use for
-    an answer without a body. The [maintainer decided on 2026-11-29](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
-    that a complete request will get its answer after a write half-close, and the connection
-    will then close. The rule will change in its own pull request, with the decision to make
-    this connection the default
-    ([#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406)).
-    Until then the same rule applies throughout the connection, including to this bodyless answer.
+    its body has been read to its end is answered as one that stays is, up to the request that
+    one sends behind, and the connection then closes: the request came whole
+    ([A client that closes its side](#own-http1-half-close), above). hyper looks for the
+    client's end when it has read a body's last piece and before it writes, and writes
+    nothing more once it finds it, so where its read ahead met the end with the body it
+    answers less, or cuts an answer it has begun. This connection made the same looks at the
+    same points, and at a body's end hyper would have read ahead, which runs of the gate and
+    its reviews found one by one (one stream at `cf85a0cd5`, two at `5bdc15425`, one at
+    `4887f7e42`, stream 40809 at `65961e2e9` and streams 59355, 180563 and 230152 at
+    `c39d881dd`, each of seed 20261124 and each a client that closed its side behind a whole
+    body); those looks are gone with the rest, and with them the rule in `Conn::pass` that
+    made a read of this connection's stand for the piece hyper had read ahead.
+    `a_client_that_closes_its_side_by_its_bodys_end_is_answered_as_one_that_stays` sends six
+    bodies, of each framing, with `Expect` and without, to ten handlers (two that read it whole,
+    one that reads none, one that takes a piece, one that takes a piece and holds the body,
+    one that drops it and waits, two that give it back, a task that outlives its handler, and
+    one that reads none and whose answer comes in two pieces), with the client's end there
+    when the server first reads, and holds this connection to the bytes both send a client
+    that stays. `a_body_dropped_whole_behind_its_clients_half_close_is_answered_wherever_hyper_read_it`
+    (stream 40809, reduced, at both head limits, across each read's end and past hyper's first
+    read) and
+    `an_answer_without_a_body_is_sent_to_a_client_that_closed_its_side_behind_a_body_hyper_read_to_its_end`
+    (the three streams of `c39d881dd`, reduced) hold this connection to hyper replayed without
+    the half-close and hyper to the answers it gives with it.
 
     Three things here are not hyper's, and cannot be made so by a look. Each comes from what
     hyper has read by a time and this connection has not: hyper reads a piece of a body ahead
@@ -12358,18 +12280,16 @@ rules something out.
     body is dropped, finds all of it, reads past it and keeps the connection. That is the
     cut of a body left unread (above), reached without a long body: the gate calls it laxer,
     since this connection answers a request hyper does not, and it is laxer about nothing a
-    request is framed by, the body having been read to the end its framing gives it. Second,
-    the same for a client that leaves before the handler answers: hyper has not read the
-    body's end, so it has not looked for its client's behind it, and answers; this connection
-    finds both as the body is dropped and writes nothing. It cannot tell the two cases apart
-    (the rest of the body in one arrival, which hyper read to its end, or in two) without
-    reading ahead, and of the two ways to be wrong it takes the one that answers nobody who
-    has left. Third, over a socket that takes little, an answer made from its request's body
-    behind another answer, for a client that has left: hyper has sent the answer before and
-    part of this one's head when it finds the client gone, and here that head still waits
-    behind the answer before it and is taken back. So the gate sends a handler that holds its
-    body a request in one write no longer than hyper's first read, and over a pipe that holds
-    little it sends a body only to a handler that reads all of it before it answers.
+    request is framed by, the body having been read to the end its framing gives it. Second
+    and third, the same for a client that closes its side before the handler answers, and an
+    answer made from its request's body behind another, over a socket that takes little, for
+    a client that has closed its side: this connection answers each as it answers a client
+    that stays ([A client that closes its side](#own-http1-half-close)), where hyper answers
+    the first because it has not read the body's end, and so not looked for the client's,
+    and cuts the second inside its head when it finds the client's end. So the gate sends a
+    handler that holds its body a request in one write no longer than hyper's first read, and
+    over a pipe that holds little it sends a body only to a handler that reads all of it
+    before it answers.
 
     A fourth is a cut hyper makes after an unused `Upgrade` line or a `CONNECT` it did not
     tunnel: either leaves it a pending upgrade (`Server::parse` in `role.rs`), so it can give
@@ -12714,7 +12634,23 @@ rules something out.
     hyper refused), on a difference in any byte that is not on the list, on a panic and
     on a hang, which the test's own thread tells by the clock when no stream has finished in two
     minutes (time on a run's thread is paused, and a server that never stops working would keep
-    it from passing). The list has five classes. The fourth and fifth are the exact cut and
+    it from passing). The list has six classes. The sixth is a client that closes its side
+    behind its stream (8 in 100 of the streams the gate makes at random): hyper is silent, or stops,
+    behind that end, where this connection answers the requests that came whole
+    ([A client that closes its side](#own-http1-half-close)). It is held exact by a replay. A
+    stream the judge found laxer or unlisted, whose client closed its side, is sent to hyper
+    again with the client's side left open, and is of the class only where both connections
+    closed with nothing sent behind the stream, what hyper sent with the half-close is the
+    start of what this connection sent and shorter, and what this connection sent is, byte for
+    byte but `Date`, what hyper sent in the replay before the request the gate sends behind a
+    stream (`half_close_held`). Where the replay itself differs only as the fifth class allows
+    (a CONNECT that this connection refuses after its tunnel would have opened), the stream is
+    of the sixth class only where both hold, the half-close against hyper and the refusal
+    against the replay (`half_close_held_behind_a_refused_connect`), and the gate counts those
+    apart. Anything else fails as before: this connection answering
+    anything hyper's own rules would not answer a client that stays, sending less than that,
+    or keeping its connection. `a_half_close_is_listed_only_where_a_replay_without_it_holds_owns_bytes_exact`
+    holds the judge to those edges. The fourth and fifth are the exact cut and
     tunnel refusal above; the bodies branch's later rules bind them where they are true of
     them (the close taken in the snapshot of the refusal's end, a complete CRLF head, nothing
     behind the final answer, which their exact comparisons already require), and a
@@ -12868,6 +12804,23 @@ rules something out.
     and 40 refusals held by a replay, the pinned set without it. As on `main`, only the class of
     a refusal behind an unused Upgrade and the replays move with `compress`: 36 fewer streams in
     that class here, where `main` has 37 fewer.
+
+    With a client that closes its side answered
+    ([#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406)),
+    the long release gate built with all features at `06e60815c` and with this change on it,
+    each with the stream trace, sent the same 257,818 streams. Of the 257,077 alike before,
+    999 are listed in the sixth class after, one of them (stream 120458) held by the replay of
+    a refused CONNECT as well, and 256,078 are alike; the app answers in 182,854 where it
+    answered in 183,631. No other stream moves: the 741 listed before are listed after, each in
+    the class it had, with the same 33 refusals held by a replay, and none failed on either.
+    HALF_CLOSE_DEFAULT_ACCOUNTING
+    Stream 120458 sends a request the app answers 404, one with two `Host` lines that it
+    answers 400 and an HTTP/1.0 CONNECT behind them over a pipe that holds 512 bytes, and
+    closes its side: hyper sends the 404 and the 400 and is silent behind the end, and this
+    connection answers the CONNECT too, with the HTTP/1.0 501 it sends a client that stays,
+    which the replay holds as the fifth class.
+    The first run of the change failed there alone, before the judge took both classes
+    together.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -13282,11 +13235,12 @@ rules something out.
     framing or refusal stay uncovered; fixed tests bracket four more head limits and send the
     longest accepted target and name and one byte more in pieces); a
     client's end that comes with its request, but where a handler's wait or a body's ends as
-    its client closes, and a client's end while a write waits for it (a fixed test sends
-    each); an answer of megabytes that nothing waits in, to a client that leaves partway (a
-    fixed test checks each connection's reply is a prefix of the complete answer and that it
-    closes, without comparing the cut points; it also holds the last piece until the client
-    half-closes and checks that the reply stays incomplete); which handlers ran, since it compares
+    its client closes, and a client's end while a write waits for it (fixed tests send each,
+    and one sends a client's end behind each kind of whole request over TCP); a client that
+    has gone altogether (a fixed test drops one with answers unread and checks the connection
+    ends where a write fails); an answer of megabytes that nothing waits in, to a client that
+    closes its side partway (a fixed test checks hyper's reply is a prefix of the complete
+    answer and this connection's is all of it); which handlers ran, since it compares
     what is sent and not what the app was asked, and here a pipeline's handlers run before the answers
     ahead of them have gone (above; fixed tests check this for a client that reads nothing and
     record dispatch order and count for fixed response outcomes, and the fixed comparisons
@@ -13511,7 +13465,8 @@ rules something out.
     for its client's end after each head with nothing behind it and while a request is
     answered, which an answer is until all of it is flushed, reading before it writes each
     time its task is woken, while it drains for shutdown too, answering nothing to a client
-    that has closed its side unless `half_close` is set and dropping what it has not written
+    that has closed its side unless `half_close` is set (which makes `mid_message_detect_eof`
+    in `proto/h1/conn.rs` return at once, its only use there and in `dispatch.rs`) and dropping what it has not written
     of an answer it gives up, flushes each answer before it reads the next request's head,
     refuses a header name of 64 KiB or more as a head too large, guards no
     call of a body's against a panic, and holds up to 16 buffers or about 400 KB of an answer
@@ -13563,7 +13518,8 @@ rules something out.
     taken, Value 1; correctness before speed, which is why a body is read by hyper's rules,
     state for state, and more strictly only where RFC 9112 is and a proxy could disagree, why
     switches wait for a proved boundary and a successful flush, why a differential test gates
-    the shared cases, and why the look for a client's end stays at what it costs; small surface
+    the shared cases, and why a client that has only closed its side is answered what it sent
+    whole, as RFC 9112 9.6 has it, where hyper is the reference no longer; small surface
     and deliberate dependencies, no new items or crates for bodies and protocol switches, Value 6).
 
     Revisit when: any other condition for the default above comes true, or all of them; a
@@ -13585,10 +13541,11 @@ rules something out.
     the 48 instructions it was at an earlier head; what tiny-chunk-flood holds more of with the
     switch on is found, or its peak comes within what its runs vary by; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
-    bound; the look for a client's end is found to be more
-    than hyper's own, or a way is found to know the client's end without it; the separate change
-    to answer a complete request after a write half-close is taken up for the default decision,
-    when the gate's requirement of no new class must also be revisited; the kit's cases
+    bound; a client that has gone altogether is found to keep a handler or a body of this
+    connection's working past a failed write or the send timeout, or one that has closed only
+    its side is found to read nothing more often than the send timeout bounds well, which
+    reopens a look where a write waits; hyper changes what its `half_close` setting does, or
+    the gate stops comparing with hyper, which takes the sixth class off its list; the kit's cases
     with the switch on count a case further from the counts above, taken with the call added
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
     probes are not one program; a placement reading with the switch on against off, on the tree

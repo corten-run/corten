@@ -1214,13 +1214,13 @@ async fn switching_needs_a_complete_body_and_a_continue_if_expected() {
     }
 }
 
-/// Where a switch meets the look for a client gone behind a body hyper read to its end
-/// (`Conn::ended_ahead_and_left`): with the client's side closed behind the request, both
-/// connections answer nothing to a request whose client's end is right behind its head or its
-/// body of a known length, and both switch where a dropped chunked body ended, or where opaque
-/// bytes came between the request and the end.
+/// A switch whose client closes its side right behind the request: Corten's connection switches
+/// every time, as the request came whole (RFC 9112, section 9.6), and hands the switched stream
+/// the client's end. hyper answers nothing to a request whose client's end is right behind its
+/// head or its body of a known length, and switches alike where a dropped chunked body ended, or
+/// where opaque bytes came between the request and the end.
 #[tokio::test(start_paused = true)]
-async fn a_switch_whose_client_closes_its_side_behind_it_is_answered_alike() {
+async fn a_switch_whose_client_closes_its_side_behind_it_is_switched_by_corten() {
     async fn count(mut stream: Stream, _: crate::Signal) {
         let mut got = Vec::new();
         let _ = stream.read_to_end(&mut got).await;
@@ -1229,12 +1229,13 @@ async fn a_switch_whose_client_closes_its_side_behind_it_is_answered_alike() {
     }
     let ignore = || get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), count) });
     let read = || get(|upgrade: Upgrade, _: Bytes| async move { upgrade.switch(HeaderMap::new(), count) });
-    for (path, fields, body, switched) in [
-        ("/ignore", "", "", None),
-        ("/ignore", "Content-Length: 4\r\n", "body", None),
-        ("/read", "Content-Length: 4\r\n", "body", None),
-        ("/ignore", "Transfer-Encoding: chunked\r\n", "4\r\nbody\r\n0\r\n\r\n", Some("switched 0")),
-        ("/ignore", "Content-Length: 4\r\n", "bodytail", Some("switched 4")),
+    // What the switched stream reads, from Corten's connection, and whether hyper's switches.
+    for (path, fields, body, opaque, hypers) in [
+        ("/ignore", "", "", "switched 0", false),
+        ("/ignore", "Content-Length: 4\r\n", "body", "switched 0", false),
+        ("/read", "Content-Length: 4\r\n", "body", "switched 0", false),
+        ("/ignore", "Transfer-Encoding: chunked\r\n", "4\r\nbody\r\n0\r\n\r\n", "switched 0", true),
+        ("/ignore", "Content-Length: 4\r\n", "bodytail", "switched 4", true),
     ] {
         let mut seen = Vec::new();
         for own in [false, true] {
@@ -1244,17 +1245,20 @@ async fn a_switch_whose_client_closes_its_side_behind_it_is_answered_alike() {
             client.shutdown().await.unwrap();
             let got = super::h1::undated(&tail(&mut client).await);
             let text = String::from_utf8_lossy(&got).into_owned();
-            match switched {
-                None => assert_eq!(text, "", "own={own}, {path} {fields:?} {body:?}"),
-                Some(opaque) => assert!(
+            if own || hypers {
+                assert!(
                     text.starts_with("HTTP/1.1 101 ") && text.ends_with(&format!("\r\n\r\n{opaque}")),
                     "own={own}, {path} {fields:?} {body:?}: {text}"
-                ),
+                );
+            } else {
+                assert_eq!(text, "", "own={own}, {path} {fields:?} {body:?}");
             }
             seen.push(got);
             server.stop().await;
         }
-        assert_eq!(seen[0], seen[1], "{path} {fields:?} {body:?}");
+        if hypers {
+            assert_eq!(seen[0], seen[1], "{path} {fields:?} {body:?}");
+        }
     }
 }
 

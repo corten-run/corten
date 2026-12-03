@@ -1447,11 +1447,12 @@ async fn an_answer_its_client_has_not_taken_stays_with_the_connection() {
 /// server refuses, in one that closes, or with the client's side closed, has every answer before
 /// that point reach the client, on both connections.
 ///
-/// A pipe gives the server the five requests and the client's end together. Both connections
-/// answer exactly four: when they look past the last request, the end is already there. Over
-/// TCP the server can read the requests before it sees the half-close, whether the socket was
-/// just accepted or already held. Either four or five answers can then reach the client. In
-/// both cases the test checks that the connection closes and the answers are whole and in order.
+/// With the client's side closed behind five requests, Corten's connection answers all five,
+/// over TCP and over a pipe that gives it the requests and the client's end together. hyper's
+/// answers four over the pipe: when it looks past the last request, the end is already there.
+/// Over TCP it can read the requests before it sees the half-close, whether the socket was just
+/// accepted or already held, and four or five answers can then reach the client. Each time the
+/// test checks that the connection closes and the answers are whole and in order.
 #[tokio::test]
 async fn answers_made_are_sent_before_the_connection_closes() {
     let app = || {
@@ -1488,7 +1489,7 @@ async fn answers_made_are_sent_before_the_connection_closes() {
             client.shutdown().await.unwrap();
             let (left, closed) = read(&mut client, SOON).await;
             let count = statuses(&left).len();
-            assert!(closed && matches!(count, 4 | 5), "own: {own}, {when}: {left}");
+            assert!(closed && (if own { count == 5 } else { matches!(count, 4 | 5) }), "own: {own}, {when}: {left}");
             assert_eq!(dateless(&left), expected[..count].concat(), "own: {own}, {when}: {count} whole answers in order");
         }
 
@@ -1499,8 +1500,9 @@ async fn answers_made_are_sent_before_the_connection_closes() {
         connect.send(server).unwrap();
         let mut left = String::new();
         tokio::time::timeout(SOON, client.read_to_string(&mut left)).await.unwrap().unwrap();
-        assert_eq!(statuses(&left), [200; 4], "own: {own}, known end: {left}");
-        assert_eq!(dateless(&left), expected[..4].concat(), "own: {own}: four whole answers in order");
+        let count = if own { 5 } else { 4 };
+        assert_eq!(statuses(&left), vec![200; count], "own: {own}, known end: {left}");
+        assert_eq!(dateless(&left), expected[..count].concat(), "own: {own}: {count} whole answers in order");
         answers.push((dateless(&refused), dateless(&closing), expected));
         served.stop().await;
     }
@@ -2311,25 +2313,24 @@ async fn a_head_that_does_not_end_is_read_in_a_buffer_no_larger_than_the_limit()
 }
 
 /// A head exactly as long as the app's limit, read in reads that each fill what they are
-/// offered, leaves the read buffer full, and all of it is the request's. The look for the
-/// client's end that follows has no room then, and is given a buffer of a read's worth at the
-/// most, not one of twice the head: so while the request is answered the connection holds no
-/// more of what its client sent than the limit and a read, at the limit an app has unless it
-/// sets one, at one above the most a read is ever offered, and at one below a read. The head's
-/// buffer is no larger than the limit and the look's no larger than a read, which at a limit
-/// below a read is more than the limit: 4,096 bytes at a limit of 700, what the read behind
-/// one that filled its 700 is offered. A head a byte shorter leaves the look its byte of room,
-/// and no buffer is made for it.
+/// offered, leaves the read buffer full, and all of it is the request's. Nothing more is read
+/// while the request is answered (the connection no longer reads behind a head to look for its
+/// client's end, which made a buffer of a read's worth beside the head's here): so while the
+/// request is answered the connection holds no more of what its client sent than the limit, at
+/// the limit an app has unless it sets one, at one above the most a read is ever offered, and at
+/// one below a read; and a head a byte shorter is answered the same way.
 #[tokio::test(start_paused = true)]
-async fn the_look_behind_a_head_as_long_as_the_limit_is_given_a_reads_room() {
-    use crate::h1::{HELD, KEPT_READ, LOOKED};
+async fn a_head_as_long_as_the_limit_is_answered_with_nothing_read_behind_it() {
+    use crate::h1::{HELD, KEPT_READ};
     use std::task::Poll;
     /// Gives a read all it has room for, and waits at the end of what its client sent (the
-    /// client stays, and sends no more). Takes every write whole.
+    /// client stays, and sends no more). Takes every write whole. Counts the reads that found
+    /// nothing before the first byte of the answer was written.
     struct Full {
         sent: Vec<u8>,
         read: usize,
         answered: Arc<std::sync::Mutex<Vec<u8>>>,
+        empty_reads: Arc<AtomicUsize>,
     }
     impl tokio::io::AsyncRead for Full {
         fn poll_read(
@@ -2339,6 +2340,9 @@ async fn the_look_behind_a_head_as_long_as_the_limit_is_given_a_reads_room() {
         ) -> Poll<std::io::Result<()>> {
             let this = self.get_mut();
             if this.read == this.sent.len() {
+                if this.answered.lock().unwrap().is_empty() {
+                    this.empty_reads.fetch_add(1, SeqCst);
+                }
                 return Poll::Pending;
             }
             let give = (this.sent.len() - this.read).min(buf.remaining());
@@ -2369,26 +2373,20 @@ async fn the_look_behind_a_head_as_long_as_the_limit_is_given_a_reads_room() {
             let head = format!("GET / HTTP/1.1\r\n{HOST}x-long: {}\r\n\r\n", "v".repeat(limit - shorter - rest));
             assert_eq!(head.len(), limit - shorter);
             let answered = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let io = Full { sent: head.into_bytes(), read: 0, answered: answered.clone() };
+            let empty_reads = Arc::new(AtomicUsize::new(0));
+            let io = Full { sent: head.into_bytes(), read: 0, answered: answered.clone(), empty_reads: empty_reads.clone() };
             let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
             HELD.set(0);
-            LOOKED.set(0);
             let serving = crate::h1::serve(io, Hi(handled.clone()), limit, &ending);
             // The connection waits for its client's next request, which does not come.
             assert!(tokio::time::timeout(Duration::from_secs(1), serving).await.is_err());
             let answered = String::from_utf8_lossy(&answered.lock().unwrap()).into_owned();
             let name = format!("a limit of {limit}, a head of {}", limit - shorter);
             assert!(handled.load(SeqCst) == 1 && statuses(&answered) == [200], "{name}: {answered}");
-            // The larger of the head's buffer and the look's: the limit, or a read where the
-            // limit is below one.
+            assert_eq!(empty_reads.load(SeqCst), 0, "{name}: a read behind the head before the answer");
+            // The head's buffer, and the next head's read once this one is answered: the limit, or
+            // a read where the limit is below one.
             assert!(HELD.get() <= limit.max(KEPT_READ), "{name}: the read buffer had room for {}", HELD.get());
-            assert!(LOOKED.get() <= KEPT_READ, "{name}: a buffer of {} was made for the look", LOOKED.get());
-            assert_eq!(LOOKED.get() > 0, shorter == 0, "{name}: whether a buffer was made for the look");
-            if limit < KEPT_READ {
-                // What a limit below a read holds: the head's 700 bytes, and behind a head that
-                // filled them a look's buffer of 4,096, which is more than the limit.
-                assert_eq!((HELD.get(), LOOKED.get()), if shorter == 0 { (4_096, 4_096) } else { (limit, 0) }, "{name}");
-            }
         }
     }
 }
@@ -2898,8 +2896,7 @@ async fn a_head_that_comes_a_byte_a_read_is_copied_a_bounded_number_of_times() {
     use crate::h1::MOVED;
     let head = format!("GET / HTTP/1.1\r\n{HOST}x-long: {}\r\n\r\n", "v".repeat(250_000));
     let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-    // With the start of another request behind it: a request with nothing behind it but its
-    // client's end is not answered.
+    // With the start of another request behind it, which is not answered when the input ends.
     let (input, dice) = (format!("{head}GET ").into_bytes(), Dice(3));
     let io = Chopped { input, at: 0, output: output.clone(), dice, most: 1, vectored: true, fails_at: None };
     let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
@@ -2966,56 +2963,181 @@ async fn an_answers_trailers_are_dropped_and_its_trailer_line_with_them() {
     own.stop().await;
 }
 
-/// A client that has closed its side by the time the connection comes to a request of its is not
-/// answered that request, on both connections, however quick the handler: hyper looks for the
-/// client's end when it has read a head with nothing behind it, before it asks the handler, and
-/// Corten's connection looks there too. The requests before that one, read with it behind them,
-/// are answered, and their answers reach the client. (The first request's handler waits here, so
-/// the client's end has come when the last request's turn does; a client that stays is answered
-/// every request. A request that comes with its client's end, and no wait, is `h1_fuzz`'s
-/// `a_request_that_comes_with_its_clients_end_is_answered_by_neither`.)
-#[tokio::test]
-async fn a_request_whose_client_has_closed_its_side_by_its_turn_is_not_answered() {
-    let slow = format!("GET /slow HTTP/1.1\r\n{HOST}\r\n");
-    let mut answers = Vec::new();
-    for own in BOTH {
-        let begun = Arc::new(AtomicUsize::new(0));
-        let quick = {
-            let begun = begun.clone();
-            move || {
-                let begun = begun.clone();
-                async move {
-                    begun.fetch_add(1, SeqCst);
-                    "hi"
+/// How long the handlers and the streamed body of [`half_closing_app`] wait: long enough that a
+/// client's end sent with its request has come before anything is answered.
+const HALF_CLOSE_WAIT: Duration = Duration::from_millis(200);
+
+/// An app whose every answer waits ([`HALF_CLOSE_WAIT`]) before it is made, or between its
+/// pieces, and which counts the handlers asked.
+fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
+    use futures_util::StreamExt;
+    let counted = |handled: &Arc<AtomicUsize>| {
+        handled.fetch_add(1, SeqCst);
+    };
+    let wait = {
+        let handled = handled.clone();
+        move || {
+            counted(&handled);
+            async {
+                tokio::time::sleep(HALF_CLOSE_WAIT).await;
+                "waited"
+            }
+        }
+    };
+    let quick = {
+        let handled = handled.clone();
+        move || {
+            counted(&handled);
+            async { "hi" }
+        }
+    };
+    // Reads its body only once the wait is over, so the client's end has come by the body's end.
+    let read = {
+        let handled = handled.clone();
+        move |req: Request<Body>| {
+            counted(&handled);
+            async move {
+                tokio::time::sleep(HALF_CLOSE_WAIT).await;
+                match crate::body::to_bytes(req.into_body(), 1 << 20).await {
+                    Ok(body) => format!("read {}", body.len()),
+                    Err(_) => "failed".to_owned(),
                 }
             }
-        };
-        let wait = || async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            "slow"
-        };
-        let table = Table::new().route("/", get(quick)).route("/slow", get(wait));
-        let served = Served::start(App::new(Routes::from(table)), own).await;
-        for behind in 1..=3 {
-            begun.store(0, SeqCst);
-            let mut client = TcpStream::connect(served.addr).await.unwrap();
-            client.write_all(format!("{slow}{}", GET.repeat(behind)).as_bytes()).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            client.shutdown().await.unwrap();
-            let (got, closed) = read(&mut client, SOON).await;
-            assert!(closed, "own: {own}, {behind} behind: the connection is closed: {got}");
-            assert_eq!(statuses(&got), vec![200; behind], "own: {own}, {behind} behind: {got}");
-            assert_eq!(begun.load(SeqCst), behind - 1, "own: {own}, {behind} behind: the last handler is not asked");
-            answers.push(dateless(&got));
         }
-        begun.store(0, SeqCst);
-        let mut client = TcpStream::connect(served.addr).await.unwrap();
-        client.write_all(format!("{slow}{GET}").as_bytes()).await.unwrap();
-        let got = several(&mut client, 2).await;
-        assert_eq!((statuses(&got), begun.load(SeqCst)), (vec![200, 200], 1), "own: {own}, a client that stays: {got}");
+    };
+    let stream = move || {
+        counted(&handled);
+        async {
+            let pieces = futures_util::stream::iter([(false, "first"), (true, "second")]).then(|(waits, piece)| async move {
+                if waits {
+                    tokio::time::sleep(HALF_CLOSE_WAIT).await;
+                }
+                Ok::<_, std::io::Error>(Bytes::from_static(piece.as_bytes()))
+            });
+            Body::from_stream(pieces)
+        }
+    };
+    let table = Table::new()
+        .route("/", get(quick))
+        .route("/wait", get(wait))
+        .route("/read", crate::router::post(read))
+        .route("/stream", get(stream))
+        .route("/empty", get(|| async {}));
+    App::new(Routes::from(table))
+}
+
+/// A client that closes its side (a TCP half-close) behind a request it sent whole is answered
+/// on Corten's connection, and the connection closes behind the answer: RFC 9112 section 9.6
+/// says a half-close does not mean the client wants no answer
+/// (`docs/design.md#choice-own-http1`, A client that closes its side). Each answer here waits
+/// until the client's end has come: a request without a body, with a body of a length, with a
+/// chunked one, with one sent behind `Expect: 100-continue` without waiting to be told, three
+/// pipelined behind one that waits, and an answer that streams with a wait between its pieces.
+/// Each is answered whole and in order, with the bytes hyper's connection and this one send a
+/// client that sends the same and stays. Before the change each was left unanswered or cut
+/// short where the connection looked for its client's end (hyper's rule, which this test does
+/// not run on hyper's connection, which keeps it). A request left unfinished, alone or behind a
+/// whole one, is still not answered, as before (those two cases passed before the change too).
+#[tokio::test]
+async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() {
+    let post = |fields: &str, body: &str| format!("POST /read HTTP/1.1\r\n{HOST}{fields}\r\n{body}");
+    let waits = format!("GET /wait HTTP/1.1\r\n{HOST}\r\n");
+    let cases = [
+        ("no body", waits.clone(), "", vec![200], "waited"),
+        ("a body of a length", post("content-length: 5\r\n", "hello"), "", vec![200], "read 5"),
+        ("a chunked body", post("transfer-encoding: chunked\r\n", "5\r\nhello\r\n0\r\n\r\n"), "", vec![200], "read 5"),
+        (
+            "a body sent behind an Expect without waiting to be told",
+            post("content-length: 5\r\nexpect: 100-continue\r\n", "hello"),
+            "",
+            vec![100, 200],
+            "read 5",
+        ),
+        ("pipelined behind one that waits", format!("{waits}{GET}{GET}"), "", vec![200; 3], "hi"),
+        ("an answer that streams", format!("GET /stream HTTP/1.1\r\n{HOST}\r\n"), "", vec![200], "second\r\n0\r\n\r\n"),
+        ("a whole request and half of one", waits.clone(), "GET / HTTP/1.1\r\nhost: lo", vec![200], "waited"),
+        ("half of a request alone", String::new(), "GET / HTTP/1.1\r\nhost: lo", vec![], ""),
+    ];
+    let handled = Arc::new(AtomicUsize::new(0));
+    let own = Served::start(half_closing_app(handled.clone()), true).await;
+    let hyper = Served::start(half_closing_app(Arc::new(AtomicUsize::new(0))), false).await;
+    for (name, whole, unfinished, expected, ends) in cases {
+        handled.store(0, SeqCst);
+        let mut client = TcpStream::connect(own.addr).await.unwrap();
+        client.write_all(format!("{whole}{unfinished}").as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+        let (got, closed) = read(&mut client, SOON).await;
+        assert!(closed, "{name}: the connection closes behind the answers: {got}");
+        assert_eq!(statuses(&got), expected, "{name}: {got}");
+        let answered = expected.iter().filter(|status| **status != 100).count();
+        assert_eq!(handled.load(SeqCst), answered, "{name}: the handlers asked");
+        assert!(got.ends_with(ends), "{name}: the last answer is whole: {got}");
+        // A client that sends the whole requests and stays, then asks to close (`/empty`), is
+        // sent the same bytes before that last answer, by both connections.
+        let stays = format!("{whole}GET /empty HTTP/1.1\r\n{HOST}connection: close\r\n\r\n");
+        let (theirs, ours) = (hyper.closed(&stays).await, own.closed(&stays).await);
+        let before_last = |answers: &str| answers[..answers.rfind("HTTP/1.1 ").unwrap()].to_owned();
+        assert_eq!(dateless(&before_last(&ours)), dateless(&before_last(&theirs)), "{name}: a client that stays");
+        assert_eq!(dateless(&got), dateless(&before_last(&ours)), "{name}: what a client that stays is sent");
+    }
+    own.stop().await;
+    hyper.stop().await;
+}
+
+/// A client that closes its side and then goes altogether, or reads nothing, does not have
+/// Corten's connection work for it without bound now that its whole requests are answered: one
+/// that goes is found where the next write to it fails, and one that stays and reads nothing is
+/// given up at the send timeout, as any client that reads nothing is. Either way the connection
+/// ends (a second client, which the app's one connection keeps waiting until then, is answered)
+/// and few of the requests sent are handled. (This held before the change too, by the look for
+/// the client's end where a write waited: it is here so that taking that look out is seen to
+/// take away no bound.)
+#[tokio::test]
+async fn a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_without_bound() {
+    const REQUESTS: usize = 2_000;
+    static PAGE: [u8; 64 * 1024] = [b'p'; 64 * 1024];
+    let send_timeout = Duration::from_secs(1);
+    for goes in [true, false] {
+        let handled = Arc::new(AtomicUsize::new(0));
+        let handler = {
+            let handled = handled.clone();
+            move || {
+                handled.fetch_add(1, SeqCst);
+                async { &PAGE }
+            }
+        };
+        let app = App::new(Routes::from(Table::new().route("/", get(handler)))).max_connections(1).send_timeout(send_timeout);
+        let served = Served::start(app, true).await;
+        let (reading, mut writing) = TcpStream::connect(served.addr).await.unwrap().into_split();
+        let sending = tokio::spawn(async move {
+            let _ = writing.write_all(GET.repeat(REQUESTS).as_bytes()).await;
+            let _ = writing.shutdown().await;
+            writing
+        });
+        // The server answers until what it writes waits for its client.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        let kept = if goes {
+            // With answers unread: the client's side sends a reset.
+            drop(reading);
+            drop(sending.await.unwrap());
+            None
+        } else {
+            Some((reading, sending))
+        };
+        let mut second = TcpStream::connect(served.addr).await.unwrap();
+        second.write_all(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let (got, closed) = read(&mut second, SOON).await;
+        let waited = started.elapsed();
+        assert!(closed && statuses(&got) == [200], "goes: {goes}: the first connection ended: {got}");
+        if goes {
+            assert!(waited < send_timeout, "goes: {goes}: the first connection ended where a write failed, after {waited:?}");
+        }
+        let handled = handled.load(SeqCst);
+        assert!(handled < REQUESTS / 4, "goes: {goes}: {handled} requests handled");
+        drop(kept);
         served.stop().await;
     }
-    assert_eq!(answers[3..], answers[..3]);
 }
 
 /// The 500 a connection sends in place of an interim answer (a handler answered with a `1xx`,
