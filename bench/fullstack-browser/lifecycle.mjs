@@ -13,6 +13,20 @@ const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? 
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
+export function svelteKitDataDestination(value) {
+  const url = URL.parse(value);
+  if (url?.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.hash
+    || !/^\/(?:marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*\/)?__data\.json$/.test(url.pathname)) return null;
+  // Retain a digest of the destination, never the URL or its query. Only the
+  // transport's invalidation mask is not part of the destination identity.
+  const mask = /^x-sveltekit-invalidated=[01]{1,16}$/;
+  const fields = url.search.slice(1).split("&").filter(Boolean);
+  if (fields.filter((field) => mask.test(field)).length > 1
+    || fields.some((field) => !mask.test(field) && !/^(?:seller|sort|offers)=[^&]+$/.test(field))) return null;
+  const path = url.pathname.slice(0, -"/__data.json".length) || "/";
+  const query = fields.filter((field) => !mask.test(field)).join("&");
+  return { path, urlSha256: urlHash(url.origin + path + (query ? "?" + query : "")) };
+}
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
 export const leptosObserverSha256 = "a2b462c6cc6ea1316e2c4aacf75c996afdcd8e353d2d3c8401278caa765d7934";
@@ -101,13 +115,17 @@ export class PlatformLifecycle {
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
       const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
     });
-    if (this.contextConfiguration.leptosHome) cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
+    if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData) cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
       const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
       if (frameId !== this.target?.target) return;
       const home = destination?.protocol === "http:" && destination.hostname === "127.0.0.1" && destination.href === destination.origin + "/";
+      const svelteKit = this.contextConfiguration.svelteKitData === true && destination?.protocol === "http:"
+        && destination.hostname === "127.0.0.1" && !destination.username && !destination.password && !destination.hash
+        && /^\/(?:marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*)?$/.test(destination.pathname);
       record("Page.navigatedWithinDocument", { frame: frameId, loader: loader ?? null,
         navigationType: ["historyApi", "fragment", "other"].includes(navigationType) ? navigationType : null,
-        path: home ? "/" : null, scheme: home ? "http:" : null, urlSha256: home ? urlHash(destination.href) : null });
+        path: home || svelteKit ? destination.pathname : null, scheme: home || svelteKit ? "http:" : null,
+        urlSha256: home || svelteKit ? urlHash(destination.href) : null });
     });
     cdp.on("Page.frameDetached", (e) => record("Page.frameDetached", { frame: e.frameId, reason: e.reason }));
     cdp.on("Network.webSocketCreated", (e) => record("Network.webSocketCreated", { request: e.requestId, ...address(e.url) }));
@@ -117,12 +135,15 @@ export class PlatformLifecycle {
       const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
       const opening = this.contextConfiguration.leptosHome && e.type === "Document" && e.frameId === this.target?.target
         ? URL.parse(e.request.url) : null;
+      const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
+        && svelteKitDataDestination(e.request.url);
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
         ...(opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
         redirectHasExtraInfo: e.redirectHasExtraInfo,
+        ...(data ? { svelteKitDestination: data } : {}),
         ...(leptosInitiator ? { leptosInitiator } : {}),
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });
@@ -571,15 +592,20 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
           || e.event === "Runtime.executionContextCreated" && (e.context === binding.context || e.default === true && e.frame === doc.frame)
           || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId)
           || e.event === "Runtime.executionContextsCleared"))) return null;
+    const svelteKit = journal.contextConfiguration.svelteKitData === true;
     const candidates = requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
-      && d.urlSha256 === doc.identityObservation.documentSha256 && d.receivedAt >= before.identityObservation.finishedAt
+      && (svelteKit ? d.svelteKitDestination?.urlSha256 : d.urlSha256) === doc.identityObservation.documentSha256
+      && d.receivedAt >= before.identityObservation.finishedAt
       && d.receivedAt <= doc.observedAt);
     if (candidates.length !== 1) return null;
     const request = candidates[0], { dispatch: d, response: r, terminal: t } = request;
-    if (d.type !== "Fetch" || d.method !== "GET" || d.redirectStatus !== null || d.path !== doc.path || d.scheme !== origin.scheme
+    const dataPath = (doc.path === "/" ? "" : doc.path) + "/__data.json";
+    const mime = svelteKit ? /^application\/json(?:\s*;|$)/i : /^text\/html(?:\s*;|$)/i;
+    if (d.type !== "Fetch" || d.method !== "GET" || d.redirectStatus !== null || d.path !== (svelteKit ? dataPath : doc.path)
+      || d.scheme !== origin.scheme
       || d.sameDocumentOrigin !== true || d.document?.urlSha256 !== before.identityObservation.documentSha256
       || d.document?.scheme !== origin.scheme || d.document?.path !== before.path
-      || r?.status !== 200 || typeof r.mime !== "string" || !/^text\/html(?:\s*;|$)/i.test(r.mime) || t?.event !== "Network.loadingFinished"
+      || r?.status !== 200 || typeof r.mime !== "string" || !mime.test(r.mime) || t?.event !== "Network.loadingFinished"
       || requests.filter(({ dispatch }) => dispatch.request === d.request).length !== 1) return null;
     const stack = events.filter((e) => e.event === "Network.requestWillBeSentExtraInfo" && e.request === d.request);
     const bodies = events.filter((e) => ["native-response-body", "native-document-body"].includes(e.event) && e.request === d.request);
@@ -593,6 +619,15 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
       || ![body.queuedAt, body.startedAt, body.receivedAt].every(finite)
       || !(t.receivedAt <= body.queuedAt && body.queuedAt <= body.startedAt && body.startedAt <= body.receivedAt
         && body.receivedAt <= doc.observedAt && body.receivedAt - body.queuedAt <= 1000)) return null;
+    if (svelteKit) {
+      const histories = events.filter((e) => e.event === "Page.navigatedWithinDocument" && e.frame === doc.frame
+        && e.receivedAt > before.identityObservation.finishedAt && e.receivedAt <= doc.observedAt);
+      const [h] = histories;
+      if (d.svelteKitDestination.path !== doc.path || histories.length !== 1 || h.navigationType !== "historyApi"
+        || h.loader !== doc.loader || h.scheme !== d.scheme || h.path !== doc.path || h.urlSha256 !== doc.identityObservation.documentSha256
+        || t.receivedAt > h.receivedAt) return null;
+      return { before, doc, document, request, svelteKitHistory: h };
+    }
     return { before, doc, document, request };
   }
   if (!Array.isArray(journal.documents)) reasons.push("Native parser inventory unavailable");

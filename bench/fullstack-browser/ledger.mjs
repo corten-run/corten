@@ -49,17 +49,41 @@ function bindSameDocumentReads(evidence, network) {
   const { steps, requestLedger: ledger } = evidence;
   need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
   const initial = steps[0]?.dom?.native;
+  const svelteKit = evidence.architecture === "sveltekit" && evidence.environment?.js === true;
   // The native request is a Fetch in both cases; the semantic transport is not interchangeable.
   const transport = evidence.architecture === "corten" ? "fetch"
-    : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : null;
+    : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : svelteKit ? "router" : null;
   need(transport, "Same-document parser URL requires a supported action ledger architecture");
   const ordered = (...times) => times.every((t, i) => finite(t) && (!i || times[i - 1] <= t));
   const used = new Set();
-  for (const { before, doc, document, request } of network.routeReads) {
+  for (const { before, doc, document, request, svelteKitHistory } of network.routeReads) {
+    need(Boolean(svelteKitHistory) === svelteKit, "Same-document route kind differs from the observed architecture");
+    const data = (r) => r?.method === "GET" && r.resource === "fetch" && r.type === "application/json"
+      && (doc.path === "/" ? r.path === "/__data.json" && r.transport === "fetch"
+        : r.transport === "router" && r.path === doc.path + "/__data.json" && r.nativeData?.framework === "sveltekit"
+          && r.nativeData.type === "data" && r.nativeData.nodes?.includes("data"));
+    const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
+    if (svelteKit && doc.path === "/") {
+      const c = evidence.nativeCleanup, terminal = c?.svelteKitTerminalResources, last = steps.at(-1);
+      const rows = c?.requests?.filter(data) ?? [], [assigned] = rows;
+      const final = assigned && ledger.find((r) => r.id === assigned.id);
+      need(doc === evidence.platformLifecycle.documents.at(-1) && c?.navigation?.via === "native-header-link" && c.navigation.path === "/"
+        && origin && isDeepStrictEqual(last?.dom?.originatingResponse, origin) && last.dom.observer === before.observer
+        && last.resources?.scope === before.scope && c.before?.scope === before.scope && c.before.realm === before.realm
+        && c.after?.scope === doc.scope && c.after.realm === doc.realm && c.after.document?.path === "/"
+        && before.scope !== doc.scope && terminal?.scope === doc.scope && terminal.realm === doc.realm && terminal.observer === doc.observer
+        && ordered(before.identityObservation.finishedAt, c.before.at, c.navigation.at, request.dispatch.receivedAt,
+          request.terminal.receivedAt, svelteKitHistory.receivedAt, c.after.at, terminal.at, doc.observedAt)
+        && rows.length === 1 && final && !used.has(assigned.id) && data(final) && isDeepStrictEqual(final, assigned)
+        && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
+        && !steps.some((r) => r.requests?.some(({ id }) => id === final.id)),
+      "SvelteKit Home data response does not bind to the observed cleanup");
+      used.add(assigned.id);
+      continue;
+    }
     const matches = steps.filter((row) => row.dom?.observer === doc.observer);
     need(matches.length === 1, "Same-document parser URL lacks a unique action");
     const row = matches[0], prior = steps[steps.indexOf(row) - 1], query = sameDocumentQuery(row.action);
-    const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
     need(query && row.action.path === doc.path && origin && prior?.dom?.observer === before.observer
       && prior.dom.scope === before.scope && prior.dom.url?.path === before.path
       && row.dom.action === row.action.id && row.dom.extractionComplete === true && row.dom.scope === doc.scope
@@ -67,11 +91,12 @@ function bindSameDocumentReads(evidence, network) {
       && isDeepStrictEqual(row.dom.originatingResponse, origin) && isDeepStrictEqual(prior.dom.originatingResponse, origin)
       && [row.resourcesAtDOM, row.resources].every((s) => s?.realm === doc.realm && s.scope === doc.scope && s.scriptExecutionEnabled === true)
       && prior.resources?.realm === before.realm && prior.resources.scope === before.scope
+      && (!svelteKit || ordered(request.terminal.receivedAt, svelteKitHistory.receivedAt, row.resourcesAtDOM.at))
       && ordered(prior.resources.at, before.observedAt, before.identityObservation.finishedAt, row.dispatchStartedAt,
         request.dispatch.receivedAt, request.terminal.receivedAt, request.body?.receivedAt, row.resourcesAtDOM.at, row.resources.at, doc.observedAt),
     "Same-document parser URL does not bind to the action, original Document or observation window");
     const html = (r) => r?.method === "GET" && r.resource === "fetch" && typeof r.type === "string" && /^text\/html(?:\s*;|$)/i.test(r.type);
-    const rows = Array.isArray(row.requests) ? row.requests.filter(html) : [];
+    const rows = Array.isArray(row.requests) ? row.requests.filter(svelteKit ? data : html) : [];
     const assigned = rows[0];
     const final = rows.length === 1 && ledger.find((r) => r.id === assigned.id);
     need(final && !used.has(assigned.id) && final.transport === transport && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
