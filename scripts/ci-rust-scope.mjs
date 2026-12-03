@@ -3,26 +3,56 @@ import { execFileSync } from "node:child_process";
 const sha = /^[0-9a-f]{40}$/;
 const guide = "bench/workloads/multicore/README.md";
 const note = /^changelog\.d\/(?:pr-[1-9]\d*|branch-[a-z0-9]+(?:-[a-z0-9]+)*)-[1-9]\d*\.md(?![\s\S])/;
+const modified = /^:100644 100644 [0-9a-f]+ [0-9a-f]+ M$/;
+const added = /^:000000 100644 0+ [0-9a-f]+ A$/;
+// These package inputs are consumed by the standalone adapter builds, not the Rust jobs.
+const adapters = new Map(["astro", "nuxt", "sveltekit"].flatMap(app => ["package.json", "package-lock.json"]
+  .map(file => [`bench/fullstack/apps/${app}/${file}`, app])));
+const adapterNote = new Map([
+  ["astro", "bench/fullstack/server-refresh.md"],
+  ["nuxt", "bench/fullstack/server-refresh.md"],
+  ["sveltekit", "bench/fullstack/README.md"],
+]);
 
-function proseDiff(diff) {
+function allowedDiff(diff, lane) {
   const fields = diff.split("\0");
   if (fields.pop() !== "" || fields.length === 0 || fields.length % 2 !== 0) return false;
   let hasGuide = false;
+  let app;
+  let companion;
   for (let i = 0; i < fields.length; i += 2) {
     const [mode, path] = [fields[i], fields[i + 1]];
-    // Both names of a move show up as separate records. No deletions, executable files,
-    // symlinks, gitlinks, or type changes can qualify through a Markdown-looking name.
-    if (!/^:(?:100644 100644 [0-9a-f]+ [0-9a-f]+ M|000000 100644 0+ [0-9a-f]+ A)$/.test(mode)) return false;
-    if (path === guide) hasGuide = true;
-    else if (!note.test(path)) return false;
+    // A move includes a deletion. Never reuse on executable files, symlinks, gitlinks or type changes.
+    if (!modified.test(mode) && !added.test(mode)) return false;
+    if (note.test(path)) continue;
+    if (lane === "prose-only") {
+      if (path !== guide) return false;
+      hasGuide = true;
+      continue;
+    }
+    if (!modified.test(mode)) return false;
+    const adapter = adapters.get(path);
+    if (adapter) {
+      if (app && app !== adapter) return false;
+      app = adapter;
+    } else if (!companion && (path === "bench/fullstack/README.md" || path === "bench/fullstack/server-refresh.md")) {
+      companion = path;
+    } else return false;
   }
-  return hasGuide;
+  return lane === "prose-only" ? hasGuide : !!app && (!companion || adapterNote.get(app) === companion);
+}
+
+function laneOf(branch) {
+  if (typeof branch !== "string") return null;
+  if (branch.startsWith("codex/prose-")) return "prose-only";
+  return branch.startsWith("codex/bench-input-") ? "bench-inputs-only" : null;
 }
 
 export async function canReuseRust(env, cwd, fetchRun = fetch) {
-  const { GITHUB_EVENT_NAME, GITHUB_SHA, PR_BASE, PR_HEAD, PR_BASE_REF,
+  const { GITHUB_EVENT_NAME, GITHUB_HEAD_REF, GITHUB_SHA, PR_BASE, PR_HEAD, PR_BASE_REF,
     GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_TOKEN } = env;
-  if (GITHUB_EVENT_NAME !== "pull_request" || PR_BASE_REF !== "main" || !GITHUB_TOKEN ||
+  const lane = laneOf(GITHUB_HEAD_REF);
+  if (!lane || GITHUB_EVENT_NAME !== "pull_request" || PR_BASE_REF !== "main" || !GITHUB_TOKEN ||
       ![GITHUB_SHA, PR_BASE, PR_HEAD].every(value => typeof value === "string" && sha.test(value))) return false;
 
   const git = args => execFileSync("git", args, {
@@ -31,7 +61,7 @@ export async function canReuseRust(env, cwd, fetchRun = fetch) {
   });
   try {
     if (git(["rev-list", "--parents", "-n", "1", "HEAD"]).trim() !== `${GITHUB_SHA} ${PR_BASE} ${PR_HEAD}`) return false;
-    if (!proseDiff(git(["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", PR_BASE, GITHUB_SHA, "--"]))) return false;
+    if (!allowedDiff(git(["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", PR_BASE, GITHUB_SHA, "--"]), lane)) return false;
 
     const url = new URL(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs`);
     url.search = new URLSearchParams({ branch: "main", event: "push", head_sha: PR_BASE, status: "success" });
@@ -48,4 +78,4 @@ export async function canReuseRust(env, cwd, fetchRun = fetch) {
   }
 }
 
-if (import.meta.main) console.log(await canReuseRust(process.env) ? "prose-only" : "run");
+if (import.meta.main) console.log(await canReuseRust(process.env) ? laneOf(process.env.GITHUB_HEAD_REF) : "run");

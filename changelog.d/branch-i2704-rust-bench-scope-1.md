@@ -1,0 +1,1 @@
+- Reuse successful Rust checks from the exact main base for explicitly opted-in edits to audited standalone Node benchmark package inputs; adapter parity and browser checks still run. [#2704 Standalone Node benchmark dependency updates rebuild both framework Rust CI lanes](https://github.com/corten-run/corten/issues/2704)

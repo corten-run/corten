@@ -139,7 +139,7 @@ jobs:
   rust-pr-scope:
     if: >-
       github.event_name == 'pull_request'
-      && startsWith(github.head_ref, 'codex/prose-')
+      && (startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-'))
       && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)
     runs-on: ubuntu-26.04
     timeout-minutes: 2
@@ -147,7 +147,7 @@ jobs:
       actions: read
       contents: read
     outputs:
-      rust: ${{ steps.prose.outputs.rust }}
+      rust: ${{ steps.reuse.outputs.rust }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -173,7 +173,7 @@ jobs:
           node-version-file: ${{ runner.temp }}/corten-rust-node-version
           package-manager-cache: false
       - name: Check whether the tested base covers both Rust lanes
-        id: prose
+        id: reuse
         if: steps.base.outputs.ready == 'true'
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -182,10 +182,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           decision=$(node "$RUNNER_TEMP/corten-rust-scope.mjs") || decision=run
-          if [ "$decision" = prose-only ]; then
-            echo "rust=prose-only" >> "$GITHUB_OUTPUT"
-            echo "The verified main base covers Rust; only audited prose changed."
-          fi
+          case "$decision" in
+            prose-only|bench-inputs-only)
+              echo "rust=$decision" >> "$GITHUB_OUTPUT"
+              echo "The verified main base covers both Rust lanes ($decision)." ;;
+          esac
 
   # The required check includes the long HTTP/1.1 differential gate. It accepts skipped
   # lanes only when both are omitted by the successful, PR-only scope job.
@@ -202,18 +203,18 @@ jobs:
           RELEASE: ${{ needs.rust-release.result }}
         run: |
           echo "rust-checks: $CHECKS, rust-release: $RELEASE"
-          if [ "$EVENT:$SCOPE:$DECISION" = pull_request:success:prose-only ]; then
-            test "$CHECKS:$RELEASE" = skipped:skipped
-          else
-            test "$CHECKS:$RELEASE" = success:success
-          fi
+          case "$EVENT:$SCOPE:$DECISION" in
+            pull_request:success:prose-only|pull_request:success:bench-inputs-only)
+              test "$CHECKS:$RELEASE" = skipped:skipped ;;
+            *) test "$CHECKS:$RELEASE" = success:success ;;
+          esac
 
   rust-checks:
     needs: [main-tip, rust-pr-scope]
     if: >-
       !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
       && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
-      && needs.rust-pr-scope.outputs.rust == 'prose-only')
+      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -273,7 +274,7 @@ jobs:
     if: >-
       !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
       && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
-      && needs.rust-pr-scope.outputs.rust == 'prose-only')
+      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
