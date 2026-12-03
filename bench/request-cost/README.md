@@ -55,6 +55,10 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
 | `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
 | `connect-tunnel`, `connect-tunnel-own` | Same as `options-star` | An authority-form `CONNECT` to the local probe's address, not opening a tunnel | A length-framed 501, `Not implemented.` |
+| `connect-portless`, `connect-portless-own` | Same as `options-star` | `CONNECT localhost` without the target port | A length-framed 400, `Bad request.`, on the kept connection |
+| `empty-leading-lines`, `empty-leading-lines-own` | Same as `options-star` | 34 CRLFs before a `get` that asks for close | Hyper: length-framed 200 with `3`; Corten: empty 400. Both close |
+| `long-method-head`, `long-method-head-own` | `short-head`: `api` with a 300-byte request head limit | A 300-byte method before the rest of its request line | Hyper: empty 431; Corten: empty 501. Both close |
+| `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |

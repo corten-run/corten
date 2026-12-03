@@ -1007,8 +1007,10 @@ function without(at) {
 test("turnover evidence cannot take away the waiver for kept connections on a legacy base", (t) => {
   const { base, head } = builds(t);
   without(base);
-  const keptRows = (/** @type {string} */ markdown) => markdown.split("\n").filter((row) =>
-    /^\| (?:`[^`]+-own`|[^|]+own_http1 on \|)/.test(row) && !/^\| `(?:close|switch)-own`/.test(row));
+  const keptRows = (/** @type {string} */ markdown) => markdown.split("\n").filter((row) => {
+    const name = /^\| `([^`]+-own)`/.exec(row)?.[1];
+    return name === undefined ? /^\| [^|]+own_http1 on \|/.test(row) : !cases[name]?.turnover;
+  });
   const both = compare(base, head, { description: counting });
   const kept = keptRows(both.markdown);
   assert.ok(kept.length > 0 && kept.every((row) => row.endsWith("| not compared |")));
