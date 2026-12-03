@@ -2845,12 +2845,12 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (256_048, 1_770, [230, 8, 59, 323, 120, 28, 0, 3, 999, 0], 33, 1, 1),
+                (256_094, 1_724, [233, 8, 59, 321, 112, 28, 0, 3, 960, 0], 33, 1, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (256_083, 1_735, [230, 8, 59, 288, 120, 28, 0, 3, 999, 0], 40, 1, 1),
+                (256_128, 1_690, [233, 8, 59, 287, 112, 28, 0, 3, 960, 0], 35, 1, 0),
             )
         };
         let limit_or_grammar = all.listed
