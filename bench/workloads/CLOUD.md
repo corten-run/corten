@@ -2569,6 +2569,13 @@ lock; a proof that appears after preview requires a new approval. A missing, par
 or mismatched proof, or a host that is already absent, keeps absence-only
 recovery. Uncertain dispatch never writes the withdrawal proof.
 This mode does not pack, download or start a job. Other replay budgets are unchanged.
+The verified Mixed Production r173 reservation has one pinned, unacknowledged
+read-only final archive hash in its local ledger. Only that reservation's exact
+request may remain pending during explicit measured collection or absence
+reconciliation. The original entry is not acknowledged or replaced; other
+unacknowledged requests still refuse. Collection still needs fresh replay,
+archive hash and idle-host checks before DELETE, and confirmed absence after
+it. Absence-only reconciliation still cannot send a DELETE.
 The original Mixed Production r173 saved archive verified in 57 minutes 30 seconds
 in an offline Linux replay after the earlier 45-minute collection limit expired.
 A later standalone Windows native replay took 2 hours 46 minutes, and the official

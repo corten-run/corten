@@ -136,20 +136,85 @@ jobs:
           PATCH_SHA: ${{ inputs.candidate }}
         run: bash scripts/ci-patch-tip.sh
 
-  # The required check `rust`: both lanes must run and pass. A failure, cancellation or skip
-  # in either lane is not a pass. The release lane includes the long HTTP/1.1 differential gate.
+  rust-pr-scope:
+    if: >-
+      github.event_name == 'pull_request'
+      && (startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-'))
+      && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      rust: ${{ steps.reuse.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: /.node-version
+          sparse-checkout-cone-mode: false
+      - name: Read the Rust scope tool and Node pin from the PR base
+        id: base
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$PR_BASE" =~ ^[0-9a-f]{40}$ ]] &&
+             [ "$(git rev-parse HEAD^1)" = "$PR_BASE" ] &&
+             git show "$PR_BASE:scripts/ci-rust-scope.mjs" > "$RUNNER_TEMP/corten-rust-scope.mjs" &&
+             git show "$PR_BASE:.node-version" > "$RUNNER_TEMP/corten-rust-node-version"; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v7
+        if: steps.base.outputs.ready == 'true'
+        with:
+          node-version-file: ${{ runner.temp }}/corten-rust-node-version
+          package-manager-cache: false
+      - name: Check whether the tested base covers both Rust lanes
+        id: reuse
+        if: steps.base.outputs.ready == 'true'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          decision=$(node "$RUNNER_TEMP/corten-rust-scope.mjs") || decision=run
+          case "$decision" in
+            prose-only|bench-inputs-only)
+              echo "rust=$decision" >> "$GITHUB_OUTPUT"
+              echo "The verified main base covers both Rust lanes ($decision)." ;;
+          esac
+
+  # The required check includes the long HTTP/1.1 differential gate. It accepts skipped
+  # lanes only when both are omitted by the successful, PR-only scope job.
   rust:
-    needs: [main-tip, rust-checks, rust-release]
+    needs: [main-tip, rust-pr-scope, rust-checks, rust-release]
     if: always() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
     runs-on: ubuntu-26.04
     steps:
-      - run: |
-          echo "rust-checks: ${{ needs.rust-checks.result }}, rust-release: ${{ needs.rust-release.result }}"
-          test "${{ needs.rust-checks.result }}" = success && test "${{ needs.rust-release.result }}" = success
+      - env:
+          EVENT: ${{ github.event_name }}
+          SCOPE: ${{ needs.rust-pr-scope.result }}
+          DECISION: ${{ needs.rust-pr-scope.outputs.rust }}
+          CHECKS: ${{ needs.rust-checks.result }}
+          RELEASE: ${{ needs.rust-release.result }}
+        run: |
+          echo "rust-checks: $CHECKS, rust-release: $RELEASE"
+          case "$EVENT:$SCOPE:$DECISION" in
+            pull_request:success:prose-only|pull_request:success:bench-inputs-only)
+              test "$CHECKS:$RELEASE" = skipped:skipped ;;
+            *) test "$CHECKS:$RELEASE" = success:success ;;
+          esac
 
   rust-checks:
-    needs: main-tip
-    if: "!cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')"
+    needs: [main-tip, rust-pr-scope]
+    if: >-
+      !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
+      && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
+      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -205,8 +270,11 @@ jobs:
   # smokes (#947), and not after the checks above, where they made the job a release build longer
   # (#1086); `rust` above still requires them.
   rust-release:
-    needs: main-tip
-    if: "!cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')"
+    needs: [main-tip, rust-pr-scope]
+    if: >-
+      !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
+      && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
+      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7

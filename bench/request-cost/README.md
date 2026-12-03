@@ -55,6 +55,11 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
 | `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
 | `connect-tunnel`, `connect-tunnel-own` | Same as `options-star` | An authority-form `CONNECT` to the local probe's address, not opening a tunnel | A length-framed 501, `Not implemented.` |
+| `connect-portless`, `connect-portless-own` | Same as `options-star` | `CONNECT localhost` without the target port | A length-framed 400, `Bad request.`, on the kept connection |
+| `empty-leading-lines`, `empty-leading-lines-own` | Same as `options-star` | 34 CRLFs before a `get` that asks for close | Hyper: length-framed 200 with `3`; Corten: empty 400. Both close |
+| `long-method-head`, `long-method-head-own` | `short-head`: `api` with a 300-byte request head limit | Exactly 300 method bytes, with no request-line suffix | Hyper: empty 431; Corten: empty 501. Both close |
+| `short-method-head`, `short-method-head-own` | Same as `long-method-head` | A 20-byte method and an unfinished target, stopping at the 300-byte head limit | An empty 431 followed by close |
+| `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
@@ -165,7 +170,7 @@ per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use 
 adds one answer capture, three depth-one instruction windows and one allocation window per
 case per build, with no new depth-16 or idle runs.
 
-The four turnover cases use one staged route in a separate probe configuration: a route that
+The four `/socket` turnover cases use one staged route in a separate probe configuration: a route that
 says `unstaged` cannot take `Option<Upgrade>`, so both answers carry the stages' security
 headers, and the plain answer its `Content-Type` and `Vary`. With an upgrade it calls
 `Upgrade::websocket` and writes only an empty close frame before dropping the stream. The frame
@@ -178,13 +183,20 @@ controls for connection turnover without a protocol switch. Each adds one answer
 depth-one instruction windows and one allocation window per build. There are no depth-16 or
 idle runs for them.
 
+The eight head turnover cases also count accepting the connection and closing it. The client
+reads through server EOF, with both 300-byte writes stopping at the size limit so no excess
+bytes are left for the server to discard. Each case adds one answer capture, three
+depth-one instruction windows and one allocation window per build, and no depth-16 or idle
+runs.
+
 A request that ends its connection also makes work for Corten's clock: it holds a weak
 reference to the connection's watch and frees it on its next tick. The turnover figures
 include that work and the clock's allocator calls, not just the serving thread's work.
 [How a number is read](#how-a-number-is-read) explains how the kit checks the counts of
 matching cleanup calls on either side of the boundary, without identifying individual frees.
 
-Every request has a `Host` line and nothing else it does not need. An app that answers to any host
+Except for the two unfinished request lines at the head limit, every request has a `Host` line and nothing
+else it does not need. An app that answers to any host
 reads its `Host` by itself and not against names, and finds it on a later line by other searches
 than on the first: the cases of `HOSTS=*` count those reads, with `Host` first and last, with a
 name of 6 bytes, fewer than the eight a name needs to be read in line, and with names longer than

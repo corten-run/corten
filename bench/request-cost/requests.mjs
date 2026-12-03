@@ -86,7 +86,7 @@ const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 501, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -159,6 +159,27 @@ const off = {
     configuration: "api", status: 501, body: "Not implemented.",
     request: (port) => Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
   },
+  "connect-portless": {
+    configuration: "api", status: 400, body: "Bad request.", type: "text/plain; charset=utf-8",
+    request: (port) => Buffer.from(`CONNECT localhost HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+  },
+  "empty-leading-lines": {
+    configuration: "api", turnover: "close", body: "3",
+    request: (port) => Buffer.concat([Buffer.from("\r\n".repeat(34)), get("/baseline11?a=1&b=2", ["Connection: close"])(port)]),
+  },
+  "long-method-head": {
+    configuration: "short-head", turnover: "close", status: 431, body: "",
+    // Fill the head without leaving bytes unread when the server closes.
+    request: () => Buffer.alloc(300, "A"),
+  },
+  "short-method-head": {
+    configuration: "short-head", turnover: "close", status: 431, body: "",
+    request: () => Buffer.from(`${"A".repeat(20)} /${"x".repeat(278)}`),
+  },
+  "many-request-fields": {
+    configuration: "api", turnover: "close", status: 431, body: "",
+    request: get("/", Array.from({ length: 100 }, (_, i) => `x-${i}: 1`)),
+  },
 };
 
 off["unstaged-any-long-split"] = { .../** @type {Case} */ (off["unstaged-any-long"]), split: true };
@@ -170,19 +191,27 @@ off.switch = {
 off["get-log"] = { .../** @type {Case} */ (off.get), accessLog: true };
 
 /**
- * The cases also sent with `App::own_http1` on, each as `<case>-own`, with the same request and
- * answer: those Corten's own connection changes most, the bare `get`, `unstaged` and `pipeline`
+ * The cases also sent with `App::own_http1` on, each as `<case>-own`, with the same request:
+ * those Corten's own connection changes most, the bare `get`, `unstaged` and `pipeline`
  * and the two with a browser's lines, the head longer than its first read of 2,560 bytes, and
  * both body framings, including chunk extensions, the server-level OPTIONS and CONNECT cases,
  * the connection-turnover pair, and the kept HTTP/1.0 GET.
  */
 export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split",
-  "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel"];
+  "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless",
+  "empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"];
+
+/** The two connections intentionally differ before a request line (docs/design.md#choice-own-http1).
+ * @type {Readonly<Record<string, Pick<Case, "status" | "body">>>} */
+const ownAnswer = {
+  "empty-leading-lines": { status: 400, body: "" },
+  "long-method-head": { status: 501, body: "" },
+};
 
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
 export const cases = {
   ...off,
-  ...Object.fromEntries(OWN.map((name) => [`${name}-own`, { .../** @type {Case} */ (off[name]), own: /** @type {const} */ (true) }])),
+  ...Object.fromEntries(OWN.map((name) => [`${name}-own`, { .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true) }])),
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
   "get-10-log-own": { .../** @type {Case} */ (off["get-10"]), own: true, accessLog: true },
 };
@@ -244,7 +273,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, status = tu
   if (end === -1) return "not a whole answer head";
   const head = answer.latin1Slice(0, end);
   if (!head.startsWith(`HTTP/${keep10 ? "1.0" : "1.1"} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
-  if ((status === 204 || status === 501) && !hasValidFields(head)) return "invalid response header field name";
+  if (status !== 200 && status !== 101 && !hasValidFields(head)) return "invalid response header field name";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
     return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
@@ -260,11 +289,13 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, status = tu
     if (hasFraming(head) || answer.length !== end + 4) return "a 204 cannot frame or carry HTTP content";
     const methods = fieldValues(head, "allow:");
     if (methods.length !== 1 || methods[0]?.split(",").map((method) => method.trim()).join(",") !== allow) return `expected a single Allow with ${allow}`;
-  } else if (status === 501) {
-    if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
-  } else if (keep10 || turnover === "close") {
-    const connection = keep10 ? "keep-alive" : "close";
-    if (!one("connection:", connection, true)) return `expected a single Connection: ${connection}`;
+  } else if (keep10 || turnover === "close" || status >= 400) {
+    if (keep10 || turnover === "close") {
+      const connection = keep10 ? "keep-alive" : "close";
+      if (!one("connection:", connection, true)) return `expected a single Connection: ${connection}`;
+    } else if (fieldValues(head, "connection:").some((value) => value.split(",").some((token) => token.trim().toLowerCase() === "close"))) {
+      return "unexpected Connection: close on a kept connection";
+    }
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }
   if (type !== undefined) {

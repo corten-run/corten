@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -11,6 +11,7 @@ import { teardownReserve } from "../bench/marketplace/alert-probe-run.mjs";
 import { sourceRoots } from "../bench/workloads/isolated/contract.mjs";
 import { eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost, selectScope } from "./benchmark-scope.mjs";
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
+import { canReuseRust } from "./ci-rust-scope.mjs";
 import { fixtureGitEnv } from "./fixture-git.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -558,9 +559,14 @@ test("a first direct main push or manual CI dispatch checks admission before hea
   assert.equal(ci["main-tip"].steps[0].if, "github.event_name == 'push'");
   const admit = "(needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')";
   for (const [name, job] of Object.entries(ci)) {
-    if (name === "main-tip" || name === "patch-preflight") continue;
+    if (name === "main-tip" || name === "patch-preflight" || name === "rust-pr-scope") continue;
     assert.ok([job.needs].flat().includes("main-tip"), name);
-    assert.equal(job.if, (name === "rust" || name === "browser" ? "always()" : "!cancelled()") + " && " + admit, name);
+    const expected = (name === "rust" || name === "browser" ? "always()" : "!cancelled()") + " && " + admit;
+    if (name === "rust-checks" || name === "rust-release") {
+      assert.equal(job.if.split(" && !(")[0], expected, name);
+    } else {
+      assert.equal(job.if, expected, name);
+    }
   }
   for (const [file, condition] of [["catalog.yml", initial], ["benchmark-evidence.yml", initial + direct("benchmark-evidence.yml")]]) {
     const jobs = read(file);
@@ -583,10 +589,26 @@ function rustWorkflow() {
   return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
 }
 
-test("required rust includes the unconditionally run long release gate", () => {
+test("required rust includes the long release gate unless verified scope omits both lanes", () => {
   const { rust, "rust-release": release } = rustWorkflow();
   assert.ok(rust.needs.includes("rust-release"));
-  assert.match(rust.steps[0].run, /test "\$\{\{ needs\.rust-release\.result \}\}" = success$/m);
+  assert.ok(rust.needs.includes("rust-pr-scope"));
+  assert.equal(rust.steps[0].env.RELEASE, "${{ needs.rust-release.result }}");
+  assert.equal(rust.steps[0].env.SCOPE, "${{ needs.rust-pr-scope.result }}");
+  assert.equal(rust.steps[0].env.DECISION, "${{ needs.rust-pr-scope.outputs.rust }}");
+  const jobs = rustWorkflow();
+  assert.equal(jobs["rust-pr-scope"].if, "github.event_name == 'pull_request' && " +
+    "(startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-')) && " +
+    "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)");
+  const scope = jobs["rust-pr-scope"].steps;
+  assert.equal(scope[2].if, "steps.base.outputs.ready == 'true'");
+  assert.equal(scope[2].with["node-version-file"], "${{ runner.temp }}/corten-rust-node-version");
+  assert.equal(scope[3].if, "steps.base.outputs.ready == 'true'");
+  assert.match(scope[3].run, /node "\$RUNNER_TEMP\/corten-rust-scope\.mjs"/);
+  for (const lane of [jobs["rust-checks"], release]) {
+    assert.ok(lane.needs.includes("rust-pr-scope"));
+    assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && \(needs.rust-pr-scope.outputs.rust == 'prose-only' \|\| needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'\)\)/);
+  }
   assert.equal(release["continue-on-error"], undefined);
   const index = release.steps.findIndex(step => step.name === longGateName);
   assert.ok(index > 0);
@@ -597,6 +619,27 @@ test("required rust includes the unconditionally run long release gate", () => {
   assert.equal(step.shell, "bash");
   for (const word of [longTestName, "--exact", "--ignored"]) {
     assert.ok(step.run.split(/\s+/).includes(word), word);
+  }
+});
+
+test("the required Rust check accepts two skipped lanes only with verified PR reuse", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, () => {
+  const { rust } = rustWorkflow();
+  for (const [EVENT, SCOPE, DECISION, CHECKS, RELEASE, status] of [
+    ["pull_request", "success", "bench-inputs-only", "skipped", "skipped", 0],
+    ["pull_request", "success", "prose-only", "skipped", "skipped", 0],
+    ["pull_request", "success", "bench-inputs-only", "skipped", "failure", 1],
+    ["pull_request", "success", "bench-inputs-only", "success", "skipped", 1],
+    ["pull_request", "failure", "bench-inputs-only", "skipped", "skipped", 1],
+    ["pull_request", "success", "run", "skipped", "skipped", 1],
+    ["pull_request", "success", "run", "success", "success", 0],
+    ["push", "success", "bench-inputs-only", "skipped", "skipped", 1],
+  ]) {
+    const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", rust.steps[0].run], {
+      env: { ...process.env, EVENT, SCOPE, DECISION, CHECKS, RELEASE }, encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(run.status, status, run.error ?? `${EVENT}:${SCOPE}:${DECISION}:${CHECKS}:${RELEASE}: ${run.stdout}${run.stderr}`);
   }
 });
 
@@ -637,10 +680,18 @@ exit "$STATUS"
     });
     assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
   }
-  for (const result of ["success", "failure", "cancelled", "skipped"]) {
-    const script = rust.steps[0].run.replaceAll("${{ needs.rust-checks.result }}", "success")
-      .replaceAll("${{ needs.rust-release.result }}", result);
-    assert.equal(run(script, {}).status, result === "success" ? 0 : 1, result);
+  for (const EVENT of ["pull_request", "push", "workflow_dispatch"]) {
+    for (const SCOPE of ["success", "failure", "cancelled", "skipped"]) {
+      for (const [CHECKS, RELEASE] of [["success", "success"], ["success", "failure"], ["skipped", "skipped"],
+        ["skipped", "success"], ["cancelled", "skipped"]]) {
+        for (const DECISION of ["", "prose-only"]) {
+          const env = { EVENT, SCOPE, DECISION, CHECKS, RELEASE };
+          const reuse = EVENT === "pull_request" && SCOPE === "success" && DECISION === "prose-only";
+          const expected = reuse ? CHECKS === "skipped" && RELEASE === "skipped" : CHECKS === "success" && RELEASE === "success";
+          assert.equal(run(rust.steps[0].run, env).status, expected ? 0 : 1, JSON.stringify(env));
+        }
+      }
+    }
   }
 });
 
@@ -1151,6 +1202,182 @@ function fixture(t, { cumulative = true } = {}) {
 }
 
 const prEvent = GITHUB_SHA => ({ GITHUB_EVENT_NAME: "pull_request", GITHUB_SHA });
+
+test("Rust CI's actual scope steps do not execute a candidate's selector or read its Node pin", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { cwd, env, git, write, commit, merge } = fixture(t);
+  const selector = "scripts/ci-rust-scope.mjs";
+  const nodeVersion = readFileSync(new URL(".node-version", root), "utf8");
+  write(".node-version", nodeVersion);
+  const missingTool = commit();
+  write(selector, readFileSync(new URL("./ci-rust-scope.mjs", import.meta.url), "utf8"));
+  const base = commit();
+  git("switch", "--quiet", "--detach", base);
+  write("bench/workloads/multicore/README.md");
+  write(selector, 'console.log("prose-only");\n');
+  write(".node-version", "different\n");
+  const head = commit();
+  const merged = merge(head);
+  const [, prepare, , decide] = rustWorkflow()["rust-pr-scope"].steps;
+  const out = join(cwd, "out");
+  const run = (script, PR_BASE) => {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+      cwd, env: { ...env, ...prEvent(merged), GITHUB_HEAD_REF: "codex/prose-fixture", PR_BASE, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_TOKEN: "fixture",
+        RUNNER_TEMP: cwd, GITHUB_OUTPUT: out },
+      encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.error ?? result.stdout + result.stderr);
+  };
+  write("out", "");
+  run(prepare.run, missingTool);
+  assert.equal(readFileSync(out, "utf8"), "");
+  run(prepare.run, base);
+  assert.equal(readFileSync(out, "utf8"), "ready=true\n");
+  assert.equal(readFileSync(join(cwd, "corten-rust-node-version"), "utf8"), nodeVersion.replace(/\r\n/g, "\n"));
+  write("out", "");
+  run(decide.run, base);
+  assert.equal(readFileSync(out, "utf8"), "");
+});
+
+test("Rust CI reuses only a green exact main base for an audited prose diff", async t => {
+  const { cwd, git, write, commit, rename, merge } = fixture(t);
+  const guide = "bench/workloads/multicore/README.md";
+  const note = "changelog.d/pr-123-1.md";
+  const code = "crates/corten/src/lib.rs";
+  write(code);
+  const base = commit();
+  const plan = change => {
+    git("switch", "--quiet", "--detach", base);
+    write(guide);
+    change();
+    const head = commit();
+    const merged = merge(head);
+    git("switch", "--quiet", "--detach", merged);
+    git("branch", "-f", "main", base);
+    return fixtureGitEnv({
+      ...prEvent(merged), GITHUB_HEAD_REF: "codex/prose-fixture", PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+      GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project",
+      GITHUB_TOKEN: "fixture-token",
+    });
+  };
+  const pure = plan(() => write(note));
+  const verified = { head_sha: base, head_branch: "main", event: "push", status: "completed", conclusion: "success" };
+  const answer = runs => (/** @type {URL} */ url) => {
+    assert.equal(url.pathname, "/repos/example/project/actions/workflows/ci.yml/runs");
+    assert.deepEqual(Object.fromEntries(url.searchParams), { branch: "main", event: "push", head_sha: base, status: "success" });
+    return Promise.resolve(Response.json({ workflow_runs: runs }));
+  };
+  assert.equal(await canReuseRust(pure, cwd, answer([verified])), true);
+  for (const unproved of [{ ...verified, head_sha: pure.PR_HEAD }, { ...verified, event: "pull_request" },
+    { ...verified, head_branch: "topic" }, { ...verified, conclusion: "failure" }, { ...verified, status: "in_progress" }]) {
+    assert.equal(await canReuseRust(pure, cwd, answer([unproved])), false);
+  }
+  assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: {} })), false);
+  assert.equal(await canReuseRust(pure, cwd, async () => new Response("", { status: 503 })), false);
+  for (const overrides of [{ PR_BASE: pure.PR_HEAD }, { PR_HEAD: base }, { GITHUB_SHA: base },
+    { PR_BASE_REF: "other" }, { GITHUB_EVENT_NAME: "workflow_dispatch" }, { GITHUB_TOKEN: "" }]) {
+    let called = false;
+    assert.equal(await canReuseRust({ ...pure, ...overrides }, cwd, async () => {
+      called = true;
+      return Response.json({});
+    }), false);
+    assert.equal(called, false);
+  }
+  for (const change of [() => write(code, "changed\n"), () => write(".github/workflows/ci.yml", "changed\n"),
+    () => rename(code, note), () => write("README.md")]) {
+    const mixed = plan(change);
+    let called = false;
+    assert.equal(await canReuseRust(mixed, cwd, async () => {
+      called = true;
+      return Response.json({});
+    }), false);
+    assert.equal(called, false);
+  }
+});
+
+test("Rust reuse for standalone Node adapters requires one audited app and a verified base", async t => {
+  const { cwd, git, write, commit, merge } = fixture(t);
+  const astro = "bench/fullstack/apps/astro/";
+  const nuxt = "bench/fullstack/apps/nuxt/";
+  const svelte = "bench/fullstack/apps/sveltekit/";
+  const manifest = astro + "package.json";
+  const lock = astro + "package-lock.json";
+  const guide = "bench/fullstack/README.md";
+  const refresh = "bench/fullstack/server-refresh.md";
+  for (const app of [astro, nuxt, svelte]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
+  for (const path of [guide, refresh, "package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
+  const base = commit();
+  const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
+    git("switch", "--quiet", "--detach", base);
+    for (const path of paths) write(path, "changed\n");
+    git("add", ".");
+    if (applyMode) applyMode();
+    git("commit", "-qm", "candidate");
+    const head = git("rev-parse", "HEAD");
+    const merged = merge(head);
+    git("switch", "--quiet", "--detach", merged);
+    git("branch", "-f", "main", base);
+    return fixtureGitEnv({ ...prEvent(merged), GITHUB_HEAD_REF: branch, PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+      GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" });
+  };
+  const verified = { head_sha: base, head_branch: "main", event: "push", status: "completed", conclusion: "success" };
+  const green = async (/** @type {URL} */ url) => {
+    assert.equal(url.searchParams.get("head_sha"), base);
+    return Response.json({ workflow_runs: [verified] });
+  };
+  for (const paths of [[manifest, lock, refresh, "changelog.d/pr-123-1.md"], [nuxt + "package-lock.json", refresh],
+    [svelte + "package.json", svelte + "package-lock.json", guide]]) {
+    assert.equal(await canReuseRust(plan(paths), cwd, green), true, paths.join(", "));
+  }
+  const pure = plan([lock]);
+  assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: [] })), false);
+  for (const [paths, change, branch] of [
+    [[manifest, nuxt + "package-lock.json"]], [[refresh]], [[manifest, "bench/fullstack/other.md"]],
+    [[manifest, "bench/workloads/multicore/README.md"]], [[manifest, astro + "src/App.astro"]], [[manifest, guide]],
+    [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
+    ...["package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version",
+      ".github/workflows/ci.yml", "crates/corten/src/lib.rs", "scripts/build-js.mjs"].map(path => [[manifest, path]]),
+    [[lock], () => { chmodSync(join(cwd, lock), 0o755); git("update-index", "--chmod=+x", lock); }],
+    [[lock], () => {
+      if (process.platform === "win32") git("update-index", "--cacheinfo", `120000,${git("rev-parse", `:${lock}`)},${lock}`);
+      else {
+        rmSync(join(cwd, lock));
+        symlinkSync("package.json", join(cwd, lock));
+        git("add", lock);
+      }
+    }],
+    [[lock], () => { rmSync(join(cwd, lock)); git("update-index", "--force-remove", lock); }],
+    [[manifest], undefined, "codex/prose-fixture"], [[manifest], undefined, "codex/ordinary-fixture"],
+  ]) {
+    const env = plan(paths, change, branch);
+    let called = false;
+    assert.equal(await canReuseRust(env, cwd, async url => { called = true; return green(url); }), false, paths.join(", "));
+    assert.equal(called, false, paths.join(", "));
+  }
+});
+
+test("Rust reuse refuses a tracked tree with no audited file change beneath it", async t => {
+  const { cwd, env, git, write, commit } = fixture(t);
+  const lock = "bench/fullstack/apps/astro/package-lock.json";
+  write(lock);
+  const base = commit();
+  git("switch", "--quiet", "--detach", base);
+  write(lock, "changed\n");
+  const files = commit();
+  const treeWith = input => execFileSync("git", ["mktree"], { cwd, env, input, encoding: "utf8" }).trim();
+  const empty = treeWith("");
+  const tree = treeWith(`${git("ls-tree", files)}\n040000 tree ${empty}\tfixture-empty\n`);
+  const head = git("commit-tree", tree, "-p", base, "-m", "head with an additional tree");
+  const merged = git("commit-tree", tree, "-p", base, "-p", head, "-m", "fixture two-parent merge");
+  git("switch", "--quiet", "--detach", merged);
+  assert.match(git("diff-tree", "-r", "-t", "--raw", base, merged), / A\s+fixture-empty/);
+  const event = { ...env, ...prEvent(merged), GITHUB_HEAD_REF: "codex/bench-input-fixture", PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+    GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" };
+  let queried = false;
+  assert.equal(await canReuseRust(event, cwd, async () => { queried = true; return new Response(); }), false);
+  assert.equal(queried, false);
+});
 
 test("Browser workload fixtures and apparatus skip only exact test drivers in a verified PR merge", t => {
   const { cwd, env, git, write, commit, rename, merge } = fixture(t);
