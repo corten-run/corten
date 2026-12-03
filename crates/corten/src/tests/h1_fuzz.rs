@@ -32,8 +32,9 @@
 //! request is answered.
 //!
 //! **What fails the gate**, for any stream:
-//! 1. Corten's own connection is laxer than hyper's: it answers more requests than hyper does, or
-//!    the app answers a request there that hyper refuses or does not answer.
+//! 1. Corten's own connection is laxer than hyper's: it answers more requests than hyper does
+//!    (but for the third and sixth differences below), or the app answers a request there that
+//!    hyper refuses or does not answer.
 //! 2. The two differ in any other way that is not on the list below: a byte of what they send
 //!    other than the value of an answer's `Date` (the bytes are compared as they were sent, and
 //!    nothing else in them is passed over), an answer more or fewer, a connection closed by one
@@ -58,7 +59,9 @@
 //!    snapshot that holds its refusal's end ([`refusal_with_code`]). Where hyper's
 //!    refusal is cut short by the fourth difference below, and so is not complete, the complete
 //!    one is hyper's replay over a wide pipe: the class holds only if that replay sent whole
-//!    what the cut began and differs from own's outcome by this class alone.
+//!    what the cut began and differs from own's outcome by this class alone. It also holds a
+//!    malformed head both refuse with the same bytes, hyper's sent only once the last request
+//!    woke its connection ([`refused_late`]).
 //! 2. A chunked body with an LF that has no CR before it among its trailers is refused by
 //!    Corten's connection, which fails the body there and closes behind that request's answer,
 //!    and taken by hyper's, which reads the LF for a byte of a trailer and goes on reading
@@ -73,7 +76,7 @@
 //!    behind the answer (`crate::h1::head` says why Corten's does not follow it). The class is of
 //!    a stream in which Corten's connection refused a head for that, by its own count of them,
 //!    with the same conditions as the second, but only with a complete server 400 framed with
-//!    a length of zero.
+//!    a length of zero, whether hyper's answered that request or closed before it did.
 //! 4. Behind an unused `Upgrade` or a refused `CONNECT`, either of which leaves hyper an upgrade
 //!    ready, hyper can close with only a prefix of a parser refusal, before the last request or
 //!    in the answer to it. Own sends the whole refusal, with the same bytes before it. A cut
@@ -82,7 +85,11 @@
 //!    both connections must close in the snapshot in which its end arrived.
 //! 5. Own replaces a successful `CONNECT` with an empty, unshared 501 and closes. Hyper sends
 //!    its successful tunnel head, complete and with CRLF line ends; the earlier answers are
-//!    unchanged, and the close is taken as in the fourth.
+//!    unchanged, and the close is taken as in the fourth. Where the client closed its side
+//!    behind the `CONNECT` and hyper sent nothing for it, hyper's replay of the same writes from a
+//!    client that stays must send that tunnel head.
+//! 6. Own answers requests behind the point where hyper's connection closed, each read whole,
+//!    and hyper's gives the same requests sent alone the same answers ([`answered_on`]).
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
 //! paused: a client that waits for the server to go quiet waits until every task is idle, not for
@@ -2902,7 +2909,7 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert_eq!(switch_difference(get.as_bytes(), &last(tunnel), &last(refusal)), None);
     // A `CONNECT` hyper sent nothing for (its client closed its side behind it) is of the class
     // only where hyper's opens the tunnel, behind the same answers, for a client that stays.
-    let silent = outcome(&format!("{prior}"));
+    let silent = outcome(prior);
     let stays = |replay: &Outcome| {
         self::switch_difference(stream.as_bytes(), &silent, &refused)?.listed(&silent, Some(replay), &refused, false)
     };
