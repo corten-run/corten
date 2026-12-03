@@ -568,7 +568,7 @@ enum Fed {
     Disconnected,
 }
 
-impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
+impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn new(io: I, limit: usize, send_timeout: Option<Duration>) -> Conn<I> {
         let vectored = io.is_write_vectored();
         Conn {
@@ -1642,7 +1642,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         if self.send().await.is_err() || poll_fn(|cx| Pin::new(&mut self.io).poll_shutdown(cx)).await.is_err() || self.eof {
             return;
         }
-        let read = poll_fn(|cx| Poll::Ready(self.poll_discard(cx))).await;
+        let read = poll_fn(|cx| Poll::Ready(self.try_close_read(cx))).await;
         let initial = match read {
             Poll::Ready(Ok(count)) if count > 0 => count,
             Poll::Pending if !self.inbox.is_empty() => 0,
@@ -1651,6 +1651,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         // Never dispatch these bytes. Hold neither the socket nor the serving task indefinitely.
         let mut remaining = PASSED - initial;
         let _ = tokio::time::timeout(Duration::from_millis(50), poll_fn(|cx| self.poll_drain(cx, &mut remaining))).await;
+    }
+
+    /// A plain TCP socket can test readiness without registering a waker that this path may
+    /// never use. Wrapped IO, including TLS, must look through its own reader.
+    fn try_close_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        let io = &mut self.io as &mut dyn std::any::Any;
+        if let Some(tcp) = io.downcast_mut::<crate::watch::Watched<Apart<tokio::net::TcpStream>>>() {
+            return match tcp.io.0.try_read(&mut [0]) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
+                read => Poll::Ready(read),
+            };
+        }
+        self.poll_discard(cx)
     }
 
     fn poll_drain(&mut self, cx: &mut Context<'_>, remaining: &mut usize) -> Poll<()> {
