@@ -5,9 +5,9 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once, EventEmitter } from "node:events";
 import { chromium } from "@playwright/test";
-import { hotwirePrefetchReleaseAt, hotwireTurboStartupFrames, nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
+import { hotwireObserverSha256, hotwirePrefetchReleaseAt, hotwireRegistrationSet, hotwireTurboStartupFrames, nativeNetworkRequests, PlatformLifecycle, validatePlatformRetirement } from "./lifecycle.mjs";
 import { performance } from "node:perf_hooks";
-import { installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { nativeDOM, observeNetwork } from "./observe.mjs";
 import { reconcileNativeNetwork } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
@@ -88,6 +88,44 @@ test("Hotwire waits out only the pinned one-shot prefetch clock", () => {
   assert.equal(hotwirePrefetchReleaseAt({ ...sample, unattributed: { timers: 2 }, unattributedDetails: [clock, clock] }), null);
   assert.equal(hotwirePrefetchReleaseAt({ ...sample, unattributedDetails: [{ ...clock,
     source: [clock.source[0], clock.source[1].replace(":12070", ":12071")] }] }), null);
+});
+
+test("Hotwire replay binds every registration to its exact owner or module startup", () => {
+  assert.equal(createHash("sha256").update(hotwireResourceObserverSource).digest("hex"), hotwireObserverSha256);
+  const turbo = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
+  const stimulus = "65673dff8b9041eb1d415c9648f261b64e59031f8dab3fb9ed60b820a10058eb";
+  const site = [[0, 1, 18, 21959], [1, 2, 18, 22024], [2, 2, 18, 13812], [3, 3, 4, 21485], [5, 2, 4, 21485],
+    [7, 1, 4, 17614], [9, 2, 18, 22756], [10, 2, 18, 24176], [11, 3, 4, 20410], [12, 1, 4, 20463],
+    [13, 1, 4, 20521], [14, 3, 4, 17614], [16, 2, 18, 15384], [17, 3, 3, 5707]];
+  const targets = [null, "document", "window", "document-element"];
+  const startup = [17429, 17509, 17589].map((column, i) =>
+    [100 + i, [[18, column], [18, 17117], [18, 33224], [18, 40053], [27, 82]]]);
+  startup.push([103, [[27, 2347]]]);
+  const row = (id, target, line, column) => [id === 18 ? "subscriptions" : "listeners", id, target, targets[target], line, column,
+    (id === 18 ? "2" : "1").repeat(64), id === 18 ? stimulus : turbo];
+  const registrations = [...site.map(([role, ...fields]) => row(role + 1, ...fields)),
+    ...startup.map(([id, [[line, column]]]) => row(id, id === 103 ? 2 : 1, line, column))];
+  const sample = { unattributed: { subscriptions: 1, listeners: 17, connections: 0, timers: 0, pendingTasks: 0 }, unsupported: [],
+    unattributedDetails: registrations.map(([kind, ...fields]) => ({ kind, documentTarget: fields.slice(0, 3) })),
+    hotwireOwnerClaims: site.map(([role]) => [role + 1, role]) };
+  const receipt = { registrations, startup };
+  const proved = hotwireRegistrationSet(sample, receipt, false);
+  assert.equal(proved?.ids.size, 18);
+  assert.equal(proved.modules.size, 2);
+  for (const change of [
+    (s) => { s.hotwireOwnerClaims[0][0] = 999; },
+    (s) => { s.hotwireOwnerClaims[0][1] = s.hotwireOwnerClaims[1][1]; },
+    (s) => { s.unattributed.pendingTasks = 1; },
+    (_, r) => { r.startup[0][1].pop(); },
+    (_, r) => { r.registrations[0][5]++; },
+    (_, r) => { r.registrations[0][7] = stimulus; },
+    (s, r) => { r.registrations[0][2] = 2; s.unattributedDetails[0].documentTarget[1] = 2; },
+  ]) {
+    const s = structuredClone(sample), r = structuredClone(receipt);
+    change(s, r);
+    assert.equal(hotwireRegistrationSet(s, r, false), null);
+  }
+  assert.equal(hotwireRegistrationSet(sample, receipt, true), null);
 });
 
 for (const [description, intermediate] of [

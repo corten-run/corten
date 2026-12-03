@@ -36,7 +36,13 @@ export function svelteKitDataDestination(value) {
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
 export const leptosObserverSha256 = "e898ea24c6bd3a29b312a94a756eb6f44133a1c82a3681a29b5dadf5ced4ba1a";
+export const hotwireObserverSha256 = "c06d0125690702f449d4a9f224dc37719204582030bdd4cdef5e6987288fb3e3";
 const hotwireTurboSha256 = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
+const hotwireStimulusSha256 = "65673dff8b9041eb1d415c9648f261b64e59031f8dab3fb9ed60b820a10058eb";
+export const hotwireModulePaths = Object.freeze({
+  [hotwireTurboSha256]: "/assets/turbo.min-9fd88cd5.js",
+  [hotwireStimulusSha256]: "/assets/stimulus.min-4b1e420e.js",
+});
 // Target, event, and the exact callback field (or MutationObserver instance).
 // "frame" is the connected alert frame of the snapshot, never a retained frame.
 export const hotwireResourceOwners = Object.freeze([
@@ -66,12 +72,73 @@ export function hotwireTurboStartupFrames(script, callers, target) {
     || !/^http:\/\/127\.0\.0\.1(?::[1-9]\d{0,4})?\/assets\/turbo\.min-9fd88cd5\.js$/.test(script.url)
     || !Array.isArray(callers) || !callers.every((f) => f.scriptId === script.scriptId)) return null;
   const sites = callers.map(({ lineNumber, columnNumber }) => [lineNumber, columnNumber]);
+  return hotwireStartupSite(sites, target) ? sites : null;
+}
+function hotwireStartupSite(sites, target) {
   // Three private prefetch callbacks install through the module's automatic start.
   // Turbo.stop/start later uses the same first four call sites, but not its module entry.
-  if (target === "document" && sites.length === 5 && sites[0][0] === 18 && [17429, 17509, 17589].includes(sites[0][1])
-    && JSON.stringify(sites.slice(1)) === "[[18,17117],[18,33224],[18,40053],[27,82]]") return sites;
+  if (target === "document" && sites.length === 5 && Array.isArray(sites[0]) && sites[0].length === 2
+    && sites[0][0] === 18 && [17429, 17509, 17589].includes(sites[0][1])
+    && JSON.stringify(sites.slice(1)) === "[[18,17117],[18,33224],[18,40053],[27,82]]") return true;
   // This form listener is installed directly when the same module is evaluated.
-  return target === "window" && JSON.stringify(sites) === "[[27,2347]]" ? sites : null;
+  return target === "window" && JSON.stringify(sites) === "[[27,2347]]";
+}
+
+// Zero-based CDP sites of the callbacks in hotwireResourceOwners, in role order.
+const hotwireOwnerSites = [
+  [18, 21959], [18, 22024], [18, 13812], [4, 21485], [4, 21760], [4, 21485], [4, 21760], [4, 17614], [4, 17896],
+  [18, 22756], [18, 24176], [4, 20410], [4, 20463], [4, 20521], [4, 17614], [4, 17896], [18, 15384],
+  [3, 5707], [4, 20463], [4, 20521],
+];
+const hotwireGroups = [[0], [1], [2], [3, 4], [5, 6], [7, 8], [9], [10], [11], [12], [13], [14, 15], [16], [17]];
+
+// Prove the row-to-registration bijection within one sample. The caller also
+// has to bind the modules to the realm's response bodies and check its lifetime.
+export function hotwireRegistrationSet(sample, receipt, framePresent) {
+  const details = sample?.unattributedDetails, claims = sample?.hotwireOwnerClaims, counts = sample?.unattributed;
+  const rows = receipt?.registrations, startup = receipt?.startup;
+  if (typeof framePresent !== "boolean" || !Array.isArray(details) || !Array.isArray(rows) || rows.length !== details.length
+    || !Array.isArray(claims) || !Array.isArray(startup) || startup.length !== 4 || rows.length !== claims.length + 4
+    || claims.length > hotwireOwnerSites.length || rows.length < 18 || !counts || Object.keys(counts).length !== 5
+    || sample.unsupported?.length !== 0 || counts.subscriptions !== 1 || counts.listeners !== rows.length - 1
+    || counts.connections !== 0 || counts.timers !== 0 || counts.pendingTasks !== 0) return null;
+  const owners = new Map(), early = new Map(), roles = new Set(), earlySites = new Set();
+  const ids = new Map(), targets = new Map(), modules = new Map();
+  for (const pair of claims) {
+    if (!Array.isArray(pair) || pair.length !== 2) return null;
+    const [id, role] = pair;
+    if (!Number.isSafeInteger(role) || !hotwireOwnerSites[role] || roles.has(role) || owners.has(id)) return null;
+    owners.set(id, role); roles.add(role);
+  }
+  if (!hotwireGroups.every((group) => group.some((role) => roles.has(role)))
+    || roles.has(18) !== framePresent || roles.has(19) !== framePresent) return null;
+  for (const pair of startup) {
+    if (!Array.isArray(pair) || pair.length !== 2 || early.has(pair[0]) || owners.has(pair[0]) || !Array.isArray(pair[1])) return null;
+    early.set(...pair);
+  }
+  for (const [i, row] of rows.entries()) {
+    if (!Array.isArray(row) || row.length !== 8) return null;
+    const [kind, id, target, type, line, column, url, body] = row;
+    const detail = details[i], binding = detail?.documentTarget;
+    if (kind !== detail?.kind || binding?.length !== 3 || id !== binding[0] || target !== binding[1] || type !== binding[2]
+      || !Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(target) || target < 1 || ids.has(id)
+      || typeof url !== "string" || !/^[a-f0-9]{64}$/.test(url)) return null;
+    const role = owners.get(id), stack = early.get(id);
+    if (role === undefined) {
+      if (!stack || kind !== "listeners" || body !== hotwireTurboSha256 || !hotwireStartupSite(stack, type)
+        || stack[0][0] !== line || stack[0][1] !== column || earlySites.has(column)) return null;
+      earlySites.add(column);
+    } else {
+      const [expectedLine, expectedColumn] = hotwireOwnerSites[role];
+      if (type !== hotwireResourceOwners[role][0] || line !== expectedLine || column !== expectedColumn
+        || kind !== (role === 17 ? "subscriptions" : "listeners")
+        || body !== (role === 17 ? hotwireStimulusSha256 : hotwireTurboSha256)) return null;
+    }
+    if (targets.has(type) && targets.get(type) !== target || modules.has(body) && modules.get(body) !== url) return null;
+    targets.set(type, target); modules.set(body, url);
+    ids.set(id, [kind, target, type, line, column, body, role ?? null]);
+  }
+  return new Set(targets.values()).size === targets.size ? { ids, targets, modules } : null;
 }
 function hotwireClock(sample, column, target) {
   const timers = sample?.unattributedDetails?.filter(({ kind }) => kind === "timers");
@@ -375,6 +442,8 @@ export class PlatformLifecycle {
     this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" ? mode : null;
     const registrationEvent = this.moduleRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
     this.cortenObserverHash = urlHash(source);
+    if (this.moduleRegistrationMode === "hotwire" && this.cortenObserverHash !== hotwireObserverSha256)
+      throw new Error("Hotwire document-start observer differs from its replay pin");
     this.cortenRegistrations = new Map();
     this.cortenScripts = new Map();
     this.cdp.on("Runtime.executionContextsCleared", () => { this.cortenRegistrations.clear(); this.cortenScripts.clear(); });
@@ -448,6 +517,7 @@ export class PlatformLifecycle {
           return sites ? [[documentTarget[0], sites]] : [];
         }) : [];
         return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
+          ...(hotwire ? { observerSha256: this.cortenObserverHash } : {}),
           registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][observerFrames].lineNumber,
             frames[i][observerFrames].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
       }
