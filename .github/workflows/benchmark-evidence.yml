@@ -101,7 +101,7 @@ jobs:
         timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: evidence-git-${{ github.run_attempt }}
+          name: evidence-git-v1-${{ steps.export.outputs.input_key }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/evidence-git/git-install.tar.gz
           retention-days: 2
           compression-level: 0

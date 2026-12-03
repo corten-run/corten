@@ -1990,6 +1990,47 @@ const toolchainJobs = {
   "request-cost.yml": { node: ["request-cost"], upload: [] },
 };
 
+test("Benchmark Evidence names its Git artifact by build inputs and attempt, and reuses it by immutable ID", () => {
+  const workflow = parse(readFileSync(new URL(".github/workflows/benchmark-evidence.yml", root), "utf8"));
+  const producer = workflow.jobs["evidence-tools"];
+  const upload = producer.steps.find((step) => step.id === "upload");
+  const download = workflow.jobs.evidence.steps.find((step) => step.id === "download");
+  assert.equal(upload.if, "steps.export.outcome == 'success'");
+  assert.equal(upload.with.name, "evidence-git-v1-${{ steps.export.outputs.input_key }}-${{ github.run_attempt }}");
+  assert.equal(producer.outputs.artifact, "${{ steps.upload.outputs.artifact-id }}");
+  assert.equal(download.with["artifact-ids"], "${{ needs.evidence-tools.outputs.artifact }}");
+  assert.equal(download.with.name, undefined);
+});
+
+test("The Git tools key changes only with the declared build inputs", { skip: process.platform !== "linux" }, (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "corten-evidence-tool-key-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const script = "scripts/benchmark-evidence-tools.sh";
+  const inputs = [script, "scripts/benchmark-evidence-git.sh", "bench/workloads/test-tools.Dockerfile",
+    ".github/workflows/benchmark-evidence.yml", ".dockerignore", "package-lock.json"];
+  for (const file of inputs) {
+    mkdirSync(dirname(join(folder, file)), { recursive: true });
+    writeFileSync(join(folder, file), readFileSync(new URL(file, root)));
+  }
+  const base = `mcr.microsoft.com/playwright@sha256:${"a".repeat(64)}`;
+  const key = (image) => execFileSync("bash", [script, "input-key", image],
+    { cwd: folder, encoding: "utf8", timeout: 5000 }).trim();
+  const original = key(base);
+  assert.match(original, /^[a-f0-9]{64}$/);
+  assert.notEqual(key(base.replace(/a$/, "b")), original);
+  assert.equal(spawnSync("bash", [script, "input-key", base.replace(/a$/, "z")],
+    { cwd: folder, timeout: 5000 }).status, 1);
+  for (const input of inputs) {
+    const target = join(folder, input);
+    const bytes = readFileSync(target);
+    writeFileSync(target, Buffer.concat([bytes, Buffer.from("\n")]));
+    assert.notEqual(key(base), original, input);
+    writeFileSync(target, bytes);
+  }
+  writeFileSync(join(folder, "unrelated.txt"), "not an input");
+  assert.equal(key(base), original);
+});
+
 function assertToolchain(workflows, pin) {
   for (const [name, required] of Object.entries(toolchainJobs)) {
     const jobs = workflows[name].jobs;
