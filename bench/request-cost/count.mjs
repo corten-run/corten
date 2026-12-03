@@ -64,8 +64,7 @@ if (values.answers !== undefined && values.json) throw new Error("--json is of a
 const reps = whole("reps", values.reps ?? "3");
 const port = whole("port", values.port);
 const cpu = values.cpu;
-// Four turnover captures use at most 4 x 10 s of the hosted batch's 120 s, aside from cleanup.
-const TURNOVER_CAPTURE_MS = 10_000;
+const CAPTURE_MS = 10_000;
 // The case's column: 14 wide, as it was before any case's name was longer, or the longest's and two.
 const width = Math.max(14, ...names.map((name) => name.length + 2));
 
@@ -153,17 +152,17 @@ async function allocations() {
 }
 
 /** @param {string[]} selected @param {string} what @param {(name: string) => Promise<void>} take */
-async function forCases(selected, what, take) {
+async function forCases(selected, what, take, captureAll = false) {
   const failed = [];
   for (const name of selected) {
     try {
       await take(name);
     } catch (error) {
-      if (!cases[name]?.turnover || selected.length === 1) throw error;
+      if ((!captureAll && !cases[name]?.turnover) || selected.length === 1) throw error;
       failed.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  if (failed.length) throw new Error(`turnover ${what} failed:\n${failed.join("\n")}`);
+  if (failed.length) throw new Error(`${captureAll ? "" : "turnover "}${what} failed:\n${failed.join("\n")}`);
 }
 
 async function answers(/** @type {string} */ directory) {
@@ -175,34 +174,38 @@ async function answers(/** @type {string} */ directory) {
   // Preserve the order within each group, but leave every kept capture before a turnover
   // capture can spend time waiting for a probe or its EOF.
   const ordered = [...names.filter((name) => !cases[name]?.turnover), ...names.filter((name) => cases[name]?.turnover)];
-  await forCases(ordered, "captures", (name) => capture(directory, name));
+  await forCases(ordered, "captures", (name) => capture(directory, name), true);
 }
 
 /** @param {string} directory @param {string} name */
 async function capture(directory, name) {
   const { configuration, hosts, own, accessLog, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
-  const deadline = turnover ? AbortSignal.timeout(TURNOVER_CAPTURE_MS) : undefined;
+  const deadline = AbortSignal.timeout(CAPTURE_MS);
   let probe;
   try {
     probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, deadline });
-    const destination = join(directory, `${name}.http`);
-    if (deadline) {
-      const bytes = await sendEach(name, port, 3, TURNOVER_CAPTURE_MS, { deadline });
-      await probe.stop();
-      deadline.throwIfAborted();
-      writeFileSync(destination, bytes);
+    let bytes;
+    if (turnover) {
+      bytes = await sendEach(name, port, 3, CAPTURE_MS, { deadline });
     } else {
-      const connection = await connect(name, port);
-      if (name === "screen-json") {
-        connection.write(screenDocument(port));
-        const wrong = unexpectedScreenDocument(await connection.answer());
-        if (wrong) throw new Error(`screen-json document control: ${wrong}`);
+      const connection = await connect(name, port, undefined, deadline);
+      try {
+        if (name === "screen-json") {
+          connection.write(screenDocument(port));
+          const wrong = unexpectedScreenDocument(await connection.answer());
+          if (wrong) throw new Error(`screen-json document control: ${wrong}`);
+        }
+        bytes = await send(connection, name, 3);
+        await connection.finishCapture();
+      } finally {
+        connection.socket.destroy();
       }
-      writeFileSync(destination, await send(connection, name, 3));
-      await connection.close();
     }
+    await probe.stop();
+    deadline.throwIfAborted();
+    writeFileSync(join(directory, `${name}.http`), bytes);
   } catch (error) {
-    if (deadline?.aborted) throw new Error(`capture did not finish within ${TURNOVER_CAPTURE_MS / 1000} s`);
+    if (deadline.aborted) throw new Error(`capture did not finish within ${CAPTURE_MS / 1000} s`);
     if (!(error instanceof WithoutOwnHttp1)) throw error;
     writeFileSync(join(directory, `${name}.unsupported`), `${error.message}\n`);
   } finally {
