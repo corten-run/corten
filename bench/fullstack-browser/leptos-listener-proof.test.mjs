@@ -8,6 +8,7 @@ import { projectCase } from "./capture.mjs";
 import { settings as nativeSettings } from "./contract.mjs";
 import { replayLeptosDocumentResources } from "./document-navigation.mjs";
 import { leptosObserverSha256, PlatformLifecycle } from "./lifecycle.mjs";
+import { fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput } from "./navigation.mjs";
 import { leptosResourceObserverSource } from "./resources.mjs";
 import { replayCell } from "./verify.mjs";
 
@@ -161,6 +162,21 @@ test("Leptos listener proof replays two independent native documents and one sam
 
 test("strict JS Leptos projection requires the proof even with no marker and reported zero counts", () => {
   const e = saved();
+  // Satisfy the earlier rejection-probe check, without adding fabricated
+  // write observations to this partial listener fixture.
+  const exportProfile = { ...profile, key: "listener-proof", locale: "en-US", steps: [
+    ...profile.steps, { kind: "accepted-write", itemId: "item_2", input: { target_price: "1.25" } },
+  ] };
+  const input = mutationProbeInput(exportProfile);
+  const payloadSha256 = createHash("sha256").update(leptosActionProbeBody(exportProfile, input)).digest("hex");
+  const before = { outcome: "read", alerts: [] };
+  e.mutationProbes = { failures: [], before, attempts: [
+    ...fallbackProbeKinds.map((kind) => ({ kind })),
+    ...leptosActionProbeKinds.map((kind) => ({
+      kind, method: "POST", path: leptosActionPath, status: 403, failure: null,
+      input, payloadSha256, readback: structuredClone(before),
+    })),
+  ] };
   delete e.platformLifecycle;
   delete e.nativeCleanup.probe.resources;
   delete e.nativeCleanup.probe.windowEvents;
@@ -168,7 +184,7 @@ test("strict JS Leptos projection requires the proof even with no marker and rep
     sample.unattributed = { ...zero };
     sample.unattributedDetails = [];
   }
-  assert.throws(() => projectCase({ evidence: e }, profile, "leptos", { cleanupObservationMs: 250 }),
+  assert.throws(() => projectCase({ evidence: e }, exportProfile, "leptos", { cleanupObservationMs: 250 }),
     /Leptos Window listener proof unavailable/);
 });
 

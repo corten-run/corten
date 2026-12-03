@@ -48,7 +48,8 @@ test("Leptos projection requires the same exact server-action refusals as saved 
     kind, method: "POST", path: leptosActionPath, status: 403, failure: null, input, payloadSha256, readback: structuredClone(before),
   }))];
   evidence.mutationProbes = { failures: [], before, attempts };
-  assert.equal(project().outcome, "captured");
+  // The exact probes clear the write gate, but this fixture has no listener proof.
+  assert.throws(project, /Leptos Window listener proof unavailable/);
   attempts.at(-1).status = 200;
   assert.throws(project, /Leptos server-action rejection probes/);
   attempts.at(-1).status = 403;
