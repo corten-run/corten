@@ -538,13 +538,13 @@ test("Rails Turbo route attribution requires the same unique action, body and Do
 });
 
 test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in the ledger", async (t) => {
-  function homeFixture(prefetch = true) {
+  function homeFixture(prefetch = true, identicalResponse = false) {
     const run = fixture({ architecture: "hotwire", hotwireHome: true });
     const { evidence, journal } = run;
     const nav = evidence.nativeCleanup.requests[0];
     if (prefetch) {
       const events = requestEvents(journal, "request-7");
-      const request = "speculative", bodySha256 = hash("speculative response");
+      const request = "speculative", bodySha256 = identicalResponse ? nav.bodySha256 : hash("speculative response");
       const duplicate = events.map((row) => ({ ...row, request, receivedAt: row.receivedAt + 4,
         ...(row.at !== undefined ? { at: row.at + 0.004 } : {}),
         ...(row.timing ? { timing: { ...row.timing, requestTime: row.timing.requestTime + 0.004 } } : {}) }));
@@ -569,6 +569,24 @@ test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in th
   }
   const history = (j) => j.events.find((r) => r.event === "Page.navigatedWithinDocument");
   const purpose = (j, id) => requestEvents(j, id).find((r) => r.event === "Network.requestWillBeSentExtraInfo");
+  await t.test("byte-identical prefetch and navigation cannot be assigned to one ledger row", () => {
+    const { evidence } = homeFixture(true, true);
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire Home response does not bind to the observed cleanup"]);
+  });
+  await t.test("native completion cannot occur after its receipt and the Home history event", () => {
+    const { evidence, journal } = homeFixture();
+    const terminal = requestEvents(journal, "request-7").find((row) => row.event === "Network.loadingFinished");
+    const lastClock = journal.events.find((row) => row.phase === "terminal-native-clock");
+    lastClock.startedAt += 1;
+    terminal.at = lastClock.at + (terminal.receivedAt - lastClock.startedAt + 0.5) / 1000;
+    history(journal).receivedAt = terminal.receivedAt;
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire Home response does not bind to the observed cleanup"]);
+  });
   for (const [name, alter] of Object.entries({
     "unknown purpose": ({ journal }) => { purpose(journal, "speculative").turboPurpose = "unavailable"; },
     "two ordinary GETs": ({ journal }) => { purpose(journal, "speculative").turboPurpose = "absent"; },

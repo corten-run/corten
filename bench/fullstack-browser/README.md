@@ -550,9 +550,10 @@ observed component update POSTs. Rails needs real Turbo presence and Turbo navig
 requests; a plain controller document is not substituted for Hotwire. Architecture disclosure
 uses observed page/runtime markers and requests, not the inventory's historical labels.
 Hotwire binds the Home parser read to the same document and the one completed, non-prefetch
-GET that started after the cleanup click and preceded the matching browser history event.
-An exact Turbo prefetch header distinguishes a second GET to the same URL. The prefetch
-stays in the request ledger; this proof does not attribute a resource or qualify cleanup.
+GET that started after the cleanup click call began and completed before the matching browser
+history event. The native journal distinguishes a second GET by its exact Turbo prefetch header,
+but replay still refuses if identical responses make the cleanup ledger assignment ambiguous.
+The prefetch stays in the request ledger; this proof does not attribute a resource or qualify cleanup.
 The independent SSR parse also retains native markers, including bootstrap scripts that
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.
 Unrecognized markers stay explicitly unverified.

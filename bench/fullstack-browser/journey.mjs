@@ -217,8 +217,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
     if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
     if (traceLeptos) await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
-    if (traceSvelteKit) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
-    if (traceHotwire) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("hotwire");`, "hotwire");
+    if (traceSvelteKit || traceHotwire) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, traceHotwire ? "hotwire" : "sveltekit");
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();

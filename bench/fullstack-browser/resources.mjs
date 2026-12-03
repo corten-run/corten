@@ -19,9 +19,8 @@ export function installResourceObserver(mode = false) {
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
   const traceCortenLanding = mode === true, traceLeptos = mode === "leptos", traceSvelteKit = mode === "sveltekit";
-  const traceHotwire = mode === "hotwire", traceModules = traceSvelteKit || traceHotwire;
-  const documentRegistration = traceHotwire ? "hotwire-document-registration" : traceSvelteKit ? "sveltekit-document-registration" : "corten-resource-registration";
-  const traceRegistration = (traceCortenLanding || traceLeptos || traceModules) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
+  const documentRegistration = traceSvelteKit ? "sveltekit-document-registration" : "corten-resource-registration";
+  const traceRegistration = (traceCortenLanding || traceLeptos || traceSvelteKit) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
     ? console.debug.bind(console) : null;
   const navigationEntries = traceCortenLanding && typeof nav?.entries === "function" ? nav.entries.bind(nav) : null;
   const includes = Array.prototype.includes;
@@ -102,7 +101,7 @@ export function installResourceObserver(mode = false) {
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
     if (eventType !== null) value.type = eventType;
-    if ((traceCortenLanding || traceModules) && traceRegistration && oneShotClock && !tooling && !value.scope) {
+    if ((traceCortenLanding || traceSvelteKit) && traceRegistration && oneShotClock && !tooling && !value.scope) {
       value.documentTarget = [entries.length + 1, ++targetSequence, "one-shot-clock"];
       traceRegistration(documentRegistration, ...value.documentTarget);
     }
@@ -113,7 +112,7 @@ export function installResourceObserver(mode = false) {
         if (!targetIds.has(target)) targetIds.set(target, ++targetSequence);
         value.documentTarget = [entries.length + 1, targetIds.get(target), type ?? "connected-element"];
         if (shadow) value.documentShadow = shadow.map((node) => new WeakRef(node));
-        if ((traceCortenLanding || traceModules) && traceRegistration && type && type !== "connected-element")
+        if ((traceCortenLanding || traceSvelteKit) && traceRegistration && type && type !== "connected-element")
           traceRegistration(documentRegistration, value.documentTarget[0], value.documentTarget[1], type);
       }
     }
@@ -169,8 +168,7 @@ export function installResourceObserver(mode = false) {
     if (!original) continue;
     const timers = timerFamilies[start.includes("Animation") ? "animation" : start.includes("Idle") ? "idle" : "clock"];
     globalThis[start] = function(callback, ...args) {
-      const clock = traceHotwire ? args[0] === 100
-        : traceSvelteKit ? args[0] === 0 || args[0] === 100 || args[0] === 3600000 : args[0] === 65;
+      const clock = traceSvelteKit ? args[0] === 0 || args[0] === 100 || args[0] === 3600000 : args[0] === 65;
       const owned = entry("timers", null, null, start === "setTimeout" && clock && typeof callback === "function"); let id;
       const wrapped = typeof callback === "function" ? function(...values) {
         if (!repeat) { owned.active = false; timers.delete(id); }

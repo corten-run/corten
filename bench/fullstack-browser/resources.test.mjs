@@ -342,7 +342,7 @@ test("Hotwire diagnostic binds a document subscription without accepting an unre
     });
     const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
     await lifecycle.enable(); await lifecycle.enableDomains();
-    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("hotwire");`, "hotwire");
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "hotwire");
     const resources = new ResourceAudit(page, cdp, true, lifecycle);
     await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
     const sample = await resources.checkpoint(), receipt = await lifecycle.hotwireResourceReceipt(sample);

@@ -326,7 +326,7 @@ export class PlatformLifecycle {
   }
   async observeCortenRegistrations(source, mode) {
     this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" ? mode : null;
-    const registrationEvent = this.moduleRegistrationMode ? `${this.moduleRegistrationMode}-document-registration` : "corten-resource-registration";
+    const registrationEvent = this.moduleRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
     this.cortenObserverHash = urlHash(source);
     this.cortenRegistrations = new Map();
     this.cortenScripts = new Map();

@@ -131,6 +131,7 @@ function bindSameDocumentReads(evidence, network) {
         && ordered(last.resources.at, before.observedAt, before.identityObservation.finishedAt, c.before.at, c.navigation.at,
           request.dispatch.receivedAt, request.terminal.receivedAt, hotwireHistory.receivedAt, c.after.at, terminal.at, doc.observedAt)
         && clock?.startedAfter(request, c.navigation.at)
+        && clock.observedAfterNativeStart(request.terminal)
         && rows.length === 1 && final && !used.has(assigned.id) && final.transport === "turbo"
         && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(final, assigned)
         && !steps.some((row) => row.requests?.some(({ id }) => id === final.id))
