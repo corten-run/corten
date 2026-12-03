@@ -392,7 +392,11 @@ answers any other ([below](#host-names)). What differs:
    only for clients that send `close_notify` before their FIN: a TCP FIN without it is a read
    error. A clean FIN does not cancel waiting work. Once the server has read it and flushed
    its output, `send_timeout` (60 s by default, and 60 s when set to `None`) bounds a wait in
-   which nothing is written, even with `deadline(None)`. When that bound ends a wait whose
+   which nothing is written, even with `deadline(None)`. On a runtime with no clock (built
+   with tokio's `enable_io()` alone), which the server finds out once as it starts, there is
+   no such bound: a waiting handler holds its connection until it answers, and the connection
+   closes without the brief drain below, so input left unread can turn the close into a
+   reset. When that bound ends a wait whose
    answer has not started, the client gets a `503` with no body, with `connection: close` on
    HTTP/1.1 (an HTTP/1.0 request, whose connection closes by default, gets `HTTP/1.0 503` with
    no connection field); an answer already started is cut. The client may still be reading,

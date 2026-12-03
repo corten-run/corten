@@ -12032,17 +12032,33 @@ rules something out.
     in the look after a blocked send. The connection latches it. An awaited body read is
     given the error first (`Broken::Reading`), so the app can see it, but nothing the app
     returns after that is polled for an answer or written. Answers already made are sent
-    first if the transport takes them without waiting, as `main` did before a handler; a
-    writer that does not take them does not hold the connection, and the socket is closed
-    without the closing drain. Before this round a look before a handler returned the error
-    before any send, so three pipelined `GET`s ahead of an `UnexpectedEof` ran three handlers
-    and wrote no answer; a handler that caught an upload's reset could have its stream
+    first if the transport takes them without waiting, as `main` did before a handler: every
+    way a read error ends delivery offers the queued answers once, whatever an earlier send
+    found, and, if they all went, tries the write side's shutdown once (over TLS, its
+    `close_notify`), also without waiting. A writer that takes neither does not hold the
+    connection, and the socket is dropped without the closing drain. Before this round a look
+    before a handler returned the error before any send, so three pipelined `GET`s ahead of
+    an `UnexpectedEof` ran three handlers and wrote no answer; a handler that caught an upload's reset could have its stream
     written to a stalled writer; and a read error behind part of the next head was taken for
     a clean EOF. Each has a test that failed before its fix. Over TLS the half-close policy
     holds only for a client that sends `close_notify`: reading the locked `tokio-rustls`
     0.26.6 and `rustls` 0.23.46 sources shows that a TCP EOF without the alert is exposed as
     `UnexpectedEof` after buffered TLS data, a read error, and with the alert the read yields
     clean EOF. This TLS distinction was checked in source, not run in a TLS test.
+
+    *Decision: after a read error, one offer and one shutdown, neither waited for.* The sixth
+    review found two ways the rule above did not hold. Where a batch of answers waited behind
+    a stalled write and the writer became ready in the same poll that found the read error,
+    the batch's delivery returned the error without offering them, and sixteen made answers
+    were dropped
+    (`a_batch_behind_a_stalled_write_goes_when_the_writer_is_ready_with_a_read_error`); and
+    once they were offered, the close behind them waited for its shutdown, so a transport
+    whose shutdown stayed pending held the connection
+    (`a_shutdown_that_waits_after_a_read_error_does_not_hold_the_connection`). Each failed
+    before its fix. The client's input is gone by then, by a reset or a TLS stream cut short,
+    so a wait on its writer buys nothing the server can count on, and a ready writer still
+    takes what is offered. Reversal: wait for the answers and the shutdown under the send
+    timeout, as an orderly close does.
 
     A known EOF arms a quiet `send_timeout` (60 seconds by default) after output has flushed;
     output progress restarts the interval and a blocked write or flush has its own timeout.
@@ -12087,6 +12103,25 @@ rules something out.
     at once had 55,808 bytes read: the head's reads and the pieces `pass` takes without
     waiting (31,232 bytes), then the 24,576-byte discard
     (`the_most_read_behind_a_given_up_upload_is_its_first_reads_and_the_discard_cap`).
+
+    *Decision: after an upload's read error, the answer's body is asked once more unless it has
+    ended.* Which waker waited does not tell whether the answer's body is the upload's reader: a
+    body that reads its upload through a `FuturesUnordered` waits under a waker of its own, and
+    a stream whose heartbeat was held behind a stalled write was not waiting at all. The fifth
+    round asked the body again only where the task's own waker had waited, so both saw no error
+    and the connection ended under them
+    (`an_answer_that_reads_its_upload_through_a_set_is_given_the_read_error`,
+    `a_stream_with_a_heartbeat_held_behind_a_stalled_write_is_given_the_read_error`). Wherever
+    the error is found under an answer's body, the body is now asked once more, and nothing it
+    gives is written, unless its end is already held to be written
+    (`an_ended_answer_is_not_asked_again_after_an_upload_read_error`). A body that is not the
+    reader is asked once for nothing
+    (`an_upload_read_error_reaches_its_reader_and_asks_an_unrelated_answer_once_more`, which
+    also checks the reader is given `Broken::Reading`). A handler that reads its upload through
+    a `FuturesUnordered` before it answers is polled once more the same way
+    (`a_handler_that_reads_its_upload_through_a_set_is_given_the_read_error`). The three tests
+    of a reader failed before the fix. Reversal: ask again only where the task's own waker
+    waited, which the `FuturesUnordered` tests fail.
 
     *Decision: keep the discard cap and its bound.* At the cap, stop reading and arm the same
     quiet bound, even without a known EOF: the connection closes behind this answer anyway,
@@ -12148,19 +12183,31 @@ rules something out.
     reset. The socket test requires a complete answer followed by EOF rather than counting a
     reset as a close.
 
-    On a runtime with no clock (built with `enable_io()` alone) the connection makes neither
-    timer: it tries inside a catch, as a deadline does ([Choice 77](#choice-deadline-timer),
-    item 8), once a connection, and goes on without. There is then no quiet bound: after a
-    known FIN or at the discard cap, a handler or stream that waits holds the connection until
-    it answers or ends (a handler with a deadline is answered 500 there, as that item says,
-    and one with `deadline(None)` is held without bound), and only a write that stalls past
-    the send timeout, which keeps its own clock, ends it. The closing drain reads only what
-    has come: a turn of reads at the most, until one would wait, and the socket is closed
-    then. Each catch writes the panic's report once, as a deadline's does. Before this
-    round making either timer panicked the connection's task: a waiting handler behind a FIN
-    left its client an empty close, and a request pipelined behind `Connection: close` had
-    its 200 followed by a reset
-    (`a_runtime_with_no_clock_has_no_quiet_bound_and_no_timed_drain`, through `app::run`).
+    On a runtime with no clock (built with `enable_io()` alone) making a timer panics. A server
+    of the own connection asks once, as it starts, whether its runtime has one, by making a
+    timer inside a catch as a deadline does ([Choice 77](#choice-deadline-timer), item 8), and
+    gives each connection the answer; the panic's report is written once a server, and no
+    client can make it be written again. Without a clock the connection makes no timer. There
+    is no quiet bound: after a known FIN or at the discard cap, a handler or stream that waits
+    holds the connection until it answers or ends (a handler with a deadline is answered 500
+    there, as that item says, and one with `deadline(None)` is held without bound), and only a
+    write that stalls past the send timeout, which keeps its own clock, ends it. There is no
+    closing drain: the connection closes with what is unread, so a request pipelined behind
+    `Connection: close` can turn the close into a reset that takes the answer before it
+    (RFC 9112 section 9.6). Where panics abort (`panic = "abort"`) the catch cannot hold the
+    panic, and such a server ends as it starts, before any request. Before the fifth round
+    making either timer panicked the connection's task, and a waiting handler behind a FIN
+    left its client an empty close.
+
+    *Decision: ask for a clock once a server, and close without a drain where there is none.*
+    The fifth round asked once a connection, inside the connection's first timer, so every
+    connection a client opened wrote the panic's report again, and its drain without a timer
+    read only what had come, which bounds nothing a timed drain would.
+    `a_runtime_with_no_clock_is_found_once_a_server_and_each_connection_is_answered`, through
+    `app::run`, has two clients each close their side while their handler waits, knows the
+    server read each FIN before the handler is released (the handler sees the connection's
+    look find the end, not a sleep), and requires both answers and one finding; it found two
+    before the fix. Reversal: probe once a connection.
 
     A full close without a reset may take two writes to detect: the first write after a FIN
     can be accepted and draw the reset that makes the next fail. Corten's own SSE and feed
@@ -13961,8 +14008,8 @@ rules something out.
     a breakdown of the three-run median. Most of the rest was in the serving future's own
     code, its poll and its drop, which the quiet bound, its timer and the read-error latch
     enlarged. The switch-off rows moved by -15 to +1, and every idle live-byte median was the
-    same. On the same host, nine counts of each `-own` case on `ee52628303` and on
-    `941960ec17` gave the same medians within one instruction a request, but `close-own`
+    same. On the same host, nine counts of each of the 14 `-own` cases at depth one (not
+    `pipeline-own` at depth 16) on `ee52628303` and on `941960ec17` gave the same medians within one instruction a request, but `close-own`
     (25,414 to 25,401) and `switch-own` (40,567 to 40,543), both lower: the timers made
     without a clock, the earlier answers offered once more after a read error and the upload
     read error that polls no other body cost nothing these cases count. The kit does not
@@ -14027,6 +14074,9 @@ rules something out.
     complete reply or holds connections too long; a Tokio release reads the socket in
     `try_read` whatever its cached readiness, or the close read can be made without
     `socket2`, `unsafe` or a duplicated descriptor, which takes the direct dependency out;
+    Tokio moves to another `socket2` major, which would leave Corten's `socket2` as a second
+    copy in the tree; a runtime with no clock is found to be one apps run on, or a server is
+    found started and stopped often enough that asking for a clock once a server is not once;
     hyper changes what its
     `half_close` setting does, or
     the gate stops comparing with hyper, which takes the ninth class off its list; the kit's cases
@@ -14267,7 +14317,7 @@ rules something out.
     a stalled answer, an upload read error beside another answer, a successful CONNECT in the
     ninth class and the 503 of each HTTP version, each failing before its fix, at `941960ec17`;
     2026-12-03, `bench/request-cost` on `72b3003c35` against `941960ec17`, above, and nine
-    counts of each `-own` case on `ee52628303` and `941960ec17`;
+    counts of each of the 14 depth-one `-own` cases on `ee52628303` and `941960ec17`;
     2026-12-03, both canonical release gates at `941960ec17`, each sending 257,818 streams with
     seed 20261124, with the same totals as at `dec943c25b` and no failures (the all-features
     build without link-time optimization), and the library tests with the default features,

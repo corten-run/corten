@@ -1247,7 +1247,10 @@ impl<M: Middleware> App<M> {
     /// `503 Service Unavailable` and the connection closes; an answer already started is cut.
     /// `None` does not remove that bound: it stays at 60 seconds, because a proxy that signals
     /// a client's abort by cleanly closing its upstream connection looks the same as a
-    /// half-close, and without it such work would run unbounded.
+    /// half-close, and without it such work would run unbounded. On a runtime with no clock
+    /// (tokio's `enable_io()` alone), which the server finds out once as it starts, there is no
+    /// such bound, and the connection closes without draining unread input, which can turn the
+    /// close into a reset.
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
         self

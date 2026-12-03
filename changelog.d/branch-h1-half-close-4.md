@@ -1,0 +1,2 @@
+- `own_http1` on a runtime with no clock (tokio's `enable_io()` alone): the server finds this once as it starts, a quiet wait has no bound, and a connection closes without draining unread input.
+  See [#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406).

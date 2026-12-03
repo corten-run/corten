@@ -44,7 +44,9 @@ its answer. It does not itself abort the handler or its stream. A read error sti
 waiting work promptly. Once the connection has read the FIN, a wait with nothing written is
 bounded by `send_timeout`, or 60 seconds when it is `None`, including with `deadline(None)`;
 the handler is dropped with `Disconnected`, and a client whose answer had not started gets a
-503. The same bound starts when the client keeps sending an upload its handler gave up on and
+503. On a runtime with no clock (tokio's `enable_io()` alone), which the server finds out once
+as it starts, there is no such bound, and the connection closes without its closing drain.
+The same bound starts when the client keeps sending an upload its handler gave up on and
 the connection has read and dropped 24 KiB of it, even with no FIN seen. Until then, unread
 input can hide a FIN (a client that sent more than the handler read, then left, which a client
 can do on purpose with one byte), and such a handler runs to its deadline, or without bound under
