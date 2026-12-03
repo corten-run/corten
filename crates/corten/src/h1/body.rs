@@ -145,9 +145,8 @@ impl State {
 
 /// Where a byte of an extension that is not CR or LF takes its reader, by RFC 9112 7.1.1
 /// (`*( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )`): `None` when the grammar has
-/// no place for it.
-#[cold]
-fn extension(state: State, byte: u8) -> Option<State> {
+/// no place for it. Read through [`AFTER`], which is made from it when the crate compiles.
+const fn extension(state: State, byte: u8) -> Option<State> {
     let blank = matches!(byte, b' ' | b'\t');
     let token = is_tchar(byte);
     Some(match state {
@@ -184,45 +183,65 @@ fn padded(extensions: &mut u32, size: u64, digits: usize, first: bool) -> bool {
     *extensions < EXTENSIONS
 }
 
-/// Where a byte of an extension takes its reader: [`extension`], with the steps an extension of
-/// tokens takes (a name, a `=`, a value, a `;`) made here, in line, and the rest (spaces, a
-/// quoted string, a byte the grammar has no place for) left to it, out of line.
-#[inline(always)]
-fn extension_step(state: State, byte: u8) -> Option<State> {
-    match state {
-        State::ExtStart | State::ExtName if is_tchar(byte) => Some(State::ExtName),
-        State::ExtValueStart | State::ExtToken if is_tchar(byte) => Some(State::ExtToken),
-        State::ExtName if byte == b'=' => Some(State::ExtValueStart),
-        State::ExtName | State::ExtToken if byte == b';' => Some(State::ExtStart),
-        _ => extension(state, byte),
+/// [`extension`] for each state and byte, made when the crate compiles, so that a byte costs one
+/// read of a table: `None` for CR and LF, which end an extension, for a byte the grammar has no
+/// place for, and in a state that is not an extension's.
+static AFTER: [[Option<State>; 256]; State::EndLf as usize + 1] = {
+    let mut after = [[None; 256]; State::EndLf as usize + 1];
+    let states = [
+        State::ExtStart,
+        State::ExtName,
+        State::ExtNameWs,
+        State::ExtValueStart,
+        State::ExtToken,
+        State::ExtQuoted,
+        State::ExtEscape,
+        State::ExtValueEnd,
+        State::ExtValueWs,
+    ];
+    let mut index = 0;
+    while index < states.len() {
+        let mut byte = 0;
+        while byte < 256 {
+            if byte != b'\r' as usize && byte != b'\n' as usize {
+                after[states[index] as usize][byte] = extension(states[index], byte as u8);
+            }
+            byte += 1;
+        }
+        index += 1;
     }
-}
+    after
+};
 
 /// Reads an extension from `bytes`, which begin with one of its bytes, to the CR or LF that ends
 /// its line or to their end, counting each with the body's extensions: where the reader is then,
 /// and how many bytes it read. `None` when the extensions come to their limit or the grammar has
 /// no place for a byte. One call for a line's extensions, out of the loop that reads the rest of
 /// a body, which an extension's bytes are read in no turn of.
+#[cold]
 #[inline(never)]
 fn extensions_in(mut state: State, bytes: &[u8], extensions: &mut u32) -> Option<(State, usize)> {
+    // The bytes the body's extensions have room for: the next is refused.
+    let room = usize::try_from((EXTENSIONS - 1).saturating_sub(*extensions)).unwrap_or(usize::MAX);
     let mut read = 0;
-    for &byte in bytes {
-        if byte == b'\r' || byte == b'\n' {
+    for &byte in &bytes[..bytes.len().min(room)] {
+        let Some(next) = AFTER[state as usize][usize::from(byte)] else {
             break;
-        }
-        *extensions += 1;
-        if *extensions >= EXTENSIONS {
-            return None;
-        }
-        let Some(next) = extension_step(state, byte) else {
-            #[cfg(test)]
-            SIZE_LINES.set(SIZE_LINES.get() + 1);
-            return None;
         };
         state = next;
         read += 1;
     }
-    Some((state, read))
+    // At most `room`, which is less than the limit.
+    *extensions += read as u32;
+    match bytes.get(read) {
+        None | Some(b'\r' | b'\n') => Some((state, read)),
+        Some(_) if read == room => None,
+        Some(_) => {
+            #[cfg(test)]
+            SIZE_LINES.set(SIZE_LINES.get() + 1);
+            None
+        }
+    }
 }
 
 /// The bytes a token may hold (RFC 9110 5.6.2), a bit each: all are ASCII.
@@ -245,7 +264,7 @@ const TCHARS: u128 = {
 
 /// A byte a token may hold (RFC 9110 5.6.2).
 #[inline]
-pub(crate) fn is_tchar(byte: u8) -> bool {
+pub(crate) const fn is_tchar(byte: u8) -> bool {
     byte < 128 && TCHARS >> byte & 1 != 0
 }
 
@@ -773,13 +792,47 @@ impl Drop for Feed {
 mod tests {
     use super::*;
 
-    /// The table of token bytes is RFC 9110 5.6.2's list, and the steps made in line are the
-    /// grammar's: for every state an extension has and every byte, the same as [`extension`].
+    /// An extension read a byte at a time with [`extension`], as [`extensions_in`] reads it with
+    /// the table made from it: the same result, count and refusals.
+    fn extensions_by_byte(mut state: State, bytes: &[u8], extensions: &mut u32) -> Option<(State, usize)> {
+        let mut read = 0;
+        for &byte in bytes {
+            if byte == b'\r' || byte == b'\n' {
+                break;
+            }
+            *extensions += 1;
+            if *extensions >= EXTENSIONS {
+                return None;
+            }
+            let Some(next) = extension(state, byte) else {
+                SIZE_LINES.set(SIZE_LINES.get() + 1);
+                return None;
+            };
+            state = next;
+            read += 1;
+        }
+        Some((state, read))
+    }
+
+    /// The table of token bytes is RFC 9110 5.6.2's list, and an extension read through the table
+    /// made from the grammar is read as the grammar reads it a byte at a time: for every state an
+    /// extension has and every byte, and lines that come to the limit.
     #[test]
-    fn the_in_line_extension_steps_are_the_grammar_s() {
+    fn the_extension_table_reads_as_the_grammar() {
         for byte in 0..=u8::MAX {
             assert_eq!(is_tchar(byte), byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte), "{byte}");
         }
+        let same = |state: State, bytes: &[u8], extensions: u32| {
+            let (mut table, mut by_byte) = (extensions, extensions);
+            let before = SIZE_LINES.get();
+            let read = extensions_in(state, bytes, &mut table);
+            let refused = SIZE_LINES.get() - before;
+            assert_eq!(read, extensions_by_byte(state, bytes, &mut by_byte), "{state:?} {bytes:?} {extensions}");
+            assert_eq!(SIZE_LINES.get() - before - refused, refused, "{state:?} {bytes:?} {extensions}");
+            if read.is_some() {
+                assert_eq!(table, by_byte, "{state:?} {bytes:?} {extensions}");
+            }
+        };
         let states = [
             State::ExtStart,
             State::ExtName,
@@ -791,10 +844,22 @@ mod tests {
             State::ExtValueEnd,
             State::ExtValueWs,
         ];
+        let lines: [&[u8]; 6] = [b"a=b", b"a=b;c", b" a = \"q\\\"d\" ; e\r\n", b"a=\"x", b"a b", b"a=b\n"];
         for state in states {
             assert!(state.in_extension());
-            for byte in (0..=u8::MAX).filter(|&byte| byte != b'\r' && byte != b'\n') {
-                assert_eq!(extension_step(state, byte), extension(state, byte), "{state:?} {byte}");
+            for byte in 0..=u8::MAX {
+                let around: [&[u8]; 4] = [&[byte], &[byte, b'a'], &[b'a', byte], &[byte, b'\r', b'\n']];
+                for bytes in around {
+                    same(state, bytes, 0);
+                }
+            }
+            for line in lines {
+                for cut in 0..=line.len() {
+                    same(state, &line[cut..], 0);
+                    for room in 0..4 {
+                        same(state, &line[cut..], EXTENSIONS - 1 - room);
+                    }
+                }
             }
         }
     }
