@@ -48,6 +48,7 @@
 //   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
 //   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
 //   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
+//   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing sends extra bytes on EOF
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
@@ -191,6 +192,7 @@ function serve() {
     };
     const seen = /** @type {string[]} */ ([]);
     connections.push(seen);
+    let options = false;
     let unread = "";
     socket.on("data", (chunk) => {
       unread += chunk.latin1Slice();
@@ -216,6 +218,11 @@ function serve() {
         const first = /** @type {string} */ (head.split("\r\n")[0]);
         const http10 = first.endsWith(" HTTP/1.0");
         const line = first.replace(/ HTTP\/1\.[01]$/, "");
+        if (configuration === "api" && line === "OPTIONS *" && process.env.STAND_IN_OPTIONS) {
+          options = true;
+          socket.write("HTTP/1.1 204 No Content\r\nallow: GET,HEAD,POST,OPTIONS\r\n\r\n", "latin1");
+          continue;
+        }
         if (configuration === "switch" && line === "GET /socket") {
           const date = `date: ${new Date().toUTCString()}\r\n`;
           const response = head.split("\r\n").includes("Upgrade: websocket")
@@ -264,7 +271,7 @@ function serve() {
     socket.on("end", () => {
       if (held > 0) part.closed += 1;
       release();
-      socket.end();
+      socket.end(options && process.env.STAND_IN_OPTIONS === "trailing" ? "extra" : undefined);
     });
     socket.on("close", () => {
       sockets.delete(socket);

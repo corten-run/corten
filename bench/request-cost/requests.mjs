@@ -279,6 +279,9 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, status = tu
 export class Answers {
   #unread = Buffer.alloc(0);
 
+  /** Whether the connection has read bytes that do not yet make a whole answer. */
+  get pending() { return this.#unread.length > 0; }
+
   /** The answers `chunk` completes, in order. @param {Buffer} chunk @returns {Buffer[]} */
   push(chunk) {
     this.#unread = this.#unread.length === 0 ? chunk : Buffer.concat([this.#unread, chunk]);

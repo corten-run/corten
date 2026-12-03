@@ -262,6 +262,13 @@ export class Connection {
     this.socket.end();
     await gone;
   }
+
+  /** For an untimed capture, require the replies already taken to account for every byte. */
+  async finishCapture() {
+    await this.close();
+    if (this.#failed) throw this.#failed;
+    if (this.#whole.length || this.#answers.pending) throw new Error("bytes after the last answer");
+  }
 }
 
 /** Opens a connection and checks the case's uncounted first request, if any. @param {string} name @param {number} port @param {string} [from] */

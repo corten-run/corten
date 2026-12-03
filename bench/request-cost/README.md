@@ -594,7 +594,8 @@ On one runner it does what [Running it](#running-it) says, the first three by
    leaves its probe's SHA-256, which the log prints (`the probe built against base: sha256 ...`).
 2. Clears prior answers, figures, refusals and capability records in both readings directories
    before either build can be skipped, then takes kept-case answers on base and head
-   (`count.mjs --answers`).
+   (`count.mjs --answers`). A failed capture fails the batch but leaves later cases eligible for
+   capture. A kept answer is saved only after the socket closes with no bytes left over.
 3. Takes each run [`compare.mjs`](compare.mjs) names (`node compare.mjs --readings`) with
    `--json`, a case a run, base then head for each: kept instructions (three windows each),
    five kept rows at depth 16, kept allocations, and the six idle readings (three with the
