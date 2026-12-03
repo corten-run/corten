@@ -364,7 +364,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     evidence.failures.push(...nativeFailures(app, profile, evidence.steps));
     evidence.failures.push(...evidence.steps.flatMap((s) => s.failures.map((f) => `${s.action.kind}: ${f}`)));
     const probePhase = await upstream.begin("mutation-probes");
-    evidence.mutationProbes = await mutationProbes({ browser, context, page, base, profile, readback, observation });
+    evidence.mutationProbes = await mutationProbes({ app, browser, context, page, base, profile, readback, observation });
     evidence.mutationProbes.upstream = await upstream.end(probePhase);
     evidence.failures.push(...evidence.mutationProbes.failures);
     evidence.functionalChecksPassed = evidence.steps.length === profile.steps.length && !evidence.failures.length;

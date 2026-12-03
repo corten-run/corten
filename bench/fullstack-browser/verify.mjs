@@ -15,6 +15,7 @@ import { accountsForActionResources, cleanupObserved, oldHomeCancellation, repla
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { fallbackProbeKinds, leptosActionProbesProved } from "./probes.mjs";
 import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
@@ -595,7 +596,10 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     const m = e.mutationProbes;
     need(list(m.failures) && Array.isArray(m.attempts), "Malformed mutation probe ledger");
     if (!m.failures.length) {
-      same(m.attempts.map((a) => a.kind), ["cross-site-origin", "cross-site-fetch-metadata", "no-record"], "Missing/duplicate mutation rejection probes");
+      const enhanced = app === "leptos" && profile.js;
+      same((enhanced ? m.attempts.slice(0, fallbackProbeKinds.length) : m.attempts).map((a) => a.kind),
+        fallbackProbeKinds, "Missing/duplicate mutation rejection probes");
+      if (enhanced) need(leptosActionProbesProved(m, profile), "Missing or invalid Leptos server-action rejection probes");
       for (const read of [m.otherContext?.before, m.otherContext?.after]) if (read?.outcome === "read" && Array.isArray(read.alerts)) same(read.alerts, [], "Other context starts nonempty or mutation state crossed contexts");
       const accepted = profile.steps.find((s) => s.kind === "accepted-write");
       if (m.before?.outcome === "read" && Array.isArray(m.before.alerts)) same(m.before.alerts, [{ item_id: accepted.itemId, email: accepted.input.email, target_minor: 125 }], "Mutation baseline differs from independently observed accepted store");

@@ -77,6 +77,7 @@ export function nuxtWriteEndpoint(form, request, action) {
 }
 
 export const leptosWriteMissing = "Leptos JavaScript write lacks a matching native form submit and server-action fetch";
+export const leptosActionPath = "/api/marketplace-alert";
 
 const leptosItemPath = /^\/marketplace\/(en-US|fr-FR|de-DE)\/(item_[1-9]\d*)$/;
 const leptosFields = ["tag", "item_id", "email", "target_price"];
@@ -147,7 +148,7 @@ export function leptosPayloadSha256(request) {
 function leptosFormPath(form) {
   if (form?.method !== "POST" || typeof form.action !== "string"
     || !leptosItemPath.test(form.action)
-    || form.leptosAction !== "/api/marketplace-alert") return null;
+    || form.leptosAction !== leptosActionPath) return null;
   return form.leptosAction;
 }
 
@@ -175,7 +176,7 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
     || typeof formNode !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(formNode)
     || submit?.formNode !== formNode || submit.formActionSha256 !== formActionSha256
     || submit.method !== form.method || submit.endpoint !== path
-    || submit?.documentSha256 !== documentSha256 || submit.prevented !== true
+    || submit?.documentSha256 !== documentSha256 || submit.prevented !== true || submit.preventionBasis !== "window-bubble"
     || request.leptos?.documentSha256 !== documentSha256
     || !Number.isFinite(submit.at) || submit.at <= 0 || !Number.isFinite(request.leptos.at) || request.leptos.at < submit.at
     || typeof input?.email !== "string" || typeof input?.target_price !== "string"
@@ -190,6 +191,10 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   const [document] = documents;
   if (documents.length !== 1 || document.status !== 200 || document.completed !== true || document.failure !== null
     || document.captureError !== undefined || document.urlSha256 !== urlHash(firstPath)) return null;
+  // The write procedure resets filters before all three submits. Leptos still
+  // renders explicit default seller and sort parameters in its HTML action.
+  if (!action.query || Array.isArray(action.query) || typeof action.query !== "object" || Object.keys(action.query).length
+    || documentSha256 !== urlHash(action.path) || formActionSha256 !== urlHash(action.path + "?seller=&sort=asc")) return null;
   if (request.urlSha256 !== urlHash(path)) return null;
   if (evidence.steps.filter((step) => step.formBefore?.enhancement?.formNode === formNode).length !== 1) return null;
   const before = evidence.steps[evidence.steps.indexOf(row) - 1];
@@ -221,14 +226,19 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
     const responses = events.filter((e) => e.request === r.request && e.event === "Network.responseReceived");
     const terminals = events.filter((e) => e.request === r.request && ["Network.loadingFinished", "Network.loadingFailed"].includes(e.event));
     const [response] = responses, [terminal] = terminals;
+    const { requestTime, receiveHeadersEnd } = response?.timing ?? {};
+    const headersAt = requestTime + receiveHeadersEnd / 1000;
     return responses.length === 1 && response.status === status && response.frame === r.frame && response.loader === r.loader
       && terminals.length === 1 && terminal.event === "Network.loadingFinished"
+      // The response notification can be timestamped after transfer completion.
+      && within(r.at, 0, requestTime) && within(receiveHeadersEnd, 0, Number.MAX_VALUE)
+      && within(headersAt, requestTime, response.at) && within(headersAt, requestTime, terminal.at)
       && within(response.receivedAt, r.receivedAt, terminal.receivedAt) && within(terminal.receivedAt, response.receivedAt, deadline) ? { response, terminal } : null;
   };
   const requestTime = finished(post, request.status, end)?.response.timing?.requestTime;
   // Convert Chromium's resource clock to the epoch used by Playwright, allowing
   // only for their timestamp rounding. This is not an action timing budget.
-  if (!Number.isFinite(post.at) || !Number.isFinite(requestTime) || requestTime < post.at
+  if (!Number.isFinite(requestTime)
     || Math.abs(post.wall + (requestTime - post.at) * 1000 - request.leptos.at) > 2) return null;
   const receivedScripts = [post.leptosInitiator.glue, post.leptosInitiator.wasm].map((id) =>
     events.filter((e) => e.event === "leptos-asset-script" && e.script === id && e.uniqueId === d.identityObservation.uniqueId

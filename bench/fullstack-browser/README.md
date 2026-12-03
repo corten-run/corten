@@ -722,7 +722,9 @@ show the loaded Leptos module and WebAssembly on the POST's initiating stack,
 in the mounted document and action window. Replay matches both script IDs to
 Chromium's independent language and main-world context observations, and each
 parse to one unredirected asset request with headers observed before the parse
-and a completed body before the action. A bounded Debugger read of the parsed
+and a completed body before the action. Each asset and the POST need ordered
+native dispatch, header and transfer-completion times as well as ordered
+journal observations. A bounded Debugger read of the parsed
 JavaScript source or Wasm bytecode must match the independently hashed Network
 response bytes. The journal keeps hashes and lengths, not code or stack text.
 The ordinary HTML fallback is unchanged.
@@ -752,11 +754,17 @@ Leptos retains the item form's ordinary HTML action for JavaScript-disabled writ
 For enhanced writes, the native form declares its typed server-function path. The observer
 reads that declaration on the same mounted node it listens to and rechecks the method and
 full action on the trusted submit. Capture and replay confirm the port against the initial
-document request. The prevented submit must precede a same-document fetch to the exact,
+document request and bind the full action to the canonical item route with the default
+seller and sort values. Cancellation is observed while the same event bubbles to the
+window, not by reading the event later. The prevented submit must precede a same-document fetch to the exact,
 query-free action URL from the matched code. This establishes the observed order and code
 provenance, not that the submit handler caused the fetch. The URL-encoded action must send the action's locale,
 item, email and price exactly once each. Only a digest of those four fields is added to the
 receipt, not the raw body. DOM, store readback and cleanup checks still apply.
+The HTML rejection probes are retained. Enhanced Leptos cases also require HTTP 403 and
+unchanged independent store readback for both cross-site probes sent to the exact
+server-function URL as URL-encoded requests accepting JSON. A parse error does not count
+as refusal, and these requests do not test browser SameSite behavior.
 
 Other limits: Chromium only; no repeated/rotated timing passes, changed-input output-cache
 probes, load or production-HTTP qualification. React Router's intermittent historical native
