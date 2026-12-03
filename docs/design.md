@@ -12284,13 +12284,19 @@ rules something out.
     refuses what it holds when it reaches the limit, and that comes before the cap (a limit of 32
     and sixteen CRLFs: 431 on both, where an earlier form of this rule waited for a head). The
     walk over them stops at the first line past either, so a client that sends many at once does
-    not have all of them read before the refusal. That refusal has a reason of its own
-    (`Refusal::EmptyLines`), answered without the look for an HTTP/2 preface that every other
+    not have all of them read before the refusal. Both refusals are decided from the lines
+    alone and have reasons of their own (`Refusal::EmptyLines`, `Refusal::LinesTooLarge`,
+    `Refusal::of_lines`), answered without the look for an HTTP/2 preface that every other
     refusal makes first (`head::speaks_h2`), so the lines left unread are not walked by it
-    either, and a preface behind more lines than are taken is answered the 400, whether the
-    lines came in one read or several (hyper reads them on and closes without an answer). Behind
-    as many as are taken, the preface is looked for as before, and neither connection answers
-    it (`an_http2_preface_behind_more_empty_lines_than_are_taken_gets_the_cap_s_400`).
+    either, and a preface behind them does not change the answer, whether the read brought it
+    with the lines or not: behind more lines than are taken it is the 400 (hyper reads them on
+    and closes without an answer), and behind lines that reach the limit the 431 (with a limit of
+    34, seventeen CRLFs and a preface behind an answered request: hyper's 431 when its read
+    stops at the lines, and no answer when the read brings the preface too; an earlier form of
+    this rule followed it there). Behind as many as are taken and under the limit, the preface
+    is looked for as before, and neither connection answers it
+    (`an_http2_preface_behind_more_empty_lines_than_are_taken_gets_the_cap_s_400`,
+    `a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read`).
     Dropped, they are still what hyper holds unread: a client that closes its side behind them
     while an answer waits is answered as with hyper (`Conn::nothing_unread`), and hyper's look for
     the end of an unfinished head, which begins three bytes before where it stopped and so takes
@@ -12319,7 +12325,14 @@ rules something out.
     5), and not the method longer than any. Http11Probe's `MAL-LONG-METHOD` (100,000 bytes of
     method) asks for a 400 or a 501. The same test sends it to both connections, and sends methods
     behind empty lines that leave 30, 18 and 17 bytes of a limit of 32 whole and a byte at a time
-    (501, 501 and 431). The gate writes such heads where a stream's bytes are a run of letters and
+    (501, 501 and 431). The method decides before anything the parser finds behind it
+    (`head::refused`): those bytes are past the limit, and a read that stops at the limit does not
+    bring them, so a method that fills the rest of the limit with too many headers behind it, or
+    a byte no request line has, is the 501 whether it came with them or not, where it was their
+    431 or 400 when they came together (hyper still follows the read there, and does as well for
+    a byte no header has past the limit: 400 when it came with the head, 431 when the read stopped
+    at the limit, where this connection answers 431 both ways;
+    `a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read`). The gate writes such heads where a stream's bytes are a run of letters and
     digits as long as the limit, so it is the gate's eighth class: a 501 of the connection's own
     where hyper sends its own 431, the bytes before both alike, the refused request's method as
     long as what the empty lines before it leave of the limit, read from the stream's bytes, and

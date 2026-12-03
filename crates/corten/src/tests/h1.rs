@@ -616,6 +616,54 @@ async fn a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_re
     }
 }
 
+/// A head refused at the limit gets the same answer however its bytes are read, behind a request
+/// that was answered and kept: in one write, and with the read stopped where the refusal is
+/// decided and the rest sent after it. Empty lines that reach the limit are its 431 with an
+/// HTTP/2 preface behind them too, which is not looked for behind a refusal of the lines alone;
+/// a method that fills what one empty line leaves of the limit is the 501 with too many headers
+/// or a byte no request line has behind it, which the parser sees only where they came with it;
+/// and a head past the limit with a byte no header has behind it is the 431 either way. hyper's
+/// answers, recorded here and not changed, follow the read in three of the four.
+#[tokio::test]
+async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
+    const PREFACE: &str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    let kept = "GET / HTTP/1.1\r\nhost:localhost\r\n\r\n";
+    assert_eq!(kept.len(), 34);
+    let headers: String = (0..101).map(|at| format!("x-{at}: 1\r\n")).collect();
+    let method = format!("{GET}\r\n{}", "A".repeat(298));
+    let long_head = format!("{GET}GET / HTTP/1.1\r\n{HOST}cookie: {}", "x".repeat(300));
+    // Corten's answer to the second request, then hyper's answers, sent whole and split.
+    let cases: [(usize, String, String, u16, [&[u16]; 2]); 4] = [
+        (34, format!("{kept}{}", "\r\n".repeat(17)), PREFACE.to_owned(), 431, [&[200], &[200, 431]]),
+        (300, method.clone(), format!(" / HTTP/1.1\r\n{HOST}{headers}\r\n"), 501, [&[200, 431], &[200, 431]]),
+        (300, method, "\x01 / HTTP/1.1\r\n\r\n".to_owned(), 501, [&[200, 400], &[200, 431]]),
+        // A byte no header has, past the limit: the 431 for both reads here too.
+        (300, long_head, "\x01\r\n\r\n".to_owned(), 431, [&[200, 400], &[200, 431]]),
+    ];
+    for (limit, first, then, ours, theirs) in cases {
+        let shown = format!("limit {limit}, {:?}", &then[..then.len().min(20)]);
+        for own in BOTH {
+            let served = Served::start(App::new(routes()).max_request_head(limit), own).await;
+            for (split, theirs) in [false, true].into_iter().zip(theirs) {
+                let mut client = TcpStream::connect(served.addr).await.unwrap();
+                if split {
+                    client.write_all(first.as_bytes()).await.unwrap();
+                    client.flush().await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    // The connection may have answered and closed already.
+                    let _ = client.write_all(then.as_bytes()).await;
+                } else {
+                    client.write_all(format!("{first}{then}").as_bytes()).await.unwrap();
+                }
+                let (got, closed) = read(&mut client, SOON).await;
+                let expected = if own { vec![200, ours] } else { theirs.to_vec() };
+                assert!(closed && statuses(&got) == expected, "own {own}, split {split}, {shown}: {got}");
+            }
+            served.stop().await;
+        }
+    }
+}
+
 /// An HTTP/1.0 client is answered as one (`HTTP/1.0`, never chunked) and its connection closed
 /// after the answer unless it asked to keep it, which the answer then says; a streamed body ends
 /// with the connection either way.

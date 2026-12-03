@@ -455,12 +455,15 @@ answers any other ([below](#host-names)). What differs:
     preface included; hyper reads them up to `max_request_head` (and closes without an answer
     when a preface follows). Up to the cap they are dropped as they come, so a client that sends them
     a byte at a time does not make the connection read them again with each byte, as hyper does.
-    They count against `max_request_head` on both, and lines that reach it are 431 on both.
+    They count against `max_request_head` on both, and lines that reach it are 431 on both;
+    Corten's sends that 431 whatever follows the lines too, where hyper sends nothing when a
+    preface came in the same read.
 18. A method as long as `max_request_head`, less any empty lines before it. Corten's connection
-    answers 501, as HTTP asks of a method longer than any the server implements; hyper answers
-    431, as it does any head too large. A head too large for any other reason is 431 on both,
-    and so is one where what the limit leaves the method is 17 bytes or fewer (the longest
-    registered method, `UPDATEREDIRECTREF`), since a method that fills it may be one HTTP knows.
+    answers 501, as HTTP asks of a method longer than any the server implements, whatever the
+    bytes behind it hold; hyper answers 431, as it does any head too large. A head too large for
+    any other reason is 431 on both, and so is one where what the limit leaves the method is 17
+    bytes or fewer (the longest registered method, `UPDATEREDIRECTREF`), since a method that
+    fills it may be one HTTP knows.
 
 In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
 the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`

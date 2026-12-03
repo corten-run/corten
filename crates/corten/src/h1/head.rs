@@ -83,16 +83,26 @@ pub(crate) enum Refusal {
     /// 400: more empty lines before a request line than are taken (`Conn::drop_empty_lines`).
     /// Answered whatever follows them, an HTTP/2 preface included ([`speaks_h2`] is not asked).
     EmptyLines,
+    /// 431: empty lines before a request line that reach the limit on a head themselves
+    /// (`Conn::drop_empty_lines`). Answered whatever follows them, as [`Refusal::EmptyLines`] is.
+    LinesTooLarge,
 }
 
 impl Refusal {
     pub fn status(self) -> StatusCode {
         match self {
             Refusal::Bad | Refusal::EmptyLines => StatusCode::BAD_REQUEST,
-            Refusal::TooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            Refusal::TooLarge | Refusal::LinesTooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             Refusal::UriTooLong => StatusCode::URI_TOO_LONG,
             Refusal::NotImplemented => StatusCode::NOT_IMPLEMENTED,
         }
+    }
+
+    /// Decided from the empty lines before a request line alone, so answered whatever follows
+    /// them: the look for an HTTP/2 preface behind them ([`speaks_h2`]) is not made, and a
+    /// preface the read brought with the lines leaves the answer what it is without it.
+    pub fn of_lines(self) -> bool {
+        matches!(self, Refusal::EmptyLines | Refusal::LinesTooLarge)
     }
 }
 
@@ -112,13 +122,24 @@ const LONGEST_METHOD: usize = "UPDATEREDIRECTREF".len();
 /// is refused.
 #[cold]
 pub(crate) fn too_large(bytes: &[u8], limit: usize) -> Refusal {
+    refused(bytes, limit, Refusal::TooLarge)
+}
+
+/// What a head is refused with when its bytes, or the limit, refuse it for `why`: the 501 of
+/// [`too_large`] where a method fills what is left of the limit, whatever else is wrong in the
+/// bytes behind it. Those are bytes past the limit, which a read that stops at the limit does not
+/// bring, and the parser can see them only where they came together with the method (too many
+/// headers behind it, a byte no line has), so the method decides for both reads. Looked at only
+/// once the head is refused.
+#[cold]
+pub(crate) fn refused(bytes: &[u8], limit: usize, why: Refusal) -> Refusal {
     let method = bytes.iter().take(limit).take_while(|&&byte| super::body::is_tchar(byte)).count();
     if method >= limit && limit > LONGEST_METHOD {
         #[cfg(test)]
         LONG_METHODS.set(LONG_METHODS.get() + 1);
         Refusal::NotImplemented
     } else {
-        Refusal::TooLarge
+        why
     }
 }
 
@@ -219,8 +240,9 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
         Err(httparse::Error::TooManyHeaders) => return Err(Refusal::TooLarge),
         Err(_) => return Err(Refusal::Bad),
     };
+    // Its method is looked at with the refusal ([`refused`]).
     if len > limit {
-        return Err(too_large(bytes, limit));
+        return Err(Refusal::TooLarge);
     }
     let (Some(method), Some(target), Some(version)) = (req.method, req.path, req.version) else {
         return Err(Refusal::Bad);
