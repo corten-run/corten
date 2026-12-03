@@ -573,6 +573,7 @@ A separate browser context must still read an empty store. These protocol probes
 claim to test browser SameSite-cookie enforcement or substitute for enhanced native forms.
 For JavaScript-enabled Leptos, both native server-action refusals must leave the accepted
 alert intact. Strict capture and saved replay check the same baseline and refusal readbacks.
+Each server-action response must finish before its independent store read starts.
 The submit observer removes its listeners before the action's DOM
 resource checkpoint, including before any fallback DOM read on a failed action.
 
@@ -791,7 +792,8 @@ full action on the trusted submit. Capture and replay confirm the port against t
 document request and bind the full action to the canonical item route with the default
 seller and sort values. Cancellation is observed while the same event bubbles to the
 window, not by reading the event later. The prevented submit must precede a same-document fetch to the exact,
-query-free action URL from the matched code. This establishes the observed order and code
+query-free action URL from the matched code. Browser dispatch and terminal times cannot
+fall after their corresponding journal receipts, apart from timestamp rounding. This establishes the observed order and code
 provenance, not that the submit handler caused the fetch. The URL-encoded action must send the action's locale,
 item, email and price exactly once each. Only a digest of those four fields is added to the
 receipt, not the raw body. DOM, store readback and cleanup checks still apply.

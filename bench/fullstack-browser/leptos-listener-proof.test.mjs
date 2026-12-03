@@ -176,12 +176,13 @@ test("strict JS Leptos projection requires the proof even with no marker and rep
   ] };
   const input = mutationProbeInput(exportProfile);
   const payloadSha256 = createHash("sha256").update(leptosActionProbeBody(exportProfile, input)).digest("hex");
-  const before = { outcome: "read", alerts: expectedMutationBaseline(exportProfile) };
+  const before = { outcome: "read", startedAt: 98, finishedAt: 99, alerts: expectedMutationBaseline(exportProfile) };
   e.mutationProbes = { failures: [], before, attempts: [
     ...fallbackProbeKinds.map((kind) => ({ kind })),
-    ...leptosActionProbeKinds.map((kind) => ({
+    ...leptosActionProbeKinds.map((kind, i) => ({
       kind, method: "POST", path: leptosActionPath, status: 403, failure: null,
-      input, payloadSha256, readback: structuredClone(before),
+      input, payloadSha256, response: { startedAt: 100 + i * 4, finishedAt: 101 + i * 4 },
+      readback: { ...structuredClone(before), startedAt: 102 + i * 4, finishedAt: 103 + i * 4 },
     })),
   ] };
   delete e.platformLifecycle;

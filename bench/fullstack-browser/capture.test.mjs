@@ -44,13 +44,19 @@ test("Leptos projection requires the same exact server-action refusals as saved 
   assert.throws(project, /Leptos server-action rejection probes/);
   const input = mutationProbeInput(profile), payloadSha256 = sha256(leptosActionProbeBody(profile, input));
   const accepted = profile.steps.find((step) => step.kind === "accepted-write");
-  const before = { outcome: "read", alerts: [{ item_id: accepted.itemId, email: accepted.input.email, target_minor: 125 }] };
-  const attempts = [...fallbackProbeKinds.map((kind) => ({ kind })), ...leptosActionProbeKinds.map((kind) => ({
-    kind, method: "POST", path: leptosActionPath, status: 403, failure: null, input, payloadSha256, readback: structuredClone(before),
+  const before = { outcome: "read", startedAt: 98, finishedAt: 99,
+    alerts: [{ item_id: accepted.itemId, email: accepted.input.email, target_minor: 125 }] };
+  const attempts = [...fallbackProbeKinds.map((kind) => ({ kind })), ...leptosActionProbeKinds.map((kind, i) => ({
+    kind, method: "POST", path: leptosActionPath, status: 403, failure: null, input, payloadSha256,
+    response: { startedAt: 100 + i * 4, finishedAt: 101 + i * 4 },
+    readback: { ...structuredClone(before), startedAt: 102 + i * 4, finishedAt: 103 + i * 4 },
   }))];
   evidence.mutationProbes = { failures: [], before, attempts };
   // The exact probes clear the write gate, but this fixture has no listener proof.
   assert.throws(project, /Leptos Window listener proof unavailable/);
+  attempts.at(-1).readback.startedAt = before.startedAt;
+  assert.throws(project, /Leptos server-action rejection probes/);
+  attempts.at(-1).readback.startedAt = 106;
   attempts.at(-1).status = 200;
   assert.throws(project, /Leptos server-action rejection probes/);
   attempts.at(-1).status = 403;
