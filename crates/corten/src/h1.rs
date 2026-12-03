@@ -563,6 +563,9 @@ enum Fed {
     /// client's end from then on; this connection, which read nothing ahead, learns of both
     /// only now, and the caller that is about to write looks first ([`Conn::poll_body`]).
     EndedAhead,
+    /// Reading the transport failed. The HTTP loop drops the connection without reporting
+    /// the OS error, so an ordinary body piece does not need to carry an `io::Error` slot.
+    Disconnected,
 }
 
 impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
@@ -962,7 +965,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         let (coming, expects) = feed.coming();
         self.feed = Some(feed);
         if !expects {
-            let _ = self.feed(None); // No IO when reading only buffered bytes.
+            self.feed(None); // No IO when reading only buffered bytes.
         }
         http::Request::from_parts(parts, Body::new(crate::extract::Arriving(coming)))
     }
@@ -980,11 +983,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// without one nothing is read). A body that is not framed as its head said, and one whose
     /// client closed its side before its end, fails there: the app's read of it does, and the
     /// connection ends with this request's answer, since where the next request begins is not
-    /// known. `true` when the one that waited for what was given is this task, which polls what
-    /// it holds of the app's again.
-    fn feed(&mut self, mut cx: Option<&mut Context<'_>>) -> io::Result<bool> {
+    /// known. [`Fed::Again`] when the one that waited is this task.
+    fn feed(&mut self, mut cx: Option<&mut Context<'_>>) -> Fed {
         loop {
-            let Some(feed) = &self.feed else { return Ok(false) };
+            let Some(feed) = &self.feed else { return Fed::Nothing };
             let (again, over) = {
                 let mut reading = feed.reading();
                 match reading.decoder.step(&mut self.inbox) {
@@ -999,17 +1001,17 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                         (feed.fail(Broken::Reading, cx.as_deref_mut()), true)
                     }
                     Step::More => {
-                        let Some(cx) = cx.as_deref_mut() else { return Ok(false) };
+                        let Some(cx) = cx.as_deref_mut() else { return Fed::Nothing };
                         // Nothing is unread here: all that was read was the body's, and is taken.
                         match Self::fill(&mut self.inbox, &mut self.io, cx) {
-                            Poll::Pending => return Ok(false),
+                            Poll::Pending => return Fed::Nothing,
                             Poll::Ready(Ok(count)) if count > 0 => continue,
                             Poll::Ready(Ok(_)) => {
                                 self.eof = true;
                                 self.ends = true;
                                 (feed.fail(Broken::Reading, Some(cx)), true)
                             }
-                            Poll::Ready(Err(error)) => return Err(error),
+                            Poll::Ready(Err(_)) => return Fed::Disconnected,
                         }
                     }
                 }
@@ -1017,7 +1019,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             if over {
                 self.feed = None;
             }
-            return Ok(again);
+            return if again { Fed::Again } else { Fed::Nothing };
         }
     }
 
@@ -1031,9 +1033,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// **The app dropped the body unfinished**: hyper's rule ([`Conn::pass`]).
     ///
     /// Anything else (the app has a piece it has not taken, or has not asked) reads nothing.
-    fn poll_feed(&mut self, cx: &mut Context<'_>, tells: bool) -> io::Result<Fed> {
-        let Some(feed) = &self.feed else { return Ok(Fed::Nothing) };
-        Ok(match feed.looks(cx) {
+    fn poll_feed(&mut self, cx: &mut Context<'_>, tells: bool) -> Fed {
+        let Some(feed) = &self.feed else { return Fed::Nothing };
+        match feed.looks(cx) {
             Asks::Ready | Asks::Empty { wanted: false } => Fed::Nothing,
             Asks::Empty { wanted: true } => {
                 if std::mem::take(&mut feed.reading().expects) && tells {
@@ -1043,11 +1045,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                         offer.expects = false;
                     }
                 }
-                if self.feed(Some(cx))? {
-                    Fed::Again
-                } else {
-                    Fed::Nothing
-                }
+                self.feed(Some(cx))
             }
             Asks::Dropped { ready, took } => {
                 // What hyper has taken of the body by now that this connection has not: it reads
@@ -1056,13 +1054,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 // are read now, but for a piece the app was given and did not take (which was
                 // read ahead) and one it took since this task last ran (behind which hyper has
                 // not run, and so has read nothing).
-                if self.pass(cx, ready, took)? {
-                    Fed::EndedAhead
-                } else {
-                    Fed::Nothing
+                match self.pass(cx, ready, took) {
+                    Ok(true) => Fed::EndedAhead,
+                    Ok(false) => Fed::Nothing,
+                    Err(_) => Fed::Disconnected,
                 }
             }
-        })
+        }
     }
 
     /// A body the app dropped before its end: read past, if that takes no waiting, no more than
@@ -1151,10 +1149,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// body as for a streaming answer. A reset ends it; a clean end leaves it queued.
     async fn finish_empty(&mut self) -> io::Result<()> {
         poll_fn(|cx| {
-            let fed = self.poll_feed(cx, false)?;
-            if fed == Fed::Again {
-                // Whoever was given a piece is polled by itself; this task runs on behind it.
-                cx.waker().wake_by_ref();
+            let fed = self.poll_feed(cx, false);
+            match fed {
+                Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
+                Fed::Again => cx.waker().wake_by_ref(), // The receiver is polled by itself.
+                _ => {}
             }
             Poll::Ready(if fed == Fed::EndedAhead || self.ends { self.poll_left(cx) } else { Ok(()) })
         })
@@ -1166,9 +1165,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// end. Only then is the next request read: until then what the client sends is this
     /// request's. `Err` when the answer cannot be sent.
     fn poll_behind(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.poll_feed(cx, false)? == Fed::Again {
-            // Nothing of the app's is polled by this task here; whoever was given a piece is.
-            cx.waker().wake_by_ref();
+        match self.poll_feed(cx, false) {
+            Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
+            Fed::Again => cx.waker().wake_by_ref(), // The receiver is polled by itself.
+            _ => {}
         }
         if self.feed.is_none() {
             return Poll::Ready(Ok(()));
@@ -1269,14 +1269,21 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 return Poll::Ready(Ok(self.write_head(answer, asked, closing, turn)));
             }
             let had_feed = self.feed.is_some();
-            let fed = self.poll_feed(cx, true)?;
-            // At the body's end look before polling the handler again. If the app gave it up,
-            // keep listening for the transport's end without reading another request.
-            if had_feed && self.feed.is_none() && (fed == Fed::Again || self.ends) {
-                self.poll_left(cx)?;
-            }
+            let fed = self.poll_feed(cx, true);
             if fed != Fed::Again {
+                if fed == Fed::Disconnected {
+                    return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+                }
+                // If the app gave the upload up, keep listening for the transport's end
+                // without reading another request.
+                if had_feed && self.ends {
+                    self.poll_left(cx)?;
+                }
                 break;
+            }
+            // At the body's end look before polling the handler again.
+            if self.feed.is_none() {
+                self.poll_left(cx)?;
             }
             turns += 1;
             if turns == TURN {
@@ -1473,7 +1480,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             if self.feed.is_none() {
                 return Poll::Pending;
             }
-            let fed = self.poll_feed(cx, false)?;
+            let fed = self.poll_feed(cx, false);
+            if fed == Fed::Disconnected {
+                return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+            }
             if self.feed.is_none() {
                 self.poll_left(cx)?;
                 if self.eof {
@@ -1519,7 +1529,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         // also if the upload was given up: its remaining bytes are no longer HTTP input and
         // cannot require withholding an end-of-input check.
         let unfinished = self.feed.is_some();
-        let ended_ahead = unfinished && self.poll_feed(cx, false)? == Fed::EndedAhead;
+        let ended_ahead = if unfinished {
+            match self.poll_feed(cx, false) {
+                Fed::Disconnected => return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
+                fed => fed == Fed::EndedAhead,
+            }
+        } else {
+            false
+        };
         if self.waited || ended_ahead || unfinished && self.ends {
             self.poll_left(cx)?;
         }
