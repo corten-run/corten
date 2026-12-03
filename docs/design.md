@@ -12246,16 +12246,20 @@ rules something out.
     otherwise (as the end of the size at the first byte that is no digit, or as an error) can take
     the body to end elsewhere, which is the rule this change was given. The body fails at the
     first byte the grammar has no place for, the app's read fails with hyper's words, and the
-    connection is closed behind its answer (`body::extension`, run only behind a `;`; the size
-    and its CRLF are read as before, and the padding below is counted only on a line that begins
-    with a `0`). Measured with `bench/request-cost` against `main` at `da3d92c44` (callgrind,
-    three runs each, the medians, at `c56d77206`): its chunked POST of 18 one-byte chunks on this
-    connection 45,642 to 45,779 instructions a request (+137, 0.30%, where a `GET` on it is +5),
-    with no allocation more. The grammar's reading costs more where a size line has an
-    extension: the same POST with each line `001;a=b`, which no kit case sends, counted 49,498
-    to 53,650 (+4,152, 8.4%, about 230 a line; callgrind, three runs, the medians, at
-    `842a1297c` with the kit's requests and this one added outside the repository), where
-    hyper's connection, unchanged, counted 85,340 and 85,350. Http11Probe's four chunk-line probes
+    connection is closed behind its answer (`body::extension`, run only behind a `;`, and read
+    through a table made from it when the crate compiles, `body::AFTER`, by one call a line,
+    `body::extensions_in`, kept out of line and cold so the plain chunked path keeps its
+    registers; the size and its CRLF are read as before, and the padding below is counted only on
+    a line that begins with a `0`). Measured with `bench/request-cost` against `main` at
+    `da3d92c44` (callgrind, three runs each, the medians, at `6c87270e4`): its chunked POST of 18
+    one-byte chunks on this connection 45,642 to 45,797 instructions a request (+155, 0.34%,
+    where a `GET` on it is +3), with no allocation more. The grammar's reading costs a little
+    more where a size line has an extension: the same POST with each line `001;a=b`, which no kit
+    case sends, counted 49,499 to 49,764 (+265, 0.54%, about 15 a line; with the kit's requests
+    and this one added outside the repository), where hyper's connection, unchanged, counted
+    85,340 and 85,350. Each extension byte read by a call to `body::extension` had cost 4,152
+    (8.4%) at `842a1297c`; the table took that away, and the plain POST's +137 at `c56d77206`
+    became +155 with the reader's call in the decoder's loop. Http11Probe's four chunk-line probes
     (`SMUG-CHUNK-BARE-SEMICOLON`, `SMUG-CHUNK-EXT-INVALID-TOKEN`, `SMUG-CHUNK-EXT-CTRL`,
     `SMUG-CHUNK-SIZE-TRAILING-OWS`) send four of these. Every extension the gate's grammar writes
     (`;e`, `;e=1`, `;e="a;b"`, ` ;e`, `;a;b=c`) is in the grammar; the wild body `5 ` then CRLF
