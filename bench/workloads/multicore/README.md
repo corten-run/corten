@@ -61,7 +61,8 @@ does not prove any of those bounds. See the [Go runtime environment documentatio
 
 ## Corten with a bounded Tokio scheduler
 
-Use the checked-in Catalog Corten image recipe and its `/server` command. Keep one
+For Catalog page and JSON API's `catalog-v1` payload, use the checked-in
+Catalog Corten image recipe and its `/server` command. Keep one
 application process at every point, including one vCPU. Set `TOKIO_WORKER_THREADS`
 to `1`, `2`, `4` or `8`, and separately give the app the matching CPU quota and
 affinity. For example, use `--cpus=2 --cpuset-cpus=0-1 --env TOKIO_WORKER_THREADS=2`
@@ -73,7 +74,8 @@ its worker count; the benchmark uses `#[tokio::main]` without an override
 
 Keep the two workload builds distinct. Use `CATALOG_LEAN=1` at build and
 `PROFILE=catalog-lean` at run for Catalog page. Use the default feature build
-and empty `PROFILE` for JSON API. Do not use either workload's ordinary default
+and empty `PROFILE` for `catalog-v1` JSON API. The `marketplace-v2` JSON payload
+uses a different image and was not checked. Do not use the ordinary default
 deployment as the one-CPU result for this series. Preserve the workload's fixture
 or HTTP upstream settings, and account for the API upstream separately under its
 own CPU and memory limits.
@@ -85,10 +87,11 @@ startup and read control checks `/proc/1/task/*/comm` for the main `server`
 thread and the requested number of `tokio-rt-worker` threads. JSON API also
 has one `corten-clock` thread for connection timeouts; the lean profile
 disables both timeouts so it has no clock thread. Count that thread in the
-app's shared CPU and memory budget, not as another Tokio worker. A thread
-name alone is not proof of scheduler topology under load: Tokio blocking
-work can use the same name. These observations account for the local read
-control only, not per-worker utilization or scaling.
+app's shared CPU and memory budget, not as another Tokio worker. Treat thread
+names only as a sanity check: even an untimed request can start a blocking
+thread with the same name, for example to resolve an upstream hostname. The
+local API read control used a numeric upstream IP. These observations do not
+establish per-worker utilization or scaling.
 
 ## FastAPI worker topology is not yet comparable
 
