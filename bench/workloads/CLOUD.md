@@ -2548,7 +2548,7 @@ for `CHECKOUT`. The preview checks that it can capture the measured replay
 sources. A closed terminal seal and a successful saved exit marker are
 required. The approval names `collect-saved-sealed-archive-with-measured-replay`
 and binds the measured commit, reservation, host, archive, extraction and
-terminal seal. Each replay under this approval may take up to 90 minutes,
+terminal seal. Each replay under this approval may take up to three hours,
 including the final replay after confirmed deletion and a retry of a saved
 DELETE intent after confirmed absence. The measured source snapshot and all
 archive and native checks are unchanged. The ordinary ownership, remote idle
