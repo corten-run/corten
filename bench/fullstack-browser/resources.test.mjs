@@ -309,6 +309,13 @@ test("SvelteKit registration receipts bind each live listener and one-shot timer
       ["timers", "one-shot-clock", digest(modules["/router.mjs"])],
       ["listeners", "document", digest(modules["/forms.mjs"])],
     ]);
+    await page.evaluate(() => {
+      // Chromium reports each unique evaluated expression to the debugger. None
+      // is the installed observer or an executing module that can prove a registration.
+      for (let i = 0; i < 150; i++) new Function(`return ${i}`)();
+    });
+    const afterEvaluations = await lifecycle.svelteKitResourceReceipt(await resources.checkpoint());
+    assert.deepEqual(afterEvaluations?.registrations, receipt.registrations);
     await page.evaluate(() => { window.badTimer = setInterval(() => {}, 3600000); });
     assert.equal(await lifecycle.svelteKitResourceReceipt(await resources.checkpoint()), null);
     await page.evaluate(() => {

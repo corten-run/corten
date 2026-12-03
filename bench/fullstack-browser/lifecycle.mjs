@@ -306,6 +306,9 @@ export class PlatformLifecycle {
     this.cdp.on("Debugger.scriptParsed", (script) => {
       const id = script.executionContextId, context = this.contexts.get(id);
       if (!context?.live || !context.default || context.frame !== this.target.target) return;
+      // Transient harness evaluations cannot be the observer or a native module caller.
+      if (this.svelteKitRegistrationMode && (script.hasSourceURL
+        || !(script.isModule && script.url || script.hash === this.cortenObserverHash))) return;
       if (!this.cortenScripts.has(id)) this.cortenScripts.set(id, new Map());
       const scripts = this.cortenScripts.get(id);
       if (scripts.size <= 128) scripts.set(script.scriptId, script);
