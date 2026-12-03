@@ -600,7 +600,7 @@ macro_rules! float {
                 // Below this magnitude the binary32 spacing is smaller than the drawn decimal
                 // unit, so rounding an on-grid value to that unit recovers its grid point.
                 let scaled = if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && places <= NATIVE_DECIMAL_PLACES {
-                    (self as f64) * (10_u64.pow(places as u32) as f64)
+                    (self as f64) * NATIVE_DECIMAL_SCALES[places]
                 } else {
                     0.0
                 };
@@ -729,6 +729,15 @@ struct Decimal {
 // The number of decimal digits Blink keeps in fixed fractional input and arithmetic.
 const NATIVE_DECIMAL_PLACES: usize = 18;
 const NATIVE_DECIMAL_LIMIT: i128 = 1_000_000_000_000_000_000;
+const NATIVE_DECIMAL_SCALES: [f64; NATIVE_DECIMAL_PLACES + 1] = {
+    let mut scales = [1.0; NATIVE_DECIMAL_PLACES + 1];
+    let mut places = 1;
+    while places <= NATIVE_DECIMAL_PLACES {
+        scales[places] = 10_u64.pow(places as u32) as f64;
+        places += 1;
+    }
+    scales
+};
 
 fn fraction_places(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
@@ -774,7 +783,7 @@ fn zero_grid_coefficient(value: f32, scaled: f64, places: usize, step: i128) -> 
 /// With matching drawn and handler operands, a step nearest that spelling must
 /// read to the same bits if a checked witness does.
 fn estimate_step_index(value: f64, places: usize, from: i64, step: i64) -> Option<i128> {
-    let scale = 10_u64.pow(places as u32) as f64;
+    let scale = NATIVE_DECIMAL_SCALES[places];
     let near = ((value * scale - from as f64) / step as f64).round();
     (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&near).then(|| i128::from(near as i64))
 }
