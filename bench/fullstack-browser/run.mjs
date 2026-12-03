@@ -385,6 +385,7 @@ export async function run(args) {
         if (interrupted) throw new Error("interrupted");
         let id;
         const index = summary.cells[app].findIndex((c) => c.case === profile.key);
+        const contextStart = native.contexts.length;
         try {
           const name = `${task}-${app}-${plan.cases.indexOf(profile)}`;
           id = await owned.start(name, ["--network", network, ...browserDockerLimits("application", options.isolated), "-p", publishPort(app),
@@ -409,15 +410,20 @@ export async function run(args) {
           }
           summary.cells[app][index] = retainCell(store, app, index, cell);
           console.log(`${app} ${profile.key}: ${cell.outcome}; ${cell.evidence.steps.length} real actions; qualification=${cell.qualificationPassed}`);
-          if (cell.evidence.cleanup?.contextClosed !== true)
-            throw new BrowserIsolationError("Browser context closure unconfirmed; refusing another case");
         } catch (e) {
           if (e instanceof BrowserIsolationError) throw e;
           summary.cells[app][index] = { case: profile.key, outcome: "failed", reason: e.message, qualificationPassed: false, evidence: null };
         }
         finally {
-          if (id) try { await owned.remove(id); } catch (e) { summary.cleanupFailures.push(e.message); }
-          save();
+          try {
+            if (id) try { await owned.remove(id); } catch (e) { summary.cleanupFailures.push(e.message); }
+            save();
+          } finally {
+            // The browser is private to the run. Check every context even if
+            // the journey, post-journey inspect, or evidence write failed.
+            if (browser.contexts().length || native.contexts.slice(contextStart).some((r) => r.absentAfter !== true))
+              throw new BrowserIsolationError("Browser context closure unconfirmed; refusing another case");
+          }
         }
       }
     }
