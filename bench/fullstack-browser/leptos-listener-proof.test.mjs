@@ -8,7 +8,7 @@ import { projectCase } from "./capture.mjs";
 import { settings as nativeSettings } from "./contract.mjs";
 import { replayLeptosDocumentResources } from "./document-navigation.mjs";
 import { leptosObserverSha256, PlatformLifecycle } from "./lifecycle.mjs";
-import { fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput } from "./navigation.mjs";
+import { expectedMutationBaseline, fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput } from "./navigation.mjs";
 import { leptosResourceObserverSource } from "./resources.mjs";
 import { replayCell } from "./verify.mjs";
 
@@ -165,11 +165,11 @@ test("strict JS Leptos projection requires the proof even with no marker and rep
   // Satisfy the earlier rejection-probe check, without adding fabricated
   // write observations to this partial listener fixture.
   const exportProfile = { ...profile, key: "listener-proof", locale: "en-US", steps: [
-    ...profile.steps, { kind: "accepted-write", itemId: "item_2", input: { target_price: "1.25" } },
+    ...profile.steps, { kind: "accepted-write", itemId: "item_2", input: { email: "accepted@example.test", target_price: "1.25" } },
   ] };
   const input = mutationProbeInput(exportProfile);
   const payloadSha256 = createHash("sha256").update(leptosActionProbeBody(exportProfile, input)).digest("hex");
-  const before = { outcome: "read", alerts: [] };
+  const before = { outcome: "read", alerts: expectedMutationBaseline(exportProfile) };
   e.mutationProbes = { failures: [], before, attempts: [
     ...fallbackProbeKinds.map((kind) => ({ kind })),
     ...leptosActionProbeKinds.map((kind) => ({
