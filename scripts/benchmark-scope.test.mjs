@@ -598,7 +598,13 @@ test("required rust includes the long release gate unless a verified prose-only 
   assert.equal(rust.steps[0].env.DECISION, "${{ needs.rust-pr-scope.outputs.rust }}");
   const jobs = rustWorkflow();
   assert.equal(jobs["rust-pr-scope"].if, "github.event_name == 'pull_request' && " +
+    "startsWith(github.head_ref, 'codex/prose-') && " +
     "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)");
+  const scope = jobs["rust-pr-scope"].steps;
+  assert.equal(scope[2].if, "steps.base.outputs.ready == 'true'");
+  assert.equal(scope[2].with["node-version-file"], "${{ runner.temp }}/corten-rust-node-version");
+  assert.equal(scope[3].if, "steps.base.outputs.ready == 'true'");
+  assert.match(scope[3].run, /node "\$RUNNER_TEMP\/corten-rust-scope\.mjs"/);
   for (const lane of [jobs["rust-checks"], release]) {
     assert.ok(lane.needs.includes("rust-pr-scope"));
     assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && needs.rust-pr-scope.outputs.rust == 'prose-only'\)/);
@@ -1175,6 +1181,43 @@ function fixture(t, { cumulative = true } = {}) {
 }
 
 const prEvent = GITHUB_SHA => ({ GITHUB_EVENT_NAME: "pull_request", GITHUB_SHA });
+
+test("Rust CI's actual scope steps do not execute a candidate's selector or read its Node pin", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { cwd, env, git, write, commit, merge } = fixture(t);
+  const selector = "scripts/ci-rust-scope.mjs";
+  const nodeVersion = readFileSync(new URL(".node-version", root), "utf8");
+  write(".node-version", nodeVersion);
+  const missingTool = commit();
+  write(selector, readFileSync(new URL("./ci-rust-scope.mjs", import.meta.url), "utf8"));
+  const base = commit();
+  git("switch", "--quiet", "--detach", base);
+  write("bench/workloads/multicore/README.md");
+  write(selector, 'console.log("prose-only");\n');
+  write(".node-version", "different\n");
+  const head = commit();
+  const merged = merge(head);
+  const [, prepare, , decide] = rustWorkflow()["rust-pr-scope"].steps;
+  const out = join(cwd, "out");
+  const run = (script, PR_BASE) => {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+      cwd, env: { ...env, ...prEvent(merged), PR_BASE, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_TOKEN: "fixture",
+        RUNNER_TEMP: cwd, GITHUB_OUTPUT: out },
+      encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.error ?? result.stdout + result.stderr);
+  };
+  write("out", "");
+  run(prepare.run, missingTool);
+  assert.equal(readFileSync(out, "utf8"), "");
+  run(prepare.run, base);
+  assert.equal(readFileSync(out, "utf8"), "ready=true\n");
+  assert.equal(readFileSync(join(cwd, "corten-rust-node-version"), "utf8"), nodeVersion.replace(/\r\n/g, "\n"));
+  write("out", "");
+  run(decide.run, base);
+  assert.equal(readFileSync(out, "utf8"), "");
+});
 
 test("Rust CI reuses only a green exact main base for an audited prose diff", async t => {
   const { cwd, git, write, commit, rename, merge } = fixture(t);

@@ -13104,8 +13104,10 @@ rules something out.
     branch gives those totals with and without `compress`.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
-    run tests the pull request's candidate merge as it stood when checked, and runs again on
-    tested `main` tips. An older `rust` result does not cover the long run. If the base advances
+    run normally tests the pull request's candidate merge as it stood when checked, and runs again
+    on tested `main` tips. A [verified prose-only PR](../CONTRIBUTING.md#checks) can reuse the full
+    Rust verdict from its exact base: it does not run the gate on its own merge. An older `rust`
+    result from before the long gate does not cover it. If the base advances
     after a pull request's check without another run, CI can catch a difference on the tested
     `main` tip after landing; it does not prevent that merge.
     What the gate does not send is listed under what would make the connection the default, below.

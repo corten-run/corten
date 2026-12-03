@@ -323,13 +323,15 @@ pass the tip check described above. Later runs cover outstanding changes, not th
 commit itself. To check that exact commit, rerun its workflow. Jobs run side by side on
 their own runners: the release tests apart from the other Rust checks, and the
 browser smokes in three groups, one engine of the watchlist's smoke in each. The required checks
-  `rust` and `browser` normally pass only when every job under them ran and passed. The one
-  Rust exception is a pull request into `main` whose verified merge changes only the
-  [multicore guide](bench/workloads/multicore/README.md) and optional changelog fragments.
-  Both Rust lanes can reuse the full successful CI push of that exact base. An unknown diff,
-  missing proof, or any other changed input runs both lanes; pushes, releases, and dispatches
-  still run the full gates. The browser, documentation, and benchmark checks do not inherit
-  this decision. `msrv` checks the supported Rust floor. `request-cost`, the one job of the `Request Cost` workflow
+`rust` and `browser` normally pass only when every job under them ran and passed. For a pull
+request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
+plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
+Other branches do not start the scope job. The branch name is not proof: the exact base's
+selector must verify the candidate merge's diff, and that base's full main CI push must
+have passed. An unknown diff, missing proof, or any other changed input runs both lanes;
+pushes, releases, and dispatches still run the full gates. The browser, documentation, and
+benchmark checks do not inherit this decision. `msrv` checks the supported Rust floor.
+`request-cost`, the one job of the `Request Cost` workflow
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
