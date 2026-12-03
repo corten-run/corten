@@ -14041,16 +14041,17 @@ rules something out.
     exact-length, `204` and upload-cancelling changes of
     [#2380 Keep HTTP/1.0 keep-alive on Corten's own connection](https://github.com/corten-run/corten/pull/2380),
     and `tests::h1_outcomes` on both connections there;
-    2026-12-03, a client that has closed its side answered: hyper 1.12.0's
+    2026-12-03, for a client that has closed its side, hyper 1.12.0's
     `mid_message_detect_eof` and its `half_close` setting read in `proto/h1/conn.rs` and
-    `dispatch.rs` against RFC 9112 9.6; the fixed socket tests of the rule on `main` at
-    `72b3003c3` and with the change; the canonical long release gate on that `main` and with
-    the change merged onto it, built with all features and with the default ones, each with the
-    stream trace (999 streams moved to the ninth class, none other moved, none failed); the
-    ten streams named in
+    `dispatch.rs` against RFC 9112 9.6, and the fixed socket tests of the rule on `main` at
+    `72b3003c3` and with the change;
+    2026-12-03, the canonical long release gate on `main` at `72b3003c3` and with the change
+    merged onto it at `a7651f3d7`, built with all features and with the default ones, each with
+    the stream trace (999 streams moved to the ninth class, none other moved, none failed);
+    2026-12-03, the ten streams named in
     [#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406),
-    each by its seed with 30,000 generated streams, on both; and `bench/request-cost` on both,
-    above.
+    each by its seed with 30,000 generated streams, on `72b3003c3` and with the change;
+    2026-12-03, `bench/request-cost` on `72b3003c3` against `a7651f3d7`, above.
 
 ## Rules
 
