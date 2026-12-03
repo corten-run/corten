@@ -1,6 +1,6 @@
 //! A number field's allowed values, written once for the input and the handler.
 
-use crate::view::{AttrValue, Attrs, Render, quoted};
+use crate::view::{quoted, AttrValue, Attrs, Render};
 
 /// The values a number field allows: from `min` to `max`, in steps of `step` counted from
 /// `min` (1 unless set, as in HTML). One constant gives the input its `min`, `max` and `step`
@@ -927,7 +927,11 @@ fn scaled_rounds_to(value: f32, places: usize, digits: f64) -> bool {
     // Each midpoint has at most 25 significant bits; 25 bits times 5^12
     // still fits the 53-bit significand. Equality belongs to the even f32.
     let (lo, hi) = scaled_midpoints(value, places);
-    if value.to_bits() & 1 == 0 { (lo..=hi).contains(&digits) } else { lo < digits && digits < hi }
+    if value.to_bits() & 1 == 0 {
+        (lo..=hi).contains(&digits)
+    } else {
+        lo < digits && digits < hi
+    }
 }
 
 fn cap_grid_rounds_to(value: f32, places: usize, digits: i64) -> Option<bool> {
