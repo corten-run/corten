@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { sha256 } from "./contract.mjs";
 import { readStore } from "./journey.mjs";
 import { observedContext, closeObservedContext } from "./observe.mjs";
-import { fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput } from "./navigation.mjs";
+import { expectedMutationBaseline, fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput } from "./navigation.mjs";
 const actionHeaders = { accept: "application/json", "content-type": "application/x-www-form-urlencoded" };
 
 export function missingAction(action, itemId) {
@@ -28,6 +29,7 @@ export async function mutationProbes({ app, browser, context, page, base, profil
     const input = mutationProbeInput(profile), fields = { ...Object.fromEntries(native.fields), ...input };
     evidence.before = await readStore(base, readback, context.request, observation, "mutation-baseline");
     assert.equal(evidence.before.outcome, "read", "independent readback required for mutation probes");
+    if (enhanced) assert.ok(isDeepStrictEqual(evidence.before.alerts, expectedMutationBaseline(profile)), "Mutation baseline differs from independently observed accepted store");
     other = await observedContext(browser, { javaScriptEnabled: false, serviceWorkers: "block" }, observation, "mutation-other");
     evidence.otherContext = { before: await readStore(base, readback, other.request, observation, "other-initial"), after: null };
     assert.deepEqual(evidence.otherContext.before.alerts, [], "a separate native session starts nonempty");

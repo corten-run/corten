@@ -43,7 +43,8 @@ test("Leptos projection requires the same exact server-action refusals as saved 
   const project = () => projectCase({ evidence }, profile, "leptos", settings);
   assert.throws(project, /Leptos server-action rejection probes/);
   const input = mutationProbeInput(profile), payloadSha256 = sha256(leptosActionProbeBody(profile, input));
-  const before = { outcome: "read", alerts: [{ item_id: profile.steps.at(-1).itemId, email: "kept@example.test", target_minor: 125 }] };
+  const accepted = profile.steps.find((step) => step.kind === "accepted-write");
+  const before = { outcome: "read", alerts: [{ item_id: accepted.itemId, email: accepted.input.email, target_minor: 125 }] };
   const attempts = [...fallbackProbeKinds.map((kind) => ({ kind })), ...leptosActionProbeKinds.map((kind) => ({
     kind, method: "POST", path: leptosActionPath, status: 403, failure: null, input, payloadSha256, readback: structuredClone(before),
   }))];
@@ -54,6 +55,9 @@ test("Leptos projection requires the same exact server-action refusals as saved 
   assert.throws(project, /Leptos server-action rejection probes/);
   attempts.at(-1).status = 403;
   attempts.at(-1).readback.alerts = [];
+  assert.throws(project, /Leptos server-action rejection probes/);
+  for (const row of attempts.slice(-2)) row.readback.alerts = [];
+  before.alerts = [];
   assert.throws(project, /Leptos server-action rejection probes/);
 });
 

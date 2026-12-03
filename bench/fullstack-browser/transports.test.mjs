@@ -11,6 +11,7 @@ import { nativeForm, observeLeptosSubmit, observeNetwork, sanitizeNative } from 
 import { leptosActionProbesProved, leptosAssetScript, leptosPayloadSha256, leptosWasmInitiator, leptosWriteEndpoint, singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { mutationProbes } from "./probes.mjs";
+import { installResourceObserver } from "./resources.mjs";
 import { parseNativeFunction, resolveNativeURL, scopedDestination } from "./scopes.mjs";
 import { classifyCancellation, nativeOriginId, NativeNetworkAudit } from "./cancellations.mjs";
 
@@ -269,13 +270,20 @@ test("only the observed Leptos form node with its unchanged declaration can supp
   try {
     browser = await chromium.launch();
     const page = await browser.newPage();
+    await page.addInitScript(installResourceObserver);
+    const listenerCounts = () => page.evaluate(() => {
+      const read = globalThis.__fullstackBrowserAudit.checkpoint();
+      return [read.scopes.find((entry) => entry.scope === read.scope).owned.listeners, read.unattributed.listeners];
+    });
     const url = `http://127.0.0.1:${server.address().port}${path}`;
     for (const change of [null, "replace", "move", "method", "action", "query", "endpoint"]) {
       await page.goto(url);
       const form = page.locator(".marketplace__alert form");
       const formBefore = await nativeForm(page, { form: { method: "POST", action: path, leptosAction: endpoint }, markers: { leptos: true } }, "leptos", true);
+      const before = !change && await listenerCounts();
       const binding = await observeLeptosSubmit(page, formBefore);
       assert.ok(binding);
+      if (!change) assert.deepEqual(await listenerCounts(), before.map((count) => count + 1));
       await form.evaluate((node, change) => {
         if (change === "replace") node.replaceWith(node.cloneNode(true));
         if (change === "move") {
@@ -292,6 +300,7 @@ test("only the observed Leptos form node with its unchanged declaration can supp
       const receipt = await binding.finish();
       if (change) assert.equal(receipt, null, change);
       else {
+        assert.deepEqual(await listenerCounts(), before, "Both observer listeners must return to their pre-arm counts");
         assert.equal(receipt?.prevented, true);
         assert.equal(receipt.formNode, binding.form.enhancement.formNode);
         assert.equal(receipt.formActionSha256, binding.form.enhancement.formActionSha256);
@@ -337,12 +346,14 @@ test("late preventDefault does not cancel the real Chromium form default action"
 
 test("Leptos probes refuse a vulnerable server action or parser error even when the HTML fallback denies", { timeout: 30000 }, async () => {
   const path = "/marketplace/fr-FR/item_2", endpoint = "/api/marketplace-alert";
+  const accepted = { item_id: "item_2", email: "accepted-action-control@example.test", target_minor: 125 };
   const profile = { js: true, key: "action-control", locale: "fr-FR",
-    steps: [{ kind: "accepted-write", input: { target_price: "1,25" } }, { itemId: "item_2" }] };
+    steps: [{ kind: "accepted-write", itemId: "item_2", input: { email: accepted.email, target_price: "1,25" } }, { itemId: "item_2" }] };
   const requests = [], alerts = [];
-  let actionStatus = 200;
+  let actionStatus = 403, posts = 0;
   const server = createServer(async (req, res) => {
     if (req.method === "POST") {
+      posts++;
       let body = "";
       for await (const part of req) body += part;
       if (req.url === endpoint) {
@@ -371,13 +382,18 @@ test("Leptos probes refuse a vulnerable server action or parser error even when 
     browser = await chromium.launch();
     const base = `http://127.0.0.1:${server.address().port}`, context = await browser.newContext(), page = await context.newPage();
     await page.goto(base + path);
+    const missingBaseline = await mutationProbes({ app: "leptos", browser, context, page, base, profile, readback: { path: "/state" } });
+    assert.deepEqual(missingBaseline.failures, ["Mutation baseline differs from independently observed accepted store"]);
+    assert.deepEqual(missingBaseline.attempts, []);
+    assert.equal(posts, 0);
     for (actionStatus of [200, 422, 403]) {
-      alerts.length = requests.length = 0;
+      alerts.splice(0, alerts.length, accepted);
+      requests.length = 0;
       const probes = await mutationProbes({ app: "leptos", browser, context, page, base, profile, readback: { path: "/state" } });
       assert.deepEqual(probes.attempts.map((r) => r.status), [403, 403, 404, actionStatus, actionStatus]);
       assert.equal(probes.failures.length, actionStatus === 403 ? 0 : 2);
       assert.equal(leptosActionProbesProved(probes, profile), actionStatus === 403);
-      assert.equal(alerts.length, actionStatus === 200 ? 2 : 0);
+      assert.equal(alerts.length, actionStatus === 200 ? 3 : 1);
       const headers = { body: { tag: "fr-FR", item_id: "item_2", email: "rejected-action-control@example.test", target_price: "1,25" },
         type: "application/x-www-form-urlencoded", accept: "application/json" };
       assert.deepEqual(requests, [{ ...headers, origin: "https://attacker.invalid", fetchSite: undefined },
