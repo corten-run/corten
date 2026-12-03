@@ -618,28 +618,41 @@ async fn a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_re
 
 /// A head refused at the limit gets the same answer however its bytes are read, behind a request
 /// that was answered and kept: in one write, and with the read stopped where the refusal is
-/// decided and the rest sent after it. Empty lines that reach the limit are its 431 with an
-/// HTTP/2 preface behind them too, which is not looked for behind a refusal of the lines alone;
-/// a method that fills what one empty line leaves of the limit is the 501 with too many headers
-/// or a byte no request line has behind it, which the parser sees only where they came with it;
-/// and a head past the limit with a byte no header has behind it is the 431 either way. hyper's
-/// answers, recorded here and not changed, follow the read in three of the four.
+/// decided and the rest sent after it, behind a GET, whose head is read no further than the
+/// limit, and behind a POST, whose body's read brings what follows with it. Empty lines that
+/// reach the limit are its 431, and more lines than are taken its 400, with an HTTP/2 preface
+/// behind them too, which is not looked for behind a refusal of the lines alone; and a method
+/// that fills what one empty line leaves of the limit is the 501 with too many headers or a byte
+/// no request line has behind it, which the parser sees only where they came with it; and behind
+/// the GET, a head past the limit with a byte no header has behind it is the 431 either way.
+/// hyper's answers, recorded here and not changed, follow the read in some of these.
 #[tokio::test]
 async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
     const PREFACE: &str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
     let kept = "GET / HTTP/1.1\r\nhost:localhost\r\n\r\n";
     assert_eq!(kept.len(), 34);
     let headers: String = (0..101).map(|at| format!("x-{at}: 1\r\n")).collect();
-    let method = format!("{GET}\r\n{}", "A".repeat(298));
+    // The first request a GET, whose head the connection reads no further than the limit, or a
+    // POST, whose body is longer than the limit, so that its read brings the bytes behind it.
+    let posted = format!("POST /read HTTP/1.1\r\n{HOST}content-length: 400\r\n\r\n{}", "h".repeat(400));
+    let method = |kept: &str| format!("{kept}\r\n{}", "A".repeat(298));
+    // The limit, the bytes up to where a read stops and the rest, Corten's answer to the second
+    // request, then hyper's answers, sent whole and split.
+    type Case = (usize, String, String, u16, [&'static [u16]; 2]);
     let long_head = format!("{GET}GET / HTTP/1.1\r\n{HOST}cookie: {}", "x".repeat(300));
-    // Corten's answer to the second request, then hyper's answers, sent whole and split.
-    let cases: [(usize, String, String, u16, [&[u16]; 2]); 4] = [
-        (34, format!("{kept}{}", "\r\n".repeat(17)), PREFACE.to_owned(), 431, [&[200], &[200, 431]]),
-        (300, method.clone(), format!(" / HTTP/1.1\r\n{HOST}{headers}\r\n"), 501, [&[200, 431], &[200, 431]]),
-        (300, method, "\x01 / HTTP/1.1\r\n\r\n".to_owned(), 501, [&[200, 400], &[200, 431]]),
-        // A byte no header has, past the limit: the 431 for both reads here too.
+    let cases: [Case; 7] = [
+        // A byte no header has, past the limit: the 431 for both reads where the head is read no
+        // further than the limit. Behind a body's read it follows the read, here as in hyper (the
+        // gate's first class, `docs/design.md`).
         (300, long_head, "\x01\r\n\r\n".to_owned(), 431, [&[200, 400], &[200, 431]]),
+        (34, format!("{kept}{}", "\r\n".repeat(17)), PREFACE.to_owned(), 431, [&[200], &[200, 431]]),
+        (300, method(GET), format!(" / HTTP/1.1\r\n{HOST}{headers}\r\n"), 501, [&[200, 431], &[200, 431]]),
+        (300, method(GET), "\x01 / HTTP/1.1\r\n\r\n".to_owned(), 501, [&[200, 400], &[200, 431]]),
+        (300, format!("{posted}{}", "\r\n".repeat(17)), PREFACE.to_owned(), 400, [&[200], &[200]]),
+        (300, method(&posted), format!(" / HTTP/1.1\r\n{HOST}{headers}\r\n"), 501, [&[200, 431], &[200, 431]]),
+        (300, method(&posted), "\x01 / HTTP/1.1\r\n\r\n".to_owned(), 501, [&[200, 400], &[200, 431]]),
     ];
+    let mut wrong = Vec::new();
     for (limit, first, then, ours, theirs) in cases {
         let shown = format!("limit {limit}, {:?}", &then[..then.len().min(20)]);
         for own in BOTH {
@@ -657,11 +670,14 @@ async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
                 }
                 let (got, closed) = read(&mut client, SOON).await;
                 let expected = if own { vec![200, ours] } else { theirs.to_vec() };
-                assert!(closed && statuses(&got) == expected, "own {own}, split {split}, {shown}: {got}");
+                if !(closed && statuses(&got) == expected) {
+                    wrong.push(format!("own {own}, split {split}, {shown}: wants {expected:?}, got {:?}", statuses(&got)));
+                }
             }
             served.stop().await;
         }
     }
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// An HTTP/1.0 client is answered as one (`HTTP/1.0`, never chunked) and its connection closed

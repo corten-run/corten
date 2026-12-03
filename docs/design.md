@@ -12329,10 +12329,15 @@ rules something out.
     (`head::refused`): those bytes are past the limit, and a read that stops at the limit does not
     bring them, so a method that fills the rest of the limit with too many headers behind it, or
     a byte no request line has, is the 501 whether it came with them or not, where it was their
-    431 or 400 when they came together (hyper still follows the read there, and does as well for
-    a byte no header has past the limit: 400 when it came with the head, 431 when the read stopped
-    at the limit, where this connection answers 431 both ways;
-    `a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read`). The gate writes such heads where a stream's bytes are a run of letters and
+    431 or 400 when they came together (hyper still follows the read there;
+    `a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read` sends each behind a GET,
+    whose head is read no further than the limit, and behind a POST, whose body's read brings
+    them with it). Two answers decided from the limit still follow the read, here as in hyper,
+    and are the gate's first class below: a byte no header has past the limit, which a body's
+    read can bring with the head (400) and a read that stops at the limit does not (431), and a
+    malformed head whose reads came apart before it reached the limit unfinished, which is parsed
+    again only where its end may have come, as hyper parses it (400 sent whole, 431 in two reads
+    with a wait between). The gate writes such heads where a stream's bytes are a run of letters and
     digits as long as the limit, so it is the gate's eighth class: a 501 of the connection's own
     where hyper sends its own 431, the bytes before both alike, the refused request's method as
     long as what the empty lines before it leave of the limit, read from the stream's bytes, and

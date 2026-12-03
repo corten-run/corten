@@ -218,9 +218,9 @@ pub(crate) fn lines_end(tail: [u8; 3], before: usize, new: &[u8], had: usize) ->
 
 /// Whether `bytes`, without the line ends before them, begin with all of what a client opens an
 /// HTTP/2 connection with (hyper's `consume_leading_lines` and `has_h2_prefix`): a refusal is not
-/// answered when what is unread begins so. Not asked of a refusal of too many empty lines
-/// ([`Refusal::EmptyLines`]), which is answered whatever is behind them, so the lines it left
-/// unread are not walked again.
+/// answered when what is unread begins so. Not asked of a refusal decided from the empty lines
+/// alone ([`Refusal::of_lines`]), which is answered whatever is behind them, so the lines it
+/// left unread are not walked again.
 pub(crate) fn speaks_h2(bytes: &[u8]) -> bool {
     let lines = bytes.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
     bytes[lines..].starts_with(H2_PREFACE)
