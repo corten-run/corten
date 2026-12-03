@@ -9,7 +9,7 @@ import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
-import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
@@ -337,6 +337,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         const enhancement = profile.js ? row.formBefore?.enhancement : null;
         if (app === "nuxt" && profile.js) {
           if (!nuxtWriteEndpoint(row.formBefore, posts[0], step.path)) row.failures.push(nuxtSubmitMissing);
+        } else if (app === "leptos" && profile.js) {
+          if (!leptosWriteEndpoint(row.formBefore, posts[0], step.path)) row.failures.push(leptosWriteMissing);
         } else {
           const endpoint = profile.js && posts[0]?.transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
           if (!endpoint || !posts[0] || writeDestination(posts[0], { app, architecture: evidence.architecture, js: profile.js, form: row.formBefore }) !== endpoint) row.failures.push("Write did not use the independently discovered native form/update endpoint");

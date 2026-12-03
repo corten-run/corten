@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import ts from "../typescript.mjs";
 import { EventEmitter } from "node:events";
 import { performance } from "node:perf_hooks";
-import { observeNetwork, sanitizeNative } from "./observe.mjs";
-import { singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
+import { nativeForm, observeNetwork, sanitizeNative } from "./observe.mjs";
+import { leptosWriteEndpoint, singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
 import { parseNativeFunction, resolveNativeURL, scopedDestination } from "./scopes.mjs";
 import { classifyCancellation, NativeNetworkAudit } from "./cancellations.mjs";
 
@@ -17,6 +17,27 @@ const form = { method: "POST", action: "/marketplace/fr-FR/item_2", fields: ["em
 const env = { app: "react-router", architecture: "react-router", js: true, form };
 const post = { id: "observed", method: "POST", path: form.router.wirePath, status: 200, transport: "router", input: { email: "a@b.test", target_price: "1,25" }, components: [],
   resource: "fetch", type: "text/x-script; charset=utf-8", completed: true, failure: null, nativeData: singleFetchData(action, "POST") };
+
+test("Leptos enhanced writes require the observed form declaration and exact fetch URL", async () => {
+  const base = { method: "POST", action: "/marketplace/fr-FR/item_2", leptosAction: "/api/marketplace-alert" };
+  const page = { url: () => "http://market.test:8080" + base.action + "?offers=all" };
+  const inspect = (form, js = true, app = "leptos") => nativeForm(page, { form: { ...form }, markers: { leptos: true } }, app, js);
+  const observed = await inspect(base);
+  const { path, transport, endpointSha256 } = observed.enhancement;
+  const posted = { method: "POST", path, transport, resource: "fetch", urlSha256: endpointSha256, completed: true, failure: null };
+  assert.equal(path, base.leptosAction);
+  assert.equal(leptosWriteEndpoint(observed, posted, base.action), base.leptosAction);
+  for (const patch of [{ path: base.action }, { method: "GET" }, { resource: "document" }, { transport: "document" },
+    { urlSha256: "a".repeat(64) }, { completed: false }, { failure: "aborted" }, { captureError: "unreadable" }])
+    assert.equal(leptosWriteEndpoint(observed, { ...posted, ...patch }, base.action), null);
+  for (const patch of [{ leptosAction: null }, { leptosAction: "https://other.invalid/api/marketplace-alert" },
+    { action: "/marketplace/fr-FR/item_3" }, { method: "GET" }])
+    assert.equal(leptosWriteEndpoint(await inspect({ ...base, ...patch }), posted, base.action), null);
+  for (const other of [await inspect(base, false), await inspect(base, true, "rails"), { ...observed, enhancement: null }]) {
+    assert.equal(other.action, base.action);
+    assert.equal(leptosWriteEndpoint(other, posted, base.action), null);
+  }
+});
 
 test("Single Fetch action and loader envelopes are distinct and malformed shapes stay unresolved", () => {
   assert.equal(singleFetchData(action, "POST").kind, "action");

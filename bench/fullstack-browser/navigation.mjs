@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 // Physical URLs remain in the ledger. Only observed native router requests get
 // a logical destination; this never turns a document/fetch into a router request.
 export function navigationDestination(request, { app, architecture, js, form }) {
@@ -71,6 +73,32 @@ export function nuxtWriteEndpoint(form, request, action) {
     && Object.keys(trace[1] ?? {}).length === 3 && trace[1]?.depth === 1 && trace[1].sha256 === nuxtSubmitCode.helper
     && trace[1].parentSha256 === nuxtSubmitCode.listener;
   return bounded(enhancement.trace) && bounded(bindingObservation.trace) ? path : null;
+}
+
+export const leptosWriteMissing = "Leptos JavaScript write lacks a matching declared server action and fetch";
+
+function leptosFormPath(form) {
+  if (form?.method !== "POST" || typeof form.action !== "string"
+    || !/^\/marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(form.action)
+    || form.leptosAction !== "/api/marketplace-alert") return null;
+  return form.leptosAction;
+}
+
+export function leptosFormEnhancement(form, pageURL) {
+  const path = leptosFormPath(form), page = URL.parse(pageURL);
+  if (!path || !page || !["http:", "https:"].includes(page.protocol) || page.username || page.password
+    || page.pathname !== form.action) return null;
+  return { path, transport: "fetch", endpointSha256: createHash("sha256").update(new URL(path, page.origin).href).digest("hex") };
+}
+
+export function leptosWriteEndpoint(form, request, action) {
+  const path = leptosFormPath(form), hash = form?.enhancement?.endpointSha256;
+  if (!path || form.action !== action || form.enhancement?.path !== path
+    || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash) || request?.urlSha256 !== hash
+    || form.enhancement.transport !== "fetch" || request?.method !== "POST"
+    || request.path !== path || request.transport !== "fetch" || request.resource !== "fetch"
+    || request.completed !== true || request.failure !== null || request.captureError !== undefined) return null;
+  return path;
 }
 
 export function writeDestination(request, { app, architecture, js, form }) {

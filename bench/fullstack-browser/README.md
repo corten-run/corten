@@ -735,6 +735,11 @@ The raw schema preserves partial evidence. Full `browser-journey-capture/v1` qua
 still needs complete native dependencies, attributable retirement/probe evidence and the
 complete matrix. `readyForLoad` remains false; this workstation run never certifies load.
 
+Leptos retains the item form's ordinary HTML action for JavaScript-disabled writes.
+For enhanced writes, the native form declares its typed server-function path. The browser
+records a digest of the same-origin endpoint before dispatch; the captured fetch and saved
+replay must match it. This does not replace the input, DOM, store readback or cleanup checks.
+
 Other limits: Chromium only; no repeated/rotated timing passes, changed-input output-cache
 probes, load or production-HTTP qualification. React Router's intermittent historical native
 form failure is unresolved; this driver adds no retry or timeout increase to hide it. Check

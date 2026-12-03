@@ -5,7 +5,7 @@ import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mj
 import { discoverReactEndpoint } from "./bindings.mjs";
 import { observeBindingLinks } from "./binding-links.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
-import { singleFetchData } from "./navigation.mjs";
+import { leptosFormEnhancement, singleFetchData } from "./navigation.mjs";
 import { NativeNetworkAudit, responseDateHash } from "./cancellations.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
@@ -166,6 +166,8 @@ export function nativeDOM() {
       reactRouter: /__reactRouter/.test(inline), sveltekit: /__sveltekit/.test(inline), astro: Boolean(document.querySelector('meta[name="generator"][content^="Astro"]')) || scriptPaths.some((s) => /^\/_astro\/ClientRouter\.astro_/.test(s)),
       tanstack: /\$TSR|__TSR|tsr-stream/.test(inline), leptos: scriptPaths.some((s) => /leptos|hydrate/.test(s)) || /\.wasm|wasm_bindgen/.test(inline) },
     form: form ? { method: form.method.toUpperCase(), action: new URL(form.action).pathname,
+      ...(form.getAttribute("data-leptos-alert-action") === "/api/marketplace-alert"
+        && new URL(form.action).origin === location.origin ? { leptosAction: "/api/marketplace-alert" } : {}),
       fields: [...form.elements].map((el) => el.name).filter(Boolean),
       models: Object.fromEntries([...form.elements].filter((el) => ["email", "target_price"].includes(el.name)).map((el) => [el.name,
         [...el.attributes].find((a) => /^wire:model(?:\.|$)/.test(a.name))?.value ?? null])),
@@ -177,6 +179,8 @@ export function nativeDOM() {
 }
 export async function nativeForm(page, native, app, js, cdp, inspect = true, bindingWindow = null) {
   const form = native.form;
+  if (form && js && app === "leptos" && native.markers?.leptos)
+    form.enhancement = leptosFormEnhancement(form, page.url());
   if (form && js && inspect && app === "nextjs") {
     const observed = await observeBindingLinks(cdp, ".marketplace__alert form", page.url(), bindingWindow);
     const diagnostics = [];
