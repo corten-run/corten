@@ -123,8 +123,29 @@ test("the Live Laravel Composer lock does not select unrelated Catalog builds", 
   assert.equal(selectEvidence([live]), true);
   assert.equal(selectKernel([live]), true);
   for (const path of [`${live}.bak`, "bench/live/apps/laravel/composer.json",
-    "bench/live/apps/laravel/Dockerfile", "bench/live/apps/newapp/composer.lock", "bench/workloads/deployments.mjs"]) {
+    "bench/live/apps/newapp/composer.lock", "bench/workloads/deployments.mjs"]) {
     assert.deepEqual(selectScope(allApps, [live, path]), { apps: allApps, json: true }, path);
+  }
+});
+
+test("the Django, Laravel and Nuxt patch refresh does not rebuild unrelated Catalog apps", () => {
+  const live = "bench/live/apps/laravel";
+  const testPath = "bench/workloads/deployments.test.mjs";
+  const outsideCatalog = [`${live}/Dockerfile`, `${live}/README.md`, `${live}/test/inputs.mjs`, testPath];
+  // The parity-relevant paths from the exact security refresh, including its guides.
+  const changed = ["bench/fullstack/README.md", "bench/fullstack/apps/django/requirements.txt",
+    "bench/fullstack/apps/laravel/Dockerfile", "bench/fullstack/apps/nuxt/package-lock.json",
+    "bench/fullstack/server-refresh.md", ...outsideCatalog, "changelog.d/branch-i2685-bench-patches-1.md"];
+  assert.deepEqual(selectScope(allApps, changed), { apps: ["corten", "django", "laravel", "nuxt"], json: true });
+  for (const path of outsideCatalog) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: [], json: false }, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.deepEqual(selectScope(allApps, ["bench/fullstack/apps/laravel/Dockerfile"]), { apps: ["laravel"], json: false });
+  for (const path of [`${live}/Dockerfile.parity`, `${live}/wire.mjs`, `${live}/test/inputs.test.mjs`,
+    "bench/live/apps/newapp/Dockerfile", "bench/workloads/deployments.mjs", `${testPath}.bak`]) {
+    assert.deepEqual(selectScope(allApps, [...changed, path]), { apps: allApps, json: true }, path);
   }
 });
 
