@@ -19,12 +19,13 @@ const fullstackCounterFiles = new Set(["README.md", "count-pairs.mjs", "count-pe
 const browserDOMVerifier = "bench/fullstack-browser/native-browser-dom.mjs";
 const browserDOMFiles = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
   "bench/fullstack-browser/README.md"]);
-// These exact files belong to separate Live build contexts, not Catalog.
-// Other Live paths may be shared; Evidence and kernel still see all of them.
-const liveOnlyFiles = new Set([
+// These exact files belong to separate Live builds or workload tests, not Catalog.
+// Evidence and kernel still see all of them.
+const notCatalogInputs = new Set([
   "bench/live/apps/leptos/Cargo.lock", "bench/live/apps/topcoat/Cargo.lock",
   "bench/live/apps/rails/Gemfile.lock", "bench/live/apps/rails/README.md",
   "bench/live/apps/laravel/composer.lock",
+  "bench/workloads/cloud-account-settlement.test.mjs", "bench/workloads/cloud-account-settlement-fixture.mjs",
 ]);
 const catalogShared = [...tooling, ".github/workflows/catalog.yml", "bench/load-tool.mjs",
   // The classic TypeScript compiler native replay's binding parser loads, and its package.
@@ -57,7 +58,7 @@ export function selectScope(allApps, paths) {
   const selected = new Set();
   let json = false;
   for (const path of paths) {
-    if (liveOnlyFiles.has(path)) continue;
+    if (notCatalogInputs.has(path)) continue;
     if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
     } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || browserDOMFiles.has(path)
