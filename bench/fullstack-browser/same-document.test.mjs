@@ -391,9 +391,21 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     events.find((row) => row.event === "Network.requestWillBeSentExtraInfo" && row.request === home.request).receivedAt = 300.75;
     events.sort((a, b) => a.receivedAt - b.receivedAt);
   };
+  const earlyStackStart = (delivery) => (e) => {
+    const events = e.platformLifecycle.events;
+    const home = events.find((row) => row.svelteKitDestination?.path === "/");
+    const stack = events.find((row) => row.event === "Network.requestWillBeSentExtraInfo" && row.request === home.request);
+    stack.at -= 0.008;
+    stack.receivedAt = delivery;
+    const { timing } = events.find((row) => row.event === "Network.responseReceived" && row.request === home.request);
+    timing.requestTime = stack.at;
+    timing.receiveHeadersEnd += 8;
+    events.sort((a, b) => a.receivedAt - b.receivedAt);
+  };
+  const earlyStack = [earlyStackStart(295), earlyStackStart(303)];
   for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation,
     detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome,
-    unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery, homeContentType("application/json-other"),
+    unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery, ...earlyStack, homeContentType("application/json-other"),
     homeData(null), homeData({ framework: "sveltekit", type: "redirect", nodes: ["data"] }),
     homeData({ framework: "sveltekit", type: "data", nodes: "data" }),
     homeData({ framework: "sveltekit", type: "data", nodes: ["data"], extra: true })]) {
@@ -402,7 +414,7 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {
       const result = reconcileNativeNetwork(input, false);
       assert.equal(result.outcome, change ? "unknown" : "reconciled", result.reasons.join("; "));
-      if ([unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery].includes(change))
+      if ([unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery, ...earlyStack].includes(change))
         assert.deepEqual(result.reasons, ["Unproved request in SvelteKit Home cleanup"]);
       if (!change) assert.equal(reconciledRouteOrigins(result, input.platformLifecycle, encodedSha256(input.platformLifecycle)).size, 5);
     }

@@ -59,17 +59,24 @@ function svelteKitHomeNetwork(c, before, history, data, requests, events) {
   const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
   if (events.some((row) => row.event.startsWith("Network.") && Object.hasOwn(row, "at")
     && (!finite(row.at) || !(earliestHost(row) <= row.receivedAt)))) return false;
-  if (!(earliestHost(data.dispatch) >= click)) return false;
+  // The response clock was matched to its independent network-stack receipt.
+  const startedAfterClick = ({ dispatch, response }) => {
+    const at = response?.timing?.requestTime;
+    return finite(at) && earliestHost({ at }) >= click && earliestHost(dispatch) >= click;
+  };
+  if (!startedAfterClick(data)) return false;
   const rows = requests.filter((r) => r !== data && (r.dispatch.receivedAt >= c.before.at || latestHost(r.terminal) >= click));
   if (rows.length > 1 || c.requests.length !== rows.length + 1) return false;
-  return rows.every(({ dispatch: d, response, terminal, phaseKey }) =>
-    d.frame === before.frame && d.loader === before.loader && d.sameDocumentOrigin === true
-    && d.document?.urlSha256 === before.identityObservation.documentSha256 && d.redirectStatus === null
-    && d.method === "GET" && d.type === "Script" && d.path === "/_app/immutable/nodes/2.zP343s41.js"
-    && response?.status === 200 && response.mime === "text/javascript" && terminal?.event === "Network.loadingFinished"
-    && earliestHost(d) >= click && terminal.receivedAt <= history.receivedAt
-    && c.requests.filter((row) => row.bodySha256 === "90fef162076ab058c2c51d42048cf79d1f59e7803e9cfff8fafa17033efa92d4"
-      && isDeepStrictEqual(semanticRequestKey(row), phaseKey)).length === 1);
+  return rows.every((row) => {
+    const { dispatch: d, response, terminal, phaseKey } = row;
+    return d.frame === before.frame && d.loader === before.loader && d.sameDocumentOrigin === true
+      && d.document?.urlSha256 === before.identityObservation.documentSha256 && d.redirectStatus === null
+      && d.method === "GET" && d.type === "Script" && d.path === "/_app/immutable/nodes/2.zP343s41.js"
+      && response?.status === 200 && response.mime === "text/javascript" && terminal?.event === "Network.loadingFinished"
+      && startedAfterClick(row) && terminal.receivedAt <= history.receivedAt
+      && c.requests.filter((request) => request.bodySha256 === "90fef162076ab058c2c51d42048cf79d1f59e7803e9cfff8fafa17033efa92d4"
+        && isDeepStrictEqual(semanticRequestKey(request), phaseKey)).length === 1;
+  });
 }
 
 function bindSameDocumentReads(evidence, network) {
