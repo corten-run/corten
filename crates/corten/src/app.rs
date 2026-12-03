@@ -2035,7 +2035,9 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
         clock: crate::watch::Clock::start(connections.header_timeout, connections.send_timeout),
         open: connections.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
         bounds: connections.drain.each,
-        own: connections.own.then_some(connections.head),
+        // Whether the runtime has a clock is asked here, once a server, and not by a
+        // connection, where a client could choose when ([`crate::h1::has_clock`]).
+        own: connections.own.then(|| OwnHttp1 { head: connections.head, clock: crate::h1::has_clock() }),
     };
     let wrap = Arc::new(wrap);
     let mut http = hyper::server::conn::http1::Builder::new();
@@ -2073,8 +2075,17 @@ struct Held {
     /// Each connection keeps its request's deadline for shutdown ([`Drain::each`]).
     bounds: bool,
     /// For [`App::own_http1`]: each connection is served by Corten's own HTTP/1.1 connection
-    /// ([`crate::h1`]) until a request that is hyper's, with this limit on a request's head.
-    own: Option<usize>,
+    /// ([`crate::h1`]).
+    own: Option<OwnHttp1>,
+}
+
+/// What each connection served by Corten's own HTTP/1.1 connection is given by its server.
+#[derive(Clone, Copy)]
+struct OwnHttp1 {
+    /// [`App::max_request_head`].
+    head: usize,
+    /// The runtime has a clock ([`crate::h1::has_clock`]).
+    clock: bool,
 }
 
 /// When shutdown began, and how long connections may go on from then.
@@ -2165,8 +2176,8 @@ where
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
         let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone() };
         let (alive, mut stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
-        if let Some(head) = held.own {
-            let own = OwnConnection { head, watch, bound, permit, alive, stop };
+        if let Some(OwnHttp1 { head, clock }) = held.own {
+            let own = OwnConnection { head, clock, watch, bound, permit, alive, stop };
             // Keep the task's timer for its requests' deadlines, as hyper's connection does.
             tokio::spawn(crate::deadline::Keeps::new(own.serve(async move { wrap(io).await.ok() }, connection)));
             continue;
@@ -2272,6 +2283,8 @@ std::thread_local! {
 struct OwnConnection {
     /// [`App::max_request_head`].
     head: usize,
+    /// The runtime has a clock ([`crate::h1::has_clock`]).
+    clock: bool,
     watch: Option<Arc<crate::watch::Watch>>,
     bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -2289,7 +2302,7 @@ impl OwnConnection {
         D: ConnectionData,
     {
         use std::task::Poll;
-        let OwnConnection { head, watch, bound, permit, alive, mut stop } = self;
+        let OwnConnection { head, clock, watch, bound, permit, alive, mut stop } = self;
         // The step, until it is done, the clock expires the connection or shutdown begins.
         let (io, data) = {
             let mut step = std::pin::pin!(step);
@@ -2311,7 +2324,7 @@ impl OwnConnection {
         let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
         let io = crate::watch::Watched { io: crate::h1::Apart(io), watch, _open: permit };
         let switched = 'own: {
-            let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, send_timeout, &ending));
+            let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, send_timeout, clock, &ending));
             let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                 Ok(handed) => break 'own handed,
                 Err(closing) => closing,

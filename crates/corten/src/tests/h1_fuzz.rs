@@ -1032,19 +1032,30 @@ fn half_close_held(sent: &[u8], hyper: &Outcome, replay: &Outcome, own: &Outcome
 /// at the end of `wire`. A status-line spelling in an echoed body is just data and cannot start
 /// a new response. An interim answer has no framing of its own (RFC 9110 8.6, RFC 9112 6.1).
 /// `closed`: the connection closed behind `wire`, which then frames a body without a length.
-fn complete_final_reply(mut sent: &[u8], mut wire: &[u8], closed: bool) -> bool {
+fn complete_final_reply(sent: &[u8], wire: &[u8], closed: bool) -> bool {
+    framed_replies(sent, wire, closed).is_some_and(|answered| answered > 0)
+}
+
+/// [`complete_final_reply`]'s walk: how many of the requests in `sent` the answers in `wire`
+/// answer, each found where its framing ends the one before it, so a status line inside a body
+/// is that body's; `None` where `wire` does not end where an answer does. No answers answer none.
+fn framed_replies(mut sent: &[u8], mut wire: &[u8], closed: bool) -> Option<usize> {
+    let mut answered = 0;
     loop {
+        if wire.is_empty() {
+            return Some(answered);
+        }
         let mut headers = [httparse::EMPTY_HEADER; 100];
         let mut response = httparse::Response::new(&mut headers);
-        let Some(head) = response_head(wire, &mut response) else { return false };
-        let Some(code) = response.code else { return false };
+        let head = response_head(wire, &mut response)?;
+        let code = response.code?;
         let body = &wire[head..];
         if code < 200 {
             let framed = response.headers.iter().any(|field| {
                 field.name.eq_ignore_ascii_case("content-length") || field.name.eq_ignore_ascii_case("transfer-encoding")
             });
             if code == 101 || framed || body.is_empty() {
-                return false;
+                return None;
             }
             wire = body;
             continue; // An interim answer does not consume a request.
@@ -1055,24 +1066,24 @@ fn complete_final_reply(mut sent: &[u8], mut wire: &[u8], closed: bool) -> bool 
         if !parsed {
             // A parser refusal can answer bytes that never formed a request. It must be the
             // last response, framed the same way as the other refusal classes.
-            return !sent.is_empty() && code >= 400 && empty_refusal(wire, code);
+            return (!sent.is_empty() && code >= 400 && empty_refusal(wire, code)).then_some(answered + 1);
         }
         if request.method == Some("CONNECT") && (200..300).contains(&code) {
             // A tunnel begins behind the head (RFC 9112 6.3): what follows is no body, as
             // behind a 101.
-            return false;
+            return None;
         }
         let size = if request.method == Some("HEAD") || matches!(code, 204 | 304) {
             Some(0)
         } else {
             response_body_size(&response, body, closed)
         };
-        let Some(rest) = size.and_then(|size| body.get(size..)) else { return false };
+        let rest = size.and_then(|size| body.get(size..))?;
+        answered += 1;
         if rest.is_empty() {
-            return true;
+            return Some(answered);
         }
-        let Some(next) = unanswered_from(sent, 1) else { return false };
-        sent = &sent[next..];
+        sent = &sent[unanswered_from(sent, 1)?..];
         wire = rest;
     }
 }
@@ -1209,7 +1220,7 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
     // an `Upgrade` line whatever it says (`role.rs`, `Server::parse`), until one is taken.
     let mut offered = false;
     let mut previous_http10 = false;
-    let rest = after_requests(sent, answers(prior).len(), |req| {
+    after_requests(sent, answers(prior).len(), |req| {
         previous_http10 = req.version == Some(0);
         offered |= req.method == Some("CONNECT")
             || (req.version == Some(1) && req.headers.iter().any(|line| line.name.eq_ignore_ascii_case("upgrade")));
@@ -1240,9 +1251,13 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
         }
     }
 
+    // The answers before the `CONNECT`'s are walked by their framing, which says how many
+    // requests they answer: a body cut short of its length, or a status line inside a body,
+    // is not taken for answers that end where the refusal begins.
+    let connect = unanswered_from(sent, framed_replies(sent, prior, false)?)?;
     let mut request_fields = [httparse::EMPTY_HEADER; 100];
     let mut request = httparse::Request::new(&mut request_fields);
-    if !request.parse(&sent[rest..]).ok()?.is_complete() || request.method != Some("CONNECT") {
+    if !request.parse(&sent[connect..]).ok()?.is_complete() || request.method != Some("CONNECT") {
         return None;
     }
     let our_head = match request.version? {
@@ -2874,6 +2889,23 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert!(half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent, &tunnel_sent, &refused));
     assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent, &changed, &refused));
     assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &refused, &tunnel_sent, &refused));
+    // The answers before the `CONNECT`'s are walked by their framing first, the same three ways:
+    // not one whose length promises five bytes and carries two, nor a status line inside a body
+    // taken for the answer to the request behind it.
+    let short_prior = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhi";
+    let at = |prior: &str, last: &str| outcome(&format!("{prior}{last}"));
+    let (silent_short, tunnel_short, refused_short) = (outcome(short_prior), at(short_prior, tunnel), at(short_prior, refusal));
+    assert_eq!(switch_difference(stream.as_bytes(), &tunnel_short, &refused_short), None, "an answer shorter than its length");
+    assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent_short, &tunnel_short, &refused_short));
+    let echoed = "HTTP/1.1 200 OK\r\ncontent-length: 19\r\n\r\nHTTP/1.1 200 OK\r\n\r\n";
+    let behind_two = format!("{get}{get}{connect}");
+    let (silent_echo, tunnel_echo, refused_echo) = (outcome(echoed), at(echoed, tunnel), at(echoed, refusal));
+    assert_eq!(switch_difference(behind_two.as_bytes(), &tunnel_echo, &refused_echo), None, "a status line in a body");
+    assert!(!half_close_held_behind_a_refused_connect(behind_two.as_bytes(), &silent_echo, &tunnel_echo, &refused_echo));
+    // The same body is one answer, to the request it is framed for.
+    let behind_one = format!("{get}{connect}");
+    assert_eq!(switch_difference(behind_one.as_bytes(), &tunnel_echo, &refused_echo), Some(CONNECT_REFUSED));
+    assert!(half_close_held_behind_a_refused_connect(behind_one.as_bytes(), &silent_echo, &tunnel_echo, &refused_echo));
     // Nor is a successful CONNECT held as an answer the half-close class compares: what follows
     // its head is the tunnel's, not a body its close ends (RFC 9112 6.3), even where own and the
     // replay sent the same. The same bytes behind a GET are a body the close ends.
