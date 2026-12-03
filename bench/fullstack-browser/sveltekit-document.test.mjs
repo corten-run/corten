@@ -104,8 +104,8 @@ test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope
   const steps = [{ action, dispatchStartedAt: 35, dom: { scope: "item" }, resourcesAtDOM, svelteKitRuntimeAtDOM, resources, svelteKitRuntimeResources }];
   const [before, svelteKitRuntimeBefore] = pair(43), [after, svelteKitRuntimeAfter] = pair(48, true);
   const [released, svelteKitRuntimeReleased] = pair(50, true), [svelteKitSettledResources, svelteKitRuntimeSettled] = pair(66, true);
-  j.documents = [{ path: "/", observer: svelteKitSettledResources.observer, scope: "home", realm: "realm", frame: "frame", loader: "loader",
-    identityObservation: { documentSha256: url } }];
+  j.documents = [{ path: "/", observer: "earlier-parser-observer", scope: "home", realm: "realm", frame: "frame", loader: "loader", observedAt: 50,
+    identityObservation: { documentSha256: url, uniqueId: "unique", startedAt: 51, finishedAt: 52 } }];
   const sha256 = "f".repeat(64);
   const nativeCleanup = { before, svelteKitRuntimeBefore, after, svelteKitRuntimeAfter, released, svelteKitRuntimeReleased,
     svelteKitSettledResources, svelteKitRuntimeSettled, navigation: { via: "native-header-link", path: "/", at: 46 },
