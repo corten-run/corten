@@ -543,8 +543,9 @@ The hosted Benchmark Evidence suites share just the compiled Git install within 
 workflow run, by immutable artifact ID. Its receipt binds the archive bytes, the
 Playwright base digest and platform, the exact checkout and run, and the build recipe,
 verifier, lock and build-context rules. Each suite still builds the final image and runs
-the partial-clone check. The artifact name records a key for the exact inputs and
-Playwright digest, plus the run attempt; the name does not establish who built it.
+the partial-clone check. The artifact name records a key for the declared recipe
+inputs and Playwright base digest, plus the run attempt. A matching name does not
+establish who built it or whether a fresh build would resolve the same APT packages.
 A missing download takes the signed-source build; a downloaded
 install with a mismatched receipt is refused. No PR artifact seeds another run. To
 force a cold setup for comparison or after a tooling security refresh, dispatch that
