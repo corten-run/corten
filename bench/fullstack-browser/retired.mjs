@@ -1,13 +1,3 @@
-// The terminal return is to a bare item URL, but its native Leptos POST
-// declaration includes both default controls. No other query is admitted here.
-export function leptosCleanupAction(documentURL, { path, locale }) {
-  const url = URL.parse(documentURL);
-  const item = /^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.exec(path);
-  if (!item || item[1] !== locale || !url || url.pathname !== path || url.protocol !== "http:" || url.hostname !== "127.0.0.1"
-    || url.username || url.password || url.href !== url.origin + path) return null;
-  return url.href + "?seller=&sort=asc";
-}
-
 // Reads the retained native node, never reattaches it or builds oracle markup.
 // Visibility checks belong to the connected-page reader; detached nodes are not visible.
 export function readRetiredDOM(root, metadata) {

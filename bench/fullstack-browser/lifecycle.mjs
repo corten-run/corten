@@ -596,9 +596,10 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
     if (doc.historyHome !== undefined) {
       const { clickedAt, seenAt } = doc.historyHome ?? {};
       const before = prior?.doc;
-      // Capture records only main-target history. A wrong frame cannot hide an extra event.
+      // Capture records only main-target history. A wrong frame or a detour
+      // after the last parser read cannot hide an extra event before the seal.
       const history = events.filter((e) => e.event === "Page.navigatedWithinDocument"
-        && e.receivedAt >= before?.observedAt && e.receivedAt <= identity?.finishedAt);
+        && e.receivedAt >= before?.observedAt && e.receivedAt <= b.endedAt);
       const [landing] = history;
       const created = bound ? events.filter((e) => e.event === "Runtime.executionContextCreated" && e.default === true
         && e.context === binding.context && e.uniqueId === binding.uniqueId && e.frame === doc.frame) : [];

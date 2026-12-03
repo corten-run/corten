@@ -6,7 +6,6 @@ import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticReq
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
-import { leptosCleanupAction } from "./retired.mjs";
 
 const keys = ["subscriptions", "connections", "listeners", "timers", "pendingTasks"];
 const empty = (counts) => counts && Object.keys(counts).length === keys.length && keys.every((key) => counts[key] === 0);
@@ -14,6 +13,16 @@ const need = (ok, reason) => assert.ok(ok, reason);
 const same = (a, b, reason) => need(isDeepStrictEqual(a, b), reason);
 const ordered = (...times) => times.every((t, i) => Number.isFinite(t) && t >= 0 && (!i || t >= times[i - 1]));
 const sameScope = (a, b) => a?.realm === b?.realm && a?.scope === b?.scope;
+
+// The terminal return is to a bare item URL, but its native Leptos POST
+// declaration includes both default controls. No other query is admitted here.
+export function leptosCleanupAction(documentURL, { path, locale }) {
+  const url = URL.parse(documentURL);
+  const item = /^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.exec(path);
+  if (!item || item[1] !== locale || !url || url.pathname !== path || url.protocol !== "http:" || url.hostname !== "127.0.0.1"
+    || url.username || url.password || url.href !== url.origin + path) return null;
+  return url.href + "?seller=&sort=asc";
+}
 
 export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
 export const accountsForActionResources = (proof, action) => proof?.initialDocumentResources?.includes(action)

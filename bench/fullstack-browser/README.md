@@ -738,8 +738,9 @@ For Leptos with JavaScript enabled, the cleanup header link can render Home
 in the same document without an HTTP navigation. The terminal parser read must
 then match the browser's exact Home history event between the recorded click
 and landing, on the original loader and context. The pre-click path must match
-the original HTTP document's parser inventory, with no intervening history
-event, even for a query-only change. A missing or wrong frame cannot hide such an event.
+the original HTTP document's parser inventory. No other history event may
+appear from that inventory through the native journal seal, even for a query-only
+change or a detour that returns to Home. A missing or wrong frame cannot hide such an event.
 This proves navigation only; the retired-root and pending-work checks still apply.
 
 For a retained same-realm root, `retired.mjs` freshly extracts text, rows, forms and component

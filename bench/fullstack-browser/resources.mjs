@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { leptosCleanupAction, readRetiredDOM } from "./retired.mjs";
+import { readRetiredDOM } from "./retired.mjs";
 import { replacedRealm } from "./lifecycle.mjs";
-import { unattributedCleanup } from "./document-navigation.mjs";
+import { leptosCleanupAction, unattributedCleanup } from "./document-navigation.mjs";
 
 class DocumentRootNotReady extends Error {
   constructor({ realm, url }) {
