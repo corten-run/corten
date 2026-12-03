@@ -157,12 +157,16 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
     const disabled = new Set((classified?.requests ?? []).filter((r) => r.classification === "intentionally-disabled-preload"
       && r.dispatch.method === "GET" && !r.response && r.terminal?.blockedReason === "csp" && r.terminal.errorText === "" && r.terminal.canceled === false)
       .map((r) => r.dispatch.request));
+    const c = evidence.nativeCleanup, last = evidence.steps?.at(-1), target = c?.after;
+    const needsHistoryHome = evidence.architecture === "leptos" && evidence.environment?.js === true
+      && c?.navigation?.via === "native-header-link" && c.navigation.path === "/"
+      && text(c.before?.realm) && c.before.realm === target?.realm
+      && text(c.before.scope) && text(target.scope) && c.before.scope !== target.scope;
     const historyHomes = j.documents?.filter((d) => d.historyHome !== undefined) ?? [];
-    if (historyHomes.length) {
-      const [doc] = historyHomes, c = evidence.nativeCleanup, last = evidence.steps?.at(-1), target = c?.after;
-      need(historyHomes.length === 1 && evidence.architecture === "leptos" && evidence.environment?.js === true
-        && c?.navigation?.via === "native-header-link" && c.navigation.path === "/" && target?.document?.path === "/"
-        && doc?.realm === target.realm && doc.scope === target.scope && c.before?.realm === target.realm
+    if (needsHistoryHome || historyHomes.length) {
+      const [doc] = historyHomes;
+      need(needsHistoryHome && historyHomes.length === 1 && target.document?.path === "/"
+        && doc.realm === target.realm && doc.scope === target.scope
         && c.before.scope === last?.resources?.scope && c.before.realm === last.resources.realm
         && [c.before.at, c.navigation.at, target.at].every(finite) && c.before.at <= c.navigation.at && c.navigation.at <= target.at
         && isDeepStrictEqual(doc.historyHome, { clickedAt: c.navigation.at, seenAt: target.at }),
@@ -219,9 +223,10 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       if (dates.every(text) && browser.get(key).every(text)) same([...dates].sort(), [...browser.get(key)].sort(), "Native/semantic response date consistency differs");
     }
     bindSameDocumentReads(evidence, network);
-    if (network.routeReads.length) reconciledRoutes.set(result, {
+    const parserOrigins = [...network.routeReads, ...network.historyHomes];
+    if (parserOrigins.length) reconciledRoutes.set(result, {
       journal: j, journalSha256: encodedSha256(j),
-      origins: network.routeReads.map(({ doc, document }) => [doc, document.dispatch]),
+      origins: parserOrigins.map(({ doc, document }) => [doc, document.dispatch]),
     });
     result.namespace = ns; result.requests = network.requests; result.outcome = "reconciled";
   } catch (error) { result.reasons.push(error.message); }

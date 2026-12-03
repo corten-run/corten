@@ -10,6 +10,7 @@ import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { nativeDOM, observeNetwork } from "./observe.mjs";
 import { reconcileNativeNetwork } from "./ledger.mjs";
+import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 
 test("target discovery records only its acknowledged native command boundary", async () => {
   const page = new EventEmitter(), targets = new EventEmitter(), calls = [];
@@ -84,7 +85,20 @@ test("Leptos Home history receipt retains the original native loader without inv
       requestLedger: network.rows, nativeCleanup: { before: old, after: home, navigation: { via: "native-header-link", path: "/", at: clickedAt } } };
     const replay = reconcileNativeNetwork(evidence);
     assert.equal(replay.outcome, "reconciled", replay.reasons.join("; "));
+    const workers = replayWorkerAbsence(snapshot);
+    assert.equal(workers.status, "verified", workers.blocked.join("; "));
+    const peer = replayPeerApplicability(snapshot, workers, replay);
+    assert.equal(peer.status, "verified", peer.blocked.join("; "));
+    assert.ok(replayPeerApplicability(snapshot, workers, { ...replay }).blocked.includes("native-parser-document-network-unmatched"));
+    const stripped = structuredClone(snapshot);
+    stripped.documents.pop();
+    stripped.events = stripped.events.filter((e) => e.event !== "Page.navigatedWithinDocument");
+    const missingHome = reconcileNativeNetwork({ ...evidence, platformLifecycle: stripped });
+    assert.equal(missingHome.outcome, "unknown");
+    assert.deepEqual(missingHome.reasons, ["Same-document Home parser observation does not match the Leptos cleanup"]);
     assert.equal(reconcileNativeNetwork({ ...evidence, architecture: "next-pages" }).outcome, "unknown");
+    assert.equal(reconcileNativeNetwork({ ...evidence, nativeCleanup: { ...evidence.nativeCleanup,
+      after: { ...home, scope: old.scope } } }).outcome, "unknown");
     assert.equal(reconcileNativeNetwork({ ...evidence, nativeCleanup: { ...evidence.nativeCleanup,
       navigation: { ...evidence.nativeCleanup.navigation, at: clickedAt + 1 } } }).outcome, "unknown");
     for (const alter of [

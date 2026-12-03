@@ -343,7 +343,7 @@ function redirectTerminal(prior, continuation, identities) {
   return { event: "native-redirect", status: r.status, receivedAt: continuation.receivedAt, at: continuation.at, response: structuredClone(r) };
 }
 
-function networkCoverage(journal, requests, sockets = [], routeReads = []) {
+function networkCoverage(journal, requests, sockets = [], routeReads = [], historyHomes = []) {
   const reasons = [], events = journal.events, b = journal.boundaries ?? {};
   const text = (value) => typeof value === "string" && value.length > 0;
   const path = (value) => text(value) && value.startsWith("/");
@@ -498,6 +498,7 @@ function networkCoverage(journal, requests, sockets = [], routeReads = []) {
             || e.event === "Runtime.executionContextCreated" && e.frame === doc.frame && e.default === true
             || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId))))
         reasons.push("Leptos Home has no bound same-document history observation");
+      else historyHomes.push({ doc, document: prior.document });
     } else if (matched.length === 1 && documents.length === 1
       && (!prior || prior.document !== document || prior.doc.identityObservation.documentSha256 === identity.documentSha256)) {
       inventories.add(document);
@@ -536,9 +537,9 @@ export function replacedRealm(before, after) {
 // Reuse the native redirect/clock/commit coverage rules without interpreting
 // JavaScript or assigning a Playwright request to a native dispatch.
 export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
-  const requests = [], reasons = [], routeReads = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
+  const requests = [], reasons = [], routeReads = [], historyHomes = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
   if (!Array.isArray(events) || !b || ![b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt].every((v, i, all) => Number.isFinite(v) && v >= 0 && (!i || all[i - 1] <= v)))
-    return { requests, routeReads, reasons: ["Native network journal/window unavailable"] };
+    return { requests, routeReads, historyHomes, reasons: ["Native network journal/window unavailable"] };
   const identities = redirectDispatchIdentities(events);
   for (const e of events) {
     if (e.event === "Network.requestWillBeSent" && ["http:", "https:"].includes(e.scheme)) {
@@ -583,8 +584,8 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
         || requestTime !== undefined && requestTime !== e.at) reasons.push("Native/network-stack dispatch clock identity differs");
     });
   }
-  reasons.push(...networkCoverage(journal, requests, [], routeReads));
-  return { requests, routeReads, reasons: [...new Set(reasons)] };
+  reasons.push(...networkCoverage(journal, requests, [], routeReads, historyHomes));
+  return { requests, routeReads, historyHomes, reasons: [...new Set(reasons)] };
 }
 
 // This proof is deliberately separate from the shared DOM/event-probe oracle.
