@@ -336,6 +336,10 @@ async fn an_answer_is_hypers_byte_for_byte() {
         let (theirs, ours) = (hyper.closed(&request).await, own.closed(&request).await);
         assert!(theirs.starts_with("HTTP/1."), "{name}: hyper answered {theirs:?}");
         assert_eq!(dateless(&ours), dateless(&theirs), "{name}");
+        if name == "the asterisk form" {
+            // Alike, and the server's answer, not the router's 404 (`tests::security` holds its `Allow`).
+            assert_eq!(statuses(&ours).first(), Some(&204), "{name}: {ours}");
+        }
         assert_eq!(
             ours.matches("date: ").count(),
             statuses(&ours).iter().filter(|status| **status != 100).count(),
@@ -485,6 +489,195 @@ async fn a_head_over_a_limit_is_refused_as_hyper_refuses_it() {
         answers.push(got.iter().map(|got| dateless(got)).collect::<Vec<_>>());
     }
     assert_eq!(answers[1], answers[0]);
+}
+
+/// Two places the connections differ before a request line (docs/design.md#choice-own-http1).
+/// A method that alone reaches the limit on a head, or what empty lines before it leave of the
+/// limit, and is longer than any HTTP knows is one no server implements: Corten's own answers
+/// `501` (RFC 9112 3), where hyper's answers `431`, as for any head too large; where what is left
+/// is no longer than a known method, which could fill it, it is the `431`. And more
+/// than 32 bytes of empty lines before a request line are refused there (`400`, and the
+/// connection closed), where hyper's reads them up to its limit; to the cap they are dropped as
+/// they come, so a client that sends them a byte at a time does not have them read again with
+/// each byte, and they count against the limit on a head as they do in hyper's.
+#[tokio::test]
+async fn a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_reads_on() {
+    let hyper = Served::start(App::new(routes()).max_request_head(300), false).await;
+    let own = Served::start(App::new(routes()).max_request_head(300), true).await;
+    let long = format!("{} / HTTP/1.1\r\n{HOST}\r\n", "A".repeat(100_000));
+    for (request, theirs, ours) in [
+        (long, 431, 501),
+        // Never ended, and behind empty lines, which leave it 297 bytes of the limit to fill.
+        ("A".repeat(400), 431, 501),
+        (format!("\r\n\n{}", "A".repeat(400)), 431, 501),
+        // A method that ends before the limit is a head too large, as the rest of its line is.
+        (format!("{} /{}", "A".repeat(100), "x".repeat(400)), 431, 431),
+        (format!("{}{}", "A".repeat(299), " /"), 431, 431),
+        // Empty lines to the cap, and past it.
+        (format!("{}{}", "\r\n".repeat(16), last()), 200, 200),
+        (format!("{}{}", "\n".repeat(32), last()), 200, 200),
+        (format!("{}{}", "\r\n".repeat(17), last()), 200, 400),
+        (format!("{GET}{}{}", "\n".repeat(33), last()), 200, 400),
+    ] {
+        let (got, closed) = hyper.within(&request, SOON).await;
+        assert!(closed && statuses(&got).last() == Some(&theirs), "hyper's, {}: {got}", &request[..request.len().min(40)]);
+        let (got, closed) = own.within(&request, SOON).await;
+        assert!(closed && statuses(&got).last() == Some(&ours), "own, {}: {got}", &request[..request.len().min(40)]);
+    }
+    // Under a limit no longer than the longest method HTTP knows (`UPDATEREDIRECTREF`, 17 bytes),
+    // a method the limit cuts could be one: a head too large, as on hyper's. Past it, the 501.
+    for (limit, request, ours) in [
+        (3, GET.to_owned(), 431),
+        (17, format!("UPDATEREDIRECTREF / HTTP/1.1\r\n{HOST}\r\n"), 431),
+        (17, "A".repeat(30), 431),
+        (18, "A".repeat(30), 501),
+    ] {
+        for (own, status) in [(false, 431), (true, ours)] {
+            let served = Served::start(App::new(routes()).max_request_head(limit), own).await;
+            let (got, closed) = served.within(&request, SOON).await;
+            assert!(closed && statuses(&got) == [status], "own {own}, limit {limit}, {}: {got}", request.escape_debug());
+            served.stop().await;
+        }
+    }
+    // Behind a request, the empty lines are counted from its end.
+    let got = own.closed(format!("{GET}{}{}", "\n".repeat(33), last())).await;
+    assert_eq!(statuses(&got), [200, 400], "{got}");
+    // Empty lines count against the limit as in hyper's: a head of 296 bytes behind four is
+    // answered, and one of 297 is too large, on both.
+    let head = |len: usize| {
+        let start = format!("GET /empty HTTP/1.1\r\n{HOST}connection: close\r\ncookie: c=");
+        format!("\r\n\r\n{start}{}\r\n\r\n", "x".repeat(len - start.len() - 4))
+    };
+    for (len, status) in [(296, 200), (297, 431)] {
+        for served in [&hyper, &own] {
+            assert_eq!(statuses(&served.closed(head(len)).await), [status], "{len}");
+        }
+    }
+    // Sent a byte at a time, the empty lines to the cap are dropped as they come, and the request
+    // behind them is answered.
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    for byte in "\r\n".repeat(16).bytes() {
+        client.write_all(&[byte]).await.unwrap();
+        client.flush().await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    client.write_all(last().as_bytes()).await.unwrap();
+    let (got, closed) = read(&mut client, SOON).await;
+    assert!(closed && statuses(&got) == [200], "{got}");
+    hyper.stop().await;
+    own.stop().await;
+
+    // Empty lines that reach the limit on a head make a head too large at once, alone or before
+    // a method, a short one included, on both: sent together and a byte at a time.
+    // With a limit below the lines too (8, and five CRLFs). A method that fills what the lines
+    // leave of the limit is Corten's 501 where that is longer than any method HTTP knows (30 and
+    // 18 bytes), and the 431 where a known one could fill it (17), read either way.
+    let hyper = Served::start(App::new(routes()).max_request_head(32), false).await;
+    let own = Served::start(App::new(routes()).max_request_head(32), true).await;
+    let low = [
+        Served::start(App::new(routes()).max_request_head(8), false).await,
+        Served::start(App::new(routes()).max_request_head(8), true).await,
+    ];
+    let cases = [
+        (32, "\r\n".repeat(16), 431),
+        (32, "\n".repeat(32), 431),
+        (32, format!("{}GET", "\r\n".repeat(16)), 431),
+        (32, format!("{}{GET}", "\r\n".repeat(16)), 431),
+        (32, format!("{}GET / HTTP/1.1\r\n", "\n".repeat(30)), 431),
+        (32, format!("\r\n{}", "A".repeat(40)), 501),
+        (32, format!("{}{}", "\n".repeat(14), "A".repeat(40)), 501),
+        (32, format!("{}{}", "\n".repeat(15), "A".repeat(40)), 431),
+        (8, format!("{}GET / HTTP/1.1\r\n", "\r\n".repeat(5)), 431),
+        (8, format!("{}{GET}", "\r\n".repeat(5)), 431),
+    ];
+    for (limit, request, ours) in cases {
+        let shown = request.escape_debug().to_string();
+        let both = if limit == 32 { [("hyper's", &hyper), ("own", &own)] } else { [("hyper's", &low[0]), ("own", &low[1])] };
+        for (name, served) in both {
+            let status = if name == "own" { ours } else { 431 };
+            let (got, closed) = served.within(&request, SOON).await;
+            assert!(closed && statuses(&got) == [status], "{name}, together, {shown}: {got}");
+            let mut client = TcpStream::connect(served.addr).await.unwrap();
+            for byte in request.bytes() {
+                // The server may answer and close before the last byte is sent.
+                if client.write_all(&[byte]).await.is_err() || client.flush().await.is_err() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            let (got, closed) = read(&mut client, SOON).await;
+            assert!(closed && statuses(&got) == [status], "{name}, a byte at a time, {shown}: {got}");
+        }
+    }
+    hyper.stop().await;
+    own.stop().await;
+    for served in low {
+        served.stop().await;
+    }
+}
+
+/// A head refused at the limit gets the same answer however its bytes are read, behind a request
+/// that was answered and kept: in one write, and with the read stopped where the refusal is
+/// decided and the rest sent after it, behind a GET, whose head is read no further than the
+/// limit, and behind a POST, whose body's read brings what follows with it. Empty lines that
+/// reach the limit are its 431, and more lines than are taken its 400, with an HTTP/2 preface
+/// behind them too, which is not looked for behind a refusal of the lines alone; and a method
+/// that fills what one empty line leaves of the limit is the 501 with too many headers or a byte
+/// no request line has behind it, which the parser sees only where they came with it; and behind
+/// the GET, a head past the limit with a byte no header has behind it is the 431 either way.
+/// hyper's answers, recorded here and not changed, follow the read in some of these.
+#[tokio::test]
+async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
+    const PREFACE: &str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    let kept = "GET / HTTP/1.1\r\nhost:localhost\r\n\r\n";
+    assert_eq!(kept.len(), 34);
+    let headers: String = (0..101).map(|at| format!("x-{at}: 1\r\n")).collect();
+    // The first request a GET, whose head the connection reads no further than the limit, or a
+    // POST, whose body is longer than the limit, so that its read brings the bytes behind it.
+    let posted = format!("POST /read HTTP/1.1\r\n{HOST}content-length: 400\r\n\r\n{}", "h".repeat(400));
+    let method = |kept: &str| format!("{kept}\r\n{}", "A".repeat(298));
+    // The limit, the bytes up to where a read stops and the rest, Corten's answer to the second
+    // request, then hyper's answers, sent whole and split.
+    type Case = (usize, String, String, u16, [&'static [u16]; 2]);
+    let long_head = format!("{GET}GET / HTTP/1.1\r\n{HOST}cookie: {}", "x".repeat(300));
+    let cases: [Case; 7] = [
+        // A byte no header has, past the limit: the 431 for both reads where the head is read no
+        // further than the limit. Behind a body's read it follows the read, here as in hyper (the
+        // gate's first class, `docs/design.md`).
+        (300, long_head, "\x01\r\n\r\n".to_owned(), 431, [&[200, 400], &[200, 431]]),
+        (34, format!("{kept}{}", "\r\n".repeat(17)), PREFACE.to_owned(), 431, [&[200], &[200, 431]]),
+        (300, method(GET), format!(" / HTTP/1.1\r\n{HOST}{headers}\r\n"), 501, [&[200, 431], &[200, 431]]),
+        (300, method(GET), "\x01 / HTTP/1.1\r\n\r\n".to_owned(), 501, [&[200, 400], &[200, 431]]),
+        (300, format!("{posted}{}", "\r\n".repeat(17)), PREFACE.to_owned(), 400, [&[200], &[200]]),
+        (300, method(&posted), format!(" / HTTP/1.1\r\n{HOST}{headers}\r\n"), 501, [&[200, 431], &[200, 431]]),
+        (300, method(&posted), "\x01 / HTTP/1.1\r\n\r\n".to_owned(), 501, [&[200, 400], &[200, 431]]),
+    ];
+    let mut wrong = Vec::new();
+    for (limit, first, then, ours, theirs) in cases {
+        let shown = format!("limit {limit}, {:?}", &then[..then.len().min(20)]);
+        for own in BOTH {
+            let served = Served::start(App::new(routes()).max_request_head(limit), own).await;
+            for (split, theirs) in [false, true].into_iter().zip(theirs) {
+                let mut client = TcpStream::connect(served.addr).await.unwrap();
+                if split {
+                    client.write_all(first.as_bytes()).await.unwrap();
+                    client.flush().await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    // The connection may have answered and closed already.
+                    let _ = client.write_all(then.as_bytes()).await;
+                } else {
+                    client.write_all(format!("{first}{then}").as_bytes()).await.unwrap();
+                }
+                let (got, closed) = read(&mut client, SOON).await;
+                let expected = if own { vec![200, ours] } else { theirs.to_vec() };
+                if !(closed && statuses(&got) == expected) {
+                    wrong.push(format!("own {own}, split {split}, {shown}: wants {expected:?}, got {:?}", statuses(&got)));
+                }
+            }
+            served.stop().await;
+        }
+    }
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// An HTTP/1.0 client is answered as one (`HTTP/1.0`, never chunked) and its connection closed
@@ -871,11 +1064,51 @@ async fn a_client_that_does_not_send_a_request_gets_no_answer() {
         assert_eq!(got, "", "own: {own}");
         let got = served.closed("\r\n\r\nPRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await;
         assert_eq!(got, "", "own: {own}, behind empty lines");
+        let got = served.closed(format!("{}PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "\r\n".repeat(16))).await;
+        assert_eq!(got, "", "own: {own}, behind as many empty lines as are taken");
         let mut client = TcpStream::connect(served.addr).await.unwrap();
         client.write_all(b"GET / HTTP/1.1\r\nhost: loc").await.unwrap();
         client.shutdown().await.unwrap();
         let (got, closed) = read(&mut client, SOON).await;
         assert_eq!((got.as_str(), closed), ("", true), "own: {own}");
+        served.stop().await;
+    }
+}
+
+/// An HTTP/2 preface behind as many empty lines as Corten's connection takes (32 bytes) gets no
+/// answer on either connection, sent at once or with the lines split over two reads; behind more,
+/// Corten's answers the cap's `400` whatever follows the lines, counted across reads too, where
+/// hyper's reads the lines on and closes without one.
+#[tokio::test]
+async fn an_http2_preface_behind_more_empty_lines_than_are_taken_gets_the_cap_s_400() {
+    const PREFACE: &str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    for own in BOTH {
+        let served = Served::start(App::new(routes()), own).await;
+        for (first, then, past_the_cap) in [
+            ("\n".repeat(32), String::new(), false),
+            ("\n".repeat(20), "\n".repeat(12), false),
+            ("\r\n".repeat(10), "\r\n".repeat(6), false),
+            ("\n".repeat(33), String::new(), true),
+            ("\n".repeat(20), "\n".repeat(13), true),
+            ("\r\n".repeat(10), "\r\n".repeat(7), true),
+        ] {
+            let mut client = TcpStream::connect(served.addr).await.unwrap();
+            client.write_all(first.as_bytes()).await.unwrap();
+            if !then.is_empty() {
+                // Read by the connection before the rest is sent.
+                client.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            client.write_all(format!("{then}{PREFACE}").as_bytes()).await.unwrap();
+            let (got, closed) = read(&mut client, SOON).await;
+            let lines = (first.len(), then.len());
+            assert!(closed, "own: {own}, {lines:?}: {got}");
+            if own && past_the_cap {
+                assert_eq!(statuses(&got), [400], "own, {lines:?}: {got}");
+            } else {
+                assert_eq!(got, "", "own: {own}, {lines:?}");
+            }
+        }
         served.stop().await;
     }
 }

@@ -201,6 +201,21 @@ mod tests {
     fn at(tag: &str) -> routes::Marketplace<'static> {
         routes::Marketplace { locale: Locale::parse(tag).unwrap(), id: "item_1", query: Default::default() }
     }
+    #[tokio::test]
+    async fn the_site_home_link_loads_its_different_shell_directly() {
+        let app = client();
+        for locale in ["en-US", "fr-FR", "de-DE"] {
+            let item = app.get(&at(locale)).header(header::ACCEPT_LANGUAGE, locale).await;
+            let home = app.get(&routes::Home).header(header::ACCEPT_LANGUAGE, locale).await;
+            assert_eq!(item.status(), StatusCode::OK);
+            assert_eq!(home.status(), StatusCode::OK);
+            assert!(item.text().contains(r#"href="/" data-reload"#));
+            let (Some(item_shell), Some(home_shell)) = (item.headers().get("corten-shell"), home.headers().get("corten-shell")) else {
+                panic!("both pages must send a shell key");
+            };
+            assert_ne!(item_shell, home_shell, "a shared shell can use ordinary client navigation");
+        }
+    }
     #[test]
     fn public_origin_setting_is_the_fixed_benchmark_authority() {
         for origin in ["https://localhost:443", "https://127.1:8443", "https://Localhost:8080", "https://localhost:8080/"] {

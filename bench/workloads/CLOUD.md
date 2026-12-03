@@ -2548,7 +2548,7 @@ for `CHECKOUT`. The preview checks that it can capture the measured replay
 sources. A closed terminal seal and a successful saved exit marker are
 required. The approval names `collect-saved-sealed-archive-with-measured-replay`
 and binds the measured commit, reservation, host, archive, extraction and
-terminal seal. Each replay under this approval may take up to three hours,
+terminal seal. Each replay under this approval may take up to four hours,
 including the final replay after confirmed deletion and a retry of a saved
 DELETE intent after confirmed absence. The measured source snapshot and all
 archive and native checks are unchanged. The ordinary ownership, remote idle
@@ -2570,7 +2570,9 @@ or mismatched proof, or a host that is already absent, keeps absence-only
 recovery. Uncertain dispatch never writes the withdrawal proof.
 This mode does not pack, download or start a job. Other replay budgets are unchanged.
 The original Mixed Production r173 saved archive verified in 57 minutes 30 seconds
-in an offline replay after the earlier 45-minute collection limit expired.
+in an offline Linux replay after the earlier 45-minute collection limit expired.
+A later standalone Windows native replay took 2 hours 46 minutes, and the official
+Windows collect reached its three-hour replay limit without qualifying the group.
 
 On the r21 catalog archive from `4225a2837`, one Windows scan of 9,131 campaign
 entries took 62 seconds. A complete replay also checks the journal, group results,

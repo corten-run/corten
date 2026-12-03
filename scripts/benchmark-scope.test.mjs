@@ -306,6 +306,22 @@ test("the Live Rails lock and guide do not select Catalog builds", () => {
   assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "rails"], json: true });
 });
 
+test("cloud-account settlement tests keep workload coverage without selecting Catalog builds", () => {
+  const paths = ["bench/workloads/cloud-account-settlement.test.mjs", "bench/workloads/cloud-account-settlement-fixture.mjs"];
+  for (const path of paths) {
+    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
+    assert.deepEqual(selectScope(allApps, [path]), { apps: [], json: false }, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
+  assert.deepEqual(selectScope(allApps, [...paths, "changelog.d/branch-i2665-account-clock-1.md"]), { apps: [], json: false });
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]), { apps: ["rails"], json: false });
+  for (const shared of ["bench/workloads/cloud-account.mjs", paths[1] + ".bak"]) {
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
+});
+
 test("Catalog always starts its scope job and gates parity and JSON on the selected inputs", () => {
   assert.equal(workflow.on.pull_request, null);
   assert.deepEqual(workflow.on.push, { branches: ["main"] });

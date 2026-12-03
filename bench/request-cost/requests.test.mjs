@@ -46,6 +46,46 @@ test("an answer without Content-Length is refused, not waited for", () => {
   assert.throws(() => new Answers().push(Buffer.from("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")), /without Content-Length/);
 });
 
+test("204 ends at its head and cannot declare framing", () => {
+  const empty = Buffer.from("HTTP/1.1 204 No Content\r\nAllow: GET, HEAD, OPTIONS\r\n\r\n");
+  const full = answer("3");
+  const pair = Buffer.concat([empty, full]);
+  for (let cut = 1; cut < pair.length; cut += 1) {
+    const answers = new Answers();
+    assert.deepEqual([...answers.push(pair.subarray(0, cut)), ...answers.push(pair.subarray(cut))], [empty, full], `cut at ${cut}`);
+  }
+  for (const field of ["Content-Length: 0", "Transfer-Encoding: chunked", "content-length:"]) {
+    assert.throws(() => new Answers().push(Buffer.from(`HTTP/1.1 204 No Content\r\n${field}\r\n\r\n`)), /204 cannot frame HTTP content/);
+  }
+  assert.throws(() => new Answers().push(Buffer.from("HTTP/1.1 204 No Content\r\nContent-Length : 0\r\n\r\n")), /invalid response header field name/);
+  assert.match(String(unexpected("get", empty)), /not a 200/);
+});
+
+test("OPTIONS * requires a whole bodyless 204 with exactly the probe's methods", () => {
+  const options = (/** @type {string} */ fields, body = "") => Buffer.from(`HTTP/1.1 204 No Content\r\n${fields}\r\n${body}`);
+  const allow = "Allow: GET, HEAD, POST, OPTIONS\r\n";
+  for (const name of ["options-star", "options-star-own"]) {
+    assert.match(String(unexpected(name, answer(""))), /not a 204/);
+    assert.equal(unexpected(name, options(allow)), null);
+    assert.match(String(unexpected(name, options(""))), /Allow/);
+    assert.match(String(unexpected(name, options(allow + allow))), /Allow/);
+    assert.match(String(unexpected(name, options("Allow: GET, HEAD, OPTIONS\r\n"))), /Allow/);
+    assert.match(String(unexpected(name, options(allow + "Content-Length: 0\r\n"))), /cannot frame/);
+    assert.match(String(unexpected(name, options(allow + "Content-Length : 0\r\n"))), /invalid response header field name/);
+    assert.match(String(unexpected(name, options(allow + "Transfer-Encoding: chunked\r\n"))), /cannot frame/);
+    assert.match(String(unexpected(name, options(allow, "unexpected body"))), /content/);
+  }
+});
+
+test("CONNECT over ordinary HTTP requires the exact refusal, not any non-success status", () => {
+  for (const name of ["connect-tunnel", "connect-tunnel-own"]) {
+    assert.equal(unexpected(name, answer("Not implemented.", "", "501 Not Implemented")), null);
+    assert.match(String(unexpected(name, answer("Not implemented.", "Content-Length : 0\r\n", "501 Not Implemented"))), /invalid response header field name/);
+    assert.match(String(unexpected(name, answer("Not implemented.", "", "400 Bad Request"))), /not a 501/);
+    assert.match(String(unexpected(name, answer("different", "", "501 Not Implemented"))), /not the body/);
+  }
+});
+
 test("masking replaces the date and the tag and nothing else", () => {
   const sent = answer("ok", "date: Wed, 25 Nov 2026 00:00:00 GMT\r\nETag: \"abc\"\r\nvary: accept-encoding\r\n");
   assert.equal(String(masked(sent)), "HTTP/1.1 200 OK\r\ncontent-length: 2\r\ndate: -\r\nETag: -\r\nvary: accept-encoding\r\n\r\nok");
@@ -90,14 +130,18 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
       "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],
+    "post-chunked-extensions": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
+      Array.from("123456789123456789", (digit) => `1 \t;probe=sample\r\n${digit}\r\n`).join("") + "0 \t;probe=sample\r\n\r\n"],
     "get-10": ["api", `GET /baseline11?a=1&b=2 HTTP/1.0\r\n${host}Connection: keep-alive\r\n\r\n`],
+    "options-star": ["api", `OPTIONS * HTTP/1.1\r\n${host}\r\n`],
+    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
     close: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     switch: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`, "switch"],
     "get-log": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "log"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
-  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "close", "switch", "get-10"];
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel"];
   assert.deepEqual(OWN, own);
   const all = {
     ...expected,
@@ -245,6 +289,8 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "post-absolute": "23",
     "post-chunked": "123456789123456792",
     "post-chunked-own": "123456789123456792",
+    "post-chunked-extensions": "123456789123456792",
+    "post-chunked-extensions-own": "123456789123456792",
     unstaged: "3",
     pipeline: "ok",
     text: "ok",

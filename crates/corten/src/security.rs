@@ -1899,6 +1899,8 @@ pub(crate) enum Asked {
     Elsewhere,
     /// Not a request HTTP allows: `400`.
     Malformed,
+    /// A tunnel (`CONNECT` to a host and port), which Corten does not make: `501`.
+    Tunnel,
 }
 
 impl Asked {
@@ -1916,10 +1918,23 @@ impl Asked {
     pub(crate) fn refusal(self) -> Option<Response> {
         match self {
             Asked::Here => None,
-            Asked::Elsewhere => {
-                Some(crate::cache::unshared((StatusCode::MISDIRECTED_REQUEST, "Misdirected request.").into_response()))
-            }
-            Asked::Malformed => Some(crate::cache::unshared((StatusCode::BAD_REQUEST, "Bad request.").into_response())),
+            refused => Some(refused.refused()),
+        }
+    }
+
+    /// The answer of [`Asked::refusal`] to a request it refuses, out of line, so the request it
+    /// lets through pays one comparison. A `501` to a tunnel says the method is one this server
+    /// does not implement for that target (RFC 9110 15.6.2; 9.3.6 lets a server refuse a
+    /// `CONNECT` with any answer but a 2xx), as Corten's own connection answers a tunnel an app's
+    /// handler said yes to.
+    #[cold]
+    #[inline(never)]
+    fn refused(self) -> Response {
+        match self {
+            Asked::Elsewhere => crate::cache::unshared((StatusCode::MISDIRECTED_REQUEST, "Misdirected request.").into_response()),
+            Asked::Malformed => crate::cache::unshared((StatusCode::BAD_REQUEST, "Bad request.").into_response()),
+            Asked::Tunnel => crate::cache::unshared((StatusCode::NOT_IMPLEMENTED, "Not implemented.").into_response()),
+            Asked::Here => unreachable!("Asked::refusal lets a request it is for through"),
         }
     }
 }
@@ -1981,14 +1996,16 @@ fn host_lines(headers: &HeaderMap) -> (Option<&HeaderValue>, bool) {
 /// a host and maybe a port, and an HTTP/1.1 message with no `Host` line. Of the request-target
 /// one part is read, and held to the same: the host and port of a target that names its own
 /// ([`targeted`]), which is the host the request asks for, so it is read where `Host` would be
-/// and one that is no host and maybe a port is a `400` too, by Corten's choice. Nothing else of
-/// a target is read or refused here: what the same section says a server should answer `400`
-/// or a redirect, an invalid request-line (a byte no URI holds, as the parse lets through a
-/// `|`, a `%` before no hex and a byte outside ASCII that is UTF-8), is answered as before,
-/// and so are `*` with a method other than `OPTIONS` (3.2.4 names no answer) and a target
-/// that is a host alone with a method other than `CONNECT` (3.2.3). The `Host` is read once
-/// for these and for the names, so a request the app answers costs a look at whether any name
-/// has two lines and the read of its `Host`.
+/// and one that is no host and maybe a port is a `400` too, by Corten's choice. Of the rest of a
+/// target, two things are refused with a `400`, which the same section lets a server answer an
+/// invalid request-line with: a byte outside ASCII, which no URI holds (RFC 3986 2; a client
+/// sends it percent-encoded), and `*` with a method other than `OPTIONS`, the one it is for
+/// (3.2.4). A `CONNECT` to a host and port is answered `501` once both hosts are each one,
+/// whichever they name ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
+/// no hex) and a target that is a host alone with a method other than `CONNECT` (3.2.3) are
+/// answered as before. The `Host` is read once for these and for the names, so a request the
+/// app answers costs a look at whether any name has two lines, a look at whether its target is
+/// ASCII, and the read of its `Host`.
 #[inline]
 fn asked<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, bool), hosts: Option<&[String]>) -> Asked {
     match read(req, lines, hosts) {
@@ -2005,13 +2022,56 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
     }
     // Keep the path-form check inline on unstaged routes; the choice of authority must agree with `request_host`.
     match (req.uri().authority(), host) {
-        (None, Some(host)) => match hosts {
-            Some(names) => among(host.as_bytes(), names),
-            None => any(host.as_bytes()),
-        },
-        (None, None) => unnamed(req),
+        (None, host) => {
+            // A target with no authority is a path and query or `*`, whole.
+            if !req.uri().path_and_query().is_some_and(|target| ordinary(target.as_str().as_bytes())) {
+                if let Some(asked) = unordinary(req) {
+                    return asked;
+                }
+            }
+            match (host, hosts) {
+                (Some(host), Some(names)) => among(host.as_bytes(), names),
+                (Some(host), None) => any(host.as_bytes()),
+                (None, _) => unnamed(req),
+            }
+        }
         (Some(target), host) => targeted(target.as_str(), host, req, hosts),
     }
+}
+
+/// Whether a path and query has nothing [`unordinary`] refuses: it is ASCII, and not `*`, which
+/// is only looked for in a target shorter than four bytes. One look at bytes the parse has
+/// already read, a word at a time: the high bits of the first and the last eight bytes (or
+/// four), which overlap in a shorter target, are ORed together, and those of the words between
+/// them only in a target longer than 16 bytes, so one of 9 to 16 bytes is two loads and one
+/// test, and one of 30 is four loads. `<[u8]>::is_ascii`, which aligns its reads and inlines as
+/// several loops, a fold over every word whatever the length, and a look at the first byte for
+/// `/` each counted instructions a request more here.
+#[inline(always)]
+fn ordinary(target: &[u8]) -> bool {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    if let (Some(first), Some(last)) = (target.first_chunk::<8>(), target.last_chunk::<8>()) {
+        let ends = u64::from_ne_bytes(*first) | u64::from_ne_bytes(*last);
+        // The words after the first; the last covers what is left over after them.
+        let words = || target[8..].as_chunks::<8>().0.iter().fold(ends, |seen, eight| seen | u64::from_ne_bytes(*eight));
+        (if target.len() > 16 { words() } else { ends }) & HIGH == 0
+    } else if let (Some(first), Some(last)) = (target.first_chunk::<4>(), target.last_chunk::<4>()) {
+        u64::from(u32::from_ne_bytes(*first) | u32::from_ne_bytes(*last)) & HIGH == 0
+    } else {
+        target.iter().fold(0, |seen, &byte| seen | byte) < 0x80 && target.first() != Some(&b'*')
+    }
+}
+
+/// A target that is not [`ordinary`]: `*` with a method other than `OPTIONS`, or one with a byte
+/// outside ASCII, is malformed; `None` for any other (a short one beginning with `*`), which is
+/// read as a plain one is. An absolute URL's path and query are held to the same here, from
+/// [`targeted`].
+#[cold]
+#[inline(never)]
+fn unordinary(req: &Request) -> Option<Asked> {
+    let target = req.uri().path_and_query().map_or("", |target| target.as_str());
+    let refused = if target == "*" { *req.method() != Method::OPTIONS } else { !target.is_ascii() };
+    refused.then_some(Asked::Malformed)
 }
 
 /// Logs the first request of the process refused for each reason HTTP does not allow one
@@ -2035,21 +2095,33 @@ fn malformed(req: &Request) -> Asked {
 enum Refused {
     /// More than one `Host` line.
     Lines,
+    /// `*` with a method other than `OPTIONS`.
+    Star,
+    /// A target with a byte outside ASCII.
+    Unencoded,
     /// An HTTP/1.1 message the server read with no `Host` line.
     Unnamed,
     /// A `Host` that is not a host and maybe a port.
     Host,
     /// A target whose own host is not one.
     TargetHost,
+    /// A tunnel's target with no port, or one past 65535.
+    TunnelPort,
 }
 
 impl Refused {
     /// How many reasons there are, counted from the last. A reason added is named here, or this
     /// does not compile, so the one who adds it sees that the last is the one counted from.
     const COUNT: usize = {
-        let last = Refused::TargetHost;
+        let last = Refused::TunnelPort;
         match last {
-            Refused::Lines | Refused::Unnamed | Refused::Host | Refused::TargetHost => last as usize + 1,
+            Refused::Lines
+            | Refused::Star
+            | Refused::Unencoded
+            | Refused::Unnamed
+            | Refused::Host
+            | Refused::TargetHost
+            | Refused::TunnelPort => last as usize + 1,
         }
     };
 
@@ -2063,11 +2135,17 @@ impl Refused {
 
     fn of(req: &Request) -> Refused {
         let mut hosts = req.headers().get_all(header::HOST).iter();
+        let target = req.uri().path_and_query().map_or("", |target| target.as_str());
         match (hosts.next(), hosts.next()) {
             (_, Some(_)) => Refused::Lines,
+            _ if target == "*" && *req.method() != Method::OPTIONS => Refused::Star,
+            _ if !target.is_ascii() => Refused::Unencoded,
             (None, _) if req.extensions().get::<Unnamed>().is_some() => Refused::Unnamed,
             (Some(host), _) if named(host.as_bytes(), None) == Asked::Malformed => Refused::Host,
-            _ => Refused::TargetHost,
+            _ => match req.uri().authority() {
+                Some(target) if named(target.as_str().as_bytes(), None) == Asked::Here => Refused::TunnelPort,
+                _ => Refused::TargetHost,
+            },
         }
     }
 
@@ -2094,6 +2172,8 @@ impl Refused {
             Refused::Lines => {
                 format!("it has {} Host lines, and HTTP allows one", req.headers().get_all(header::HOST).iter().count())
             }
+            Refused::Star => "its request-target is *, which is for OPTIONS alone".to_owned(),
+            Refused::Unencoded => "its request-target has a byte outside ASCII, which a client sends percent-encoded".to_owned(),
             Refused::Unnamed => {
                 "it is HTTP/1.1 with no Host line: a client, a health check too, sends one or asks as HTTP/1.0".to_owned()
             }
@@ -2104,6 +2184,10 @@ impl Refused {
             Refused::TargetHost => {
                 let host = req.uri().authority().map(|target| names(target.as_str().as_bytes())).unwrap_or_default();
                 format!("its request-target's host is not a host and maybe a port alone{host}")
+            }
+            Refused::TunnelPort => {
+                let host = req.uri().authority().map(|target| names(target.as_str().as_bytes())).unwrap_or_default();
+                format!("it asks for a tunnel with no port, or one past 65535{host}")
             }
         };
         // A method is a token, which needs no quotes: only one too long for a line is cut.
@@ -2183,18 +2267,43 @@ fn unnamed(req: &Request) -> Asked {
 /// brackets that is not IPv6 is refused as the same bytes in `Host` are, by Corten's choice:
 /// RFC 9110 4.2.4 says a recipient should treat a user there as an error, and 9112 3.2 that a
 /// server should answer an invalid request-target with a `400` or a redirect, each less than
-/// 3.2 says of `Host`. It is the one part of a target read here, since it is the name asked for.
+/// 3.2 says of `Host`. The rest of the target is held to what an origin-form one is held to
+/// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel, which Corten does not
+/// make: once its `Host` and its target's host and port are each one (a `400` where either is
+/// not, as 3.2 has it of every request), and its target has a port ([`tunnel_port`]; a `400`
+/// where it has none, as 9110 9.3.6 has it), it is answered so ([`Asked::Tunnel`]), whichever
+/// host it names, since no route can take it.
 #[cold]
 #[inline(never)]
 fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
+    let tunnel = *req.method() == Method::CONNECT && req.uri().scheme().is_none();
+    if !tunnel {
+        if let Some(asked) = unordinary(req) {
+            return asked;
+        }
+    }
     let line = match host {
         Some(host) => named(host.as_bytes(), None),
         None => unnamed(req),
     };
     match line {
+        Asked::Here if tunnel => match named(target.as_bytes(), None) {
+            Asked::Here if tunnel_port(target) => Asked::Tunnel,
+            Asked::Here => Asked::Malformed,
+            refused => refused,
+        },
         Asked::Here => named(target.as_bytes(), hosts),
         refused => refused,
     }
+}
+
+/// Whether a tunnel's target, a host and maybe a port by [`named`], has the port RFC 9110 9.3.6
+/// requires of one (`uri-host ":" port`, where a `Host` may leave it out): digits after its last
+/// colon, outside an IPv6 address's brackets, a number no larger than 65535.
+fn tunnel_port(target: &str) -> bool {
+    target.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty() && !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
+    })
 }
 
 /// What `host` names (a `Host` header, or a target's host: a name or an address, and maybe a
@@ -3247,6 +3356,32 @@ mod tests {
         assert_eq!(given(b"a%4a"), (true, Some(0..4)));
     }
 
+    /// The word-at-a-time look at a target finds a byte outside ASCII wherever it is, in a target
+    /// shorter than a word, a word long, or with a tail the last word overlaps, and `*` alone.
+    #[test]
+    fn a_byte_outside_ascii_is_found_at_any_place_in_a_target() {
+        for len in 1..=40 {
+            let mut plain = vec![b'a'; len];
+            plain[0] = b'/';
+            assert!(ordinary(&plain), "{len} bytes of ASCII");
+            for at in 0..len {
+                for byte in [0x80, 0xC3, 0xFF] {
+                    let mut target = plain.clone();
+                    target[at] = byte;
+                    assert!(!ordinary(&target), "{byte:#x} at {at} of {len}");
+                }
+            }
+        }
+        assert!(ordinary(&[0x7F; 17]));
+        for target in [&b"*"[..], b"*/", b"\xC3\xA9/"] {
+            assert!(!ordinary(target), "{target:?}");
+        }
+        // What is not `*` alone and is ASCII is read as a plain path is, whatever it begins with.
+        for target in [&b""[..], b"a/", b"*abc", b"*/a/b/c/d"] {
+            assert!(ordinary(target), "{target:?}");
+        }
+    }
+
     /// What a request asks for where no connection brought it (a test's, as these are): its
     /// target's host before its `Host`'s, one valid `Host` line at most, and none at all for
     /// HTTP/1.0 and HTTP/1.1 alike. `tests::security` sends the same over a connection, where
@@ -3275,15 +3410,32 @@ mod tests {
             assert_eq!(asked(policy, "GET", "/", &["localhost", "localhost"]), Asked::Malformed);
             assert_eq!(asked(policy, "GET", "/", &["localhost", "other.example"]), Asked::Malformed);
             assert_eq!(asked(policy, "GET", "/", &["localhost/"]), Asked::Malformed);
-            // Nothing of a target but its own host is refused: a byte outside ASCII in its path
-            // or query, and `*`, go on to the routes.
-            assert_eq!(asked(policy, "GET", "/caf\u{e9}", &["localhost"]), Asked::Here);
-            assert_eq!(asked(policy, "GET", "/?q=caf\u{e9}", &["localhost"]), Asked::Here);
+            // A byte outside ASCII in a target's path or query is refused, as is `*` but for
+            // `OPTIONS`; the same percent-encoded goes on to the routes.
+            assert_eq!(asked(policy, "GET", "/caf\u{e9}", &["localhost"]), Asked::Malformed);
+            assert_eq!(asked(policy, "GET", "/?q=caf\u{e9}", &["localhost"]), Asked::Malformed);
+            assert_eq!(asked(policy, "GET", "http://localhost/caf\u{e9}", &["localhost"]), Asked::Malformed);
             assert_eq!(asked(policy, "GET", "/caf%C3%A9?q=caf%C3%A9", &["localhost"]), Asked::Here);
-            assert_eq!(asked(policy, "GET", "*", &["localhost"]), Asked::Here);
-            assert_eq!(asked(policy, "POST", "*", &["localhost"]), Asked::Here);
+            assert_eq!(asked(policy, "GET", "*", &["localhost"]), Asked::Malformed);
+            assert_eq!(asked(policy, "POST", "*", &["localhost"]), Asked::Malformed);
             assert_eq!(asked(policy, "OPTIONS", "*", &["localhost"]), Asked::Here);
-            assert_eq!(asked(policy, "GET", "*", &["localhost", "localhost"]), Asked::Malformed);
+            assert_eq!(asked(policy, "OPTIONS", "*", &["localhost", "localhost"]), Asked::Malformed);
+            // A tunnel is refused once its `Host` and its target are each a host and maybe a
+            // port, whichever host either names; a `CONNECT` to a path is not one.
+            assert_eq!(asked(policy, "CONNECT", "other.example:443", &["other.example:443"]), Asked::Tunnel);
+            assert_eq!(asked(policy, "CONNECT", "localhost:443", &[]), Asked::Tunnel);
+            assert_eq!(asked(policy, "CONNECT", "localhost:443", &["a, b"]), Asked::Malformed);
+            assert_eq!(asked(policy, "CONNECT", "localhost:443", &["localhost/path"]), Asked::Malformed);
+            assert_eq!(asked(policy, "CONNECT", "localhost:abc", &["localhost"]), Asked::Malformed);
+            // Its port is required, and a number no larger than 65535 (RFC 9110 9.3.6).
+            for target in ["localhost:", "localhost", "localhost:65536", "localhost:99999999999", "[::1]", "[::1]:"] {
+                assert_eq!(asked(policy, "CONNECT", target, &["localhost"]), Asked::Malformed, "{target}");
+            }
+            for target in ["localhost:0", "localhost:65535", "[::1]:443", "127.0.0.1:8080"] {
+                assert_eq!(asked(policy, "CONNECT", target, &["localhost"]), Asked::Tunnel, "{target}");
+            }
+            assert_eq!(asked(policy, "CONNECT", "localhost:443", &["localhost", "localhost"]), Asked::Malformed);
+            assert_eq!(asked(policy, "CONNECT", "/", &["localhost"]), Asked::Here);
             // The target's host is the one asked for; `Host` is only held to being one.
             assert_eq!(asked(policy, "GET", "http://localhost/", &[]), Asked::Here);
             assert_eq!(asked(policy, "GET", "http://localhost:3000/", &["other.example"]), Asked::Here);
@@ -3304,7 +3456,7 @@ mod tests {
         assert_eq!(asked(&any, "GET", "/", &["other.example"]), Asked::Here);
         assert_eq!(asked(&policy, "GET", "http://other.example/", &["localhost"]), Asked::Elsewhere);
         assert_eq!(asked(&any, "GET", "http://other.example/", &["localhost"]), Asked::Here);
-        assert_eq!(asked(&policy, "CONNECT", "other.example:443", &["other.example:443"]), Asked::Elsewhere);
+        assert_eq!(asked(&policy, "CONNECT", "/", &["other.example"]), Asked::Elsewhere);
         let old = http::Request::builder().version(http::Version::HTTP_10).uri("/").body(crate::http::Body::empty()).unwrap();
         assert_eq!(policy.host_check().asked(&old), Asked::Here);
         // As the server marks a request it read off a connection, an HTTP/1.1 request needs its
@@ -3391,6 +3543,11 @@ mod tests {
         let (reason, line) = why("GET", "http://user:hunter2@localhost:3000/items?token=secret", &["localhost"], false);
         assert!(reason == Refused::TargetHost && line.contains("\"/items\" (400)"), "{line}");
         assert!(line.ends_with("(it names \"localhost:3000\")"), "{line}");
+        let (reason, line) = why("CONNECT", "shop.example:", &["shop.example"], false);
+        assert!(
+            reason == Refused::TunnelPort && line.ends_with("no port, or one past 65535 (it names \"shop.example:\")"),
+            "{line}"
+        );
         // A target that names a host is still refused for its `Host` line first, as it is read.
         let (reason, _) = why("GET", "http://localhost/", &["a, b"], false);
         assert_eq!(reason, Refused::Host);
@@ -3401,17 +3558,39 @@ mod tests {
             let (reason, line) = why("GET", "/", &[host], true);
             assert!(reason == Refused::Host && line.ends_with("(400): its Host is not a host and maybe a port alone"), "{line}");
         }
+        // A target with a byte outside ASCII, and `*` with another method than `OPTIONS`, each
+        // have a reason of their own, after a second `Host` line and before the rest.
+        let (reason, line) = why("GET", "/caf\u{e9}?token=secret", &[], true);
+        assert_eq!(
+            (reason, line.as_str()),
+            (
+                Refused::Unencoded,
+                "corten: refused GET \"/caf\u{e9}\" (400): its request-target has a byte outside ASCII, \
+                 which a client sends percent-encoded"
+            )
+        );
+        let (reason, line) = why("PUT", "*", &["a, b"], false);
+        assert_eq!(
+            (reason, line.as_str()),
+            (Refused::Star, "corten: refused PUT \"*\" (400): its request-target is *, which is for OPTIONS alone")
+        );
         // A long path and a long host are given by their start, cut where a character ends.
         let long = format!("/{}\u{e9}{}?token=secret", "a".repeat(LOGGED_BYTES - 2), "b".repeat(9000));
+        let (reason, line) = why("GET", &long, &["localhost"], true);
+        assert_eq!(reason, Refused::Unencoded);
+        assert!(
+            line.starts_with(&format!("corten: refused GET \"/{}\"... (9201 bytes) (400): ", "a".repeat(LOGGED_BYTES - 2))),
+            "{line}"
+        );
         let host = format!("{} x", "h".repeat(9000));
-        let (reason, line) = why("GET", &long, &[host.as_str()], true);
+        let (reason, line) = why("GET", &format!("/{}?token=secret", "a".repeat(9000)), &[host.as_str()], true);
         assert_eq!(reason, Refused::Host);
         assert_eq!(
             line,
             format!(
-                "corten: refused GET \"/{}\"... (9201 bytes) (400): its Host is not a host and maybe a port alone \
+                "corten: refused GET \"/{}\"... (9001 bytes) (400): its Host is not a host and maybe a port alone \
                  (it names \"{}\"... (9002 bytes))",
-                "a".repeat(LOGGED_BYTES - 2),
+                "a".repeat(LOGGED_BYTES - 1),
                 "h".repeat(LOGGED_BYTES)
             )
         );

@@ -52,6 +52,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
+| `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
+| `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
+| `connect-tunnel`, `connect-tunnel-own` | Same as `options-star` | An authority-form `CONNECT` to the local probe's address, not opening a tunnel | A length-framed 501, `Not implemented.` |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
@@ -256,12 +259,10 @@ reading with the switch on, not against the one with it off.
 
 1. `--answers` clears past captures and refusals for the selected cases, then writes each
    answer as sent, with its `Date` and `ETag` values replaced, or the probe's refusal.
-   It captures every kept case first. Each turnover capture has a 10-second deadline shared
-   by probe startup, all three answers through EOF and probe shutdown; an expired deadline kills
-   the probe. All four can spend 40 seconds of a hosted turnover batch's 120-second cap before
-   overhead. A failed turnover capture leaves no file for that case; the kit takes the remaining
-   captures and switch-on refusals before
-   reporting the failure.
+   It captures every kept case first. Each capture has a 10-second deadline shared by probe startup,
+   reading the three answers and clean EOF, and probe shutdown; an expired deadline kills the probe.
+   A failed capture leaves no file for that case; the kit continues to the remaining captures
+   and switch-on refusals before reporting the failure, subject to the hosted batch's own deadline.
    Compare the two builds' directories (`diff -r`) before counting: item 2 asks that the answers
    be verified, and a count of two builds that answer differently compares two different jobs.
    Every reading also checks each answer against the case's own, as above.
@@ -591,7 +592,8 @@ On one runner it does what [Running it](#running-it) says, the first three by
    leaves its probe's SHA-256, which the log prints (`the probe built against base: sha256 ...`).
 2. Clears prior answers, figures, refusals and capability records in both readings directories
    before either build can be skipped, then takes kept-case answers on base and head
-   (`count.mjs --answers`).
+   (`count.mjs --answers`). A failed capture fails the batch but leaves later cases eligible for
+   capture. A kept answer is saved only after the socket closes with no bytes left over.
 3. Takes each run [`compare.mjs`](compare.mjs) names (`node compare.mjs --readings`) with
    `--json`, a case a run, base then head for each: kept instructions (three windows each),
    five kept rows at depth 16, kept allocations, and the six idle readings (three with the
