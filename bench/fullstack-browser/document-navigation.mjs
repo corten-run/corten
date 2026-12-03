@@ -144,6 +144,9 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
       || !replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled })) return false;
     observers.add(sample.observer);
     for (const [kind, id, target, type, line, column, , body] of receipt.registrations) {
+      // Each navigation can start its own copy of this short timer. The
+      // settled checkpoint still requires it to have gone.
+      if (sites.get(`${kind}:${type}:${line}:${column}:${body}`) === "navigation") continue;
       const key = JSON.stringify([sample.realm, kind, type, line, column, body]);
       const value = JSON.stringify([id, target]);
       if (identities.has(key) && value !== identities.get(key)) return false;
@@ -174,7 +177,7 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
     && c.released.at - c.navigation.at <= maxCleanupMs
     && checkpoint(c.before, c.svelteKitRuntimeBefore, last.action.path, last.resources.at, c.navigation.at, true)
     && checkpoint(c.after, c.svelteKitRuntimeAfter, "/", c.navigation.at, c.released.at, false)
-    && checkpoint(c.released, c.svelteKitRuntimeReleased, "/", c.after.at, p.at, true)
+    && checkpoint(c.released, c.svelteKitRuntimeReleased, "/", c.after.at, p.at, false)
     && checkpoint(final, c.svelteKitRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true));
   return { actions, cleanup };
 }

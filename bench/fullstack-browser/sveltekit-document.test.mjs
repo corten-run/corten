@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nativeOriginId } from "./cancellations.mjs";
-import { replaySvelteKitDocumentSample } from "./document-navigation.mjs";
+import { replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
 
 const router = "748a0f4c42b5912e327aa017433eaac254441d9ea3f55b45bd57a679017f2e75", url = "a".repeat(64);
 
@@ -46,6 +46,35 @@ test("accepts a reviewed navigation timer while navigating, never at settle", ()
   assert.equal(check(input), false);
   input.window.settled = false;
   assert.equal(check(input), true);
+});
+
+test("a later navigation gets a fresh short timer without changing the document listeners", () => {
+  const { j } = fixture(true);
+  j.contextConfiguration.svelteKitData = true;
+  j.observationFailures = [];
+  const path = "/marketplace/en-US/item_1";
+  const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  function pair(at, id) {
+    const { sample, receipt } = fixture(id !== null);
+    sample.observer = receipt.observer = String(at);
+    sample.at = at; receipt.observedAt = at + 1;
+    sample.document = { path }; sample.scopes = [{ scope: sample.scope, connected: true, owned: { ...zero } }];
+    if (id !== null) receipt.registrations.at(-1)[1] = sample.unattributedDetails.at(-1).documentTarget[0] = id;
+    return [sample, receipt];
+  }
+  function step(dispatchStartedAt, id) {
+    const [resourcesAtDOM, svelteKitRuntimeAtDOM] = pair(dispatchStartedAt + 1, id);
+    const [resources, svelteKitRuntimeResources] = pair(dispatchStartedAt + 3, null);
+    return { action: { id: String(id), path }, dispatchStartedAt, dom: { scope: resources.scope },
+      resourcesAtDOM, svelteKitRuntimeAtDOM, resources, svelteKitRuntimeResources };
+  }
+  const steps = [step(35, 13), step(45, 14)], nativeCleanup = { before: { at: 50 } };
+  const profile = { js: true, steps: steps.map((r) => r.action) };
+  const replay = () => replaySvelteKitDocumentResources({ architecture: "sveltekit", platformLifecycle: j, steps, nativeCleanup },
+    profile, { actionTimeoutMs: 15 }, "sveltekit");
+  assert.deepEqual(replay(), { actions: ["13", "14"], cleanup: false });
+  steps[1].resourcesAtDOM.unattributedDetails[0].documentTarget[0] = steps[1].svelteKitRuntimeAtDOM.registrations[0][1] = 99;
+  assert.deepEqual(replay(), { actions: [], cleanup: false });
 });
 
 for (const [label, change] of [
