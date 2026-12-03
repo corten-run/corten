@@ -14,7 +14,7 @@ import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./
 import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
-import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
 import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
@@ -566,6 +566,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
           }
         }
         if (app === "nuxt" && profile.js) need(nuxtWriteEndpoint(row.formBefore, posts[0], step.path), nuxtSubmitMissing);
+        else if (app === "leptos" && profile.js) need(leptosWriteEndpoint(row, posts[0], step, e), leptosWriteMissing);
         else {
           const endpoint = profile.js && posts[0].transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
           need(endpoint && writeDestination(posts[0], { app, architecture: e.architecture, js: profile.js, form: row.formBefore }) === endpoint, "Native write lacks independent form binding");

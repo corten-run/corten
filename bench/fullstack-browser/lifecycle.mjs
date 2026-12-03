@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
+import { leptosAssetScript, leptosWasmInitiator } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -66,6 +67,22 @@ export class PlatformLifecycle {
     cdp.on("Inspector.detached", (e) => this.observationFailures.push({ phase: "inspector-detached", at: performance.now(), error: e.reason }));
     targets?.on("Target.targetCrashed", (e) => this.observationFailures.push({ phase: "target-crashed", at: performance.now(), target: e.targetId }));
     const record = (event, fields) => { const row = { event, receivedAt: performance.now(), ...fields }; this.events.push(row); return row; };
+    if (this.contextConfiguration.leptosWrites) {
+      this.leptosScripts = new Map();
+      this.leptosScriptReads = new Set();
+      let observedScripts = 0;
+      cdp.on("Debugger.scriptParsed", (script) => {
+        const parsed = leptosAssetScript(script, this.contexts.get(script.executionContextId));
+        if (!parsed || parsed.frame !== this.target?.target || observedScripts >= 64) return;
+        observedScripts++;
+        const { url, ...binding } = parsed;
+        const row = record("leptos-asset-script", { ...binding, urlSha256: urlHash(url) });
+        this.leptosScripts.set(row.script, row);
+        const read = this.readLeptosScript(row);
+        this.leptosScriptReads.add(read);
+        void read.finally(() => this.leptosScriptReads.delete(read));
+      });
+    }
     cdp.on("Runtime.executionContextCreated", ({ context: c }) => {
       const row = record("Runtime.executionContextCreated", { context: c.id, uniqueId: c.uniqueId, frame: c.auxData?.frameId ?? null, default: c.auxData?.isDefault === true });
       this.contexts.set(c.id, { ...row, live: true });
@@ -94,10 +111,12 @@ export class PlatformLifecycle {
     cdp.on("Network.webSocketHandshakeResponseReceived", (e) => record("Network.webSocketHandshakeResponseReceived", { request: e.requestId, at: e.timestamp, status: e.response.status }));
     cdp.on("Network.webSocketClosed", (e) => record("Network.webSocketClosed", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.requestWillBeSent", (e) => {
+      const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
         redirectHasExtraInfo: e.redirectHasExtraInfo,
+        ...(leptosInitiator ? { leptosInitiator } : {}),
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });
     cdp.on("Network.requestWillBeSentExtraInfo", (e) => record("Network.requestWillBeSentExtraInfo", { request: e.requestId, at: e.connectTiming?.requestTime ?? null,
@@ -115,6 +134,23 @@ export class PlatformLifecycle {
     cdp.on("Network.loadingFailed", (e) => record("Network.loadingFailed", { request: e.requestId, at: e.timestamp, canceled: e.canceled === true, errorText: e.errorText, blockedReason: e.blockedReason ?? null }));
     for (const event of ["Target.targetCreated", "Target.targetInfoChanged"]) targets?.on(event, ({ targetInfo: t }) => record(event, targetInfo(t)));
     targets?.on("Target.targetDestroyed", (e) => record("Target.targetDestroyed", { target: e.targetId }));
+  }
+  async readLeptosScript(row) {
+    const startedAt = performance.now(), max = 16 * 1024 ** 2;
+    try {
+      const { scriptSource, bytecode } = await boundedSend(this.cdp, "Debugger.getScriptSource", { scriptId: row.script });
+      const context = this.contexts.get(row.context);
+      if (!context?.live || context.uniqueId !== row.uniqueId || this.leptosScripts.get(row.script) !== row) return;
+      const raw = row.kind === "wasm" ? bytecode : scriptSource;
+      if (typeof raw !== "string" || !raw.length || raw.length > max) return;
+      const code = Buffer.from(raw, row.kind === "wasm" ? "base64" : "utf8");
+      if (!code.length || code.length > max || row.kind === "wasm" && code.toString("base64") !== raw) return;
+      const sha256 = createHash("sha256").update(code).digest("hex");
+      row.code = { startedAt, finishedAt: performance.now(), sha256, bytes: code.length };
+    } catch { /* Unsupported or expired source observation cannot prove this script. */ }
+  }
+  async drainLeptosScripts() {
+    await Promise.all(this.leptosScriptReads);
   }
   async enable() {
     const { targetInfo: t } = await this.cdp.send("Target.getTargetInfo");
@@ -142,7 +178,7 @@ export class PlatformLifecycle {
     } catch (error) { sink.observationFailures.push({ phase, at: performance.now(), error: error.message }); }
   }
   async enableDomains() {
-    for (const domain of ["Runtime", "Page", "Network"]) {
+    for (const domain of ["Runtime", "Page", "Network", ...(this.leptosScripts ? ["Debugger"] : [])]) {
       await boundedSend(this.cdp, `${domain}.enable`); this.domains.add(domain);
       this.events.push({ event: "domain-enabled", domain, receivedAt: performance.now() });
     }

@@ -3,13 +3,13 @@ import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract.mjs";
-import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
+import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeLeptosSubmit, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
-import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
@@ -178,7 +178,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   let network, lifecycle, resources, bindings;
   const runtimeErrors = [];
   const started = performance.now();
-  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation ? { timeOrigin: performance.timeOrigin } : {}) };
+  const leptosWrites = app === "leptos" && profile.js;
+  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation || leptosWrites ? { timeOrigin: performance.timeOrigin } : {}) };
   const upstream = new UpstreamAudit(counters);
   evidence.upstreamLedger = upstream.ledger;
   try {
@@ -192,7 +193,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       bindings = new BindingLinkObserver(cdp, bindingArtifact); await bindings.enable();
       evidence.bindingArtifact = bindingArtifact ? { sha256: bindingArtifact.sha256, imageId: bindingArtifact.imageId, sourceCommit: bindingArtifact.sourceCommit } : null;
     }
-    lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js, ...(leptosHome ? { leptosHome } : {}) }); await lifecycle.enable();
+    lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js,
+      ...(leptosHome ? { leptosHome } : {}), ...(leptosWrites ? { leptosWrites } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -230,6 +232,9 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         { instance: evidence.bindingInstance, case: profile.key, action: step.id });
       row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input), row.bindingWindow); row.componentsBefore = nativeBefore.components;
       if (row.bindingWindow) await finishBindingWindow(lifecycle, row.bindingWindow, row.formBefore?.enhancement);
+      const leptosForm = leptosWrites && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
+      if (leptosForm) row.formBefore = leptosForm.form;
+      if (leptosForm) await lifecycle.drainLeptosScripts();
       network.bindForm(row.formBefore);
       const at = performance.now();
       row.dispatchStartedAt = at;
@@ -291,6 +296,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           row.failurePage = observation ? { captureFailure: "native-dom-extraction-unavailable" }
             : { native: sanitizeNative(await page.evaluate(nativeDOM)), text: (await page.locator("body").innerText()).slice(0, 4096) };
         } catch (error) { row.failurePage = { error: error.message }; }
+      } finally {
+        if (leptosForm) row.leptosSubmit = await leptosForm.finish();
       }
       if (observation && (row.dom?.extractionComplete !== true || row.document && row.document.extractionComplete !== true))
         evidence.gaps.push(`${step.id}: typed native DOM extraction incomplete`);
@@ -338,6 +345,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         const enhancement = profile.js ? row.formBefore?.enhancement : null;
         if (app === "nuxt" && profile.js) {
           if (!nuxtWriteEndpoint(row.formBefore, posts[0], step.path)) row.failures.push(nuxtSubmitMissing);
+        } else if (app === "leptos" && profile.js) {
+          if (!leptosWriteEndpoint(row, posts[0], step, evidence, lifecycle)) row.failures.push(leptosWriteMissing);
         } else {
           const endpoint = profile.js && posts[0]?.transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
           if (!endpoint || !posts[0] || writeDestination(posts[0], { app, architecture: evidence.architecture, js: profile.js, form: row.formBefore }) !== endpoint) row.failures.push("Write did not use the independently discovered native form/update endpoint");
